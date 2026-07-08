@@ -1,0 +1,496 @@
+@page "/futurebalances"
+@attribute [Authorize]
+
+@inject BalanceService BalanceService
+@inject ApiKeyService ApiKeyService
+
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Services;
+@using CryptoManager.Net.UI.Services.Rest
+@using System.Globalization
+
+<PageTitle>Futures Balances | CryptoManager.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudGrid>
+    <MudItem xs="12" Class="future-positions-host">
+        <MudTable T="ApiFuturePosition" ServerData="ServerReload" @ref="_table" Dense="true" Class="future-positions-table" HorizontalScrollbar="true" Breakpoint="Breakpoint.Sm">
+            <ColGroup>
+                <col style="width: 192px;" />
+                <col style="width: 180px;" />
+                <col style="width: 121px;" />
+                <col style="width: 120px;" />
+                <col style="width: 130px;" />
+                <col style="width: 140px;" />
+                <col style="width: 120px;" />
+                <col style="width: 130px;" />
+                <col style="width: 140px;" />
+                <col style="width: 100px;" />
+            </ColGroup>
+            <ToolBarContent>
+                <MudText Typo="@Typo.h6">Futures positions</MudText>
+                <MudSpacer />
+                <MudSelect T="int?" ValueChanged="OnApiKeyChange" Placeholder="Account" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0">
+                    <MudSelectItem Value="@((int?)null)" T="int?">All</MudSelectItem>
+                    @foreach (var apiKey in apiKeys)
+                    {
+                        <MudSelectItem Value="@((int?)apiKey.Key)" T="int?">@apiKey.Value</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="RefreshData" />
+            </ToolBarContent>
+            <HeaderContent>
+                <MudTh>
+                    <MudTableSortLabel SortLabel="ApiKeyName" T="ApiFuturePosition">Account</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterAccount" ValueChanged="v => OnFilterChanged(nameof(_filterAccount), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="PositionId" T="ApiFuturePosition">Symbol</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterSymbol" ValueChanged="v => OnFilterChanged(nameof(_filterSymbol), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh>
+                    <MudTableSortLabel SortLabel="PositionSide" T="ApiFuturePosition">Side / Lev.</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterSide" ValueChanged="v => OnFilterChanged(nameof(_filterSide), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="PositionSize" T="ApiFuturePosition">Size</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterSize" ValueChanged="v => OnFilterChanged(nameof(_filterSize), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="AverageOpenPrice" T="ApiFuturePosition">Entry Price</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterEntryPrice" ValueChanged="v => OnFilterChanged(nameof(_filterEntryPrice), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="PositionValue" T="ApiFuturePosition">Position Value</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterPositionValue" ValueChanged="v => OnFilterChanged(nameof(_filterPositionValue), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="Margin" T="ApiFuturePosition">Margin</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterMargin" ValueChanged="v => OnFilterChanged(nameof(_filterMargin), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="LiquidationPrice" T="ApiFuturePosition">Liq. Price</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterLiqPrice" ValueChanged="v => OnFilterChanged(nameof(_filterLiqPrice), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="UnrealizedPnl" T="ApiFuturePosition">Unrealized P&L</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterPnl" ValueChanged="v => OnFilterChanged(nameof(_filterPnl), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                <MudTh Style="text-align:right">
+                    <MudTableSortLabel SortLabel="Roe" T="ApiFuturePosition">ROE</MudTableSortLabel>
+                    <MudTextField T="string" Value="_filterRoe" ValueChanged="v => OnFilterChanged(nameof(_filterRoe), v)" Margin="Margin.Dense" Style="width:100%" />
+                </MudTh>
+                @if (_isLoading)
+                {
+                    <MudTh ColSpan="10">
+                        <MudText Typo="Typo.caption">@_loadingStatus</MudText>
+                    </MudTh>
+                }
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Account" Style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">@context.ApiKeyName</MudTd>
+                <MudTd DataLabel="Symbol">@GetDisplaySymbol(context)</MudTd>
+                <MudTd DataLabel="Side / Leverage">
+                    <MudChip T="string" Color="@(IsLong(context) ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">
+                        @GetSideLeverage(context)
+                    </MudChip>
+                </MudTd>
+                <MudTd DataLabel="Size" style="text-align:right">@Math.Abs(context.PositionSize).Normalize()</MudTd>
+                <MudTd DataLabel="Entry Price" style="text-align:right">@(context.AverageOpenPrice?.Normalize().ToString() ?? "-")</MudTd>
+                <MudTd DataLabel="Position Value" style="text-align:right">@(GetPositionValue(context)?.ToString("N4") ?? "-")</MudTd>
+                <MudTd DataLabel="Margin" style="text-align:right">@(GetMargin(context)?.ToString("N4") ?? "-")</MudTd>
+                <MudTd DataLabel="Liq. Price" style="text-align:right">@(context.LiquidationPrice?.Normalize().ToString() ?? "-")</MudTd>
+                <MudTd DataLabel="Unrealized P&L" style="text-align:right">
+                    @if (context.UnrealizedPnl.HasValue)
+                    {
+                        <ColorVal Value="@context.UnrealizedPnl.Value" />
+                    }
+                    else
+                    {
+                        <span>-</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="ROE" style="text-align:right">
+                    @if (GetRoe(context).HasValue)
+                    {
+                        var roe = GetRoe(context)!.Value;
+                        <span class="@GetValueClass(roe)">@roe.ToString("N2")%</span>
+                    }
+                    else
+                    {
+                        <span>-</span>
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                @if (_connectionIssues)
+                {
+                    <MudText>Failed to retrieve futures positions</MudText>
+                }
+                else
+                {
+                    <MudText>@GetNoPositionsMessage()</MudText>
+                }
+            </NoRecordsContent>
+            <LoadingContent>
+                <LoaderComponent />
+            </LoadingContent>
+        </MudTable>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private MudTable<ApiFuturePosition>? _table;
+    private Page<ApiFuturePosition>? _positions;
+    private bool _connectionIssues;
+    private Dictionary<int, string> apiKeys = new();
+    private int? _selectedApiKeyId;
+
+    private string? _filterAccount;
+    private string? _filterSymbol;
+    private string? _filterSide;
+    private string? _filterSize;
+    private string? _filterEntryPrice;
+    private string? _filterPositionValue;
+    private string? _filterMargin;
+    private string? _filterLiqPrice;
+    private string? _filterPnl;
+    private string? _filterRoe;
+
+    private List<BreadcrumbItem> breadcrumbs = new()
+    {
+        new BreadcrumbItem("Futures", href: "/futurebalances"),
+        new BreadcrumbItem("Balances", href: "/futurebalances"),
+    };
+
+    private bool _isLoading;
+    private int _loadingDone;
+    private int _loadingPending;
+    private string _loadingStatus => $"Loading {_loadingDone} accounts done, {_loadingPending} accounts pending";
+
+    private List<ApiFuturePosition> _cachedPositions = new();
+    private bool _cacheInitialized;
+    private bool _forceReload;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(
+            data =>
+            {
+                apiKeys = data;
+                return Task.CompletedTask;
+            },
+            _ => Task.CompletedTask);
+
+        _forceReload = true;
+        _table?.ReloadServerData();
+    }
+
+    private async Task<TableData<ApiFuturePosition>> ServerReload(TableState state, CancellationToken token)
+    {
+        if (!_cacheInitialized || _forceReload)
+        {
+            var result = new List<ApiFuturePosition>();
+            var accountIds = apiKeys.Keys.OrderBy(x => x).ToArray();
+
+            _isLoading = true;
+            _loadingDone = 0;
+            _loadingPending = accountIds.Length > 0 ? accountIds.Length : 1;
+            await InvokeAsync(StateHasChanged);
+
+            _connectionIssues = false;
+
+            if (accountIds.Length == 0)
+            {
+                await BalanceService.GetFuturePositionsAsync(
+                    data =>
+                    {
+                        if (data?.Items != null)
+                            result.AddRange(data.Items);
+                        return Task.CompletedTask;
+                    },
+                    _ =>
+                    {
+                        _connectionIssues = true;
+                        return Task.CompletedTask;
+                    },
+                    apiKeyId: null,
+                    sort: null,
+                    sortDirection: null,
+                    page: 1,
+                    pageSize: int.MaxValue);
+
+                _loadingDone = 1;
+                _loadingPending = 0;
+                await InvokeAsync(StateHasChanged);
+            }
+            else
+            {
+                foreach (var id in accountIds)
+                {
+                    await BalanceService.GetFuturePositionsAsync(
+                        data =>
+                        {
+                            if (data?.Items != null)
+                                result.AddRange(data.Items);
+                            return Task.CompletedTask;
+                        },
+                        _ =>
+                        {
+                            _connectionIssues = true;
+                            return Task.CompletedTask;
+                        },
+                        apiKeyId: id,
+                        sort: null,
+                        sortDirection: null,
+                        page: 1,
+                        pageSize: int.MaxValue);
+
+                    _loadingDone++;
+                    _loadingPending--;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+
+            _isLoading = false;
+            _cachedPositions = result;
+            _cacheInitialized = true;
+            _forceReload = false;
+        }
+
+        IEnumerable<ApiFuturePosition> data = _cachedPositions;
+
+        if (_selectedApiKeyId.HasValue)
+            data = data.Where(x => x.ApiKeyId == _selectedApiKeyId.Value);
+
+        data = data.Where(MatchesFilters);
+
+        data = (state.SortLabel, state.SortDirection) switch
+        {
+            ("ApiKeyName", SortDirection.Descending) => data.OrderByDescending(x => x.ApiKeyName),
+            ("ApiKeyName", _) => data.OrderBy(x => x.ApiKeyName),
+            ("PositionId", SortDirection.Descending) => data.OrderByDescending(x => x.PositionId),
+            ("PositionId", _) => data.OrderBy(x => x.PositionId),
+            ("PositionSide", SortDirection.Descending) => data.OrderByDescending(x => x.PositionSide),
+            ("PositionSide", _) => data.OrderBy(x => x.PositionSide),
+            ("PositionSize", SortDirection.Descending) => data.OrderByDescending(x => x.PositionSize),
+            ("PositionSize", _) => data.OrderBy(x => x.PositionSize),
+            ("AverageOpenPrice", SortDirection.Descending) => data.OrderByDescending(x => x.AverageOpenPrice),
+            ("AverageOpenPrice", _) => data.OrderBy(x => x.AverageOpenPrice),
+            ("PositionValue", SortDirection.Descending) => data.OrderByDescending(x => GetPositionValue(x)),
+            ("PositionValue", _) => data.OrderBy(x => GetPositionValue(x)),
+            ("Margin", SortDirection.Descending) => data.OrderByDescending(x => GetMargin(x)),
+            ("Margin", _) => data.OrderBy(x => GetMargin(x)),
+            ("LiquidationPrice", SortDirection.Descending) => data.OrderByDescending(x => x.LiquidationPrice),
+            ("LiquidationPrice", _) => data.OrderBy(x => x.LiquidationPrice),
+            ("UnrealizedPnl", SortDirection.Descending) => data.OrderByDescending(x => x.UnrealizedPnl),
+            ("UnrealizedPnl", _) => data.OrderBy(x => x.UnrealizedPnl),
+            ("Roe", SortDirection.Descending) => data.OrderByDescending(x => GetRoe(x)),
+            ("Roe", _) => data.OrderBy(x => GetRoe(x)),
+            _ => data.OrderBy(x => x.ApiKeyName).ThenBy(x => x.PositionId).ThenBy(x => x.PositionSide)
+        };
+
+        var filtered = data.ToArray();
+        return new TableData<ApiFuturePosition> { Items = filtered, TotalItems = filtered.Length };
+    }
+
+    private void RefreshData()
+    {
+        _forceReload = true;
+        _table?.ReloadServerData();
+    }
+
+    private bool MatchesFilters(ApiFuturePosition p)
+    {
+        return ContainsIgnoreCase(p.ApiKeyName, _filterAccount)
+            && ContainsIgnoreCase(GetDisplaySymbol(p), _filterSymbol)
+            && ContainsIgnoreCase(GetSideLeverage(p), _filterSide)
+            && NumericContains(Math.Abs(p.PositionSize), _filterSize)
+            && NumericContains(p.AverageOpenPrice, _filterEntryPrice)
+            && NumericContains(GetPositionValue(p), _filterPositionValue)
+            && NumericContains(GetMargin(p), _filterMargin)
+            && NumericContains(p.LiquidationPrice, _filterLiqPrice)
+            && NumericContains(p.UnrealizedPnl, _filterPnl)
+            && NumericContains(GetRoe(p), _filterRoe);
+    }
+
+    private static bool ContainsIgnoreCase(string? value, string? filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+            return true;
+        return (value ?? string.Empty).Contains(filter, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool NumericContains(decimal? value, string? filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+            return true;
+        if (!value.HasValue)
+            return false;
+
+        var a = value.Value.ToString("N8", CultureInfo.InvariantCulture);
+        var b = value.Value.ToString(CultureInfo.InvariantCulture);
+        return a.Contains(filter, StringComparison.OrdinalIgnoreCase) || b.Contains(filter, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnFilterChanged(string fieldName, string value)
+    {
+        switch (fieldName)
+        {
+            case nameof(_filterAccount): _filterAccount = value; break;
+            case nameof(_filterSymbol): _filterSymbol = value; break;
+            case nameof(_filterSide): _filterSide = value; break;
+            case nameof(_filterSize): _filterSize = value; break;
+            case nameof(_filterEntryPrice): _filterEntryPrice = value; break;
+            case nameof(_filterPositionValue): _filterPositionValue = value; break;
+            case nameof(_filterMargin): _filterMargin = value; break;
+            case nameof(_filterLiqPrice): _filterLiqPrice = value; break;
+            case nameof(_filterPnl): _filterPnl = value; break;
+            case nameof(_filterRoe): _filterRoe = value; break;
+        }
+
+        _table?.ReloadServerData();
+    }
+
+    private void OnApiKeyChange(int? apiKeyId)
+    {
+        _selectedApiKeyId = apiKeyId;
+        _table?.ReloadServerData();
+    }
+
+    private static bool IsLong(ApiFuturePosition position)
+    {
+        if (string.Equals(position.PositionSide, "Long", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (string.Equals(position.PositionSide, "Short", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return position.PositionSize >= 0;
+    }
+
+    private static string GetDisplaySymbol(ApiFuturePosition position)
+        => string.IsNullOrWhiteSpace(position.PositionId) ? "-" : position.PositionId;
+
+    private static string GetSideLeverage(ApiFuturePosition position)
+    {
+        var side = IsLong(position) ? "Long" : "Short";
+        var leverage = position.Leverage.HasValue ? $"{position.Leverage.Value.Normalize()}x" : "-";
+        return $"{side} {leverage}";
+    }
+
+    private static decimal? GetPositionValue(ApiFuturePosition position)
+    {
+        if (!position.AverageOpenPrice.HasValue)
+            return null;
+
+        return Math.Abs(position.PositionSize) * position.AverageOpenPrice.Value;
+    }
+
+    private static decimal? GetMargin(ApiFuturePosition position)
+    {
+        var value = GetPositionValue(position);
+        if (!value.HasValue || !position.Leverage.HasValue || position.Leverage.Value == 0)
+            return null;
+
+        return value.Value / position.Leverage.Value;
+    }
+
+    private static decimal? GetRoe(ApiFuturePosition position)
+    {
+        var margin = GetMargin(position);
+        if (!margin.HasValue || margin.Value == 0 || !position.UnrealizedPnl.HasValue)
+            return null;
+
+        return position.UnrealizedPnl.Value / margin.Value * 100m;
+    }
+
+    private static string GetValueClass(decimal value) => value > 0 ? "val-pos" : value < 0 ? "val-neg" : "val-neutral";
+
+    private string GetNoPositionsMessage()
+    {
+        if (_selectedApiKeyId.HasValue && apiKeys.TryGetValue(_selectedApiKeyId.Value, out var apiKeyName))
+            return $"No Future positions for account \"{apiKeyName}\" found.";
+
+        return "No futures positions found";
+    }
+}
+
+<style>
+    .future-positions-host {
+        width: calc(85vw - var(--cm-navmenu-width, 280px));
+        max-width: 100%;
+    }
+
+    .future-positions-table,
+    .future-positions-table.mud-table-root,
+    .future-positions-table .mud-table-root,
+    .future-positions-table table,
+    .mud-table-container .future-positions-table {
+        table-layout: fixed !important;
+        width: 100% !important;
+    }
+
+    .future-positions-table .mud-table-container th,
+    .future-positions-table .mud-table-container td,
+    .future-positions-table .mud-table-container .mud-table-cell {
+        box-sizing: border-box;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        vertical-align: middle;
+        min-width: 0;
+    }
+
+    .future-positions-table .mud-table-container .mud-table-row {
+        display: table-row !important;
+    }
+
+    .future-positions-table .mud-table-container .mud-table-head .mud-table-cell,
+    .future-positions-table .mud-table-container .mud-table-body .mud-table-cell {
+        display: table-cell !important;
+    }
+
+    .future-positions-table .mud-table-container .mud-table-cell .mud-input-control,
+    .future-positions-table .mud-table-container .mud-table-cell .mud-input {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .future-positions-table .mud-table-container th:nth-child(1),
+    .future-positions-table .mud-table-container td:nth-child(1) { width: 192px; }
+    .future-positions-table .mud-table-container th:nth-child(2),
+    .future-positions-table .mud-table-container td:nth-child(2) { width: 180px; }
+    .future-positions-table .mud-table-container th:nth-child(3),
+    .future-positions-table .mud-table-container td:nth-child(3) { width: 121px; }
+    .future-positions-table .mud-table-container th:nth-child(4),
+    .future-positions-table .mud-table-container td:nth-child(4) { width: 120px; }
+    .future-positions-table .mud-table-container th:nth-child(5),
+    .future-positions-table .mud-table-container td:nth-child(5) { width: 130px; }
+    .future-positions-table .mud-table-container th:nth-child(6),
+    .future-positions-table .mud-table-container td:nth-child(6) { width: 140px; }
+    .future-positions-table .mud-table-container th:nth-child(7),
+    .future-positions-table .mud-table-container td:nth-child(7) { width: 120px; }
+    .future-positions-table .mud-table-container th:nth-child(8),
+    .future-positions-table .mud-table-container td:nth-child(8) { width: 130px; }
+    .future-positions-table .mud-table-container th:nth-child(9),
+    .future-positions-table .mud-table-container td:nth-child(9) { width: 140px; }
+    .future-positions-table .mud-table-container th:nth-child(10),
+    .future-positions-table .mud-table-container td:nth-child(10) { width: 100px; }
+
+    .future-positions-table .mud-table-container th .mud-input-control,
+    .future-positions-table .mud-table-container th .mud-input,
+    .future-positions-table .mud-table-container th .mud-input-slot {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .future-positions-table .mud-table-container .mud-input {
+        font-size: 0.8rem;
+    }
+</style>
