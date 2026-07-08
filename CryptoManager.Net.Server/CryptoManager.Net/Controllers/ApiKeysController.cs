@@ -1,4 +1,6 @@
-﻿using CryptoClients.Net;
+﻿using Bitunix.Net;
+using Bitunix.Net.Clients;
+using CryptoClients.Net;
 using CryptoClients.Net.Interfaces;
 using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.Objects.Errors;
@@ -99,17 +101,47 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
+            if (IsBitunix(existingKey.Exchange))
+            {
+                var (valid, errorMessage) = await ValidateBitunixAsync(existingKey.Key, existingKey.Secret);
+                if (!valid)
+                {
+                    _logger.LogWarning("Validate failed for key {id} user {User} exchange {Exchange}: {ErrorMessage}",
+                        id,
+                        UserId,
+                        existingKey.Exchange,
+                        errorMessage);
+
+                    existingKey.Invalid = true;
+                    await _dbContext.SaveChangesAsync();
+                    return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
+                }
+
+                return ApiResult<bool>.Ok(true);
+            }
+
             var environments = new Dictionary<string, string?> { { existingKey.Exchange, existingKey.Environment } };
             var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
             client.SetApiCredentials(existingKey.Exchange, existingKey.Key, existingKey.Secret, existingKey.Pass);
 
             var balanceClient = client.GetBalancesClient(TradingMode.Spot, existingKey.Exchange);
             if (balanceClient == null)
+            {
+                _logger.LogWarning("Validate failed for key {id} user {User}: Balance client not available for exchange {Exchange}", id, UserId, existingKey.Exchange);
                 return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, "Balance client not available"));
+            }
 
             var result = await balanceClient.GetBalancesAsync(new GetBalancesRequest());
             if (!result.Success)
             {
+                _logger.LogWarning("Validate failed for key {id} user {User} exchange {Exchange}: {ErrorType} {ErrorCode} {ErrorMessage}",
+                    id,
+                    UserId,
+                    existingKey.Exchange,
+                    result.Error?.ErrorType,
+                    result.Error?.ErrorCode,
+                    result.Error?.Message);
+
                 existingKey.Invalid = true;
                 await _dbContext.SaveChangesAsync();
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
@@ -124,6 +156,19 @@ namespace CryptoManager.Net.Controllers
             apiSecret = WebUtility.UrlDecode(apiSecret)
                 .Replace(' ', '+') // + char gets decoded to space
                 .Replace("\\n", "\n");
+
+            if (IsBitunix(exchange))
+            {
+                var (valid, errorMessage) = await ValidateBitunixAsync(apiKey, apiSecret);
+                if (!valid)
+                {
+                    _logger.LogWarning("Validate failed for user {User} exchange {Exchange}: {ErrorMessage}", UserId, exchange, errorMessage);
+                    return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
+                }
+
+                return ApiResult<bool>.Ok(true);
+            }
+
             var client = new ExchangeRestClient(options => options.ApiEnvironments = new Dictionary<string, string?> { { exchange, environment } });
             try
             {
@@ -131,23 +176,37 @@ namespace CryptoManager.Net.Controllers
             }
             catch (ArgumentException aex)
             {
+                _logger.LogWarning(aex, "Validate failed for user {User} exchange {Exchange}: invalid argument {ParamName}", UserId, exchange, aex.ParamName);
                 if (aex.ParamName == "apiPass")
                     return ApiResult<bool>.Error(ApiErrors.PassphraseRequired);
 
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                _logger.LogWarning(ex, "Validate failed for user {User} exchange {Exchange}: exception while setting credentials", UserId, exchange);
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
             var balanceClient = client.GetBalancesClient(TradingMode.Spot, exchange);
             if (balanceClient == null)
+            {
+                _logger.LogWarning("Validate failed for user {User} exchange {Exchange}: Balance client not available", UserId, exchange);
                 return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, "Balance client not available"));
+            }
 
             var result = await balanceClient.GetBalancesAsync(new GetBalancesRequest());
             if (!result.Success)
+            {
+                _logger.LogWarning("Validate failed for user {User} exchange {Exchange}: {ErrorType} {ErrorCode} {ErrorMessage}",
+                    UserId,
+                    exchange,
+                    result.Error?.ErrorType,
+                    result.Error?.ErrorCode,
+                    result.Error?.Message);
+
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
+            }
 
             return ApiResult<bool>.Ok(result.Success);
         }
@@ -205,6 +264,28 @@ namespace CryptoManager.Net.Controllers
 
             _clientProvider.ClearUserClients(UserId.ToString(), existingKey.Exchange);
             return ApiResult.Ok();
+        }
+
+        private static bool IsBitunix(string exchange)
+            => exchange.Equals(BitunixExchange.ExchangeName, StringComparison.OrdinalIgnoreCase);
+
+        private static async Task<(bool Success, string? ErrorMessage)> ValidateBitunixAsync(string apiKey, string apiSecret)
+        {
+            using var client = new BitunixRestClient(options =>
+            {
+                options.ApiCredentials = new BitunixApiCredentials(apiKey, apiSecret);
+                options.Environment = BitunixEnvironment.Live;
+            });
+
+            var usdtResult = await client.FuturesApi.Account.GetBalancesAsync("USDT");
+            if (usdtResult.Success)
+                return (true, null);
+
+            var usdcResult = await client.FuturesApi.Account.GetBalancesAsync("USDC");
+            if (usdcResult.Success)
+                return (true, null);
+
+            return (false, usdtResult.Error?.Message ?? usdcResult.Error?.Message ?? "Unknown validation error");
         }
     }
 }

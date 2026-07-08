@@ -22,6 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\..\Bitunix.Net\Bitunix.Net\Bitunix.Net.csproj" />
     <ProjectReference Include="..\CryptoManager.Net.Analyzers\CryptoManager.Net.Analyzers.csproj" />
     <ProjectReference Include="..\CryptoManager.Net.Database\CryptoManager.Net.Database.csproj" />
     <ProjectReference Include="..\CryptoManager.Net.Processor.AssetCalculation\CryptoManager.Net.Processor.AssetCalculation.csproj" />

@@ -19,7 +19,7 @@
 
 <MudGrid>
     <MudItem xs="12" Class="future-positions-host">
-        <MudTable T="ApiFuturePosition" ServerData="ServerReload" @ref="_table" Dense="true" Class="future-positions-table" HorizontalScrollbar="true" Breakpoint="Breakpoint.Sm">
+        <MudTable T="ApiFuturePosition" ServerData="ServerReload" @ref="_table" Dense="true" Class="future-positions-table" HorizontalScrollbar="true" Breakpoint="Breakpoint.None">
             <ColGroup>
                 <col style="width: 192px;" />
                 <col style="width: 180px;" />
@@ -427,61 +427,45 @@
         max-width: 100%;
     }
 
-    .future-positions-table,
-    .future-positions-table.mud-table-root,
-    .future-positions-table .mud-table-root,
-    .future-positions-table table,
-    .mud-table-container .future-positions-table {
-        table-layout: fixed !important;
-        width: 100% !important;
+    .future-positions-table .mud-table-container table {
+        table-layout: fixed;
+        width: max-content;
+        min-width: 100%;
     }
 
     .future-positions-table .mud-table-container th,
-    .future-positions-table .mud-table-container td,
-    .future-positions-table .mud-table-container .mud-table-cell {
+    .future-positions-table .mud-table-container td {
         box-sizing: border-box;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
         vertical-align: middle;
-        min-width: 0;
-    }
-
-    .future-positions-table .mud-table-container .mud-table-row {
-        display: table-row !important;
-    }
-
-    .future-positions-table .mud-table-container .mud-table-head .mud-table-cell,
-    .future-positions-table .mud-table-container .mud-table-body .mud-table-cell {
-        display: table-cell !important;
-    }
-
-    .future-positions-table .mud-table-container .mud-table-cell .mud-input-control,
-    .future-positions-table .mud-table-container .mud-table-cell .mud-input {
-        min-width: 0;
-        max-width: 100%;
     }
 
     .future-positions-table .mud-table-container th:nth-child(1),
-    .future-positions-table .mud-table-container td:nth-child(1) { width: 192px; }
+    .future-positions-table .mud-table-container td:nth-child(1) { width: 320px; min-width: 320px; max-width: 320px; }
     .future-positions-table .mud-table-container th:nth-child(2),
-    .future-positions-table .mud-table-container td:nth-child(2) { width: 180px; }
+    .future-positions-table .mud-table-container td:nth-child(2) { width: 240px; min-width: 240px; max-width: 240px; }
     .future-positions-table .mud-table-container th:nth-child(3),
-    .future-positions-table .mud-table-container td:nth-child(3) { width: 121px; }
+    .future-positions-table .mud-table-container td:nth-child(3) { width: 110px; min-width: 110px; max-width: 110px; }
     .future-positions-table .mud-table-container th:nth-child(4),
-    .future-positions-table .mud-table-container td:nth-child(4) { width: 120px; }
+    .future-positions-table .mud-table-container td:nth-child(4) { width: 150px; min-width: 150px; max-width: 150px; }
     .future-positions-table .mud-table-container th:nth-child(5),
-    .future-positions-table .mud-table-container td:nth-child(5) { width: 130px; }
+    .future-positions-table .mud-table-container td:nth-child(5) { width: 120px; min-width: 120px; max-width: 120px; }
     .future-positions-table .mud-table-container th:nth-child(6),
-    .future-positions-table .mud-table-container td:nth-child(6) { width: 140px; }
+    .future-positions-table .mud-table-container td:nth-child(6) { width: 130px; min-width: 130px; max-width: 130px; }
     .future-positions-table .mud-table-container th:nth-child(7),
-    .future-positions-table .mud-table-container td:nth-child(7) { width: 120px; }
+    .future-positions-table .mud-table-container td:nth-child(7) { width: 140px; min-width: 140px; max-width: 140px; }
     .future-positions-table .mud-table-container th:nth-child(8),
-    .future-positions-table .mud-table-container td:nth-child(8) { width: 130px; }
+    .future-positions-table .mud-table-container td:nth-child(8) { width: 120px; min-width: 120px; max-width: 120px; }
     .future-positions-table .mud-table-container th:nth-child(9),
-    .future-positions-table .mud-table-container td:nth-child(9) { width: 140px; }
+    .future-positions-table .mud-table-container td:nth-child(9) { width: 130px; min-width: 130px; max-width: 130px; }
     .future-positions-table .mud-table-container th:nth-child(10),
-    .future-positions-table .mud-table-container td:nth-child(10) { width: 100px; }
+    .future-positions-table .mud-table-container td:nth-child(10) { width: 140px; min-width: 140px; max-width: 140px; }
+    .future-positions-table .mud-table-container th:nth-child(11),
+    .future-positions-table .mud-table-container td:nth-child(11) { width: 100px; min-width: 100px; max-width: 100px; }
+    .future-positions-table .mud-table-container th:nth-child(12),
+    .future-positions-table .mud-table-container td:nth-child(12) { width: 110px; min-width: 110px; max-width: 110px; }
 
     .future-positions-table .mud-table-container th .mud-input-control,
     .future-positions-table .mud-table-container th .mud-input,

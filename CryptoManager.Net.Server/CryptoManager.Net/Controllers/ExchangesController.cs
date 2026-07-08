@@ -1,3 +1,4 @@
+using Bitunix.Net;
 using CryptoClients.Net;
 using CryptoClients.Net.Enums;
 using CryptoClients.Net.Interfaces;
@@ -25,6 +26,7 @@ public class ExchangesController : ApiController
     private readonly ILogger _logger;
     private readonly IExchangeUserClientProvider _clientProvider;
     private readonly string[]? _enabledExchanges;
+    private static readonly string _bitunixName = BitunixExchange.ExchangeName;
 
     public ExchangesController(
         ILogger<ExchangesController> logger,
@@ -43,7 +45,11 @@ public class ExchangesController : ApiController
     [AllowAnonymous]
     public ApiResult<string[]> GetExchangeNamesAsync()
     {
-        return ApiResult<string[]>.Ok(_enabledExchanges ?? Exchange.All);
+        var names = _enabledExchanges ?? Exchange.All;
+        if (!names.Contains(_bitunixName, StringComparer.OrdinalIgnoreCase))
+            names = [.. names, _bitunixName];
+
+        return ApiResult<string[]>.Ok(names);
     }
 
     [HttpGet("{exchange}/environments")]
@@ -52,7 +58,12 @@ public class ExchangesController : ApiController
     [AllowAnonymous]
     public ApiResult<string[]> GetExchangeEnvironmentsAsync(string exchange)
     {
-        var exchangeInfo = Exchanges.All.Single(x => x.Name == exchange);
+        if (string.Equals(exchange, _bitunixName, StringComparison.OrdinalIgnoreCase))
+            return ApiResult<string[]>.Ok([BitunixEnvironment.Live.Name]);
+
+        var exchangeInfo = Exchanges.All.SingleOrDefault(x => x.Name == exchange);
+        if (exchangeInfo == null)
+            return ApiResult<string[]>.Error(ErrorType.InvalidParameter, null, "Exchange not supported");
 
         return ApiResult<string[]>.Ok(exchangeInfo.ApiEnvironments);
     }
@@ -122,16 +133,34 @@ public class ExchangesController : ApiController
         if (stats == null)
             return ApiResult<ApiExchangeDetails>.Error(ErrorType.Unknown, null, "Exchange not found");
 
-        var exchangeInfo = Exchanges.All.Single(x => x.Name == exchange);
-        return ApiResult<ApiExchangeDetails>.Ok(new ApiExchangeDetails
+        var exchangeInfo = Exchanges.All.SingleOrDefault(x => x.Name == exchange);
+        if (exchangeInfo != null)
         {
-            Exchange = exchange,
-            Symbols = stats.Symbols,
-            UsdVolume = stats.UsdVolume,
-            LogoUrl = exchangeInfo.ImageUrl,
-            Type = exchangeInfo.Type,
-            Url = exchangeInfo.Url
-        });
+            return ApiResult<ApiExchangeDetails>.Ok(new ApiExchangeDetails
+            {
+                Exchange = exchange,
+                Symbols = stats.Symbols,
+                UsdVolume = stats.UsdVolume,
+                LogoUrl = exchangeInfo.ImageUrl,
+                Type = exchangeInfo.Type,
+                Url = exchangeInfo.Url
+            });
+        }
+
+        if (string.Equals(exchange, _bitunixName, StringComparison.OrdinalIgnoreCase))
+        {
+            return ApiResult<ApiExchangeDetails>.Ok(new ApiExchangeDetails
+            {
+                Exchange = exchange,
+                Symbols = stats.Symbols,
+                UsdVolume = stats.UsdVolume,
+                LogoUrl = "https://www.bitunix.com/favicon.ico",
+                Type = default,
+                Url = BitunixExchange.Url
+            });
+        }
+
+        return ApiResult<ApiExchangeDetails>.Error(ErrorType.Unknown, null, "Exchange not found");
     }
 
     [HttpGet("{exchange}/fees")]
