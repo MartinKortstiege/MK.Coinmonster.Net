@@ -545,13 +545,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             if (responseMessage.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                 return new ApiError { ErrorType = ErrorType.SystemError, Message = "Internal server error" };
 
-            if (result == null)
-            {
-                if (allowNullSuccessResult && responseMessage.IsSuccessStatusCode)
-                    return null;
+            if ((allowNullSuccessResult || responseMessage.IsSuccessStatusCode) && result == null)
+                return null;
 
+            if (result == null)
                 return new ApiError { ErrorType = ErrorType.Unknown, Message = "Null response" };
-            }
 
             if (result.Success)
                 return null;
