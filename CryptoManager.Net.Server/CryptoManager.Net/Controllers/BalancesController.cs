@@ -11,6 +11,7 @@ using CryptoManager.Net.Models.Response;
 using EFCore.BulkExtensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 using System.Linq.Expressions;
 
 namespace CryptoManager.Net.Controllers
@@ -92,235 +93,275 @@ namespace CryptoManager.Net.Controllers
             }));
         }
 
-        [HttpGet("external")]
-        public async Task<ApiResultPaged<IEnumerable<ApiBalance>>> ListExternalAsync(
+        [HttpGet("futures/positions")]
+        public async Task<ApiResultPaged<IEnumerable<ApiFuturePosition>>> ListFuturesPositionsAsync(
             string? query = null,
+            int? apiKeyId = null,
+            string? exchange = null,
             string? orderBy = null,
             OrderDirection? orderDirection = null,
             int page = 1,
             int pageSize = 20)
         {
-            var dbQuery = _dbContext.UserExternalBalances(UserId);
-            if (!string.IsNullOrEmpty(query))
-                dbQuery = dbQuery.Where(x => x.Asset.Contains(query));
+            var apiKeyQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
+            if (apiKeyId.HasValue)
+                apiKeyQuery = apiKeyQuery.Where(x => x.Id == apiKeyId.Value);
+            if (!string.IsNullOrEmpty(exchange))
+                apiKeyQuery = apiKeyQuery.Where(x => x.Exchange == exchange);
 
-            if (string.IsNullOrEmpty(orderBy))
-                orderBy = nameof(ApiBalance.UsdValue);
+            var apiKeys = await apiKeyQuery.AsNoTracking().ToListAsync();
+            if (!apiKeys.Any())
+                return ApiResultPaged<IEnumerable<ApiFuturePosition>>.Ok(page, pageSize, 0, []);
 
-            Expression<Func<ExternalBalanceValue, object?>> order = orderBy switch
+            var defaultModes = new[]
             {
-                nameof(ApiBalance.Total) => balance => balance.Total,
-                nameof(ApiBalance.UsdValue) => balance => balance.UsdValue,
-                nameof(ApiBalance.Asset) => balance => balance.Asset,
-                _ => throw new ArgumentException(),
+                TradingMode.PerpetualLinear,
+                TradingMode.PerpetualInverse,
+                TradingMode.DeliveryLinear,
+                TradingMode.DeliveryInverse
             };
 
-            dbQuery = orderDirection == OrderDirection.Ascending
-                ? dbQuery.OrderBy(order)
-                : dbQuery.OrderByDescending(order);
-
-            var total = await dbQuery.CountAsync();
-            var x = dbQuery.Skip((page - 1) * pageSize).Take(pageSize).ToQueryString();
-            var pageData = await dbQuery.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
-            return ApiResultPaged<IEnumerable<ApiBalance>>.Ok(page, pageSize, total, pageData.Select(x => new ApiBalance
+            var positions = new List<ApiFuturePosition>();
+            var addedPositionKeys = new HashSet<string>();
+            foreach (var key in apiKeys)
             {
-                Id = x.Id,
-                Asset = x.Asset,
-                Total = x.Total,
-                UsdValue = x.UsdValue
-            }));
-        }
+                var modes = key.Exchange.Equals("Bybit", StringComparison.OrdinalIgnoreCase)
+                    ? new[] { TradingMode.PerpetualLinear, TradingMode.PerpetualInverse }
+                    : defaultModes;
 
-        [HttpGet("valuation")]
-        public async Task<ApiResult<ApiBalanceValuation>> GetValueAsync(string? exchange = null)
-        {
-            var exchangeValue = await _dbContext.UserExchangeBalances(UserId, exchange).SumAsync(x => x.UsdValue);
-            var externalValue = await _dbContext.UserExternalBalances(UserId).SumAsync(x => x.UsdValue);
-
-            return ApiResult<ApiBalanceValuation>.Ok(new ApiBalanceValuation
-            {
-                Exchange = exchangeValue,
-                External = externalValue,
-                Total = externalValue + exchangeValue
-            });
-        }
-
-        [HttpGet("history")]
-        public async Task<ApiResult<IEnumerable<ApiUserHistoryItem>>> GetHistoryAsync(string period)
-        {
-            List<UserValuation> data;
-            if (period == "1w")
-            {
-                // One week, return one point per day
-                var compareTime = DateTime.UtcNow.AddDays(-8);
-                data = await _dbContext.UserValuations
-                    .Where(x => x.UserId == UserId && x.Timestamp > compareTime)
-                    .OrderBy(x => x.Timestamp)
-                    .GroupBy(x => x.Timestamp.Day)
-                    .Select(x => x.First())
-                    .ToListAsync();
-            }
-            else if (period == "1m")
-            {
-                // One month, return one point per 3 days
-                var compareTime = DateTime.UtcNow.AddDays(-31);
-                var allData = await _dbContext.UserValuations
-                    .Where(x => x.UserId == UserId && x.Timestamp > compareTime)
-                    .GroupBy(x => x.Timestamp.Day)
-                    .Select(x => x.First())
-                    .ToListAsync();
-
-                var orderedData = allData.OrderBy(x => x.Timestamp).ToList();
-
-                data = new List<UserValuation>();
-                for (var i = orderedData.Count - 1; i >= 0; i -= 3)
-                    data.Add(orderedData[i]);
-            }
-            else
-            {
-                // One year, return one point per month
-                var compareTime = DateTime.UtcNow.AddDays(-366);
-                var allData = await _dbContext.UserValuations
-                    .Where(x => x.UserId == UserId && x.Timestamp > compareTime)
-                    .GroupBy(x => x.Timestamp.Day)
-                    .Select(x => x.First())
-                    .ToListAsync();
-
-                var lastMonth = -1;
-                data = new List<UserValuation>();
-                foreach (var item in allData.OrderBy(x => x.Timestamp))
+                foreach (var mode in modes)
                 {
-                    if (item.Timestamp.Month != lastMonth)
+                    var environments = new Dictionary<string, string?> { { key.Exchange, key.Environment } };
+                    var credentials = new Dictionary<string, ApiCredentials>
                     {
-                        data.Add(item);
-                        lastMonth = item.Timestamp.Month;
+                        {
+                            key.Exchange,
+                            ExchangeCredentials.CreateCredentialsForExchange(key.Exchange, new DynamicCredentials(mode, key.Key, key.Secret, key.Pass))
+                        }
+                    };
+
+                    var client = _clientProvider.GetRestClient($"{UserId}-{key.Id}-{mode}", ExchangeCredentials.CreateFrom(credentials), environments);
+                    var orderClient = client.GetFuturesOrderClient(mode, key.Exchange);
+                    if (orderClient == null)
+                        continue;
+
+                    void AddPositions(IEnumerable<SharedPosition> data)
+                    {
+                        foreach (var position in data.Where(x => x.PositionSize != 0))
+                        {
+                            var symbol = GetPositionSymbol(position);
+                            var side = GetPositionSide(position);
+                            var liqPrice = GetLiquidationPrice(position);
+
+                            // Do not include mode in dedupe key; some exchanges can return same position in multiple mode calls
+                            var dedupeKey = $"{key.Id}-{symbol}-{side}-{Math.Abs(position.PositionSize)}-{position.AverageOpenPrice}";
+                            if (!addedPositionKeys.Add(dedupeKey))
+                                continue;
+
+                            if (symbol == "-" || liqPrice == null)
+                            {
+                                _logger.LogDebug("Futures position incomplete for user {UserId}, exchange {Exchange}, key {ApiKeyId}, mode {Mode}. Raw Id: {Id}, Side: {Side}, Size: {Size}, Liq: {Liq}",
+                                    UserId, key.Exchange, key.Id, mode, position.Id, position.PositionSide, position.PositionSize, position.LiquidationPrice);
+                            }
+
+                            var marginMode = GetMarginMode(position);
+
+                            positions.Add(new ApiFuturePosition
+                            {
+                                ApiKeyId = key.Id,
+                                ApiKeyName = key.Name,
+                                Exchange = key.Exchange,
+                                PositionId = symbol,
+                                TradingMode = mode.ToString(),
+                                PositionSide = side,
+                                MarginMode = marginMode,
+                                PositionSize = position.PositionSize,
+                                AverageOpenPrice = position.AverageOpenPrice,
+                                UnrealizedPnl = position.UnrealizedPnl,
+                                LiquidationPrice = liqPrice,
+                                Leverage = position.Leverage,
+                                UpdateTime = position.UpdateTime
+                            });
+                        }
+                    }
+
+                    var bybitLinearMode = key.Exchange.Equals("Bybit", StringComparison.OrdinalIgnoreCase)
+                        && mode == TradingMode.PerpetualLinear;
+
+                    if (bybitLinearMode)
+                    {
+                        foreach (var settleAsset in new[] { "USDT", "USDC" })
+                        {
+                            var request = new GetPositionsRequest(mode, new ExchangeParameters(
+                            [
+                                new ExchangeParameter(key.Exchange, "SettleAsset", settleAsset),
+                                new ExchangeParameter(key.Exchange, "Limit", 200)
+                            ]));
+
+                            var settleResult = await orderClient.GetPositionsAsync(request);
+                            if (!settleResult.Success)
+                            {
+                                _logger.LogDebug("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId}, mode {Mode}, settleAsset {SettleAsset}: {Error}",
+                                    UserId, key.Exchange, key.Id, mode, settleAsset, settleResult.Error?.Message);
+                                continue;
+                            }
+
+                            AddPositions(settleResult.Data);
+                        }
+
+                        continue;
+                    }
+
+                    var result = await orderClient.GetPositionsAsync(new GetPositionsRequest(mode, new ExchangeParameters(
+                    [
+                        new ExchangeParameter(key.Exchange, "Limit", 200)
+                    ])));
+                    if (!result.Success)
+                    {
+                        _logger.LogDebug("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId}, mode {Mode}: {Error}",
+                            UserId, key.Exchange, key.Id, mode, result.Error?.Message);
+                        continue;
+                    }
+
+                    AddPositions(result.Data);
+                }
+            }
+
+            IEnumerable<ApiFuturePosition> data = positions;
+            if (!string.IsNullOrEmpty(query))
+                data = data.Where(x => x.ApiKeyName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                    || x.Exchange.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                    || x.PositionId.Contains(query, StringComparison.OrdinalIgnoreCase));
+
+            // Always sort by account and symbol for full position overview
+            data = data
+                .OrderBy(x => x.ApiKeyName)
+                .ThenBy(x => x.PositionId)
+                .ThenBy(x => x.PositionSide);
+
+            var pageData = data.ToArray();
+            var total = pageData.Length;
+            return ApiResultPaged<IEnumerable<ApiFuturePosition>>.Ok(1, total, total, pageData);
+        }
+
+        private static string GetPositionSide(SharedPosition position)
+        {
+            var side = position.PositionSide.ToString();
+
+            if (string.Equals(side, "Buy", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(side, "Long", StringComparison.OrdinalIgnoreCase))
+                return "Long";
+
+            if (string.Equals(side, "Sell", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(side, "Short", StringComparison.OrdinalIgnoreCase))
+                return "Short";
+
+            return position.PositionSize < 0 ? "Short" : "Long";
+        }
+
+        private static string GetPositionSymbol(SharedPosition position)
+        {
+            if (!string.IsNullOrWhiteSpace(position.Id) && position.Id != "0")
+                return position.Id;
+
+            var type = position.GetType();
+            var symbolPropertyNames = new[] { "Symbol", "Instrument", "InstrumentId", "Pair", "Market", "Contract", "SymbolName" };
+            foreach (var propertyName in symbolPropertyNames)
+            {
+                var prop = type.GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+                if (prop != null)
+                {
+                    var value = prop.GetValue(position);
+                    if (value != null)
+                        return value.ToString();
+                }
+            }
+
+            return "N/A";
+        }
+
+        private static decimal? GetLiquidationPrice(SharedPosition position)
+        {
+            if (position.LiquidationPrice.HasValue)
+                return position.LiquidationPrice.Value;
+
+            var type = position.GetType();
+            var liqPricePropertyNames = new[] { "LiqPrice", "LiquidationPrice", "Liquidation_Price" };
+            foreach (var propertyName in liqPricePropertyNames)
+            {
+                var prop = type.GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+                if (prop != null)
+                {
+                    var value = prop.GetValue(position);
+                    if (value != null && decimal.TryParse(value.ToString(), out var liqPrice))
+                        return liqPrice;
+                }
+            }
+
+            return null;
+        }
+
+        private static string GetMarginMode(SharedPosition position)
+        {
+            var type = position.GetType();
+
+            // Prefer tradeMode from API response: 0 = Cross Margin, 1 = Isolated Margin
+            var tradeModeProp = type.GetProperty("TradeMode", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+            if (tradeModeProp != null)
+            {
+                var tradeModeValue = tradeModeProp.GetValue(position);
+                if (tradeModeValue != null)
+                {
+                    if (int.TryParse(tradeModeValue.ToString(), out var tradeMode))
+                    {
+                        return tradeMode switch
+                        {
+                            0 => "Cross Margin",
+                            1 => "Isolated Margin",
+                            _ => tradeModeValue.ToString() ?? "-"
+                        };
+                    }
+
+                    var tradeModeText = tradeModeValue.ToString();
+                    if (!string.IsNullOrWhiteSpace(tradeModeText))
+                    {
+                        if (tradeModeText.Contains("isol", StringComparison.OrdinalIgnoreCase))
+                            return "Isolated Margin";
+                        if (tradeModeText.Contains("cross", StringComparison.OrdinalIgnoreCase))
+                            return "Cross Margin";
+                        return tradeModeText;
                     }
                 }
             }
 
-            return ApiResult<IEnumerable<ApiUserHistoryItem>>.Ok(data.OrderBy(x => x.Timestamp).Select(x => new ApiUserHistoryItem
+            // Fallback to explicit margin mode/type only (do not use hedge/position mode)
+            var fallbackNames = new[] { "MarginMode", "MarginType", "Isolated" };
+            foreach (var name in fallbackNames)
             {
-                Value = x.Value,
-                Timestamp = new DateTime(x.Timestamp.Year, x.Timestamp.Month, x.Timestamp.Day)
-            }));
-        }
+                var prop = type.GetProperty(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+                if (prop == null)
+                    continue;
 
-        [HttpGet("assets")]
-        public async Task<ApiResult<IEnumerable<ApiAssetBalance>>> GetUserAssetsAsync(int amount = 10)
-        {
-            var dataExchange = await _dbContext.UserTotalExchangeAssetBalances(UserId).OrderByDescending(x => x.UsdValue).Take(amount).ToListAsync();
-            var dataExternal = await _dbContext.UserExternalBalances(UserId).OrderByDescending(x => x.UsdValue).Take(amount).ToListAsync();
+                var value = prop.GetValue(position);
+                if (value == null)
+                    continue;
 
-            var result = new List<ApiAssetBalance>();
-            foreach (var item in dataExchange)
-                result.Add(new ApiAssetBalance { Name = item.Asset, Value = item.UsdValue, Price = Math.Round(item.UsdValue / item.Total, 8) });
+                if (value is bool isolated)
+                    return isolated ? "Isolated Margin" : "Cross Margin";
 
-            foreach (var item in dataExternal)
-            {
-                var existing = result.SingleOrDefault(x => x.Name == item.Asset);
-                if (existing == null)
-                {
-                    existing = new ApiAssetBalance { Name = item.Asset, Price = Math.Round(item.UsdValue / item.Total, 8) };
-                    result.Add(existing);
-                }
+                var text = value.ToString();
+                if (string.IsNullOrWhiteSpace(text))
+                    continue;
 
-                existing.Value += item.UsdValue;
+                if (text.Contains("isol", StringComparison.OrdinalIgnoreCase))
+                    return "Isolated Margin";
+                if (text.Contains("cross", StringComparison.OrdinalIgnoreCase))
+                    return "Cross Margin";
+
+                return text;
             }
 
-            return ApiResult<IEnumerable<ApiAssetBalance>>.Ok(result.OrderByDescending(x => x.Value).Take(amount));
-        }
-
-        [HttpPost("external")]
-        public async Task<ApiResult> UpdateExternalBalanceAsync([FromBody] UpdateExternalBalanceRequest request)
-        {
-            var existingBalance = await _dbContext.UserExternalBalances.SingleOrDefaultAsync(x => x.UserId == UserId && x.Asset == request.Asset);
-            if (existingBalance == null)
-            {
-                existingBalance = new UserExternalBalance()
-                {
-                    Id = $"{UserId}-{request.Asset}",
-                    Asset = request.Asset,
-                    UserId = UserId
-                };
-                _dbContext.UserExternalBalances.Add(existingBalance);
-            }
-
-            existingBalance.Total = request.Total;
-            await _dbContext.SaveChangesAsync();
-            return ApiResult.Ok();
-        }
-
-        [HttpDelete("external/{id}")]
-        public async Task<ApiResult> DeleteExternalBalanceAsync(string id)
-        {
-            var existingBalance = await _dbContext.UserExternalBalances.SingleOrDefaultAsync(x => x.UserId == UserId && x.Id == id);
-            if (existingBalance == null)
-                return ApiResult.Ok();
-
-            _dbContext.UserExternalBalances.Remove(existingBalance);
-            await _dbContext.SaveChangesAsync();
-            return ApiResult.Ok();
-        }
-
-        [HttpPost("update")]
-        public async Task<ApiResult> UpdateAsync(int? apiKeyId = null)
-        {
-            if (!await CheckUserUpdateTopicAsync(UserUpdateType.Balances))
-                return ApiResult.Ok();
-
-            var apiKeysQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
-            if (apiKeyId.HasValue)
-                apiKeysQuery = apiKeysQuery.Where(x => x.Id == apiKeyId.Value);
-
-            var apiKeys = await apiKeysQuery.ToListAsync();
-            if (!apiKeys.Any())
-                return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
-
-            var dbBalances = new List<UserBalance>();
-            foreach (var apiKey in apiKeys)
-            {
-                _clientProvider.ClearUserClients(UserId.ToString(), apiKey.Exchange);
-
-                var environments = new Dictionary<string, string?> { { apiKey.Exchange, apiKey.Environment } };
-                var credentials = new Dictionary<string, ApiCredentials>
-                {
-                    { apiKey.Exchange, ExchangeCredentials.CreateCredentialsForExchange(apiKey.Exchange, new DynamicCredentials(TradingMode.Spot, apiKey.Key, apiKey.Secret, apiKey.Pass)) }
-                };
-                var client = _clientProvider.GetRestClient(UserId.ToString(), ExchangeCredentials.CreateFrom(credentials), environments);
-
-                var balanceResults = await client.GetBalancesAsync(new GetBalancesRequest(), new[] { apiKey.Exchange });
-
-                foreach (var result in balanceResults.Where(x => x.Success))
-                {
-                    dbBalances.AddRange(result.Data.Select(x => new UserBalance
-                    {
-                        Id = $"{UserId}-{apiKey.Id}-{result.Exchange}-{x.Asset}",
-                        Exchange = result.Exchange,
-                        Asset = x.Asset,
-                        Available = x.Available,
-                        Total = x.Total,
-                        UserId = UserId,
-                        ApiKeyId = apiKey.Id
-                    }));
-                }
-            }
-
-            dbBalances = dbBalances
-                .GroupBy(x => x.Id)
-                .Select(g => new UserBalance
-                {
-                    Id = g.Key,
-                    Exchange = g.First().Exchange,
-                    Asset = g.First().Asset,
-                    Available = g.Sum(x => x.Available),
-                    Total = g.Sum(x => x.Total),
-                    UserId = g.First().UserId,
-                    ApiKeyId = g.First().ApiKeyId
-                })
-                .ToList();
-
-            await _dbContext.BulkInsertOrUpdateAsync(dbBalances, new BulkConfig { WithHoldlock = false });
-            return ApiResult.Ok();
+            return "-";
         }
     }
 }

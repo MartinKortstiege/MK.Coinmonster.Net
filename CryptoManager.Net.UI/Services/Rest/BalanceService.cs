@@ -67,6 +67,36 @@ namespace CryptoManager.Net.UI.Services.Rest
             await GetPageAsync("balances/exchange", onSuccess, onError ?? (x => NotifyError("Get Balances", x)), true, parameters);
         }
 
+        public async Task GetFuturePositionsAsync(
+            Func<Page<ApiFuturePosition>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            string? query = null,
+            int? apiKeyId = null,
+            string? exchange = null,
+            string? sort = null,
+            string? sortDirection = null,
+            int? page = null,
+            int? pageSize = null)
+        {
+            var parameters = new Dictionary<string, string>();
+            if (!string.IsNullOrEmpty(query))
+                parameters.Add("query", query);
+            if (apiKeyId != null)
+                parameters.Add("apiKeyId", apiKeyId.ToString()!);
+            if (!string.IsNullOrEmpty(exchange))
+                parameters.Add("exchange", exchange);
+            if (!string.IsNullOrEmpty(sort))
+                parameters.Add("orderBy", sort);
+            if (!string.IsNullOrEmpty(sortDirection))
+                parameters.Add("orderDirection", sortDirection);
+            if (page != null)
+                parameters.Add("page", page.ToString()!);
+            if (pageSize != null)
+                parameters.Add("pageSize", pageSize.ToString()!);
+
+            await GetPageAsync("balances/futures/positions", onSuccess, onError ?? (x => NotifyError("Get Futures Positions", x)), true, parameters);
+        }
+
         public async Task GetExternalBalancesAsync(
             Func<Page<ApiBalance>, Task> onSuccess,
             Func<ApiError, Task>? onError,

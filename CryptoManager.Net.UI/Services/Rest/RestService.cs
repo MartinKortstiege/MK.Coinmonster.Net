@@ -251,7 +251,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                     }
                 }
 
-                var error = ParseError(result, data);
+                var error = ParseError(result, data, allowNullSuccessResult: true);
                 if (error == null)
                     await onSuccess();
                 else
@@ -384,7 +384,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                     }
                 }
 
-                var error = ParseError(result, data);
+                var error = ParseError(result, data, allowNullSuccessResult: true);
                 if (error == null)
                     await onSuccess();
                 else
@@ -518,7 +518,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                     }
                 }
 
-                var error = ParseError(result, data);
+                var error = ParseError(result, data, allowNullSuccessResult: true);
                 if (error == null)
                     await onSuccess();
                 else
@@ -534,7 +534,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             }
         }
 
-        private ApiError? ParseError(HttpResponseMessage responseMessage, ApiResult? result)
+        private ApiError? ParseError(HttpResponseMessage responseMessage, ApiResult? result, bool allowNullSuccessResult = false)
         {
             if (responseMessage.StatusCode == System.Net.HttpStatusCode.Unauthorized)
                 return new ApiError { ErrorType = ErrorType.Unauthorized, Message = "Unauthorized" };
@@ -546,7 +546,12 @@ namespace CryptoManager.Net.UI.Services.Rest
                 return new ApiError { ErrorType = ErrorType.SystemError, Message = "Internal server error" };
 
             if (result == null)
+            {
+                if (allowNullSuccessResult && responseMessage.IsSuccessStatusCode)
+                    return null;
+
                 return new ApiError { ErrorType = ErrorType.Unknown, Message = "Null response" };
+            }
 
             if (result.Success)
                 return null;
