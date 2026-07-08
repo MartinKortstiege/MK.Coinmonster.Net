@@ -61,7 +61,7 @@ namespace CryptoManager.Net.Database
         /// 2. If it's a fiat asset use the fiat exchange price
         /// 3. Use the average of the USD stable quote asset pairs on other exchanges
         /// </summary>
-        public static IQueryable<ExchangeBalanceValue> UserExchangeBalances(this TrackerContext context, int userId, string? exchange)
+        public static IQueryable<ExchangeBalanceValue> UserExchangeBalances(this TrackerContext context, int userId, string? exchange, int? apiKeyId = null)
         {
             if (exchange == null)
             {
@@ -72,20 +72,25 @@ namespace CryptoManager.Net.Database
                         ub.Asset,
                         ub.Available,
                         ub.Total,
+                        ub.ApiKeyId,
+                        k.Name as ApiKeyName,
                         COALESCE(
-	                        COALESCE(
+ 	                        COALESCE(
                                 COALESCE(
                                     MAX(CASE WHEN ub.Exchange = a.Exchange THEN Total * a.Value END),
-		                            MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
-		                        ),
+ 		                            MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
+ 		                        ),
                                 Total * MAX(CASE WHEN a.AssetType = 1 THEN a.Value END)
-	                        ),
+ 	                        ),
                         0) AS UsdValue
                     FROM UserBalances ub                    
+                    LEFT JOIN UserApiKeys k ON ub.ApiKeyId = k.Id
                     LEFT JOIN ExchangeAssets a ON ub.Asset = a.Asset
                     LEFT JOIN FiatPrices f ON ub.Asset = f.Id
-                    WHERE ub.UserId = {userId} AND ub.Total > 0
-                    GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total
+                    WHERE ub.UserId = {userId}
+                      AND ub.Total > 0
+                      AND ({apiKeyId} IS NULL OR ub.ApiKeyId = {apiKeyId})
+                    GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total, ub.ApiKeyId, k.Name
                     ORDER BY UsdValue DESC OFFSET 0 ROWS
                 ");
             }
@@ -99,24 +104,31 @@ namespace CryptoManager.Net.Database
                         ub.Asset,
                         ub.Available,
                         ub.Total,
+                        ub.ApiKeyId,
+                        k.Name as ApiKeyName,
                         COALESCE(
-	                        COALESCE(
+ 	                        COALESCE(
                                 COALESCE(
                                     MAX(CASE WHEN ub.Exchange = a.Exchange THEN Total * a.Value END),
-		                            MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
-		                        ),
+ 		                            MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
+ 		                        ),
                                 Total * MAX(CASE WHEN a.AssetType = 1 THEN a.Value END)
-	                        ),
+ 	                        ),
                         0) AS UsdValue
                     FROM UserBalances ub                    
+                    LEFT JOIN UserApiKeys k ON ub.ApiKeyId = k.Id
                     LEFT JOIN ExchangeAssets a ON ub.Asset = a.Asset
                     LEFT JOIN FiatPrices f ON ub.Asset = f.Id
-                    WHERE ub.UserId = {userId} AND ub.Exchange = {exchange} AND ub.Total > 0
-                    GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total
+                    WHERE ub.UserId = {userId}
+                      AND ub.Exchange = {exchange}
+                      AND ub.Total > 0
+                      AND ({apiKeyId} IS NULL OR ub.ApiKeyId = {apiKeyId})
+                    GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total, ub.ApiKeyId, k.Name
                     ORDER BY UsdValue DESC OFFSET 0 ROWS
                 ");
             }
         }
+
 
         /// <summary>
         /// Get balances for a user along with it's USD value based on this calculation:
@@ -157,31 +169,31 @@ namespace CryptoManager.Net.Database
                 .FromSqlInterpolated($@"
                 SELECT Asset, SUM(Total) as Total, SUM(UsdValue) as UsdValue, Available = 0.1, Exchange = '-'
                 FROM (
-	                SELECT 
-		                ub.Exchange,
-		                ub.Asset,
-		                ub.Available,
-		                ub.Total,
-		                COALESCE(
-			                COALESCE(
-				                COALESCE(
-					                MAX(CASE WHEN ub.Exchange = a.Exchange THEN a.Value * Total END),
-					                MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
-				                ),
-                                Total * MAX(CASE WHEN a.AssetType = 1 THEN a.Value END)
-			                ),
-		                0) AS UsdValue
-	                FROM UserBalances ub                    
-	                LEFT JOIN ExchangeAssets a ON ub.Asset = a.Asset
-	                LEFT JOIN FiatPrices f ON ub.Asset = f.Id
-	                WHERE ub.UserId = {userId} AND ub.Total > 0
-	                GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total
-	                ORDER BY UsdValue DESC OFFSET 0 ROWS
-                ) UserBalances
-                GROUP BY Asset
-                ORDER BY UsdValue DESC OFFSET 0 ROWS
+ 	                SELECT 
+ 		                ub.Exchange,
+ 		                ub.Asset,
+ 		                ub.Available,
+ 		                ub.Total,
+ 		                ub.ApiKeyId,
+ 		                COALESCE(
+ 			                COALESCE(
+ 				                COALESCE(
+ 					                MAX(CASE WHEN ub.Exchange = a.Exchange THEN a.Value * Total END),
+ 					                MAX(CASE WHEN f.Price is not NULL THEN Total / f.Price END)
+ 				                ),
+                                 Total * MAX(CASE WHEN a.AssetType = 1 THEN a.Value END)
+ 			                ),
+ 		                0) AS UsdValue
+ 	                FROM UserBalances ub                    
+ 	                LEFT JOIN ExchangeAssets a ON ub.Asset = a.Asset
+ 	                LEFT JOIN FiatPrices f ON ub.Asset = f.Id
+ 	                WHERE ub.UserId = {userId} AND ub.Total > 0
+ 	                GROUP BY ub.Exchange, ub.Asset, ub.Available, ub.Total, ub.ApiKeyId
+ 	                ORDER BY UsdValue DESC OFFSET 0 ROWS
+                 ) UserBalances
+                 GROUP BY Asset
+                 ORDER BY UsdValue DESC OFFSET 0 ROWS
             ");
-
         }
     }
 }

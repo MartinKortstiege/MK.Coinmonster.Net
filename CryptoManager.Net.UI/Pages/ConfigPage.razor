@@ -32,20 +32,23 @@
                 <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="(x) => AddKey()" />
             </ToolBarContent>
             <HeaderContent>
+                <MudTh>Name</MudTh>
                 <MudTh>Exchange</MudTh>
                 <MudTh>Environment</MudTh>
                 <MudTh>Key</MudTh>
-                <MudTh></MudTh>
-                <MudTh Style="text-align:right"></MudTh>
+                <MudTh>Status</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd Style="cursor: pointer" DataLabel="Exchange">@context.Exchange</MudTd>
-                <MudTd Style="cursor: pointer" DataLabel="Key">@context.Environment</MudTd>
-                <MudTd Style="cursor: pointer" DataLabel="Key">@GetDisplayKey(context.Key)</MudTd>
-                <MudTd Style="cursor: pointer" DataLabel="Status"><span style="@(context.Invalid ? "color: red" : "")">@(context.Invalid ? "invalid" : "ok")</span></MudTd>
-                <MudTd Style="cursor: pointer; text-align:right">
+                <MudTd DataLabel="Name">@context.Name</MudTd>
+                <MudTd DataLabel="Exchange">@context.Exchange</MudTd>
+                <MudTd DataLabel="Environment">@context.Environment</MudTd>
+                <MudTd DataLabel="Key">@GetDisplayKey(context.Key)</MudTd>
+                <MudTd DataLabel="Status"><span style="@(context.Invalid ? "color: red" : "")">@(context.Invalid ? "invalid" : "ok")</span></MudTd>
+                <MudTd Style="text-align:right">
                     <MudStack Row="true" Justify="Justify.FlexEnd">
-                        <MudButton  OnClick="() => Check(context)">Validate</MudButton>
+                        <MudButton OnClick="() => Check(context)">Validate</MudButton>
+                        <MudButton OnClick="() => Edit(context)">Edit</MudButton>
                         <MudButton OnClick="() => Delete(context)">Delete</MudButton>
                     </MudStack>
                 </MudTd>
@@ -80,7 +83,6 @@
 
     private MudTable<ApiApiKey>? keysTable;
     private Page<ApiApiKey>? keyData;
-    private string[] _exchangeConfigured = [];
 
     protected override void OnParametersSet()
     {
@@ -92,11 +94,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        await ApiKeyService.GetConfiguredExchangesAsync(x =>
-        {
-            _exchangeConfigured = x;
-            return Task.CompletedTask;
-        }, x => Task.CompletedTask);
+        // No need to load API keys here since the table will load them
     }
 
     private async Task<TableData<ApiApiKey>> ServerReloadKeys(TableState state, CancellationToken token)
@@ -177,7 +175,7 @@
     {
         var result = await DialogService.ShowAsync<ApiKeyDialog>("Add API key", parameters: new DialogParameters<ApiKeyDialog>
         {
-            { x => x.ExchangeAlreadySet, _exchangeConfigured }
+            { x => x.ApiKeysConfigured, new Dictionary<int, string>() }
         });
         var data = await result.Result;
         if (data!.Canceled)
@@ -193,6 +191,31 @@
             }, 
             null,
             key
+            );
+    }
+
+    private async Task Edit(ApiApiKey key)
+    {
+        var result = await DialogService.ShowAsync<ApiKeyDialog>("Edit API key", parameters: new DialogParameters<ApiKeyDialog>
+        {
+            { x => x.ExistingApiKey, key },
+            { x => x.ApiKeysConfigured, new Dictionary<int, string>() }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var updateRequest = (UpdateApiKeyRequest)data.Data!;
+        await ApiKeyService.UpdateApiKeyAsync(
+            async () =>
+            {
+                await (keysTable?.ReloadServerData() ?? Task.CompletedTask);
+                StreamService.TriggerReconnect(); // Trigger reconnect to refresh client with updated credentials
+                await LoginService.RefreshUserAsync();
+            },
+            null,
+            key.Id,
+            updateRequest
             );
     }
 

@@ -17,7 +17,7 @@ namespace CryptoManager.Net.Database.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.10")
+                .HasAnnotation("ProductVersion", "10.0.8")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -308,6 +308,10 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Pass")
                         .HasColumnType("nvarchar(max)");
 
@@ -330,6 +334,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<string>("Id")
                         .HasColumnType("nvarchar(450)");
 
+                    b.Property<int?>("ApiKeyId")
+                        .HasColumnType("int");
+
                     b.Property<string>("Asset")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -350,6 +357,8 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasColumnType("int");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ApiKeyId");
 
                     b.HasIndex("UserId");
 
@@ -571,6 +580,13 @@ namespace CryptoManager.Net.Database.Migrations
 
             modelBuilder.Entity("CryptoManager.Net.Database.Projections.ExchangeBalanceValue", b =>
                 {
+                    b.Property<int>("ApiKeyId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ApiKeyName")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Asset")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -645,11 +661,17 @@ namespace CryptoManager.Net.Database.Migrations
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.UserBalance", b =>
                 {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "ApiKey")
+                        .WithMany()
+                        .HasForeignKey("ApiKeyId");
+
                     b.HasOne("CryptoManager.Net.Database.Models.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("ApiKey");
 
                     b.Navigation("User");
                 });

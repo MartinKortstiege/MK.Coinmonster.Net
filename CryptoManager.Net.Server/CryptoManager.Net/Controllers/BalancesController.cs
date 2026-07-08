@@ -37,13 +37,22 @@ namespace CryptoManager.Net.Controllers
         public async Task<ApiResultPaged<IEnumerable<ApiBalance>>> ListExchangeAsync(
             string? query = null,
             string? asset = null,
+            int? apiKeyId = null,
             string? exchange = null,
             string? orderBy = null,
             OrderDirection? orderDirection = null,
             int page = 1,
             int pageSize = 20)
         {
-            var dbQuery = _dbContext.UserExchangeBalances(UserId, exchange);
+            // If apiKeyId is provided, use it to get the exchange
+            if (apiKeyId != null)
+            {
+                var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Id == apiKeyId).SingleOrDefaultAsync();
+                if (apiKey != null)
+                    exchange = apiKey.Exchange;
+            }
+
+            var dbQuery = _dbContext.UserExchangeBalances(UserId, exchange, apiKeyId);
             if (!string.IsNullOrEmpty(query))
                 dbQuery = dbQuery.Where(x => x.Asset.Contains(query));
 
@@ -60,6 +69,7 @@ namespace CryptoManager.Net.Controllers
                 nameof(ApiBalance.UsdValue) => balance => balance.UsdValue,
                 nameof(ApiBalance.Exchange) => balance => balance.Exchange,
                 nameof(ApiBalance.Asset) => balance => balance.Asset,
+                nameof(ApiBalance.ApiKeyName) => balance => balance.ApiKeyName,
                 _ => throw new ArgumentException(),
             };
 
@@ -76,7 +86,9 @@ namespace CryptoManager.Net.Controllers
                 Asset = x.Asset,
                 Available = x.Available,
                 Total = x.Total,
-                UsdValue = x.UsdValue
+                UsdValue = x.UsdValue,
+                ApiKeyId = x.ApiKeyId,
+                ApiKeyName = x.ApiKeyName
             }));
         }
 
@@ -251,35 +263,61 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpPost("update")]
-        public async Task<ApiResult> UpdateAsync(string? exchange)
+        public async Task<ApiResult> UpdateAsync(int? apiKeyId = null)
         {
             if (!await CheckUserUpdateTopicAsync(UserUpdateType.Balances))
                 return ApiResult.Ok();
 
-            var apiKeys = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && exchange == null ? true : x.Exchange == exchange).ToListAsync();
-            if (!string.IsNullOrEmpty(exchange) && !apiKeys.Any())
+            var apiKeysQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
+            if (apiKeyId.HasValue)
+                apiKeysQuery = apiKeysQuery.Where(x => x.Id == apiKeyId.Value);
+
+            var apiKeys = await apiKeysQuery.ToListAsync();
+            if (!apiKeys.Any())
                 return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
 
-            var environments = apiKeys.ToDictionary(x => x.Exchange, x => (string?)x.Environment);
-            var credentials = apiKeys.ToDictionary(x => x.Exchange, x => ExchangeCredentials.CreateCredentialsForExchange(x.Exchange,
-                new DynamicCredentials(TradingMode.Spot, x.Key, x.Secret, x.Pass)));
-            var client = _clientProvider.GetRestClient(UserId.ToString(), ExchangeCredentials.CreateFrom(credentials), environments);
-
-            var balanceResults = await client.GetBalancesAsync(new GetBalancesRequest(SharedAccountType.Spot), apiKeys.Select(x => x.Exchange));
-
             var dbBalances = new List<UserBalance>();
-            foreach (var result in balanceResults.Where(x => x.Success))
+            foreach (var apiKey in apiKeys)
             {
-                dbBalances.AddRange(result.Data.Select(x => new UserBalance
+                _clientProvider.ClearUserClients(UserId.ToString(), apiKey.Exchange);
+
+                var environments = new Dictionary<string, string?> { { apiKey.Exchange, apiKey.Environment } };
+                var credentials = new Dictionary<string, ApiCredentials>
                 {
-                    Id = $"{UserId}-{result.Exchange}-{x.Asset}",
-                    Exchange = result.Exchange,
-                    Asset = x.Asset,
-                    Available = x.Available,
-                    Total = x.Total,
-                    UserId = UserId
-                }));
+                    { apiKey.Exchange, ExchangeCredentials.CreateCredentialsForExchange(apiKey.Exchange, new DynamicCredentials(TradingMode.Spot, apiKey.Key, apiKey.Secret, apiKey.Pass)) }
+                };
+                var client = _clientProvider.GetRestClient(UserId.ToString(), ExchangeCredentials.CreateFrom(credentials), environments);
+
+                var balanceResults = await client.GetBalancesAsync(new GetBalancesRequest(), new[] { apiKey.Exchange });
+
+                foreach (var result in balanceResults.Where(x => x.Success))
+                {
+                    dbBalances.AddRange(result.Data.Select(x => new UserBalance
+                    {
+                        Id = $"{UserId}-{apiKey.Id}-{result.Exchange}-{x.Asset}",
+                        Exchange = result.Exchange,
+                        Asset = x.Asset,
+                        Available = x.Available,
+                        Total = x.Total,
+                        UserId = UserId,
+                        ApiKeyId = apiKey.Id
+                    }));
+                }
             }
+
+            dbBalances = dbBalances
+                .GroupBy(x => x.Id)
+                .Select(g => new UserBalance
+                {
+                    Id = g.Key,
+                    Exchange = g.First().Exchange,
+                    Asset = g.First().Asset,
+                    Available = g.Sum(x => x.Available),
+                    Total = g.Sum(x => x.Total),
+                    UserId = g.First().UserId,
+                    ApiKeyId = g.First().ApiKeyId
+                })
+                .ToList();
 
             await _dbContext.BulkInsertOrUpdateAsync(dbBalances, new BulkConfig { WithHoldlock = false });
             return ApiResult.Ok();

@@ -17,15 +17,28 @@ namespace CryptoManager.Net.UI.Services.Rest
         public async Task UpdateBalancesAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,
+            int? apiKeyId = null,
             string? exchange = null)
         {
-            await PostAsync($"balances/update?exchange={exchange}", onSuccess, onError ?? (x => NotifyError("Update Balances", x)), true);
+            var url = "balances/update";
+            var parameters = new List<string>();
+
+            if (apiKeyId != null)
+                parameters.Add($"apiKeyId={apiKeyId}");
+            if (!string.IsNullOrEmpty(exchange))
+                parameters.Add($"exchange={exchange}");
+
+            if (parameters.Count > 0)
+                url += "?" + string.Join("&", parameters);
+
+            await PostAsync(url, onSuccess, onError ?? (x => NotifyError("Update Balances", x)), true);
         }
 
         public async Task GetBalancesAsync(
             Func<Page<ApiBalance>, Task> onSuccess,
             Func<ApiError, Task>? onError,
             string? query = null,
+            int? apiKeyId = null,
             string? exchange = null,
             string? asset = null,
             string? sort = null,
@@ -36,6 +49,8 @@ namespace CryptoManager.Net.UI.Services.Rest
             var parameters = new Dictionary<string, string>();
             if (!string.IsNullOrEmpty(query))
                 parameters.Add("query", query);
+            if (apiKeyId != null)
+                parameters.Add("apiKeyId", apiKeyId.ToString()!);
             if (!string.IsNullOrEmpty(exchange))
                 parameters.Add("exchange", exchange);
             if (!string.IsNullOrEmpty(asset))

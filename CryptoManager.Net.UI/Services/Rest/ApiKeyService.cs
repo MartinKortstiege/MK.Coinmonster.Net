@@ -29,7 +29,7 @@ namespace CryptoManager.Net.UI.Services.Rest
         }
 
         public async Task GetConfiguredExchangesAsync(
-            Func<string[], Task> onSuccess,
+            Func<Dictionary<int, string>, Task> onSuccess,
             Func<ApiError, Task>? onError)
         {
             await GetAsync("apikeys/configured", onSuccess, onError ?? (x => NotifyError("Get Configured Api Keys", x)), true);
@@ -69,6 +69,15 @@ namespace CryptoManager.Net.UI.Services.Rest
             AddApiKeyRequest apiKey)
         {
             await PostAsync("apikeys", onSuccess, onError ?? (x => NotifyError("Add Api Key", x)), true, apiKey);
+        }
+
+        public async Task UpdateApiKeyAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            UpdateApiKeyRequest apiKey)
+        {
+            await PutAsync($"apikeys/{id}", onSuccess, onError ?? (x => NotifyError("Update Api Key", x)), true, apiKey);
         }
     }
 }

@@ -4,6 +4,7 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Requests
 {
     public class PlaceOrderRequest
     {
+        public int ApiKeyId { get; set; }
         public string SymbolId { get; set; } = string.Empty;
         public SharedOrderSide OrderSide { get; set; }
         public SharedOrderType OrderType { get; set; }

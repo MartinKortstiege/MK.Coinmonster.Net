@@ -145,9 +145,15 @@ namespace CryptoManager.Net.Controllers
         public async Task<ApiResult> PlaceOrderAsync([FromBody] PlaceOrderRequest request)
         {
             var symbolData = request.SymbolId.Split("-");
-            var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Exchange == symbolData[0]).SingleOrDefaultAsync();
+            var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Id == request.ApiKeyId).SingleOrDefaultAsync();
             if (apiKey == null)
                 return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
+
+            if (apiKey.Exchange != symbolData[0])
+            {
+                _logger.LogDebug("API key exchange {Exchange} does not match symbol exchange {SymbolExchange}", apiKey.Exchange, symbolData[0]);
+                return ApiResult.Error(ErrorType.InvalidOperation, null, "API key exchange does not match symbol");
+            }
 
             var environments = new Dictionary<string, string?>() { { apiKey.Exchange, apiKey.Environment } };
             var credentials = new Dictionary<string, ApiCredentials>()
@@ -186,7 +192,7 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpDelete("{id}")]
-        public async Task<ApiResult> CancelOrderAsync(string id)
+        public async Task<ApiResult> CancelOrderAsync(string id, int apiKeyId)
         {
             var order = await _dbContext.UserOrders.SingleOrDefaultAsync(x => x.UserId == UserId && x.Id == id);
             if (order == null)
@@ -195,11 +201,24 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(ErrorType.UnknownOrder, null, "Not found");
             }
 
-            var apiKeys = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Exchange == order.Exchange).ToListAsync();
+            var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Id == apiKeyId).SingleOrDefaultAsync();
+            if (apiKey == null)
+                return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
 
-            var environments = apiKeys.ToDictionary(x => x.Exchange, x => (string?)x.Environment);
-            var credentials = apiKeys.ToDictionary(x => x.Exchange, x => ExchangeCredentials.CreateCredentialsForExchange(x.Exchange,
-                new DynamicCredentials(TradingMode.Spot, x.Key, x.Secret, x.Pass)));
+            if (apiKey.Exchange != order.Exchange)
+            {
+                _logger.LogDebug("API key exchange {Exchange} does not match order exchange {OrderExchange}", apiKey.Exchange, order.Exchange);
+                return ApiResult.Error(ErrorType.InvalidOperation, null, "API key exchange does not match order");
+            }
+
+            var environments = new Dictionary<string, string?>() { { apiKey.Exchange, apiKey.Environment } };
+            var credentials = new Dictionary<string, ApiCredentials>()
+            {
+                {
+                    apiKey.Exchange,
+                    ExchangeCredentials.CreateCredentialsForExchange(apiKey.Exchange, new DynamicCredentials(TradingMode.Spot, apiKey.Key, apiKey.Secret, apiKey.Pass))
+                }
+            };
             var client = _clientProvider.GetRestClient(UserId.ToString(), ExchangeCredentials.CreateFrom(credentials), environments);
 
             var symbolData = order.SymbolId.Split("-");
@@ -237,7 +256,7 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpPost("update/open")]
-        public async Task<ApiResult> UpdateAsync(string? symbolId = null)
+        public async Task<ApiResult> UpdateAsync(int? apiKeyId = null, string? symbolId = null)
         {
             if (!await CheckUserUpdateTopicAsync(UserUpdateType.OpenOrders))
                 return ApiResult.Ok();
@@ -247,8 +266,11 @@ namespace CryptoManager.Net.Controllers
                 symbolData = symbolId.Split("-");
 
             var keyQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
-            if (symbolData != null)
+            if (apiKeyId.HasValue)
+                keyQuery = keyQuery.Where(x => x.Id == apiKeyId.Value);
+            else if (symbolData != null)
                 keyQuery = keyQuery.Where(x => x.Exchange == symbolData[0]);
+
             var apiKeys = await keyQuery.ToListAsync();
             if (!apiKeys.Any())
                 return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
@@ -287,13 +309,19 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpPost("update/closed")]
-        public async Task<ApiResult> UpdateClosedAsync(string? exchange, string baseAsset, string quoteAsset)
+        public async Task<ApiResult> UpdateClosedAsync(string baseAsset, string quoteAsset, int? apiKeyId = null, string? exchange = null)
         {
             if (!await CheckUserUpdateTopicAsync(UserUpdateType.ClosedOrders))
                 return ApiResult.Ok();
 
-            var apiKeys = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && (exchange == null ? true : x.Exchange == exchange)).ToListAsync();
-            if (apiKeys == null)
+            var apiKeysQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
+            if (apiKeyId.HasValue)
+                apiKeysQuery = apiKeysQuery.Where(x => x.Id == apiKeyId.Value);
+            else if (!string.IsNullOrEmpty(exchange))
+                apiKeysQuery = apiKeysQuery.Where(x => x.Exchange == exchange);
+
+            var apiKeys = await apiKeysQuery.ToListAsync();
+            if (!apiKeys.Any())
                 return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
 
             var exchanges = apiKeys.Select(x => x.Exchange);

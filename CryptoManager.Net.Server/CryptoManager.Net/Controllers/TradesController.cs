@@ -1,6 +1,7 @@
 ﻿using CryptoClients.Net.Interfaces;
 using CryptoClients.Net.Models;
 using CryptoExchange.Net.Authentication;
+using CryptoExchange.Net.Objects.Errors;
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Caching;
 using CryptoManager.Net.Database;
@@ -77,15 +78,21 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpPost("update")]
-        public async Task<ApiResult> UpdateAsync(string symbolId, string? orderId = null)
+        public async Task<ApiResult> UpdateAsync(string symbolId, int apiKeyId, string? orderId = null)
         {
             if (!await CheckUserUpdateTopicAsync(UserUpdateType.ClosedOrders))
                 return ApiResult.Ok();
 
             var symbolData = symbolId.Split("-");
-            var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Exchange == symbolData[0]).SingleOrDefaultAsync();
+            var apiKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid && x.Id == apiKeyId).SingleOrDefaultAsync();
             if (apiKey == null)
                 return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
+
+            if (apiKey.Exchange != symbolData[0])
+            {
+                _logger.LogDebug("API key exchange {Exchange} does not match symbol exchange {SymbolExchange}", apiKey.Exchange, symbolData[0]);
+                return ApiResult.Error(ErrorType.InvalidOperation, null, "API key exchange does not match symbol");
+            }
 
             var environments = new Dictionary<string, string?>() { { apiKey.Exchange, apiKey.Environment } };
             var credentials = new Dictionary<string, ApiCredentials>()

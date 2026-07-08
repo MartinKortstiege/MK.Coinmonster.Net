@@ -445,7 +445,8 @@ namespace CryptoManager.Net.Websockets
                 Exchange = @event.Exchange,
                 Available = Math.Round(x.Available, 8),
                 Total = Math.Round(x.Total, 8),
-                UserId = connection.UserId!.Value
+                UserId = connection.UserId!.Value,
+                ApiKeyId = null
             }));
         }
 

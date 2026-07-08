@@ -2,7 +2,7 @@
 @attribute [Authorize]
 
 @inject BalanceService BalanceService
-@inject ExchangeService ExchangeService
+@inject ApiKeyService ApiKeyService
 @inject NavigationManager NavigationManager
 @inject IDialogService DialogService
 @inject StreamService StreamService
@@ -25,11 +25,11 @@
 <MudGrid>
     <MudItem xl="8" lg="12" md="12" sm="12" xs="12">
         <BalancesTableComponent Authenticated="true"
-                                Exchanges="exchanges"
+                                ApiKeys="apiKeys"
                                 FailedToRetrieve="_balanceConnectionIssues"
                                 IncludeExchange="true"
                                 OnTableReload="LoadBalanceAsync"
-                                OnExchangeChange="OnExchangeChange"
+                                OnApiKeyChange="OnApiKeyChange"
                                 OnBalanceClick="OnBalanceClick"
                                 @ref="_balancesTable" />
     </MudItem>
@@ -91,7 +91,6 @@
 
     private MudTable<ApiBalance>? externalTable;
     private string? searchString = null;
-    private string? exchange = null;
     private bool _balanceConnectionIssues = false;
     private bool _externalConnectionIssues = false;
     private bool _valueConnectionIssues = false;
@@ -105,16 +104,17 @@
         new BreadcrumbItem("Balances", href: "/Balances"),
     };
 
-    private string[] exchanges = Array.Empty<string>();
+    private Dictionary<int, string> apiKeys = new();
+    private int? _selectedApiKeyId = null;
 
     protected override async Task OnInitializedAsync()
     {
         await BalanceService.UpdateBalancesAsync(() => Task.CompletedTask, error => Task.CompletedTask);
 
-        var exTask = ExchangeService.GetExchangeNamesAsync(
+        var apiKeyTask = ApiKeyService.GetConfiguredExchangesAsync(
             data =>
             {
-                exchanges = data.ToArray();
+                apiKeys = data;
                 return Task.CompletedTask;
             },
             x => Task.CompletedTask);
@@ -132,7 +132,7 @@
                 return Task.CompletedTask;
             });
 
-        await Task.WhenAll(exTask, balTask);
+        await Task.WhenAll(apiKeyTask, balTask);
 
         StreamService.OnBalanceChanged += HandleBalanceUpdate;
 
@@ -185,7 +185,7 @@
                 _balanceConnectionIssues = true;
                 return Task.CompletedTask;
             },
-            exchange: (string.IsNullOrEmpty(exchange) || exchange == "All") ? null : exchange,
+            apiKeyId: _selectedApiKeyId,
             sort: state.SortLabel,
             sortDirection: state.SortDirection.ToString(),
             page: state.Page + 1,
@@ -299,9 +299,9 @@
         _balancesTable?.Reload();
     }
 
-    private void OnExchangeChange(string text)
+    private void OnApiKeyChange(int? apiKeyId)
     {
-        exchange = text;
+        _selectedApiKeyId = apiKeyId;
         _balances = null;
         _balancesTable?.Reload();
     }

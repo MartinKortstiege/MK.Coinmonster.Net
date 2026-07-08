@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.13.35806.99
+# Visual Studio Version 18
+VisualStudioVersion = 18.4.11626.88 stable
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CryptoManager.Net", "CryptoManager.Net.Server\CryptoManager.Net\CryptoManager.Net.csproj", "{D8C39085-A22A-46DE-9B78-8373B0D4B174}"
 EndProject
@@ -40,6 +40,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CryptoManager.Net.Subscriptions.User", "CryptoManager.Net.Server\CryptoManager.Net.Subscriptions.User\CryptoManager.Net.Subscriptions.User.csproj", "{506ED1B1-300B-4E71-B49D-52FBE42B7EF0}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CryptoManager.Net.Processor.AssetCalculation", "CryptoManager.Net.Server\CryptoManager.Net.Processor.AssetCalculation\CryptoManager.Net.Processor.AssetCalculation.csproj", "{79800C03-EFF9-4A01-B28F-7C041DFF4121}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CryptoManager.Net.UI", "CryptoManager.Net.UI\CryptoManager.Net.UI.csproj", "{C4FF9813-506F-3C8A-AEB2-CE60B3E31D97}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -111,6 +113,10 @@ Global
 		{79800C03-EFF9-4A01-B28F-7C041DFF4121}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{79800C03-EFF9-4A01-B28F-7C041DFF4121}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{79800C03-EFF9-4A01-B28F-7C041DFF4121}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C4FF9813-506F-3C8A-AEB2-CE60B3E31D97}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C4FF9813-506F-3C8A-AEB2-CE60B3E31D97}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C4FF9813-506F-3C8A-AEB2-CE60B3E31D97}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C4FF9813-506F-3C8A-AEB2-CE60B3E31D97}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

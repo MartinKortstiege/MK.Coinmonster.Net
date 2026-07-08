@@ -13,6 +13,8 @@ namespace CryptoManager.Net.Database.Models
         public decimal Total { get; set; }
 
         public int UserId { get; set; }
+        public int? ApiKeyId { get; set; }
+        public virtual UserApiKey? ApiKey { get; set; }
         public virtual User User { get; set; } = default!;
     }
 }

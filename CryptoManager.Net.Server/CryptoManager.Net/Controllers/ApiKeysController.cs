@@ -6,6 +6,7 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.ApiModels.Requests;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -29,13 +30,14 @@ namespace CryptoManager.Net.Controllers
         [HttpGet]
         public async Task<ApiResultPaged<IEnumerable<ApiApiKey>>> ListAsync(int page = 1, int pageSize = 10)
         {
-            var query = _dbContext.UserApiKeys.Where(x => x.UserId == UserId).OrderBy(x => x.Exchange);
+            var query = _dbContext.UserApiKeys.Where(x => x.UserId == UserId).OrderBy(x => x.Exchange).ThenBy(x => x.Name);
 
             var total = await query.CountAsync();
             var keys = await query.Skip((page - 1) * pageSize).Take(pageSize).AsNoTracking().ToListAsync();
             return ApiResultPaged<IEnumerable<ApiApiKey>>.Ok(page, pageSize, total, keys.Select(x => new ApiApiKey
             {
                 Id = x.Id,
+                Name = x.Name,
                 Exchange = x.Exchange,
                 Environment = x.Environment!,
                 Key = x.Key,
@@ -44,21 +46,21 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpGet("configured")]
-        public async Task<ApiResult<string[]>> GetApiKeysConfiguredAsync()
+        public async Task<ApiResult<Dictionary<int, string>>> GetApiKeysConfiguredAsync()
         {
-            var query = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId).OrderBy(x => x.Exchange).ToListAsync();
+            var query = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId).OrderBy(x => x.Exchange).ThenBy(x => x.Name).ToListAsync();
 
-            return ApiResult<string[]>.Ok(query.Select(x => x.Exchange).ToArray());
+            return ApiResult<Dictionary<int, string>>.Ok(query.ToDictionary(x => x.Id, x => $"{x.Exchange} - {x.Name}"));
         }
 
         [HttpPost]
         public async Task<ApiResult<int>> AddAsync(AddApiKeyRequest request)
         {
-            var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Exchange == request.Exchange).AsNoTracking().SingleOrDefaultAsync();
+            var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Exchange == request.Exchange && x.Name == request.Name).AsNoTracking().SingleOrDefaultAsync();
             if (existingKey != null)
             {
-                _logger.LogDebug("Key already exists for user {User} on exchange {Exchange}", UserId, request.Exchange);
-                return ApiResult<int>.Error(ErrorType.InvalidOperation, null, $"Key already exists for for exchange {request.Exchange}");
+                _logger.LogDebug("Key already exists for user {User} on exchange {Exchange} with name {Name}", UserId, request.Exchange, request.Name);
+                return ApiResult<int>.Error(ErrorType.InvalidOperation, null, $"Key already exists for exchange {request.Exchange} with name {request.Name}");
             }
 
             var secret = WebUtility.UrlDecode(request.Secret)
@@ -67,6 +69,7 @@ namespace CryptoManager.Net.Controllers
             var newKey = new UserApiKey
             {
                 UserId = UserId,
+                Name = request.Name,
                 Exchange = request.Exchange,
                 Environment = request.Environment ?? TradeEnvironmentNames.Live,
                 Key = request.Key,
@@ -159,6 +162,48 @@ namespace CryptoManager.Net.Controllers
             _dbContext.UserApiKeys.Remove(existingKey);
             await _dbContext.SaveChangesAsync();
 
+            return ApiResult.Ok();
+        }
+
+        [HttpPut("{id}")]
+        public async Task<ApiResult> UpdateAsync(int id, UpdateApiKeyRequest request)
+        {
+            var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Id == id).SingleOrDefaultAsync();
+            if (existingKey == null)
+            {
+                _logger.LogDebug("Key {id} not found for user {User}", id, UserId);
+                return ApiResult.Error(ErrorType.Unknown, "404", "Key not found");
+            }
+
+            // Check if the name is being changed to one that already exists for the same exchange
+            if (existingKey.Name != request.Name)
+            {
+                var duplicateName = await _dbContext.UserApiKeys
+                    .Where(x => x.UserId == UserId && x.Exchange == existingKey.Exchange && x.Name == request.Name && x.Id != id)
+                    .AsNoTracking()
+                    .AnyAsync();
+
+                if (duplicateName)
+                {
+                    _logger.LogDebug("Key already exists for user {User} on exchange {Exchange} with name {Name}", UserId, existingKey.Exchange, request.Name);
+                    return ApiResult.Error(ErrorType.InvalidOperation, null, $"Key already exists for exchange {existingKey.Exchange} with name {request.Name}");
+                }
+            }
+
+            var secret = WebUtility.UrlDecode(request.Secret)
+                .Replace(' ', '+') // + char gets decoded to space
+                .Replace("\\n", "\n");
+
+            existingKey.Name = request.Name;
+            existingKey.Environment = request.Environment ?? TradeEnvironmentNames.Live;
+            existingKey.Key = request.Key;
+            existingKey.Secret = secret;
+            existingKey.Pass = request.Pass;
+            existingKey.Invalid = false; // Reset invalid flag when updating
+
+            await _dbContext.SaveChangesAsync();
+
+            _clientProvider.ClearUserClients(UserId.ToString(), existingKey.Exchange);
             return ApiResult.Ok();
         }
     }

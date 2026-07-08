@@ -1,5 +1,6 @@
 ﻿@using CryptoManager.Net.UI.Models.ApiModels.Requests
 @using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services
 @using CryptoManager.Net.UI.Services.Rest
 @using System.Net
@@ -9,28 +10,29 @@
 
 <MudDialog>
     <TitleContent>
-        Add API key
+        @(IsEditMode ? "Edit API key" : "Add API key")
     </TitleContent>
     <DialogContent>
         <MudStack Style="width: 300px">
-            <MudSelect T="string" HelperText="Exchange" ValueChanged="ExchangeChanged">
+            <MudTextField T="string" Label="Name" HelperText="Unique name for this API key (e.g., 'Main Account', 'Subaccount 1')" @bind-Value="Name" @onchange="x => _valid = null" Required="true" />
+            <MudSelect T="string" Label="Exchange" HelperText="Select exchange" ValueChanged="ExchangeChanged" Required="true" Disabled="@IsEditMode" Value="@Exchange">
                 @foreach(var exchange in Exchanges){
                     <MudSelectItem Value="@exchange">@exchange</MudSelectItem>
                 }
             </MudSelect>     
-            <MudSelect T="string" @bind-Value="ExchangeEnvironment" HelperText="Environment">
+            <MudSelect T="string" @bind-Value="ExchangeEnvironment" Label="Environment" HelperText="Live or demo environment" Required="true">
                 @foreach (var environment in ExchangeEnvironments)
                 {
                     <MudSelectItem Value="@environment">@environment</MudSelectItem>
                 }
             </MudSelect>
-            <MudTextField T="string" HelperText="Key" @bind-Value="Key" @onchange="x => _valid = null" />
-            <MudTextField T="string" HelperText="Secret" @bind-Value="Secret" @onchange="x => _valid = null" />
-            <MudTextField T="string" HelperText="Pass" @bind-Value="Pass" @onchange="x => _valid = null" />
+            <MudTextField T="string" Label="API Key" @bind-Value="Key" @onchange="x => _valid = null" Required="true" />
+            <MudTextField T="string" Label="API Secret" @bind-Value="Secret" @onchange="x => _valid = null" Required="true" InputType="InputType.Password" />
+            <MudTextField T="string" Label="Passphrase" HelperText="Optional (required for some exchanges)" @bind-Value="Pass" @onchange="x => _valid = null" InputType="InputType.Password" />
         </MudStack>
     </DialogContent>
     <DialogActions>
-        <MudButton Color="Color.Success" Disabled="@(_loading)" OnClick="Validate">Validate</MudButton>
+        <MudButton Color="Color.Success" Disabled="@(_loading || !CanValidate())" OnClick="Validate">Validate</MudButton>
         <MudButton Color="@(_valid == true ? Color.Success : Color.Primary)" Disabled="@(_loading || _valid != true)" OnClick="Submit">Ok</MudButton>
     </DialogActions>
 </MudDialog>
@@ -41,6 +43,7 @@
     private bool? _valid;
     private bool _loading = false;
 
+    public string Name { get; set; } = string.Empty;
     public string Exchange { get; set; } = string.Empty;
     public string ExchangeEnvironment { get; set; } = string.Empty;
     public string Key { get; set; } = string.Empty;
@@ -48,21 +51,43 @@
     public string? Pass { get; set; }
 
     [Parameter]
-    public string[] ExchangeAlreadySet { get; set; } = [];
+    public Dictionary<int, string> ApiKeysConfigured { get; set; } = new();
+
+    [Parameter]
+    public ApiApiKey? ExistingApiKey { get; set; }
 
     [CascadingParameter]
     private IMudDialogInstance? MudDialog { get; set; }
 
+    private bool IsEditMode => ExistingApiKey != null;
 
     protected override async Task OnInitializedAsync()
     {
         await ExchangeService.GetExchangeNamesAsync(
             data =>
             {
-                Exchanges = data.Where(x => !ExchangeAlreadySet.Contains(x)).ToArray();
+                Exchanges = data.ToArray();
                 return Task.CompletedTask;
             },
             null);
+
+        // If editing, populate the fields
+        if (IsEditMode && ExistingApiKey != null)
+        {
+            Name = ExistingApiKey.Name;
+            Exchange = ExistingApiKey.Exchange;
+            ExchangeEnvironment = ExistingApiKey.Environment;
+            Key = ExistingApiKey.Key;
+            // Secret and Pass are not returned from the API for security reasons
+            // User will need to re-enter them
+
+            // Load environments for the exchange
+            await ExchangeService.GetExchangeEnvironmentsAsync(async result =>
+            {
+                ExchangeEnvironments = result;
+                await InvokeAsync(StateHasChanged);
+            }, null, Exchange);
+        }
     }
 
     private async Task Validate()
@@ -100,16 +125,43 @@
         await loadingDialog.Result;
     }
 
-    private void Submit() => MudDialog!.Close(DialogResult.Ok(new AddApiKeyRequest
+    private void Submit()
     {
-        Exchange = Exchange,
-        Environment = ExchangeEnvironment,
-        Key = Key,
-        Secret = WebUtility.UrlEncode(Secret),
-        Pass = Pass
-    }));
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateApiKeyRequest
+            {
+                Name = Name,
+                Environment = ExchangeEnvironment,
+                Key = Key,
+                Secret = WebUtility.UrlEncode(Secret),
+                Pass = Pass
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddApiKeyRequest
+            {
+                Name = Name,
+                Exchange = Exchange,
+                Environment = ExchangeEnvironment,
+                Key = Key,
+                Secret = WebUtility.UrlEncode(Secret),
+                Pass = Pass
+            }));
+        }
+    }
 
     private void Cancel() => MudDialog!.Cancel();
+
+    private bool CanValidate()
+    {
+        return !string.IsNullOrWhiteSpace(Name) &&
+               !string.IsNullOrWhiteSpace(Exchange) &&
+               !string.IsNullOrWhiteSpace(ExchangeEnvironment) &&
+               !string.IsNullOrWhiteSpace(Key) &&
+               !string.IsNullOrWhiteSpace(Secret);
+    }
 
     private async Task ExchangeChanged(string args)
     {

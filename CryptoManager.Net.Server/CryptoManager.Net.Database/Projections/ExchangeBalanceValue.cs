@@ -12,5 +12,7 @@ namespace CryptoManager.Net.Database.Projections
         public decimal Total { get; set; }
         [Precision(28, 8)]
         public decimal UsdValue { get; set; }
+        public int? ApiKeyId { get; set; }
+        public string? ApiKeyName { get; set; } = string.Empty;
     }
 }

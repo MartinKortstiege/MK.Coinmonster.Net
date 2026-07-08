@@ -8,5 +8,7 @@
         public decimal? Available { get; set; }
         public decimal Total { get; set; }
         public decimal? UsdValue { get; set; }
+        public int? ApiKeyId { get; set; }
+        public string? ApiKeyName { get; set; }
     }
 }

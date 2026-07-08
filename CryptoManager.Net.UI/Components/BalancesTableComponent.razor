@@ -6,11 +6,11 @@
         @if (IncludeExchange)
         {
             <MudSpacer />
-            <MudSelect T="string" ValueChanged="@(s=>OnExchangeChanged(s))" Placeholder="Exchange" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Web" IconSize="Size.Medium" Class="mt-0">
-                <MudSelectItem Value="@("All")" T="string"></MudSelectItem>
-                @foreach (var exchange in Exchanges)
+            <MudSelect T="int?" ValueChanged="@(s=>OnApiKeyChanged(s))" Placeholder="Account" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0">
+                <MudSelectItem Value="@((int?)null)" T="int?">All</MudSelectItem>
+                @foreach (var apiKey in ApiKeys)
                 {
-                    <MudSelectItem Value="@exchange" T="string">@exchange</MudSelectItem>
+                    <MudSelectItem Value="@((int?)apiKey.Key)" T="int?">@apiKey.Value</MudSelectItem>
                 }
             </MudSelect>
         }
@@ -24,7 +24,7 @@
     <HeaderContent>
         @if (IncludeExchange)
         {
-            <MudTh><MudTableSortLabel SortLabel="@nameof(ApiBalance.Exchange)" T="ApiBalance">Exchange</MudTableSortLabel></MudTh>
+            <MudTh><MudTableSortLabel SortLabel="@nameof(ApiBalance.ApiKeyName)" T="ApiBalance">Account</MudTableSortLabel></MudTh>
         }
         @if (IncludeAsset)
         {
@@ -37,7 +37,7 @@
     <RowTemplate>
         @if (IncludeExchange)
         {
-            <MudTd Style="cursor: pointer" DataLabel="Exchange" @onclick="@(x => NavigationManager.NavigateTo("Exchanges/" + context.Exchange))">@context.Exchange</MudTd>
+            <MudTd Style="cursor: pointer" DataLabel="Account" @onclick="@(x => NavigationManager.NavigateTo("Exchanges/" + context.Exchange))">@(context.ApiKeyName ?? context.Exchange)</MudTd>
         }
         @if (IncludeAsset)
         {
@@ -77,13 +77,13 @@
     [Parameter]
     public bool IncludeAsset { get; set; } = true;
     [Parameter]
-    public string[] Exchanges { get; set; } = [];
+    public Dictionary<int, string> ApiKeys { get; set; } = new();
     [Parameter]
     public required Func<TableState, bool, Task<TableData<ApiBalance>>> OnTableReload { get; set; }
     [Parameter]
     public required Action<ApiBalance> OnBalanceClick { get; set; }
     [Parameter]
-    public Action<string?>? OnExchangeChange { get; set; }
+    public Action<int?>? OnApiKeyChange { get; set; }
     [Parameter]
     public Action<string?>? OnSearch { get; set; }
 
@@ -127,9 +127,8 @@
         OnSearch?.Invoke(text);
     }
 
-    private void OnExchangeChanged(string text)
+    private void OnApiKeyChanged(int? apiKeyId)
     {
-        var exchange = text == "All" ? null : text;
-        OnExchangeChange?.Invoke(exchange);
+        OnApiKeyChange?.Invoke(apiKeyId);
     }
 }

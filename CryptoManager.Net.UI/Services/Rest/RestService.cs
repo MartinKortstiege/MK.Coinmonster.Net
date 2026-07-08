@@ -465,6 +465,75 @@ namespace CryptoManager.Net.UI.Services.Rest
             }
         }
 
+        public async Task PutAsync(string path,
+            Func<Task> onSuccess,
+            Func<ApiError, Task> onError,
+            bool authenticated,
+            object? body = null)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Put, path);
+            if (body != null)
+                request.Content = JsonContent.Create(body);
+
+            if (authenticated)
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                if (authToken == null)
+                {
+                    await onError(new ApiError { ErrorType = ErrorType.Unauthorized, Message = "Unauthorized" });
+                    return;
+                }
+
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+            }
+
+            try
+            {
+                var result = await _httpClient.SendAsync(request);
+                ApiResult? data = null;
+                if (result.IsSuccessStatusCode)
+                    data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
+
+                if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                {
+                    // Token might be expired
+                    var user = await TryRefreshTokenAsync();
+                    if (user != null)
+                    {
+                        request = new HttpRequestMessage(HttpMethod.Put, path);
+                        if (body != null)
+                            request.Content = JsonContent.Create(body);
+
+                        var authToken = await _authStateProvider.GetAccessTokenAsync();
+                        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                        // Refreshed, try the request again
+                        result = await _httpClient.SendAsync(request);
+                        if (result.IsSuccessStatusCode)
+                            data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
+                    }
+                    else
+                    {
+                        await _authStateProvider.TokenInvalidAsync();
+                    }
+                }
+
+                var error = ParseError(result, data);
+                if (error == null)
+                    await onSuccess();
+                else
+                    await onError(error);
+            }
+            catch (HttpRequestException)
+            {
+                await onError(new ApiError { ErrorType = ErrorType.NetworkError, Message = "Failed to get response" });
+            }
+            catch (Exception ex)
+            {
+                await onError(new ApiError { ErrorType = ErrorType.Unknown, Message = "Unknown exception: " + ex.Message });
+            }
+        }
+
         private ApiError? ParseError(HttpResponseMessage responseMessage, ApiResult? result)
         {
             if (responseMessage.StatusCode == System.Net.HttpStatusCode.Unauthorized)
