@@ -1,0 +1,171 @@
+@page "/trades"
+@attribute [Authorize]
+
+@inject ApiKeyService ApiKeyService
+@inject OrderService OrderService
+
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Trades | CryptoManager.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+	<MudItem xs="12">
+		<MudBreadcrumbs Items="breadcrumbs"></MudBreadcrumbs>
+	</MudItem>
+</MudGrid>
+
+<MudPaper>
+	<MudToolBar>
+		<MudText Typo="Typo.h6">Trade history</MudText>
+		<MudSpacer />
+		<MudSelect T="int?" Value="_selectedApiKeyId" ValueChanged="OnApiKeyChanged" Placeholder="Account" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0" Style="min-width:260px;">
+			@foreach (var apiKey in _apiKeys)
+			{
+				<MudSelectItem Value="@((int?)apiKey.Key)" T="int?">@apiKey.Value</MudSelectItem>
+			}
+		</MudSelect>
+		<MudTextField @bind-Value="_symbol" Placeholder="Coin pair (e.g. ETHUSDT)" Class="mt-0" Style="margin-left:10px; min-width:180px;" />
+		<MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="RefreshAsync" />
+	</MudToolBar>
+
+	<MudTable T="ApiTradeHistoryItem" Items="_trades" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true" Height="calc(100vh - 230px)">
+		<HeaderContent>
+			<MudTh>Market</MudTh>
+			<MudTh>Instrument</MudTh>
+			<MudTh>Type</MudTh>
+			<MudTh>Order Type</MudTh>
+			<MudTh>Direction</MudTh>
+			<MudTh style="text-align:right">Filled Value</MudTh>
+			<MudTh style="text-align:right">Filled Price</MudTh>
+			<MudTh style="text-align:right">Filled Qty</MudTh>
+			<MudTh>Filled Type</MudTh>
+			<MudTh style="text-align:right">Trading Fees</MudTh>
+			<MudTh>Transaction Time</MudTh>
+			<MudTh style="text-align:right">Leverage</MudTh>
+		</HeaderContent>
+		<RowTemplate>
+			<MudTd DataLabel="Market">@context.Symbol</MudTd>
+			<MudTd DataLabel="Instrument">@context.Instrument</MudTd>
+			<MudTd DataLabel="Type">@context.Type</MudTd>
+			<MudTd DataLabel="Order Type">@context.OrderType</MudTd>
+			<MudTd DataLabel="Direction" style="@GetDirectionStyle(context.Direction)">@context.Direction</MudTd>
+			<MudTd DataLabel="Filled Value" style="text-align:right">@context.UsdtValue.ToString("N3") USDT</MudTd>
+			<MudTd DataLabel="Filled Price" style="text-align:right">@(context.FilledPrice?.Normalize().ToString() ?? "-")</MudTd>
+			<MudTd DataLabel="Filled Qty" style="text-align:right">@context.Amount.Normalize()</MudTd>
+			<MudTd DataLabel="Filled Type">@context.FilledType</MudTd>
+			<MudTd DataLabel="Trading Fees" style="text-align:right">@(context.TradingFeeUsdt?.ToString("N3") ?? "-") USDT</MudTd>
+			<MudTd DataLabel="Transaction Time">@(context.TransactionTime?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "-")</MudTd>
+			<MudTd DataLabel="Leverage" style="text-align:right">@(context.Leverage?.Normalize().ToString() + "x")</MudTd>
+		</RowTemplate>
+		<NoRecordsContent>
+			@if (_connectionIssues)
+			{
+				<MudText>Failed to retrieve trades</MudText>
+			}
+			else
+			{
+				<MudText>No trades found</MudText>
+			}
+		</NoRecordsContent>
+		<LoadingContent>
+			<LoaderComponent />
+		</LoadingContent>
+	</MudTable>
+</MudPaper>
+
+@code {
+	private readonly List<BreadcrumbItem> breadcrumbs =
+	[
+		new BreadcrumbItem("Trades", href: "/trades")
+	];
+
+	private Dictionary<int, string> _apiKeys = new();
+	private int? _selectedApiKeyId;
+	private string? _symbol;
+	private List<ApiTradeHistoryItem> _trades = new();
+	private bool _loading;
+	private bool _connectionIssues;
+
+	protected override async Task OnInitializedAsync()
+	{
+		await ApiKeyService.GetConfiguredExchangesAsync(
+			data =>
+			{
+				_apiKeys = data;
+				_selectedApiKeyId = _apiKeys.Keys.FirstOrDefault();
+				return Task.CompletedTask;
+			},
+			_ => Task.CompletedTask);
+	}
+
+	private Task OnApiKeyChanged(int? apiKeyId)
+	{
+		_selectedApiKeyId = apiKeyId;
+		return Task.CompletedTask;
+	}
+
+	private async Task RefreshAsync()
+	{
+		if (!_selectedApiKeyId.HasValue)
+			return;
+
+		_loading = true;
+		_connectionIssues = false;
+
+		await OrderService.GetTradeHistoryAsync(
+			data =>
+			{
+				_trades = data.ToList();
+				_loading = false;
+				_connectionIssues = false;
+				return Task.CompletedTask;
+			},
+			error =>
+			{
+				_trades = new List<ApiTradeHistoryItem>();
+				_loading = false;
+				_connectionIssues = true;
+				return Task.CompletedTask;
+			},
+			_selectedApiKeyId.Value,
+			string.IsNullOrWhiteSpace(_symbol) ? null : _symbol.Trim().ToUpperInvariant(),
+			100);
+	}
+
+	private static string GetValueClass(decimal? value)
+		=> !value.HasValue ? string.Empty : value.Value > 0 ? "val-pos" : value.Value < 0 ? "val-neg" : "val-neutral";
+
+	private static string GetDirectionClass(string? direction)
+	{
+		if (string.IsNullOrWhiteSpace(direction))
+			return string.Empty;
+
+		if (direction.Contains("buy", StringComparison.OrdinalIgnoreCase)
+			|| direction.Contains("long", StringComparison.OrdinalIgnoreCase))
+			return "val-pos";
+
+		if (direction.Contains("sell", StringComparison.OrdinalIgnoreCase)
+			|| direction.Contains("short", StringComparison.OrdinalIgnoreCase))
+			return "val-neg";
+
+		return string.Empty;
+	}
+
+	private static string GetDirectionStyle(string? direction)
+	{
+		if (string.IsNullOrWhiteSpace(direction))
+			return string.Empty;
+
+		if (direction.Contains("long", StringComparison.OrdinalIgnoreCase))
+			return "color: #2e7d32; font-weight: 600;";
+
+		if (direction.Contains("short", StringComparison.OrdinalIgnoreCase))
+			return "color: #d32f2f; font-weight: 600;";
+
+		return string.Empty;
+	}
+}

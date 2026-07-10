@@ -269,6 +269,12 @@ namespace CryptoManager.Net.Controllers
 
                 foreach (var mode in modes)
                 {
+                    if (key.Exchange.Equals(BitunixExchange.ExchangeName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Bitunix is handled via direct client paths elsewhere; skip generic CryptoClients futures position path
+                        continue;
+                    }
+
                     var environments = new Dictionary<string, string?> { { key.Exchange, key.Environment } };
                     var credentials = new Dictionary<string, ApiCredentials>
                     {
