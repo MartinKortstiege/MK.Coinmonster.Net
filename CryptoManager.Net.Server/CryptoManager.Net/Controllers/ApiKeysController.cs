@@ -277,15 +277,17 @@ namespace CryptoManager.Net.Controllers
                 options.Environment = BitunixEnvironment.Live;
             });
 
-            var usdtResult = await client.FuturesApi.Account.GetBalancesAsync("USDT");
-            if (usdtResult.Success)
+            // Validate using an authenticated trading endpoint which can succeed even when no balance is present
+            var btcResult = await client.FuturesApi.Trading.GetOrderHistoryAsync(symbol: "BTCUSDT", limit: 1);
+            if (btcResult.Success)
                 return (true, null);
 
-            var usdcResult = await client.FuturesApi.Account.GetBalancesAsync("USDC");
-            if (usdcResult.Success)
+            // Fallback symbol in case a market is temporarily unavailable
+            var ethResult = await client.FuturesApi.Trading.GetOrderHistoryAsync(symbol: "ETHUSDT", limit: 1);
+            if (ethResult.Success)
                 return (true, null);
 
-            return (false, usdtResult.Error?.Message ?? usdcResult.Error?.Message ?? "Unknown validation error");
+            return (false, btcResult.Error?.Message ?? ethResult.Error?.Message ?? "Unknown validation error");
         }
     }
 }

@@ -47,6 +47,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Api", "Api", "{A1489C31-EFC
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.Net", "..\Bitunix.Net\Bitunix.Net\Bitunix.Net.csproj", "{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.UnitTests", "..\Bitunix.Net\Bitunix.UnitTests\Bitunix.UnitTests.csproj", "{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -125,6 +127,10 @@ Global
 		{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -142,6 +148,7 @@ Global
 		{506ED1B1-300B-4E71-B49D-52FBE42B7EF0} = {94F50896-3759-4E98-8478-059CCE99912A}
 		{79800C03-EFF9-4A01-B28F-7C041DFF4121} = {39AAE975-115F-4223-AA99-F9B30834AB5C}
 		{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8} = {A1489C31-EFC4-4D22-B69F-F6C430BD2B60}
+		{30FCAACB-B0E7-FA67-332B-9AF87430ACF8} = {A1489C31-EFC4-4D22-B69F-F6C430BD2B60}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {B03CCDA8-14D2-41F8-9430-0AFB2F3D166E}

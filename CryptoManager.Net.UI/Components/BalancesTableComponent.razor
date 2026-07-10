@@ -88,26 +88,21 @@
     public Action<string?>? OnSearch { get; set; }
 
     private MudTable<ApiBalance>? _table;
+    private bool _refreshOnNextLoad;
 
     public void Reload() => _table?.ReloadServerData();
 
-    private async Task RefreshTable()
+    private void RefreshTable()
     {
-        if (_table == null)
-            return;
-
-        await OnTableReload.Invoke(new TableState
-        {
-            Page = _table.CurrentPage,
-            PageSize = _table.RowsPerPage,
-            SortDirection = _table.Context.SortDirection,
-            SortLabel = _table.SortLabel
-        }, true);
+        _refreshOnNextLoad = true;
+        _table?.ReloadServerData();
     }
 
     private async Task<TableData<ApiBalance>> ServerReload(TableState state, CancellationToken token)
     {
-        return await OnTableReload.Invoke(state, false);
+        var refresh = _refreshOnNextLoad;
+        _refreshOnNextLoad = false;
+        return await OnTableReload.Invoke(state, refresh);
     }
 
     private void OnAssetClick(ApiBalance balance)

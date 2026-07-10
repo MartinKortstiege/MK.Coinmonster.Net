@@ -1,4 +1,6 @@
-﻿using CryptoClients.Net.Interfaces;
+﻿using Bitunix.Net;
+using Bitunix.Net.Clients;
+using CryptoClients.Net.Interfaces;
 using CryptoClients.Net.Models;
 using CryptoExchange.Net.Authentication;
 using CryptoExchange.Net.SharedApis;
@@ -91,6 +93,142 @@ namespace CryptoManager.Net.Controllers
                 ApiKeyId = x.ApiKeyId,
                 ApiKeyName = x.ApiKeyName
             }));
+        }
+
+        [HttpPost("update")]
+        public async Task<ApiResult> UpdateAsync(int? apiKeyId = null, string? exchange = null)
+        {
+            if (!await CheckUserUpdateTopicAsync(UserUpdateType.Balances))
+                return ApiResult.Ok();
+
+            var apiKeysQuery = _dbContext.UserApiKeys.Where(x => x.UserId == UserId && !x.Invalid);
+            if (apiKeyId.HasValue)
+                apiKeysQuery = apiKeysQuery.Where(x => x.Id == apiKeyId.Value);
+            if (!string.IsNullOrEmpty(exchange))
+                apiKeysQuery = apiKeysQuery.Where(x => x.Exchange == exchange);
+
+            var apiKeys = await apiKeysQuery.ToListAsync();
+            if (!apiKeys.Any())
+                return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
+
+            var dbBalances = new List<UserBalance>();
+            foreach (var apiKey in apiKeys)
+            {
+                if (apiKey.Exchange.Equals(BitunixExchange.ExchangeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    using var bitunixClient = new BitunixRestClient(options =>
+                    {
+                        options.ApiCredentials = new BitunixApiCredentials(apiKey.Key, apiKey.Secret);
+                        options.Environment = BitunixEnvironment.Live;
+                    });
+
+                    var bitunixBalances = await bitunixClient.SpotApi.Account.GetBalancesAsync();
+                    if (!bitunixBalances.Success)
+                    {
+                        _logger.LogWarning("Failed to get balances for user {UserId}, exchange {Exchange}, key {ApiKeyId}: {Error}",
+                            UserId,
+                            apiKey.Exchange,
+                            apiKey.Id,
+                            bitunixBalances.Error?.Message);
+                        continue;
+                    }
+
+                    var nonZeroBitunixBalances = bitunixBalances.Data
+                        .Where(x => x.Balance + x.BalanceLocked > 0)
+                        .ToArray();
+
+                    _logger.LogInformation("Retrieved {Count} non-zero Bitunix spot balances for user {UserId}, key {ApiKeyId}",
+                        nonZeroBitunixBalances.Length,
+                        UserId,
+                        apiKey.Id);
+
+                    dbBalances.AddRange(nonZeroBitunixBalances
+                        .Select(x => new UserBalance
+                        {
+                            Id = $"{UserId}-{apiKey.Id}-{apiKey.Exchange}-{x.Asset}",
+                            Exchange = apiKey.Exchange,
+                            Asset = x.Asset,
+                            Available = x.Balance,
+                            Total = x.Balance + x.BalanceLocked,
+                            UserId = UserId,
+                            ApiKeyId = apiKey.Id
+                        }));
+
+                    foreach (var marginAsset in new[] { "USDT", "USDC" })
+                    {
+                        var futuresBalance = await bitunixClient.FuturesApi.Account.GetBalancesAsync(marginAsset);
+                        if (!futuresBalance.Success)
+                        {
+                            _logger.LogDebug("Failed to get Bitunix futures balance for margin asset {MarginAsset}, user {UserId}, key {ApiKeyId}: {Error}",
+                                marginAsset,
+                                UserId,
+                                apiKey.Id,
+                                futuresBalance.Error?.Message);
+                            continue;
+                        }
+
+                        var futuresTotal = futuresBalance.Data.Available + futuresBalance.Data.Frozen + futuresBalance.Data.Margin;
+                        if (futuresTotal <= 0)
+                            continue;
+
+                        dbBalances.Add(new UserBalance
+                        {
+                            Id = $"{UserId}-{apiKey.Id}-{apiKey.Exchange}-{futuresBalance.Data.MarginAsset}",
+                            Exchange = apiKey.Exchange,
+                            Asset = futuresBalance.Data.MarginAsset,
+                            Available = futuresBalance.Data.Available,
+                            Total = futuresTotal,
+                            UserId = UserId,
+                            ApiKeyId = apiKey.Id
+                        });
+                    }
+
+                    continue;
+                }
+
+                _clientProvider.ClearUserClients(UserId.ToString(), apiKey.Exchange);
+
+                var environments = new Dictionary<string, string?> { { apiKey.Exchange, apiKey.Environment } };
+                var credentials = new Dictionary<string, ApiCredentials>
+                {
+                    { apiKey.Exchange, ExchangeCredentials.CreateCredentialsForExchange(apiKey.Exchange, new DynamicCredentials(TradingMode.Spot, apiKey.Key, apiKey.Secret, apiKey.Pass)) }
+                };
+                var client = _clientProvider.GetRestClient(UserId.ToString(), ExchangeCredentials.CreateFrom(credentials), environments);
+
+                var balanceResults = await client.GetBalancesAsync(new GetBalancesRequest(), new[] { apiKey.Exchange });
+
+                foreach (var result in balanceResults.Where(x => x.Success))
+                {
+                    dbBalances.AddRange(result.Data.Select(x => new UserBalance
+                    {
+                        Id = $"{UserId}-{apiKey.Id}-{result.Exchange}-{x.Asset}",
+                        Exchange = result.Exchange,
+                        Asset = x.Asset,
+                        Available = x.Available,
+                        Total = x.Total,
+                        UserId = UserId,
+                        ApiKeyId = apiKey.Id
+                    }));
+                }
+            }
+
+            dbBalances = dbBalances
+                .GroupBy(x => x.Id)
+                .Select(g => new UserBalance
+                {
+                    Id = g.Key,
+                    Exchange = g.First().Exchange,
+                    Asset = g.First().Asset,
+                    Available = g.Sum(x => x.Available),
+                    Total = g.Sum(x => x.Total),
+                    UserId = g.First().UserId,
+                    ApiKeyId = g.First().ApiKeyId
+                })
+                .ToList();
+
+            await _dbContext.BulkInsertOrUpdateAsync(dbBalances, new BulkConfig { WithHoldlock = false });
+            _logger.LogInformation("Upserted {Count} balance rows for user {UserId}", dbBalances.Count, UserId);
+            return ApiResult.Ok();
         }
 
         [HttpGet("futures/positions")]
