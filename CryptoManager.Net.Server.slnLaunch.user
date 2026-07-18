@@ -1,0 +1,15 @@
+[
+  {
+    "Name": "New Profile",
+    "Projects": [
+      {
+        "Path": "CryptoManager.Net.Server\\CryptoManager.Net\\CryptoManager.Net.csproj",
+        "Action": "Start"
+      },
+      {
+        "Path": "CryptoManager.Net.UI\\CryptoManager.Net.UI.csproj",
+        "Action": "Start"
+      }
+    ]
+  }
+]
