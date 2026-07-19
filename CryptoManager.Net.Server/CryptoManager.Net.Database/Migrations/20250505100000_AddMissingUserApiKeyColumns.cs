@@ -1,3 +1,6 @@
+using CryptoManager.Net.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -5,6 +8,8 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace CryptoManager.Net.Database.Migrations
 {
     /// <inheritdoc />
+    [DbContext(typeof(TrackerContext))]
+    [Migration("20250505100000_AddMissingUserApiKeyColumns")]
     public partial class AddMissingUserApiKeyColumns : Migration
     {
         /// <inheritdoc />
@@ -16,19 +21,6 @@ namespace CryptoManager.Net.Database.Migrations
                 type: "nvarchar(max)",
                 nullable: false,
                 defaultValue: "");
-
-            migrationBuilder.AddColumn<string>(
-                name: "Environment",
-                table: "UserApiKeys",
-                type: "nvarchar(max)",
-                nullable: true);
-
-            migrationBuilder.AddColumn<bool>(
-                name: "Invalid",
-                table: "UserApiKeys",
-                type: "bit",
-                nullable: false,
-                defaultValue: false);
         }
 
         /// <inheritdoc />
@@ -36,14 +28,6 @@ namespace CryptoManager.Net.Database.Migrations
         {
             migrationBuilder.DropColumn(
                 name: "Name",
-                table: "UserApiKeys");
-
-            migrationBuilder.DropColumn(
-                name: "Environment",
-                table: "UserApiKeys");
-
-            migrationBuilder.DropColumn(
-                name: "Invalid",
                 table: "UserApiKeys");
         }
     }
