@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "baseName": {
+      "value": "cryptomanager"
+    },
+    "environment": {
+      "value": "dev"
+    },
+    "suffix": {
+      "value": "chc"
+    },
+    "location": {
+      "value": "switzerlandnorth"
+    },
+    "sqlAdminLogin": {
+      "value": "sqladmin"
+    },
+    "additionalCorsOrigin": {
+      "value": "https://localhost:7088"
+    }
+  }
+}

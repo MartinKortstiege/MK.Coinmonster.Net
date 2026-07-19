@@ -397,3 +397,6 @@ FodyWeavers.xsd
 *.sln.iml
 
 .env
+# Local Bicep parameter overrides with secrets - never commit
+infra/*.local.json
+infra/*.local.bicepparam
