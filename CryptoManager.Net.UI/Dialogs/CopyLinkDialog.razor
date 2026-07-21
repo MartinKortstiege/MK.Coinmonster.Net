@@ -1,0 +1,112 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject ApiKeyService ApiKeyService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit copy link" : "Add copy link")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 400px">
+            <MudSelect T="int?" Label="Child account" @bind-Value="ChildAccountId" Required="true" Disabled="@IsEditMode">
+                @foreach (var account in Accounts.Where(x => x.Key != MasterAccountId))
+                {
+                    <MudSelectItem Value="@((int?)account.Key)">@account.Value</MudSelectItem>
+                }
+            </MudSelect>
+            <MudNumericField T="decimal" Label="Factor" HelperText="Volume multiplier applied to the master's trade size" @bind-Value="Factor" Min="0.00000001m" Required="true" />
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Copy rules (optional)</MudText>
+            <MudText Typo="Typo.caption">Leave all fields empty to copy 1:1 (no filtering).</MudText>
+            <MudNumericField T="decimal?" Label="Min. profit rate %" HelperText="Reject the trade if the master's TP distance is below this %" @bind-Value="MinProfitRatePct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Min. profit amount" HelperText="Reject the trade if the expected profit at the child's volume is below this amount" @bind-Value="MinProfitAmount" Min="0.00000001m" />
+            <MudNumericField T="decimal?" Label="Max. SL %" HelperText="Reject the trade if the master's SL distance exceeds this %" @bind-Value="MaxSlPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Trailing SL %" HelperText="Trail the child's stop loss behind the price by this %" @bind-Value="TrailingSlPct" Min="0.0001m" />
+
+            <MudSwitch T="bool" @bind-Value="Enabled" Label="Enabled" Color="Color.Primary" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private Dictionary<int, string> Accounts { get; set; } = new();
+
+    public int? ChildAccountId { get; set; }
+    public decimal Factor { get; set; } = 1.0m;
+    public decimal? MinProfitRatePct { get; set; }
+    public decimal? MinProfitAmount { get; set; }
+    public decimal? MaxSlPct { get; set; }
+    public decimal? TrailingSlPct { get; set; }
+    public bool Enabled { get; set; } = true;
+
+    [Parameter]
+    public int? MasterAccountId { get; set; }
+
+    [Parameter]
+    public ApiCopyLink? ExistingLink { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingLink != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(
+            data =>
+            {
+                Accounts = data;
+                return Task.CompletedTask;
+            },
+            null);
+
+        if (IsEditMode && ExistingLink != null)
+        {
+            ChildAccountId = ExistingLink.ChildAccountId;
+            Factor = ExistingLink.Factor;
+            MinProfitRatePct = ExistingLink.MinProfitRatePct;
+            MinProfitAmount = ExistingLink.MinProfitAmount;
+            MaxSlPct = ExistingLink.MaxSlPct;
+            TrailingSlPct = ExistingLink.TrailingSlPct;
+            Enabled = ExistingLink.Enabled;
+        }
+    }
+
+    private bool CanSubmit() => ChildAccountId != null && Factor > 0;
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateCopyLinkRequest
+            {
+                Factor = Factor,
+                MinProfitRatePct = MinProfitRatePct,
+                MinProfitAmount = MinProfitAmount,
+                MaxSlPct = MaxSlPct,
+                TrailingSlPct = TrailingSlPct,
+                Enabled = Enabled
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddCopyLinkRequest
+            {
+                ChildAccountId = ChildAccountId!.Value,
+                Factor = Factor,
+                MinProfitRatePct = MinProfitRatePct,
+                MinProfitAmount = MinProfitAmount,
+                MaxSlPct = MaxSlPct,
+                TrailingSlPct = TrailingSlPct,
+                Enabled = Enabled
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+}

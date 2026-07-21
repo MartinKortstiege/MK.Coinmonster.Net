@@ -10,6 +10,7 @@
         public string Secret { get; set; } = string.Empty;
         public string? Pass { get; set; }
         public bool Invalid { get; set; }
+        public bool IsDefault { get; set; }
 
         public int UserId { get; set; }
         public virtual User User { get; set; } = default!;

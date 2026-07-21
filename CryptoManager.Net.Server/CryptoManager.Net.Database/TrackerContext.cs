@@ -20,6 +20,10 @@ namespace CryptoManager.Net.Database
         public DbSet<UserOrder> UserOrders { get; set; }
         public DbSet<UserTrade> UserTrades { get; set; }
         public DbSet<UserValuation> UserValuations { get; set; }
+        public DbSet<CopyGroup> CopyGroups { get; set; }
+        public DbSet<CopyLink> CopyLinks { get; set; }
+        public DbSet<CopyTrade> CopyTrades { get; set; }
+        public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
 
         protected TrackerContext()
         {
@@ -40,6 +44,56 @@ namespace CryptoManager.Net.Database
             modelBuilder.Entity<ExchangeSymbol>().HasIndex(x => x.UpdateTime).IncludeProperties(x => new { x.Exchange, x.BaseAsset });
             modelBuilder.Entity<ExchangeAsset>().HasIndex(x => x.Exchange).IncludeProperties(x => new { x.Value, x.Asset });
             modelBuilder.Entity<ExchangeAsset>().HasIndex(x => x.AssetType).IncludeProperties(x => new { x.Value, x.Volume, x.ChangePercentage, x.Asset });
+
+            modelBuilder.Entity<UserApiKey>().HasIndex(x => new { x.UserId, x.Exchange }).IsUnique().HasFilter("[IsDefault] = 1");
+
+            modelBuilder.Entity<CopyGroup>()
+                .HasOne(x => x.MasterAccount)
+                .WithMany()
+                .HasForeignKey(x => x.MasterAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CopyLink>()
+                .HasOne(x => x.ChildAccount)
+                .WithMany()
+                .HasForeignKey(x => x.ChildAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CopyLink>()
+                .HasOne(x => x.CopyGroup)
+                .WithMany(x => x.Links)
+                .HasForeignKey(x => x.CopyGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<CopyTrade>()
+                .HasOne(x => x.CopyLink)
+                .WithMany(x => x.Trades)
+                .HasForeignKey(x => x.CopyLinkId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<CopyJournalEntry>()
+                .HasOne(x => x.CopyGroup)
+                .WithMany()
+                .HasForeignKey(x => x.CopyGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<CopyJournalEntry>()
+                .HasOne(x => x.CopyTrade)
+                .WithMany(x => x.JournalEntries)
+                .HasForeignKey(x => x.CopyTradeId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CopyJournalEntry>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CopyGroup>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
         }
     }
 }

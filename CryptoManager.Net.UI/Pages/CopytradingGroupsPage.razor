@@ -1,0 +1,163 @@
+@page "/copytrading"
+@attribute [Authorize]
+
+@inject CopyService CopyService
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Copytrading | CryptoManager.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudTable T="ApiCopyGroup" ServerData="ServerReload" @ref="table" OnRowClick="RowClickEvent">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">Copy groups</MudText>
+        <MudSpacer />
+        <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="Add" />
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Name</MudTh>
+        <MudTh>Master</MudTh>
+        <MudTh Style="text-align:center">Children</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh Style="text-align:right">Actions</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd Style="cursor: pointer" DataLabel="Name">@context.Name</MudTd>
+        <MudTd Style="cursor: pointer" DataLabel="Master">@context.MasterAccountLabel</MudTd>
+        <MudTd Style="text-align:center;cursor: pointer" DataLabel="Children">@context.ChildCount</MudTd>
+        <MudTd DataLabel="Status">
+            <MudChip T="string" Color="@(context.Status == CopyGroupStatus.Active ? Color.Success : Color.Warning)" Size="Size.Small">@context.Status</MudChip>
+        </MudTd>
+        <MudTd Style="text-align:right">
+            <MudStack Row="true" Justify="Justify.FlexEnd">
+                @if (context.Status == CopyGroupStatus.Active)
+                {
+                    <MudButton OnClick="@(() => Pause(context))">Pause</MudButton>
+                }
+                else
+                {
+                    <MudButton OnClick="@(() => Resume(context))">Resume</MudButton>
+                }
+                <MudButton OnClick="@(() => Delete(context))">Delete</MudButton>
+            </MudStack>
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        @if (_connectionIssues)
+        {
+            <MudText>Failed to retrieve copy groups</MudText>
+        }
+        else
+        {
+            <MudText>No copy groups configured</MudText>
+        }
+    </NoRecordsContent>
+    <LoadingContent>
+        <LoaderComponent />
+    </LoadingContent>
+    <PagerContent>
+        <MudTablePager HideRowsPerPage="true" />
+    </PagerContent>
+</MudTable>
+
+@code {
+    private MudTable<ApiCopyGroup>? table;
+    private bool _connectionIssues;
+
+    private List<BreadcrumbItem> breadcrumbs = new List<BreadcrumbItem>
+    {
+        new BreadcrumbItem("Copytrading", href: "/Copytrading"),
+    };
+
+    private async Task<TableData<ApiCopyGroup>> ServerReload(TableState state, CancellationToken token)
+    {
+        Page<ApiCopyGroup>? groups = null;
+        await CopyService.GetCopyGroupsAsync(
+            data =>
+            {
+                groups = data;
+                _connectionIssues = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                return Task.CompletedTask;
+            },
+            page: state.Page + 1,
+            pageSize: state.PageSize);
+
+        if (groups == null)
+            return new TableData<ApiCopyGroup>() { Items = Array.Empty<ApiCopyGroup>(), TotalItems = 0 };
+
+        return new TableData<ApiCopyGroup>() { Items = groups.Items, TotalItems = groups.TotalResults };
+    }
+
+    private void RowClickEvent(TableRowClickEventArgs<ApiCopyGroup> args)
+    {
+        if (args.Item == null)
+            return;
+
+        NavigationManager.NavigateTo($"copytrading/{args.Item.Id}");
+    }
+
+    private async Task Add()
+    {
+        var result = await DialogService.ShowAsync<CopyGroupDialog>("Add copy group");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (AddCopyGroupRequest)data.Data!;
+        await CopyService.AddCopyGroupAsync(
+            async id => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            null,
+            request);
+    }
+
+    private async Task Pause(ApiCopyGroup group)
+    {
+        await CopyService.PauseCopyGroupAsync(
+            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            null,
+            group.Id);
+    }
+
+    private async Task Resume(ApiCopyGroup group)
+    {
+        await CopyService.ResumeCopyGroupAsync(
+            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            null,
+            group.Id);
+    }
+
+    private async Task Delete(ApiCopyGroup group)
+    {
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete copy group?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete copy group?" },
+            { x => x.Message, $"Do you want to remove the copy group '{group.Name}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await CopyService.DeleteCopyGroupAsync(
+            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            null,
+            group.Id);
+    }
+}

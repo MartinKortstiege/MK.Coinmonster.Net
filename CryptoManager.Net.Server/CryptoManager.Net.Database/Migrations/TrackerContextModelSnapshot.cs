@@ -17,7 +17,7 @@ namespace CryptoManager.Net.Database.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.8")
+                .HasAnnotation("ProductVersion", "10.0.10")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -48,6 +48,219 @@ namespace CryptoManager.Net.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Assets");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyGroup", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("MasterAccountId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MasterAccountId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CopyGroups");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyJournalEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("CopyGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("CopyTradeId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("EventType")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("int");
+
+                    b.Property<string>("MessageJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyGroupId");
+
+                    b.HasIndex("CopyTradeId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CopyJournalEntries");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ChildAccountId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("CopyGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("bit");
+
+                    b.Property<decimal>("Factor")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<decimal?>("MaxSlPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("MinProfitAmount")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("MinProfitRatePct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("TrailingSlPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildAccountId");
+
+                    b.HasIndex("CopyGroupId", "ChildAccountId")
+                        .IsUnique();
+
+                    b.ToTable("CopyLinks");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ChildEntryOrderId")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("ChildEntryPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal>("ChildQty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("ChildSlOrderId")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ChildTpOrderId")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("CopyLinkId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("MasterEntryPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("MasterOrderId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal>("MasterQty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("MasterTradeIds")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RejectDetailJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RejectReasonCode")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SlMode")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("SlPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("TpPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("TrailingHighWatermark")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyLinkId", "MasterOrderId")
+                        .IsUnique();
+
+                    b.ToTable("CopyTrades");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.ExchangeAsset", b =>
@@ -299,9 +512,12 @@ namespace CryptoManager.Net.Database.Migrations
 
                     b.Property<string>("Exchange")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("nvarchar(450)");
 
                     b.Property<bool>("Invalid")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDefault")
                         .HasColumnType("bit");
 
                     b.Property<string>("Key")
@@ -324,7 +540,9 @@ namespace CryptoManager.Net.Database.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "Exchange")
+                        .IsUnique()
+                        .HasFilter("[IsDefault] = 1");
 
                     b.ToTable("UserApiKeys");
                 });
@@ -580,11 +798,10 @@ namespace CryptoManager.Net.Database.Migrations
 
             modelBuilder.Entity("CryptoManager.Net.Database.Projections.ExchangeBalanceValue", b =>
                 {
-                    b.Property<int>("ApiKeyId")
+                    b.Property<int?>("ApiKeyId")
                         .HasColumnType("int");
 
                     b.Property<string>("ApiKeyName")
-                        .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Asset")
@@ -646,6 +863,81 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable((string)null);
 
                     b.ToView(null, (string)null);
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyGroup", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "MasterAccount")
+                        .WithMany()
+                        .HasForeignKey("MasterAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CryptoManager.Net.Database.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("MasterAccount");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyJournalEntry", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyGroup", "CopyGroup")
+                        .WithMany()
+                        .HasForeignKey("CopyGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyTrade", "CopyTrade")
+                        .WithMany("JournalEntries")
+                        .HasForeignKey("CopyTradeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CryptoManager.Net.Database.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CopyGroup");
+
+                    b.Navigation("CopyTrade");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyLink", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "ChildAccount")
+                        .WithMany()
+                        .HasForeignKey("ChildAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyGroup", "CopyGroup")
+                        .WithMany("Links")
+                        .HasForeignKey("CopyGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ChildAccount");
+
+                    b.Navigation("CopyGroup");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyLink", "CopyLink")
+                        .WithMany("Trades")
+                        .HasForeignKey("CopyLinkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CopyLink");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.UserApiKey", b =>
@@ -740,6 +1032,21 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyGroup", b =>
+                {
+                    b.Navigation("Links");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyLink", b =>
+                {
+                    b.Navigation("Trades");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
+                {
+                    b.Navigation("JournalEntries");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.User", b =>

@@ -12,6 +12,17 @@ namespace CryptoManager.Net
         public static ApiError RegistrationDisabled { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 3).ToString(), "Registration is not enabled");
         public static ApiError LoginFailed { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 4).ToString(), "Login failed");
         public static ApiError RefreshFailed { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 5).ToString(), "Refresh failed");
+        public static ApiError CopyGroupNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 6).ToString(), "Copy group not found");
+        public static ApiError CopyLinkNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 7).ToString(), "Copy link not found");
+        public static ApiError AccountAlreadyMaster(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 8).ToString(), $"Account is already Master in group '{groupName}'");
+        public static ApiError AccountAlreadyChild(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 9).ToString(), $"Account is already a Child in group '{groupName}'");
+        public static ApiError MasterCannotBeChildOfOwnGroup { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 10).ToString(), "The Master account cannot also be a Child of its own group");
+        public static ApiError InvalidFactor { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 11).ToString(), "Factor must be greater than 0");
+        public static ApiError InvalidRuleValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 12).ToString(), "Rule values must be greater than 0 when set");
+        public static ApiError ApiKeyInUse(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 13).ToString(), $"Key is in use by copy group '{groupName}' and cannot be deleted");
+        public static ApiError DuplicateChildInGroup { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 14).ToString(), "This account is already a child in this group");
+        public static ApiError CopyGroupHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 15).ToString(), "Copy group has open copy trades and cannot be deleted");
+        public static ApiError CopyLinkHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 16).ToString(), "Copy link has open copy trades and cannot be deleted");
     }
 
 }

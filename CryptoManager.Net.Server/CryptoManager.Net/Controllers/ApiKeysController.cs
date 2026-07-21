@@ -8,6 +8,7 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.ApiModels.Requests;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Mvc;
@@ -22,11 +23,13 @@ namespace CryptoManager.Net.Controllers
     {
         private readonly ILogger _logger;
         private readonly IExchangeUserClientProvider _clientProvider;
+        private readonly IAccountResolver _accountResolver;
 
-        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider) : base(dbContext)
+        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver) : base(dbContext)
         {
             _logger = logger;
             _clientProvider = clientProvider;
+            _accountResolver = accountResolver;
         }
 
         [HttpGet]
@@ -217,6 +220,10 @@ namespace CryptoManager.Net.Controllers
             var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Id == id).SingleOrDefaultAsync();
             if (existingKey == null)
                 return ApiResult.Ok();
+
+            var blockingGroupName = await _accountResolver.FindBlockingCopyGroupNameAsync(UserId, id);
+            if (blockingGroupName != null)
+                return ApiResult.Error(ApiErrors.ApiKeyInUse(blockingGroupName));
 
             _dbContext.UserApiKeys.Remove(existingKey);
             await _dbContext.SaveChangesAsync();

@@ -1,0 +1,134 @@
+using MudBlazor;
+using CryptoManager.Net.UI.Authorization;
+using CryptoManager.Net.UI.Models;
+using CryptoManager.Net.UI.Models.ApiModels.Response;
+using CryptoManager.Net.UI.Models.ApiModels.Requests;
+
+namespace CryptoManager.Net.UI.Services.Rest
+{
+    public class CopyService : RestService
+    {
+        public CopyService(AuthStateProvider authStateProvider, HttpClient httpClient, ISnackbar snackbar) : base(authStateProvider, httpClient, snackbar)
+        {
+        }
+
+        public async Task GetCopyGroupsAsync(
+            Func<Page<ApiCopyGroup>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int? page = null,
+            int? pageSize = null)
+        {
+            var parameters = new Dictionary<string, string>();
+            if (page != null)
+                parameters.Add("page", page.ToString()!);
+            if (pageSize != null)
+                parameters.Add("pageSize", pageSize.ToString()!);
+
+            await GetPageAsync("copy/groups", onSuccess, onError ?? (x => NotifyError("Get Copy Groups", x)), true, parameters);
+        }
+
+        public async Task GetCopyGroupAsync(
+            Func<ApiCopyGroupDetails, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await GetAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Get Copy Group", x)), true);
+        }
+
+        public async Task AddCopyGroupAsync(
+            Func<int, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            AddCopyGroupRequest request)
+        {
+            await PostAsync("copy/groups", onSuccess, onError ?? (x => NotifyError("Add Copy Group", x)), true, request);
+        }
+
+        public async Task UpdateCopyGroupAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            UpdateCopyGroupRequest request)
+        {
+            await PutAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Update Copy Group", x)), true, request);
+        }
+
+        public async Task DeleteCopyGroupAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await DeleteAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Delete Copy Group", x)), true);
+        }
+
+        public async Task PauseCopyGroupAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await PostAsync($"copy/groups/{id}/pause", onSuccess, onError ?? (x => NotifyError("Pause Copy Group", x)), true);
+        }
+
+        public async Task ResumeCopyGroupAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await PostAsync($"copy/groups/{id}/resume", onSuccess, onError ?? (x => NotifyError("Resume Copy Group", x)), true);
+        }
+
+        public async Task AddCopyLinkAsync(
+            Func<int, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            AddCopyLinkRequest request)
+        {
+            await PostAsync($"copy/groups/{groupId}/links", onSuccess, onError ?? (x => NotifyError("Add Copy Link", x)), true, request);
+        }
+
+        public async Task UpdateCopyLinkAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int linkId,
+            UpdateCopyLinkRequest request)
+        {
+            await PutAsync($"copy/groups/{groupId}/links/{linkId}", onSuccess, onError ?? (x => NotifyError("Update Copy Link", x)), true, request);
+        }
+
+        public async Task DeleteCopyLinkAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int linkId)
+        {
+            await DeleteAsync($"copy/groups/{groupId}/links/{linkId}", onSuccess, onError ?? (x => NotifyError("Delete Copy Link", x)), true);
+        }
+
+        public async Task GetCopyJournalAsync(
+            Func<Page<ApiCopyJournalEntry>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int? groupId = null,
+            DateTime? from = null,
+            DateTime? to = null,
+            CopyJournalEventType? eventType = null,
+            int? page = null,
+            int? pageSize = null)
+        {
+            var parameters = new Dictionary<string, string>();
+            if (groupId != null)
+                parameters.Add("groupId", groupId.ToString()!);
+            if (from != null)
+                parameters.Add("from", from.Value.ToString("O"));
+            if (to != null)
+                parameters.Add("to", to.Value.ToString("O"));
+            if (eventType != null)
+                parameters.Add("eventType", eventType.ToString()!);
+            if (page != null)
+                parameters.Add("page", page.ToString()!);
+            if (pageSize != null)
+                parameters.Add("pageSize", pageSize.ToString()!);
+
+            await GetPageAsync("copy/journal", onSuccess, onError ?? (x => NotifyError("Get Copy Journal", x)), true, parameters);
+        }
+    }
+}

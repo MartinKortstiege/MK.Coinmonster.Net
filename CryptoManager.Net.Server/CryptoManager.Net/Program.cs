@@ -3,7 +3,9 @@ using CryptoManager.Net;
 using CryptoManager.Net.Analyzers;
 using CryptoManager.Net.Auth;
 using CryptoManager.Net.Caching;
+using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
+using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Models;
 using CryptoManager.Net.Processor.FiatPrices;
 using CryptoManager.Net.Processor.Symbols;
@@ -60,6 +62,9 @@ builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();
 builder.Services.AddSingleton<UserSubscriptionService>();
+
+builder.Services.AddScoped<IAccountResolver, AccountResolver>();
+builder.Services.AddScoped<ICopyJournal, CopyJournal>();
 
 builder.Services.AddTransient<JwtService>();
 builder.Services.AddTransient<AuthService>();

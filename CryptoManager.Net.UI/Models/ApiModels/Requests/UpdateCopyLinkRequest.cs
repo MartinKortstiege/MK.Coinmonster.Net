@@ -1,0 +1,12 @@
+namespace CryptoManager.Net.UI.Models.ApiModels.Requests
+{
+    public class UpdateCopyLinkRequest
+    {
+        public decimal Factor { get; set; } = 1.0m;
+        public decimal? MinProfitRatePct { get; set; }
+        public decimal? MinProfitAmount { get; set; }
+        public decimal? MaxSlPct { get; set; }
+        public decimal? TrailingSlPct { get; set; }
+        public bool Enabled { get; set; } = true;
+    }
+}

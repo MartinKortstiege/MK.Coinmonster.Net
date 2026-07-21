@@ -30,6 +30,7 @@ builder.Services.AddScoped<OrderService>();
 builder.Services.AddScoped<BalanceService>();
 builder.Services.AddScoped<ApiKeyService>();
 builder.Services.AddScoped<QuickViewService>();
+builder.Services.AddScoped<CopyService>();
 
 builder.Services.AddScoped<StreamService>();
 
