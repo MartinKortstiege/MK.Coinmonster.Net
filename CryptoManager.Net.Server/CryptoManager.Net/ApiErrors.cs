@@ -23,6 +23,7 @@ namespace CryptoManager.Net
         public static ApiError DuplicateChildInGroup { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 14).ToString(), "This account is already a child in this group");
         public static ApiError CopyGroupHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 15).ToString(), "Copy group has open copy trades and cannot be deleted");
         public static ApiError CopyLinkHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 16).ToString(), "Copy link has open copy trades and cannot be deleted");
+        public static ApiError UnsupportedTradingMode { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 17).ToString(), "Master trading mode must be Spot or PerpetualLinear");
     }
 
 }

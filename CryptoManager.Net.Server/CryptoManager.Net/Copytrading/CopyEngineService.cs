@@ -1,0 +1,167 @@
+using CryptoManager.Net.Database;
+using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Publish;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+
+namespace CryptoManager.Net.Copytrading
+{
+    /// <summary>
+    /// Consumes MasterEvents from ChannelRegistrations.MasterEventChannel (SingleReader = true — this
+    /// service's ExecuteAsync loop must be the only caller of IProcessInput&lt;MasterEvent&gt;.ReadAsync) and
+    /// fans out per active CopyLink. Per-group event ordering is achieved by an internal fan-out into one
+    /// unbounded Channel&lt;MasterEvent&gt; + one consumer Task per GroupId, lazily created on first event and
+    /// never torn down while the service runs (a paused/deleted group simply stops receiving events, since
+    /// its MasterTrackerService session already stopped publishing).
+    /// </summary>
+    public class CopyEngineService : IBackgroundService
+    {
+        private readonly ILogger<CopyEngineService> _logger;
+        private readonly IDbContextFactory<TrackerContext> _dbContextFactory;
+        private readonly IProcessInput<MasterEvent> _input;
+        private readonly IServiceScopeFactory _scopeFactory;
+        private readonly TimeSpan _aggregationWindow;
+
+        // Touched only from ExecuteAsync's single loop - no locking needed (mirrors MasterTrackerService._sessions).
+        private readonly Dictionary<int, Channel<MasterEvent>> _groupChannels = new();
+        private readonly Dictionary<int, Task> _groupWorkers = new();
+
+        // Cosmetic aggregation-window bookkeeping only (see MasterOrderClassifier's documented full-fill-only
+        // gap) - touched concurrently by multiple group-worker Tasks, needs to be thread-safe.
+        private readonly ConcurrentDictionary<(int GroupId, string Symbol), DateTime> _lastEntryFilledAt = new();
+
+        public CopyEngineService(
+            ILogger<CopyEngineService> logger,
+            IConfiguration configuration,
+            IDbContextFactory<TrackerContext> dbContextFactory,
+            IProcessInput<MasterEvent> input,
+            IServiceScopeFactory scopeFactory)
+        {
+            _logger = logger;
+            _dbContextFactory = dbContextFactory;
+            _input = input;
+            _scopeFactory = scopeFactory;
+            _aggregationWindow = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:AggregationWindowSeconds") ?? 5);
+        }
+
+        public async Task ExecuteAsync(CancellationToken ct)
+        {
+            while (true)
+            {
+                PublishItem<MasterEvent>? item;
+                try
+                {
+                    item = await _input.ReadAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                if (item == null)
+                    break;
+
+                foreach (var evt in item.Data)
+                {
+                    var channel = GetOrCreateGroupChannel(evt.GroupId, ct);
+                    await channel.Writer.WriteAsync(evt, ct);
+                }
+            }
+
+            foreach (var channel in _groupChannels.Values)
+                channel.Writer.TryComplete();
+
+            try
+            {
+                await Task.WhenAll(_groupWorkers.Values);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "CopyEngineService: error awaiting group worker shutdown");
+            }
+        }
+
+        private Channel<MasterEvent> GetOrCreateGroupChannel(int groupId, CancellationToken ct)
+        {
+            if (_groupChannels.TryGetValue(groupId, out var existing))
+                return existing;
+
+            var channel = Channel.CreateUnbounded<MasterEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+            _groupChannels[groupId] = channel;
+            _groupWorkers[groupId] = Task.Run(() => GroupWorkerLoopAsync(groupId, channel.Reader, ct), CancellationToken.None);
+            return channel;
+        }
+
+        private async Task GroupWorkerLoopAsync(int groupId, ChannelReader<MasterEvent> reader, CancellationToken ct)
+        {
+            try
+            {
+                await foreach (var evt in reader.ReadAllAsync(ct))
+                {
+                    try
+                    {
+                        await ProcessEventAsync(groupId, evt, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "CopyEngine group {GroupId} event processing failed for {EventType}/{OrderId}", groupId, evt.Type, evt.ExchangeOrderId);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        private async Task ProcessEventAsync(int groupId, MasterEvent evt, CancellationToken ct)
+        {
+            // Only Entry/ExitFilled are executed here - TpSet/TpMoved/... are US-6 territory, ignore cheaply
+            // before spending a DB round-trip.
+            if (evt.Type != MasterEventType.EntryFilled && evt.Type != MasterEventType.ExitFilled)
+                return;
+
+            List<int> enabledLinkIds;
+            using (var db = _dbContextFactory.CreateDbContext())
+            {
+                var group = await db.CopyGroups.Include(x => x.Links).SingleOrDefaultAsync(x => x.Id == groupId, ct);
+                if (group == null || group.Status != CopyGroupStatus.Active) // pause takes effect before any executor step
+                    return;
+
+                enabledLinkIds = group.Links.Where(x => x.Enabled).Select(x => x.Id).ToList();
+            }
+
+            var isFollowupBuildout = false;
+            if (evt.Type == MasterEventType.EntryFilled)
+            {
+                var key = (groupId, evt.Symbol);
+                var now = DateTime.UtcNow;
+                if (_lastEntryFilledAt.TryGetValue(key, out var last) && now - last <= _aggregationWindow)
+                    isFollowupBuildout = true;
+                _lastEntryFilledAt[key] = now;
+            }
+
+            // Sequential fan-out (not Task.WhenAll) - simpler/deterministic for v1; each link gets its own
+            // fresh scope, so one link's failure never corrupts state used by the others.
+            foreach (var linkId in enabledLinkIds)
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var executor = scope.ServiceProvider.GetRequiredService<CopyTradeExecutor>();
+                try
+                {
+                    if (evt.Type == MasterEventType.EntryFilled)
+                        await executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout, ct);
+                    else
+                        await executor.HandleExitFilledAsync(groupId, linkId, evt, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "CopyEngine link {LinkId} failed processing event {EventType}/{OrderId}", linkId, evt.Type, evt.ExchangeOrderId);
+                }
+            }
+        }
+    }
+}

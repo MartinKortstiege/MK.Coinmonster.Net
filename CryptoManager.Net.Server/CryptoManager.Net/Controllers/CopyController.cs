@@ -1,3 +1,4 @@
+using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
@@ -33,7 +34,7 @@ namespace CryptoManager.Net.Controllers
             var groups = await query
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .Select(x => new { x.Id, x.Name, x.Status, x.MasterAccountId, x.CreatedAt, x.UpdatedAt, ChildCount = x.Links.Count })
+                .Select(x => new { x.Id, x.Name, x.Status, x.MasterAccountId, x.MasterTradingMode, x.CreatedAt, x.UpdatedAt, ChildCount = x.Links.Count })
                 .AsNoTracking()
                 .ToListAsync();
 
@@ -45,6 +46,7 @@ namespace CryptoManager.Net.Controllers
                 Status = x.Status,
                 MasterAccountId = x.MasterAccountId,
                 MasterAccountLabel = labels.GetValueOrDefault(x.MasterAccountId, string.Empty),
+                MasterTradingMode = x.MasterTradingMode,
                 ChildCount = x.ChildCount,
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt
@@ -54,6 +56,9 @@ namespace CryptoManager.Net.Controllers
         [HttpPost("groups")]
         public async Task<ApiResult<int>> AddGroupAsync(AddCopyGroupRequest request)
         {
+            if (request.MasterTradingMode is not (TradingMode.Spot or TradingMode.PerpetualLinear))
+                return ApiResult<int>.Error(ApiErrors.UnsupportedTradingMode);
+
             var master = await _accountResolver.ResolveAsync(UserId, request.MasterAccountId);
             if (master == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -68,6 +73,7 @@ namespace CryptoManager.Net.Controllers
                 UserId = UserId,
                 Name = request.Name,
                 MasterAccountId = request.MasterAccountId,
+                MasterTradingMode = request.MasterTradingMode,
                 Status = CopyGroupStatus.Active,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -77,7 +83,7 @@ namespace CryptoManager.Net.Controllers
 
             await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.GroupCreated,
                 before: null,
-                after: new { group.Name, group.MasterAccountId });
+                after: new { group.Name, group.MasterAccountId, group.MasterTradingMode });
 
             return ApiResult<int>.Ok(group.Id);
         }
@@ -99,6 +105,7 @@ namespace CryptoManager.Net.Controllers
                 Status = group.Status,
                 MasterAccountId = group.MasterAccountId,
                 MasterAccountLabel = labels.GetValueOrDefault(group.MasterAccountId, string.Empty),
+                MasterTradingMode = group.MasterTradingMode,
                 CreatedAt = group.CreatedAt,
                 UpdatedAt = group.UpdatedAt,
                 Links = group.Links.Select(x => ToApiCopyLink(x, labels)).ToList()

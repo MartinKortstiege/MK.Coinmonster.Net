@@ -16,6 +16,17 @@
                     <MudSelectItem Value="@((int?)account.Key)">@account.Value</MudSelectItem>
                 }
             </MudSelect>
+            @if (IsEditMode)
+            {
+                <MudField Label="Trading mode">@(MasterTradingMode == TradingMode.Spot ? "Spot" : "Futures")</MudField>
+            }
+            else
+            {
+                <MudSelect T="TradingMode" Label="Trading mode" HelperText="Cannot be changed after the group is created" @bind-Value="MasterTradingMode" Required="true">
+                    <MudSelectItem Value="TradingMode.Spot">Spot</MudSelectItem>
+                    <MudSelectItem Value="TradingMode.PerpetualLinear">Futures</MudSelectItem>
+                </MudSelect>
+            }
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -29,6 +40,7 @@
 
     public string Name { get; set; } = string.Empty;
     public int? MasterAccountId { get; set; }
+    public TradingMode MasterTradingMode { get; set; } = TradingMode.Spot;
 
     [Parameter]
     public ApiCopyGroupDetails? ExistingGroup { get; set; }
@@ -52,6 +64,7 @@
         {
             Name = ExistingGroup.Name;
             MasterAccountId = ExistingGroup.MasterAccountId;
+            MasterTradingMode = ExistingGroup.MasterTradingMode;
         }
     }
 
@@ -72,7 +85,8 @@
             MudDialog!.Close(DialogResult.Ok(new AddCopyGroupRequest
             {
                 Name = Name,
-                MasterAccountId = MasterAccountId!.Value
+                MasterAccountId = MasterAccountId!.Value,
+                MasterTradingMode = MasterTradingMode
             }));
         }
     }

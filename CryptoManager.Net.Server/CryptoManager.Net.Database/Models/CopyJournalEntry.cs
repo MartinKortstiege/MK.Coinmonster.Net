@@ -49,6 +49,20 @@ namespace CryptoManager.Net.Database.Models
         Error,
         ForceCopy,
         ApprovalSent,
-        ApprovalAnswer
+        ApprovalAnswer,
+
+        // Granular master-tracker events (US-3); MasterFill above is now unused going forward but
+        // kept in place to avoid renumbering existing values (this enum is stored as int in SQL).
+        MasterEntryFilled,
+        MasterExitFilled,
+        MasterTpSet,
+        MasterTpMoved,
+        MasterTpCancelled,
+        MasterSlSet,
+        MasterSlMoved,
+        MasterSlCancelled,
+
+        // CopyEngine events (US-4)
+        DailyLimitExceeded
     }
 }

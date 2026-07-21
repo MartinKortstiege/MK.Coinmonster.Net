@@ -1,0 +1,70 @@
+using CryptoExchange.Net;
+using Microsoft.Extensions.Configuration;
+using System.Collections.Concurrent;
+
+namespace CryptoManager.Net.Copytrading
+{
+    public enum VolumeRejectCode
+    {
+        MinOrderSize,
+        QuoteMismatch,
+        SymbolNotTradable
+    }
+
+    public record VolumeResult(decimal? ChildQty, VolumeRejectCode? RejectCode);
+
+    /// <summary>
+    /// Rounds a Master quantity (x Factor) onto the Child exchange's symbol trading rules. The local
+    /// ExchangeSymbol DB table can't be used here — it's Spot-only (no futures symbol pipeline exists in
+    /// this repo) and its PriceStep column is silently never populated by SymbolsProcessService. Instead
+    /// this maintains its own short-lived live-fetched cache, per exchange+trading-mode (one API call
+    /// populates the whole symbol table for that exchange, mirroring SymbolPublishService's own pattern).
+    /// Registered as a singleton — the cache must be shared across all groups/links/events.
+    /// </summary>
+    public class VolumeCalculator
+    {
+        private readonly TimeSpan _cacheTtl;
+        private readonly ConcurrentDictionary<string, (DateTime FetchedAt, IReadOnlyList<SymbolRules> Rules)> _cache = new();
+
+        public VolumeCalculator(IConfiguration configuration)
+        {
+            _cacheTtl = TimeSpan.FromMinutes(configuration.GetValue<int?>("Copytrading:SymbolRulesCacheTtlMinutes") ?? 10);
+        }
+
+        public async Task<VolumeResult> CalculateAsync(IChildTradingClient client, string cacheKey, string masterBaseAsset, string masterQuoteAsset, decimal masterQty, decimal factor, decimal referencePrice, CancellationToken ct)
+        {
+            var rules = await GetRulesAsync(client, cacheKey, ct);
+
+            var match = rules.FirstOrDefault(x => x.BaseAsset.Equals(masterBaseAsset, StringComparison.OrdinalIgnoreCase) && x.QuoteAsset.Equals(masterQuoteAsset, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
+            {
+                var baseExists = rules.Any(x => x.BaseAsset.Equals(masterBaseAsset, StringComparison.OrdinalIgnoreCase));
+                return new VolumeResult(null, baseExists ? VolumeRejectCode.QuoteMismatch : VolumeRejectCode.SymbolNotTradable);
+            }
+
+            if (!match.Trading)
+                return new VolumeResult(null, VolumeRejectCode.SymbolNotTradable);
+
+            var raw = masterQty * factor;
+            var rounded = ExchangeHelpers.ApplyRules(raw, match.QuantityDecimals, match.QuantityStep);
+
+            if (match.MinTradeQuantity.HasValue && rounded < match.MinTradeQuantity.Value)
+                return new VolumeResult(null, VolumeRejectCode.MinOrderSize);
+
+            if (match.MinNotionalValue.HasValue && rounded * referencePrice < match.MinNotionalValue.Value)
+                return new VolumeResult(null, VolumeRejectCode.MinOrderSize);
+
+            return new VolumeResult(rounded, null);
+        }
+
+        private async Task<IReadOnlyList<SymbolRules>> GetRulesAsync(IChildTradingClient client, string cacheKey, CancellationToken ct)
+        {
+            if (_cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.FetchedAt < _cacheTtl)
+                return cached.Rules;
+
+            var rules = await client.GetAllSymbolRulesAsync(ct);
+            _cache[cacheKey] = (DateTime.UtcNow, rules);
+            return rules;
+        }
+    }
+}

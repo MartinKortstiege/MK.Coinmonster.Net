@@ -48,6 +48,9 @@ builder.Services.AddSingleton<IProcessInput<Symbol>, ChannelSymbolProcessInput>(
 builder.Services.AddSingleton<IProcessInput<Ticker>, ChannelTickerProcessInput>(x => new ChannelTickerProcessInput(ChannelRegistrations.TickerChannel.Reader));
 builder.Services.AddSingleton<IProcessInput<FiatPrice>, ChannelFiatPriceProcessInput>(x => new ChannelFiatPriceProcessInput(ChannelRegistrations.FiatPriceChannel.Reader));
 builder.Services.AddSingleton<IProcessInput<PendingAssetCalculation>, ChannelAssetCalculationProcessInput>(x => new ChannelAssetCalculationProcessInput(ChannelRegistrations.AssetCalculationChannel.Reader));
+builder.Services.AddSingleton<IPublishOutput<MasterEvent>, ChannelMasterEventPublishOutput>(x => new ChannelMasterEventPublishOutput(ChannelRegistrations.MasterEventChannel.Writer));
+builder.Services.AddSingleton<IProcessInput<MasterEvent>, ChannelMasterEventProcessInput>(x => new ChannelMasterEventProcessInput(ChannelRegistrations.MasterEventChannel.Reader));
+builder.Services.AddSingleton<IMasterEventSourceFactory, SdkMasterEventSourceFactory>();
 builder.Services.AddAsSingletonAndBackgroundService<SymbolsProcessService>();
 builder.Services.AddAsSingletonAndBackgroundService<SymbolPublishService>();
 builder.Services.AddAsSingletonAndBackgroundService<TickerProcessService>();
@@ -58,6 +61,11 @@ builder.Services.AddAsSingletonAndBackgroundService<AssetCalculationProcessServi
 builder.Services.AddAsSingletonAndBackgroundService<SymbolUsdVolumeService>();
 builder.Services.AddAsSingletonAndBackgroundService<UserPortfolioSnapshotService>();
 builder.Services.AddAsSingletonAndBackgroundService<AssetStatsAnalyzerService>();
+builder.Services.AddAsSingletonAndBackgroundService<MasterTrackerService>();
+builder.Services.AddAsSingletonAndBackgroundService<CopyEngineService>();
+builder.Services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();
+builder.Services.AddSingleton<VolumeCalculator>();
+builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();

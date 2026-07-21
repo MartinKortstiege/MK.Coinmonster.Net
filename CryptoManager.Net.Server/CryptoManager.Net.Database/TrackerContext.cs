@@ -24,6 +24,7 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyLink> CopyLinks { get; set; }
         public DbSet<CopyTrade> CopyTrades { get; set; }
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
+        public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
 
         protected TrackerContext()
         {
@@ -94,6 +95,12 @@ namespace CryptoManager.Net.Database
                 .WithMany()
                 .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<ProcessedMasterEvent>()
+                .HasOne(x => x.CopyGroup)
+                .WithMany()
+                .HasForeignKey(x => x.CopyGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
         }
     }
 }

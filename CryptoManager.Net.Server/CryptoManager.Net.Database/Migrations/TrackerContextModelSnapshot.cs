@@ -64,6 +64,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<int>("MasterAccountId")
                         .HasColumnType("int");
 
+                    b.Property<int>("MasterTradingMode")
+                        .HasColumnType("int");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -444,6 +447,32 @@ namespace CryptoManager.Net.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("FiatPrices");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedMasterEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("CopyGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ExchangeEventId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyGroupId", "ExchangeEventId")
+                        .IsUnique();
+
+                    b.ToTable("ProcessedMasterEvents");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.RefreshToken", b =>
@@ -938,6 +967,17 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyLink");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedMasterEvent", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyGroup", "CopyGroup")
+                        .WithMany()
+                        .HasForeignKey("CopyGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CopyGroup");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.UserApiKey", b =>
