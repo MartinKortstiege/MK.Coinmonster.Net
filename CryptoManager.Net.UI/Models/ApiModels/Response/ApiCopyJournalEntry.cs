@@ -27,7 +27,15 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         Error,
         ForceCopy,
         ApprovalSent,
-        ApprovalAnswer
+        ApprovalAnswer,
+        // Note: this enum was already missing MasterEntryFilled/MasterExitFilled/MasterTpSet/MasterTpMoved/
+        // MasterTpCancelled/MasterSlSet/MasterSlMoved/MasterSlCancelled/DailyLimitExceeded (added to the
+        // server-side CryptoManager.Net.Database.Models.CopyJournalEventType before Prompt 2.4) - a
+        // pre-existing gap, not introduced here. Only the values this change adds are kept in sync below.
+        MasterEntryOrderPlaced,
+        MasterEntryOrderMoved,
+        MasterEntryOrderCancelled,
+        EntryOrderSynced
     }
 
     public record ApiCopyJournalEntry

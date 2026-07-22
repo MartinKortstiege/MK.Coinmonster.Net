@@ -185,6 +185,10 @@ namespace CryptoManager.Net.Database.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("ChildEntryOrderId")
                         .HasColumnType("nvarchar(max)");
 
@@ -211,6 +215,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("EntryAmendCount")
+                        .HasColumnType("int");
+
                     b.Property<decimal>("MasterEntryPrice")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
@@ -224,6 +231,10 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasColumnType("decimal(28,8)");
 
                     b.Property<string>("MasterTradeIds")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("QuoteAsset")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 

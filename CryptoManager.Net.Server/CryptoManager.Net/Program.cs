@@ -20,6 +20,7 @@ using CryptoManager.Net.Subscriptions.Tickers;
 using CryptoManager.Net.Subscriptions.Trades;
 using CryptoManager.Net.Subscriptions.User;
 using CryptoManager.Net.Websockets;
+using CryptoExchange.Net.SharedApis;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json.Serialization;
 
@@ -39,6 +40,15 @@ builder.Services.AddCryptoClients(options =>
 {
     options.CachingEnabled = false;
 });
+
+// Bybit's V5 API requires either a Symbol or a SettleAsset filter when listing futures orders/
+// positions/symbols without a specific symbol (which is exactly what MasterTrackerService's futures
+// tracker and VolumeCalculator's symbol-rules fetch do). CryptoClients.Net's Bybit tracker factory
+// doesn't forward a per-call ExchangeParameters for this, so it must be set as a process-wide static
+// default instead (ExchangeParameters.HasValue/GetValue always fall back to this regardless of
+// whether a per-call value was supplied). Defaults to USDT-margined linear perpetuals — would need to
+// become configurable per group/account if USDC-margined support is ever needed.
+ExchangeParameters.SetStaticParameter("Bybit", "SettleAsset", "USDT");
 
 builder.Services.AddSingleton<IPublishOutput<Symbol>, ChannelSymbolPublishOutput>(x => new ChannelSymbolPublishOutput(ChannelRegistrations.SymbolChannel.Writer));
 builder.Services.AddSingleton<IPublishOutput<Ticker>, ChannelTickerPublishOutput>(x => new ChannelTickerPublishOutput(ChannelRegistrations.TickerChannel.Writer));
@@ -61,6 +71,8 @@ builder.Services.AddAsSingletonAndBackgroundService<AssetCalculationProcessServi
 builder.Services.AddAsSingletonAndBackgroundService<SymbolUsdVolumeService>();
 builder.Services.AddAsSingletonAndBackgroundService<UserPortfolioSnapshotService>();
 builder.Services.AddAsSingletonAndBackgroundService<AssetStatsAnalyzerService>();
+builder.Services.AddAsSingletonAndBackgroundService<PositionReconciliationService>();
+builder.Services.AddSingleton<IReconciliationTrigger>(x => x.GetRequiredService<PositionReconciliationService>());
 builder.Services.AddAsSingletonAndBackgroundService<MasterTrackerService>();
 builder.Services.AddAsSingletonAndBackgroundService<CopyEngineService>();
 builder.Services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();

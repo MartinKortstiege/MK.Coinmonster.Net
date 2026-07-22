@@ -22,6 +22,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IMasterEventSourceFactory _eventSourceFactory;
         private readonly IPublishOutput<MasterEvent> _publishOutput;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IReconciliationTrigger? _reconciliationTrigger;
         private readonly TimeSpan _configWatchInterval;
 
         private readonly Dictionary<int, MasterGroupSession> _sessions = new();
@@ -32,13 +33,15 @@ namespace CryptoManager.Net.Copytrading
             IDbContextFactory<TrackerContext> dbContextFactory,
             IMasterEventSourceFactory eventSourceFactory,
             IPublishOutput<MasterEvent> publishOutput,
-            IServiceScopeFactory scopeFactory)
+            IServiceScopeFactory scopeFactory,
+            IReconciliationTrigger? reconciliationTrigger = null)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
             _eventSourceFactory = eventSourceFactory;
             _publishOutput = publishOutput;
             _scopeFactory = scopeFactory;
+            _reconciliationTrigger = reconciliationTrigger;
             _configWatchInterval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ConfigWatchIntervalSeconds") ?? 30);
         }
 
@@ -129,11 +132,17 @@ namespace CryptoManager.Net.Copytrading
             source.SpotOrdersUpdated += orders => session.HandleSpotOrdersAsync(orders, evt => HandleEventAsync(session, evt));
             source.FuturesOrdersUpdated += orders => session.HandleFuturesOrdersAsync(orders, evt => HandleEventAsync(session, evt));
             source.PositionsUpdated += positions => session.HandlePositionsAsync(positions, evt => HandleEventAsync(session, evt));
+            // A (re)connect is exactly the window in which an order/position update could have been missed
+            // (dropped mid-disconnect, or raced against the disconnect detection itself) - request an
+            // out-of-cycle PositionReconciliationService sweep instead of waiting for its own timer. Fires on
+            // the initial connect too (harmless — same effect as that service's own startup pass) as well as
+            // on every reconnect, which is the case this actually exists for.
+            source.ConnectedChanged += connected => { if (connected) _reconciliationTrigger?.RequestReconciliation(); };
 
-            var started = await source.StartAsync(ct);
+            var (started, error) = await source.StartAsync(ct);
             if (!started)
             {
-                _logger.LogWarning("Failed to start master tracking session for group {GroupId} on {Exchange}, will retry on next config-watch pass", group.Id, master.Exchange);
+                _logger.LogWarning("Failed to start master tracking session for group {GroupId} on {Exchange} ({TradingMode}): {Error}. Will retry on next config-watch pass", group.Id, master.Exchange, group.MasterTradingMode, error);
                 await source.DisposeAsync();
                 return;
             }
@@ -182,6 +191,9 @@ namespace CryptoManager.Net.Copytrading
             MasterEventType.SlSet => CopyJournalEventType.MasterSlSet,
             MasterEventType.SlMoved => CopyJournalEventType.MasterSlMoved,
             MasterEventType.SlCancelled => CopyJournalEventType.MasterSlCancelled,
+            MasterEventType.EntryOrderPlaced => CopyJournalEventType.MasterEntryOrderPlaced,
+            MasterEventType.EntryOrderMoved => CopyJournalEventType.MasterEntryOrderMoved,
+            MasterEventType.EntryOrderCancelled => CopyJournalEventType.MasterEntryOrderCancelled,
             _ => throw new ArgumentOutOfRangeException(nameof(type))
         };
     }

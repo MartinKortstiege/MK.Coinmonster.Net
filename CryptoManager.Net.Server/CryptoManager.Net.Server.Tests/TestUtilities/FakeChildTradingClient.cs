@@ -13,6 +13,8 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public required string QuoteAsset { get; init; }
         public SharedOrderSide Side { get; init; }
         public decimal Quantity { get; init; }
+        public decimal? Price { get; init; }
+        public SharedOrderType Type { get; init; } = SharedOrderType.Market;
         public SharedOrderStatus Status { get; set; }
         public decimal? AveragePrice { get; set; }
     }
@@ -25,21 +27,39 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
     {
         public List<SymbolRules> Rules { get; } = new();
         public List<FakeOrder> Orders { get; } = new();
+        /// <summary>Simulated open Futures positions, keyed by whichever account (Master or Child) a
+        /// FakeChildTradingClient was created for — see FakeChildTradingClientFactory.</summary>
+        public Dictionary<int, List<SharedPosition>> PositionsByAccountId { get; } = new();
         public bool AutoFill { get; set; } = true;
         public bool NextPlaceShouldFail { get; set; }
+        public bool NextTpSlSetShouldFail { get; set; }
         public int GetAllSymbolRulesCallCount;
+        public int SetPositionTpSlCallCount;
+        public int CancelPositionTpSlCallCount;
 
         private int _nextOrderId = 1;
         public string NextOrderId() => (_nextOrderId++).ToString();
+
+        public List<SharedPosition> PositionsFor(int accountId)
+        {
+            if (!PositionsByAccountId.TryGetValue(accountId, out var positions))
+            {
+                positions = new List<SharedPosition>();
+                PositionsByAccountId[accountId] = positions;
+            }
+            return positions;
+        }
     }
 
     public class FakeChildTradingClient : IChildTradingClient
     {
         private readonly FakeExchangeState _state;
+        private readonly int _accountId;
 
-        public FakeChildTradingClient(FakeExchangeState state)
+        public FakeChildTradingClient(FakeExchangeState state, int accountId = 0)
         {
             _state = state;
+            _accountId = accountId;
         }
 
         public Task<IReadOnlyList<SymbolRules>> GetAllSymbolRulesAsync(CancellationToken ct)
@@ -48,7 +68,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult<IReadOnlyList<SymbolRules>>(_state.Rules.ToList());
         }
 
-        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, CancellationToken ct)
+        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, CancellationToken ct)
         {
             if (_state.NextPlaceShouldFail)
             {
@@ -72,6 +92,34 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(order.OrderId));
         }
 
+        public Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, CancellationToken ct)
+        {
+            if (_state.NextPlaceShouldFail)
+            {
+                _state.NextPlaceShouldFail = false;
+                return Task.FromResult(Failure(ArgumentError.Invalid("Balance", "Simulated insufficient balance")));
+            }
+
+            // Always stays Open regardless of AutoFill - unlike a Market order, a real Limit order only
+            // fills once the price actually reaches it, which this fake doesn't simulate via price movement.
+            // Tests that need "the mirrored Limit order eventually filled too" flip FakeOrder.Status directly.
+            var order = new FakeOrder
+            {
+                OrderId = _state.NextOrderId(),
+                ClientOrderId = clientOrderId,
+                BaseAsset = baseAsset,
+                QuoteAsset = quoteAsset,
+                Side = side,
+                Quantity = quantity,
+                Price = price,
+                Type = SharedOrderType.Limit,
+                Status = SharedOrderStatus.Open
+            };
+            _state.Orders.Add(order);
+
+            return Task.FromResult(Success(order.OrderId));
+        }
+
         public Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
         {
             var order = _state.Orders.FirstOrDefault(x => x.OrderId == orderId);
@@ -87,6 +135,15 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(open);
         }
 
+        public Task<IReadOnlyList<ChildOrderSnapshot>> GetAllOpenOrdersAsync(CancellationToken ct)
+        {
+            IReadOnlyList<ChildOrderSnapshot> open = _state.Orders
+                .Where(x => x.Status != SharedOrderStatus.Filled && x.Status != SharedOrderStatus.Canceled)
+                .Select(ToSnapshot)
+                .ToList();
+            return Task.FromResult(open);
+        }
+
         public Task<bool> CancelOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
         {
             var order = _state.Orders.FirstOrDefault(x => x.OrderId == orderId);
@@ -97,7 +154,58 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(true);
         }
 
-        private static ChildOrderSnapshot ToSnapshot(FakeOrder order) => new(order.OrderId, order.ClientOrderId, order.Status, order.AveragePrice, order.Status == SharedOrderStatus.Filled ? order.Quantity : null);
+        public Task<IReadOnlyList<SharedPosition>> GetPositionsAsync(CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<SharedPosition>>(_state.PositionsFor(_accountId).ToList());
+
+        public Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, CancellationToken ct)
+        {
+            _state.SetPositionTpSlCallCount++;
+            if (_state.NextTpSlSetShouldFail)
+            {
+                _state.NextTpSlSetShouldFail = false;
+                return Task.FromResult(Failure(ArgumentError.Invalid("TpSl", "Simulated TP/SL failure")));
+            }
+
+            var position = FindOrCreatePosition(baseAsset, quoteAsset);
+            if (isTakeProfit)
+                position.TakeProfitPrice = triggerPrice;
+            else
+                position.StopLossPrice = triggerPrice;
+
+            return Task.FromResult(Success(string.Empty)); // mirrors Bybit's real adapter, which returns an empty SharedId (no separate order)
+        }
+
+        public Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, CancellationToken ct)
+        {
+            _state.CancelPositionTpSlCallCount++;
+            var position = _state.PositionsFor(_accountId).FirstOrDefault(x => x.Symbol == $"{baseAsset}{quoteAsset}");
+            if (position == null)
+                return Task.FromResult(true); // nothing open to cancel - treat as already-cleared success
+
+            if (isTakeProfit)
+                position.TakeProfitPrice = null;
+            else
+                position.StopLossPrice = null;
+
+            return Task.FromResult(true);
+        }
+
+        private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset)
+        {
+            var symbol = $"{baseAsset}{quoteAsset}";
+            var positions = _state.PositionsFor(_accountId);
+            var existing = positions.FirstOrDefault(x => x.Symbol == symbol);
+            if (existing != null)
+                return existing;
+
+            var created = new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), symbol, 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long };
+            positions.Add(created);
+            return created;
+        }
+
+        private static ChildOrderSnapshot ToSnapshot(FakeOrder order) => new(order.OrderId, order.ClientOrderId, order.Status, order.AveragePrice,
+            order.Status == SharedOrderStatus.Filled ? order.Quantity : null, order.Type, order.Price, order.Quantity,
+            new SharedSymbol(TradingMode.PerpetualLinear, order.BaseAsset, order.QuoteAsset));
 
         private static ExchangeWebResult<string> Success(string orderId) =>
             new ExchangeWebResult<string>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
@@ -114,6 +222,6 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             _state = state;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode) => new FakeChildTradingClient(_state);
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode) => new FakeChildTradingClient(_state, childAccount.Id);
     }
 }

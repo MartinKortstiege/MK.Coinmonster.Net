@@ -60,7 +60,8 @@ namespace CryptoManager.Net.Copytrading
             {
                 foreach (var order in orders)
                 {
-                    var evt = MasterOrderClassifier.ClassifyFuturesOrder(GroupId, MasterAccountId, order, DateTime.UtcNow);
+                    var (evt, newState) = MasterOrderClassifier.ClassifyFuturesOrder(GroupId, MasterAccountId, order, _state, DateTime.UtcNow);
+                    _state = newState;
                     if (evt != null)
                         await onEvent(evt);
                 }

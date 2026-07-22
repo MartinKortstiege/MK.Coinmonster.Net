@@ -94,32 +94,102 @@ namespace CryptoManager.Net.Copytrading
         }
 
         /// <summary>
-        /// Classifies a Futures order update for Entry/Exit only — futures TP/SL is never derived from
-        /// orders, see ClassifyPositionDiff.
+        /// Classifies a Futures order update: Entry/Exit for a Filled order (futures TP/SL is never derived
+        /// from orders, see ClassifyPositionDiff), or EntryOrderPlaced/Moved/Cancelled for a still-open or
+        /// freshly-cancelled Limit entry order (Prompt 2.4) — see ClassifyFuturesEntryOrder.
         /// </summary>
-        public static MasterEvent? ClassifyFuturesOrder(int groupId, int masterAccountId, SharedFuturesOrder order, DateTime timestamp)
+        public static (MasterEvent? Event, MasterTrackingState State) ClassifyFuturesOrder(int groupId, int masterAccountId, SharedFuturesOrder order, MasterTrackingState state, DateTime timestamp)
         {
             if (IsOwnedByEngine(order.ClientOrderId))
-                return null;
+                return (null, state);
 
-            if (order.Status != SharedOrderStatus.Filled)
-                return null;
+            if (order.Status == SharedOrderStatus.Filled)
+                return (ClassifyFuturesFill(groupId, masterAccountId, order, timestamp), state);
 
+            return ClassifyFuturesEntryOrder(groupId, masterAccountId, order, state, timestamp);
+        }
+
+        private static MasterEvent ClassifyFuturesFill(int groupId, int masterAccountId, SharedFuturesOrder order, DateTime timestamp)
+        {
             var qty = GetQuantity(order.QuantityFilled);
             var price = order.AveragePrice ?? order.OrderPrice ?? 0m;
-            // IsCloseOrder == null is treated as "not a close" (EntryFilled). Documented caveat: an exchange
-            // integration that never populates this field on genuine reduce-only closes would misclassify
-            // them as entries; no better native signal exists in the shared model.
-            var eventType = order.IsCloseOrder == true ? MasterEventType.ExitFilled : MasterEventType.EntryFilled;
+            // IsCloseOrder is the primary signal, but confirmed (via decompiling Bybit.Net) that Bybit's
+            // shared-API adapter never populates it - it's always null for every Bybit futures order, which
+            // would silently misclassify every real close as a new EntryFilled. ReduceOnly is a safe
+            // fallback: a reduce-only order can by definition never open a new position from flat, so
+            // ReduceOnly == true is an unambiguous "this is an exit" signal on any exchange that sets it
+            // (confirmed: Bybit does, via GetFuturesOrderAsync's BybitOrder.ReduceOnly mapping).
+            var eventType = order.IsCloseOrder == true || order.ReduceOnly == true ? MasterEventType.ExitFilled : MasterEventType.EntryFilled;
 
             return BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, eventType, qty, price, order.OrderId, timestamp, order);
         }
 
         /// <summary>
-        /// Derives futures TP/SL events by diffing consecutive SharedPosition snapshots (native TakeProfitPrice/
-        /// StopLossPrice fields) — no direction math needed, this works identically for Long and Short.
-        /// Keyed by "{Symbol}|{PositionSide}" to support hedge-mode accounts with simultaneous Long+Short
-        /// positions on the same symbol.
+        /// Prompt 2.4: classifies a still-open (not yet filled) or freshly-cancelled non-reduceOnly Limit
+        /// entry order into EntryOrderPlaced/Moved/Cancelled, keyed by OrderId in
+        /// MasterTrackingState.TrackedEntryOrders (same diff-against-tracked-state pattern
+        /// ClassifySpotTriggerOrder already uses for Spot TP/SL) — so it can be mirrored/adjusted/cancelled
+        /// on the Child before it ever fills, not just replicated after the fact like ClassifyFuturesFill.
+        /// Reduce-only open orders are ignored (TP/SL/exit territory, not entries - Bybit's TP/SL is
+        /// position-based, see ClassifyPositionDiff, not a separate order anyway). Conditional/trigger entry
+        /// orders are a distinct SharedApis concept (IFuturesTriggerOrderRestClient) and out of scope here -
+        /// only plain Limit orders are tracked.
+        /// </summary>
+        private static (MasterEvent?, MasterTrackingState) ClassifyFuturesEntryOrder(int groupId, int masterAccountId, SharedFuturesOrder order, MasterTrackingState state, DateTime timestamp)
+        {
+            if (order.ReduceOnly == true || order.IsCloseOrder == true)
+                return (null, state);
+
+            if (order.OrderType != SharedOrderType.Limit)
+                return (null, state);
+
+            var qty = GetQuantity(order.OrderQuantity);
+            var price = order.OrderPrice ?? 0m;
+
+            if (order.Status == SharedOrderStatus.Canceled)
+            {
+                if (!state.TrackedEntryOrders.ContainsKey(order.OrderId))
+                    return (null, state); // never tracked as open (e.g. added after the fact, or an order type we don't track) - nothing to report
+
+                var newState = state with { TrackedEntryOrders = state.TrackedEntryOrders.Remove(order.OrderId) };
+                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderCancelled, qty, price, order.OrderId, timestamp, order), newState);
+            }
+
+            if (order.Status != SharedOrderStatus.Open)
+                return (null, state);
+
+            if (!state.TrackedEntryOrders.TryGetValue(order.OrderId, out var existing))
+            {
+                var newState = state with { TrackedEntryOrders = state.TrackedEntryOrders.SetItem(order.OrderId, new TrackedEntryOrder(price, qty)) };
+                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderPlaced, qty, price, order.OrderId, timestamp, order), newState);
+            }
+
+            if (existing.Price == price && existing.Qty == qty)
+                return (null, state); // unchanged - a repeated snapshot of the same still-open order
+
+            var movedState = state with { TrackedEntryOrders = state.TrackedEntryOrders.SetItem(order.OrderId, new TrackedEntryOrder(price, qty)) };
+            return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderMoved, qty, price, order.OrderId, timestamp, order), movedState);
+        }
+
+        /// <summary>
+        /// Derives futures TP/SL events, and — independent of ClassifyFuturesOrder's order-fill-based exit
+        /// detection — an ExitFilled event whenever a previously non-zero position size drops to zero, by
+        /// diffing consecutive SharedPosition snapshots (native TakeProfitPrice/StopLossPrice/PositionSize
+        /// fields) — no direction math needed, this works identically for Long and Short. Keyed by
+        /// "{Symbol}|{PositionSide}" to support hedge-mode accounts with simultaneous Long+Short positions on
+        /// the same symbol.
+        ///
+        /// The size-based exit path exists so a close is detected regardless of *why* it happened (TP, SL,
+        /// trailing-stop, manual close, liquidation, ADL) instead of depending solely on classifying a
+        /// specific order fill — but verified (by reading CryptoExchange.Net's PositionTracker.
+        /// HandleUpdateAsync) to be structurally unreachable for Bybit specifically: it only ever synthesizes
+        /// a PositionSize=0 update — on the websocket push AND on its own 30s REST backup poll, since both go
+        /// through that same method — when WebsocketPositionUpdatesAreFullSnapshots is true, which Bybit.Net
+        /// sets to false. For Bybit, PositionReconciliationService's independent REST snapshot (not routed
+        /// through this tracker at all) is the mechanism that actually catches a close with no attributable
+        /// order — e.g. liquidation/ADL. This branch is kept anyway, exchange-agnostically, for any SDK
+        /// adapter where that flag is true and a genuine zero-size push/poll update does arrive, and is
+        /// exercised directly by unit tests feeding a synthetic zero-size SharedPosition.
         /// </summary>
         public static (IReadOnlyList<MasterEvent> Events, MasterTrackingState State) ClassifyPositionDiff(int groupId, int masterAccountId, SharedPosition current, MasterTrackingState state, DateTime timestamp)
         {
@@ -127,8 +197,21 @@ namespace CryptoManager.Net.Copytrading
             state.LastKnownPositions.TryGetValue(key, out var previous);
 
             var events = new List<MasterEvent>();
-            AppendDiffEvent(events, groupId, masterAccountId, current, key, previous?.TakeProfitPrice, current.TakeProfitPrice, isTp: true, timestamp);
-            AppendDiffEvent(events, groupId, masterAccountId, current, key, previous?.StopLossPrice, current.StopLossPrice, isTp: false, timestamp);
+
+            if (previous != null && previous.PositionSize != 0 && current.PositionSize == 0)
+            {
+                // Unlike the bare "key" used for TpSet/SlSet/etc. below, this id folds in the position's own
+                // UpdateTime (falling back to the processing timestamp if the exchange doesn't supply one):
+                // a redelivery of the *same* close after a restart-catchup must still dedup away via
+                // ProcessedMasterEvents (same UpdateTime -> same id), but a genuinely later close of the same
+                // symbol/side (re-entered and closed again) must NOT collide with the first one's dedup row -
+                // it would otherwise be silently and permanently dropped by MasterTrackerService.HandleEventAsync.
+                var exitEventId = $"{key}|{(current.UpdateTime ?? timestamp):O}";
+                events.Add(BuildEvent(groupId, masterAccountId, current.Symbol, current.SharedSymbol, MasterEventType.ExitFilled, previous.PositionSize, current.AverageOpenPrice ?? previous.AverageOpenPrice ?? 0m, exitEventId, timestamp, current));
+            }
+
+            AppendDiffEvent(events, groupId, masterAccountId, current, key, NormalizePrice(previous?.TakeProfitPrice), NormalizePrice(current.TakeProfitPrice), isTp: true, timestamp);
+            AppendDiffEvent(events, groupId, masterAccountId, current, key, NormalizePrice(previous?.StopLossPrice), NormalizePrice(current.StopLossPrice), isTp: false, timestamp);
 
             var newState = state with { LastKnownPositions = state.LastKnownPositions.SetItem(key, current) };
             return (events, newState);
@@ -140,9 +223,17 @@ namespace CryptoManager.Net.Copytrading
         /// </summary>
         public static string BuildDedupKey(MasterEvent evt) => evt.Type switch
         {
-            MasterEventType.TpMoved or MasterEventType.SlMoved => $"{evt.ExchangeOrderId}:{evt.Type}:{evt.Price:0.00000000}",
+            MasterEventType.TpMoved or MasterEventType.SlMoved or MasterEventType.EntryOrderMoved => $"{evt.ExchangeOrderId}:{evt.Type}:{evt.Price:0.00000000}:{evt.Qty:0.00000000}",
             _ => $"{evt.ExchangeOrderId}:{evt.Type}"
         };
+
+        /// <summary>
+        /// Some exchanges (confirmed: Bybit) report TakeProfitPrice/StopLossPrice as 0 rather than null when
+        /// no TP/SL is set (e.g. the very first, flat position snapshot after a tracking session starts).
+        /// Without this, a fresh session would spuriously emit TpSet/SlSet at Price=0 on startup. Treat
+        /// zero-or-below the same as "not set".
+        /// </summary>
+        private static decimal? NormalizePrice(decimal? price) => price is null or <= 0m ? null : price;
 
         private static void AppendDiffEvent(List<MasterEvent> events, int groupId, int masterAccountId, SharedPosition position, string exchangeOrderId, decimal? oldPrice, decimal? newPrice, bool isTp, DateTime timestamp)
         {
@@ -157,7 +248,7 @@ namespace CryptoManager.Net.Copytrading
             else
                 type = isTp ? MasterEventType.TpMoved : MasterEventType.SlMoved;
 
-            events.Add(BuildEvent(groupId, masterAccountId, position.Symbol, position.SharedSymbol, type, position.PositionSize, newPrice ?? oldPrice ?? 0m, exchangeOrderId, timestamp, position));
+            events.Add(BuildEvent(groupId, masterAccountId, position.Symbol, position.SharedSymbol, type, position.PositionSize, newPrice ?? oldPrice ?? 0m, exchangeOrderId, timestamp, position, masterEntryPrice: position.AverageOpenPrice));
         }
 
         private static bool IsOwnedByEngine(string? clientOrderId)
@@ -168,7 +259,7 @@ namespace CryptoManager.Net.Copytrading
         private static decimal GetQuantity(SharedOrderQuantity? quantity)
             => quantity?.QuantityInBaseAsset ?? quantity?.QuantityInContracts ?? quantity?.QuantityInQuoteAsset ?? 0m;
 
-        private static MasterEvent BuildEvent(int groupId, int masterAccountId, string symbol, SharedSymbol? sharedSymbol, MasterEventType type, decimal qty, decimal price, string exchangeOrderId, DateTime timestamp, object raw)
+        private static MasterEvent BuildEvent(int groupId, int masterAccountId, string symbol, SharedSymbol? sharedSymbol, MasterEventType type, decimal qty, decimal price, string exchangeOrderId, DateTime timestamp, object raw, decimal? masterEntryPrice = null)
             => new MasterEvent
             {
                 GroupId = groupId,
@@ -186,7 +277,8 @@ namespace CryptoManager.Net.Copytrading
                 Price = price,
                 ExchangeOrderId = exchangeOrderId,
                 Timestamp = timestamp,
-                RawJson = JsonSerializer.Serialize(raw, raw.GetType(), _jsonOptions)
+                RawJson = JsonSerializer.Serialize(raw, raw.GetType(), _jsonOptions),
+                MasterEntryPrice = masterEntryPrice
             };
     }
 }

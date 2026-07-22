@@ -21,8 +21,17 @@ namespace CryptoManager.Net.Copytrading
     {
         public const string Prefix = "CPY-";
 
-        public static string Build(int copyLinkId, CopyOrderTag tag, int n)
-            => $"{Prefix}{copyLinkId:x8}-{TagText(tag)}{n}";
+        /// <summary>
+        /// revision is 0 for a normal placement (format identical to before this parameter existed - every
+        /// pre-existing caller/test is unaffected), or the CopyTrade.EntryAmendCount at the time of a
+        /// cancel+replace (Prompt 2.4): reusing the exact same id a just-cancelled order already used risks
+        /// the exchange (confirmed: Bybit) rejecting the replacement as a duplicate ClientOrderId, since it
+        /// remembers ids even after cancel/fill.
+        /// </summary>
+        public static string Build(int copyLinkId, CopyOrderTag tag, int n, int revision = 0)
+            => revision == 0
+                ? $"{Prefix}{copyLinkId:x8}-{TagText(tag)}{n}"
+                : $"{Prefix}{copyLinkId:x8}-{TagText(tag)}{n}r{revision}";
 
         public static bool TryParse(string? clientOrderId, out int copyLinkId, out CopyOrderTag tag, out int n)
         {
@@ -45,7 +54,13 @@ namespace CryptoManager.Net.Copytrading
             if (!TryParseTag(tagAndN, out tag, out var tagLength))
                 return false;
 
-            if (!int.TryParse(tagAndN[tagLength..], NumberStyles.None, CultureInfo.InvariantCulture, out n))
+            // A revision suffix ("r{n}", see Build) may follow the number - not exposed via an out-param
+            // here (nothing in production code needs it, only Build's tests do), just excluded from n.
+            var numberPart = tagAndN[tagLength..];
+            var revisionIndex = numberPart.IndexOf('r');
+            var nSpan = revisionIndex >= 0 ? numberPart[..revisionIndex] : numberPart;
+
+            if (!int.TryParse(nSpan, NumberStyles.None, CultureInfo.InvariantCulture, out n))
                 return false;
 
             return true;

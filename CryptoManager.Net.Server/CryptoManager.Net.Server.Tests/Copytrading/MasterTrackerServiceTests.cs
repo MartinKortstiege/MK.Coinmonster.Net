@@ -215,5 +215,42 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             await fixture.Service.ReconcileSessionsAsync(CancellationToken.None);
             Assert.That(fixture.SourceFactory.CreatedSources, Has.Count.EqualTo(1));
         }
+
+        [Test]
+        public async Task SessionConnectedChangeToTrue_RequestsReconciliation()
+        {
+            var dbName = Guid.NewGuid().ToString();
+            var services = new ServiceCollection();
+            services.AddDbContext<TrackerContext>(o => o.UseInMemoryDatabase(dbName));
+            services.AddScoped<ICopyJournal, CopyJournal>();
+            using var provider = services.BuildServiceProvider();
+
+            var dbContextFactory = new TestDbContextFactory(dbName);
+            using (var db = dbContextFactory.CreateDbContext())
+                await AddGroupAsync(db);
+
+            var sourceFactory = new FakeMasterEventSourceFactory();
+            var channel = System.Threading.Channels.Channel.CreateUnbounded<PublishItem<MasterEvent>>();
+            var publishOutput = new ChannelMasterEventPublishOutput(channel.Writer);
+            var trigger = new FakeReconciliationTrigger();
+
+            var service = new MasterTrackerService(
+                NullLogger<MasterTrackerService>.Instance,
+                new ConfigurationBuilder().Build(),
+                dbContextFactory,
+                sourceFactory,
+                publishOutput,
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                trigger);
+
+            await service.ReconcileSessionsAsync(CancellationToken.None);
+            var source = sourceFactory.CreatedSources[0];
+
+            source.EmitConnectedChange(false);
+            Assert.That(trigger.RequestCount, Is.EqualTo(0)); // a drop alone must not trigger - Master REST would be unreachable anyway
+
+            source.EmitConnectedChange(true);
+            Assert.That(trigger.RequestCount, Is.EqualTo(1));
+        }
     }
 }

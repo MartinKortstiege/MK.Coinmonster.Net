@@ -117,11 +117,25 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
+        private static readonly HashSet<MasterEventType> _tpSlEventTypes = new()
+        {
+            MasterEventType.TpSet, MasterEventType.TpMoved, MasterEventType.TpCancelled,
+            MasterEventType.SlSet, MasterEventType.SlMoved, MasterEventType.SlCancelled
+        };
+
+        private static readonly HashSet<MasterEventType> _entryOrderEventTypes = new()
+        {
+            MasterEventType.EntryOrderPlaced, MasterEventType.EntryOrderMoved, MasterEventType.EntryOrderCancelled
+        };
+
         private async Task ProcessEventAsync(int groupId, MasterEvent evt, CancellationToken ct)
         {
-            // Only Entry/ExitFilled are executed here - TpSet/TpMoved/... are US-6 territory, ignore cheaply
-            // before spending a DB round-trip.
-            if (evt.Type != MasterEventType.EntryFilled && evt.Type != MasterEventType.ExitFilled)
+            // Entry/ExitFilled, the six Tp/Sl variants (Prompt 2.3 — CopyTradeExecutor.HandleTpSlEventAsync)
+            // and the three entry-order-mirroring variants (Prompt 2.4 — HandleEntryOrder*Async) are executed
+            // here; anything else is ignored cheaply before spending a DB round-trip.
+            var isTpSlEvent = _tpSlEventTypes.Contains(evt.Type);
+            var isEntryOrderEvent = _entryOrderEventTypes.Contains(evt.Type);
+            if (evt.Type != MasterEventType.EntryFilled && evt.Type != MasterEventType.ExitFilled && !isTpSlEvent && !isEntryOrderEvent)
                 return;
 
             List<int> enabledLinkIds;
@@ -154,8 +168,16 @@ namespace CryptoManager.Net.Copytrading
                 {
                     if (evt.Type == MasterEventType.EntryFilled)
                         await executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout, ct);
-                    else
+                    else if (evt.Type == MasterEventType.ExitFilled)
                         await executor.HandleExitFilledAsync(groupId, linkId, evt, ct);
+                    else if (isTpSlEvent)
+                        await executor.HandleTpSlEventAsync(groupId, linkId, evt, ct);
+                    else if (evt.Type == MasterEventType.EntryOrderPlaced)
+                        await executor.HandleEntryOrderPlacedAsync(groupId, linkId, evt, ct);
+                    else if (evt.Type == MasterEventType.EntryOrderMoved)
+                        await executor.HandleEntryOrderMovedAsync(groupId, linkId, evt, ct);
+                    else
+                        await executor.HandleEntryOrderCancelledAsync(groupId, linkId, evt, ct);
                 }
                 catch (Exception ex)
                 {

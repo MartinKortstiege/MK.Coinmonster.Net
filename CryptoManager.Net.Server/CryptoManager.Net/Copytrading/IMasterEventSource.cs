@@ -20,7 +20,10 @@ namespace CryptoManager.Net.Copytrading
         /// <summary>Futures only.</summary>
         event Func<SharedPosition[], Task>? PositionsUpdated;
 
-        Task<bool> StartAsync(CancellationToken ct);
+        /// <summary>Error is populated with the underlying failure reason (tracker creation failed, or the
+        /// exchange rejected the connection/authentication) whenever Success is false — surfaced so callers
+        /// can log something more actionable than a bare "failed to start".</summary>
+        Task<(bool Success, string? Error)> StartAsync(CancellationToken ct);
         Task StopAsync();
     }
 

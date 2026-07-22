@@ -14,6 +14,15 @@ namespace CryptoManager.Net.Database.Models
         public string MasterOrderId { get; set; } = string.Empty;
         public string MasterTradeIds { get; set; } = "[]";
         public string Symbol { get; set; } = string.Empty;
+        /// <summary>
+        /// Populated from MasterEvent.BaseAsset/QuoteAsset at CopyTrade creation time - kept alongside the
+        /// combined Symbol so callers that only have the CopyTrade row (e.g.
+        /// PositionReconciliationService's open-order safety net, Prompt 2.4) can still build a SharedSymbol
+        /// without having to split Symbol themselves (not reliably possible in general — quote assets vary
+        /// by exchange/pair, e.g. USDT/USDC/USD/BTC/ETH).
+        /// </summary>
+        public string BaseAsset { get; set; } = string.Empty;
+        public string QuoteAsset { get; set; } = string.Empty;
         public SharedOrderSide Side { get; set; }
 
         [Precision(28, 8)]
@@ -39,6 +48,16 @@ namespace CryptoManager.Net.Database.Models
         public CopyTradeSlMode SlMode { get; set; }
         public CopyTradeStatus Status { get; set; }
 
+        /// <summary>
+        /// Incremented each time an open mirrored entry Limit order is cancel+replaced (Master amended
+        /// price/qty, or the race-condition escalation in CopyTradeExecutor.HandleEntryFilledAsync cancels a
+        /// still-open Limit and places a Market order instead). Durably persisted before each replace attempt
+        /// so a crash mid-replace resumes deterministically - fed into CopyOrderIds.Build's revision
+        /// parameter to avoid reusing a ClientOrderId a just-cancelled order already used (Bybit remembers
+        /// ClientOrderIds even after cancel/fill and rejects a repeat).
+        /// </summary>
+        public int EntryAmendCount { get; set; }
+
         public string? RejectReasonCode { get; set; }
         public string? RejectDetailJson { get; set; }
 
@@ -61,6 +80,8 @@ namespace CryptoManager.Net.Database.Models
         Rejected,
         AwaitingApproval,
         Closed,
-        Error
+        Error,
+        /// <summary>Queued (Pending, a mirrored entry Limit order was open) but the Master's order was cancelled before it ever filled - nothing was really opened.</summary>
+        Cancelled
     }
 }

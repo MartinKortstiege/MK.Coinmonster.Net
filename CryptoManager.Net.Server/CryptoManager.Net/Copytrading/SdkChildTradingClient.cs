@@ -48,7 +48,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var result = await _client.GetFuturesSymbolsAsync(_account.Exchange, new GetSymbolsRequest(_tradingMode), ct);
+                var result = await _client.GetFuturesSymbolsAsync(_account.Exchange, new GetSymbolsRequest(_tradingMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
                 if (!result.Success)
                     return [];
 
@@ -56,12 +56,14 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, CancellationToken ct)
+        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
             if (_tradingMode == TradingMode.Spot)
             {
+                // No leverage/position concept on Spot - reduceOnly doesn't apply, PlaceSpotOrderRequest has
+                // no equivalent parameter.
                 // Some exchanges require a price to be sent even for market orders so they can calculate a
                 // slippage and simulate a market order even if the exchange doesn't directly support it.
                 // Same check OrdersController.PlaceOrderAsync already uses for user-placed orders.
@@ -80,9 +82,16 @@ namespace CryptoManager.Net.Copytrading
                 if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceFuturesOrderRequest.Price)))
                     futuresPrice = referencePrice;
 
-                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, clientOrderId: clientOrderId), ct);
+                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId), ct);
                 return result.As(result.Data?.Id!);
             }
+        }
+
+        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId), ct);
+            return result.As(result.Data?.Id!);
         }
 
         public async Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
@@ -95,7 +104,7 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return null;
 
-                return new ChildOrderSnapshot(result.Data.OrderId, result.Data.ClientOrderId, result.Data.Status, result.Data.AveragePrice, result.Data.QuantityFilled?.QuantityInBaseAsset);
+                return ToSnapshot(result.Data.OrderId, result.Data.ClientOrderId, result.Data.Status, result.Data.AveragePrice, result.Data.QuantityFilled?.QuantityInBaseAsset, result.Data.OrderType, result.Data.OrderPrice, result.Data.OrderQuantity, result.Data.SharedSymbol);
             }
             else
             {
@@ -103,7 +112,7 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return null;
 
-                return new ChildOrderSnapshot(result.Data.OrderId, result.Data.ClientOrderId, result.Data.Status, result.Data.AveragePrice, result.Data.QuantityFilled?.QuantityInBaseAsset);
+                return ToSnapshot(result.Data.OrderId, result.Data.ClientOrderId, result.Data.Status, result.Data.AveragePrice, result.Data.QuantityFilled?.QuantityInBaseAsset, result.Data.OrderType, result.Data.OrderPrice, result.Data.OrderQuantity, result.Data.SharedSymbol);
             }
         }
 
@@ -117,7 +126,7 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return [];
 
-                return result.Data.Select(x => new ChildOrderSnapshot(x.OrderId, x.ClientOrderId, x.Status, x.AveragePrice, x.QuantityFilled?.QuantityInBaseAsset)).ToList();
+                return result.Data.Select(x => ToSnapshot(x.OrderId, x.ClientOrderId, x.Status, x.AveragePrice, x.QuantityFilled?.QuantityInBaseAsset, x.OrderType, x.OrderPrice, x.OrderQuantity, x.SharedSymbol)).ToList();
             }
             else
             {
@@ -125,8 +134,20 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return [];
 
-                return result.Data.Select(x => new ChildOrderSnapshot(x.OrderId, x.ClientOrderId, x.Status, x.AveragePrice, x.QuantityFilled?.QuantityInBaseAsset)).ToList();
+                return result.Data.Select(x => ToSnapshot(x.OrderId, x.ClientOrderId, x.Status, x.AveragePrice, x.QuantityFilled?.QuantityInBaseAsset, x.OrderType, x.OrderPrice, x.OrderQuantity, x.SharedSymbol)).ToList();
             }
+        }
+
+        public async Task<IReadOnlyList<ChildOrderSnapshot>> GetAllOpenOrdersAsync(CancellationToken ct)
+        {
+            if (_tradingMode == TradingMode.Spot)
+                return [];
+
+            var result = await _client.GetFuturesOpenOrdersAsync(_account.Exchange, new GetOpenOrdersRequest(_tradingMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
+            if (!result.Success)
+                return [];
+
+            return result.Data.Select(x => ToSnapshot(x.OrderId, x.ClientOrderId, x.Status, x.AveragePrice, x.QuantityFilled?.QuantityInBaseAsset, x.OrderType, x.OrderPrice, x.OrderQuantity, x.SharedSymbol)).ToList();
         }
 
         public async Task<bool> CancelOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
@@ -139,5 +160,52 @@ namespace CryptoManager.Net.Copytrading
 
             return result.Success;
         }
+
+        public async Task<IReadOnlyList<SharedPosition>> GetPositionsAsync(CancellationToken ct)
+        {
+            // No position concept on Spot in this codebase (see MasterTrackingState.SpotPositions, which is
+            // inferred purely from observed fills, not a REST snapshot).
+            if (_tradingMode == TradingMode.Spot)
+                return [];
+
+            var result = await _client.GetPositionsAsync(_account.Exchange, new GetPositionsRequest(_tradingMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
+            return result.Success ? result.Data : [];
+        }
+
+        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var request = new SetTpSlRequest(symbol, SharedPositionSide.Long, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, triggerPrice, BuildFuturesExchangeParameters(_account.Exchange))
+            {
+                // v1 copytrading is Long-only end-to-end (CopyTradeExecutor.HandleEntryFilledAsync always
+                // buys) and has no per-account position-mode tracking - OneWay is the common default and the
+                // same assumption PositionReconciliationService already makes for matching.
+                PositionMode = SharedPositionMode.OneWay
+            };
+            var result = await _client.SetFuturesTpSlAsync(_account.Exchange, request, ct);
+            return result.As(result.Data?.Id ?? string.Empty);
+        }
+
+        public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var request = new CancelTpSlRequest(symbol, SharedPositionMode.OneWay, SharedPositionSide.Long, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, BuildFuturesExchangeParameters(_account.Exchange));
+            var result = await _client.CancelFuturesTpSlAsync(_account.Exchange, request, ct);
+            return result.Success;
+        }
+
+        /// <summary>
+        /// Some exchanges (confirmed: Bybit) require either a Symbol or a SettleAsset exchange parameter
+        /// when listing futures symbols without a specific symbol filter. See SdkMasterEventSource's
+        /// identical helper for the full rationale/limitation (defaults to USDT, wrong for USDC-margined
+        /// contracts on exchanges that separate them).
+        /// </summary>
+        private static ExchangeParameters BuildFuturesExchangeParameters(string exchange)
+            => new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
+
+        private static ChildOrderSnapshot ToSnapshot(string orderId, string? clientOrderId, SharedOrderStatus status, decimal? averagePrice, decimal? quantityFilled, SharedOrderType type, decimal? orderPrice, SharedOrderQuantity? orderQuantity, SharedSymbol? sharedSymbol)
+            => new(orderId, clientOrderId, status, averagePrice, quantityFilled, type, orderPrice,
+                orderQuantity?.QuantityInBaseAsset ?? orderQuantity?.QuantityInContracts ?? orderQuantity?.QuantityInQuoteAsset ?? 0m,
+                sharedSymbol);
     }
 }

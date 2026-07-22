@@ -63,6 +63,13 @@ namespace CryptoManager.Net.Database.Models
         MasterSlCancelled,
 
         // CopyEngine events (US-4)
-        DailyLimitExceeded
+        DailyLimitExceeded,
+
+        // Entry-order mirroring events (Prompt 2.4)
+        MasterEntryOrderPlaced,
+        MasterEntryOrderMoved,
+        MasterEntryOrderCancelled,
+        /// <summary>Child-side entry-order placed/moved/cancelled, mirroring TpSlSynced's convention of one type covering all three sub-actions, differentiated via the logged payload.</summary>
+        EntryOrderSynced
     }
 }

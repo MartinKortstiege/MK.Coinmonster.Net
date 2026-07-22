@@ -11,11 +11,20 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         private static SharedSpotOrder SpotOrder(string orderId, SharedOrderSide side, SharedOrderStatus status, string symbol = "BTCUSDT", string? clientOrderId = null)
             => new SharedSpotOrder(null, symbol, orderId, SharedOrderType.Limit, side, status, _now) { ClientOrderId = clientOrderId };
 
-        private static SharedFuturesOrder FuturesOrder(string orderId, SharedOrderStatus status, bool? isCloseOrder, string symbol = "BTCUSDT", string? clientOrderId = null)
-            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Market, SharedOrderSide.Buy, status, _now) { IsCloseOrder = isCloseOrder, ClientOrderId = clientOrderId };
+        private static SharedFuturesOrder FuturesOrder(string orderId, SharedOrderStatus status, bool? isCloseOrder, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null)
+            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Market, SharedOrderSide.Buy, status, _now) { IsCloseOrder = isCloseOrder, ReduceOnly = reduceOnly, ClientOrderId = clientOrderId };
 
-        private static SharedPosition Position(string symbol, SharedPositionSide side, decimal size, decimal? tp = null, decimal? sl = null)
-            => new SharedPosition(null, symbol, size, _now) { PositionSide = side, TakeProfitPrice = tp, StopLossPrice = sl };
+        private static SharedFuturesOrder FuturesLimitEntryOrder(string orderId, SharedOrderStatus status, decimal price, decimal qty, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null)
+            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Limit, SharedOrderSide.Buy, status, _now)
+            {
+                OrderPrice = price,
+                OrderQuantity = new SharedOrderQuantity(baseAssetQuantity: qty),
+                ReduceOnly = reduceOnly,
+                ClientOrderId = clientOrderId
+            };
+
+        private static SharedPosition Position(string symbol, SharedPositionSide side, decimal size, decimal? tp = null, decimal? sl = null, DateTime? updateTime = null, decimal? averageOpenPrice = null)
+            => new SharedPosition(null, symbol, size, updateTime ?? _now) { PositionSide = side, TakeProfitPrice = tp, StopLossPrice = sl, AverageOpenPrice = averageOpenPrice };
 
         // --- Spot ---
 
@@ -160,7 +169,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         public void ClassifyFuturesOrder_NotCloseOrder_ProducesEntryFilled()
         {
             var order = FuturesOrder("11", SharedOrderStatus.Filled, isCloseOrder: false);
-            var evt = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, _now);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
             Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryFilled));
         }
 
@@ -168,7 +177,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         public void ClassifyFuturesOrder_CloseOrder_ProducesExitFilled()
         {
             var order = FuturesOrder("12", SharedOrderStatus.Filled, isCloseOrder: true);
-            var evt = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, _now);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
             Assert.That(evt!.Type, Is.EqualTo(MasterEventType.ExitFilled));
         }
 
@@ -176,16 +185,119 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         public void ClassifyFuturesOrder_UnknownCloseFlag_TreatedAsEntryFilled()
         {
             var order = FuturesOrder("13", SharedOrderStatus.Filled, isCloseOrder: null);
-            var evt = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, _now);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
             Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryFilled));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_ReduceOnlyWithNullIsCloseOrder_ProducesExitFilled()
+        {
+            // Confirmed via decompiling Bybit.Net: it never populates SharedFuturesOrder.IsCloseOrder (always
+            // null), but does populate ReduceOnly - this is the fallback signal that makes Bybit futures
+            // exits classify correctly.
+            var order = FuturesOrder("15", SharedOrderStatus.Filled, isCloseOrder: null, reduceOnly: true);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.ExitFilled));
         }
 
         [Test]
         public void ClassifyFuturesOrder_EngineOwnedClientOrderId_Ignored()
         {
             var order = FuturesOrder("14", SharedOrderStatus.Filled, isCloseOrder: false, clientOrderId: "CPY-abc-E1");
-            var evt = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, _now);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
             Assert.That(evt, Is.Null);
+        }
+
+        // --- Futures entry-order mirroring (Prompt 2.4) ---
+
+        [Test]
+        public void ClassifyFuturesOrder_NewOpenLimitOrder_ProducesEntryOrderPlaced()
+        {
+            var order = FuturesLimitEntryOrder("20", SharedOrderStatus.Open, price: 50000m, qty: 1m);
+            var (evt, newState) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryOrderPlaced));
+            Assert.That(evt.Price, Is.EqualTo(50000m));
+            Assert.That(evt.Qty, Is.EqualTo(1m));
+            Assert.That(newState.TrackedEntryOrders["20"], Is.EqualTo(new TrackedEntryOrder(50000m, 1m)));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_TrackedOpenOrderRepeatedUnchanged_ProducesNoEvent()
+        {
+            var state = MasterTrackingState.Empty with { TrackedEntryOrders = MasterTrackingState.Empty.TrackedEntryOrders.SetItem("21", new TrackedEntryOrder(50000m, 1m)) };
+            var order = FuturesLimitEntryOrder("21", SharedOrderStatus.Open, price: 50000m, qty: 1m);
+
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, state, _now);
+
+            Assert.That(evt, Is.Null);
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_TrackedOpenOrderPriceChanged_ProducesEntryOrderMoved()
+        {
+            var state = MasterTrackingState.Empty with { TrackedEntryOrders = MasterTrackingState.Empty.TrackedEntryOrders.SetItem("22", new TrackedEntryOrder(50000m, 1m)) };
+            var order = FuturesLimitEntryOrder("22", SharedOrderStatus.Open, price: 51000m, qty: 1m);
+
+            var (evt, newState) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, state, _now);
+
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryOrderMoved));
+            Assert.That(evt.Price, Is.EqualTo(51000m));
+            Assert.That(newState.TrackedEntryOrders["22"].Price, Is.EqualTo(51000m));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_TrackedOpenOrderQuantityChanged_ProducesEntryOrderMoved()
+        {
+            var state = MasterTrackingState.Empty with { TrackedEntryOrders = MasterTrackingState.Empty.TrackedEntryOrders.SetItem("23", new TrackedEntryOrder(50000m, 1m)) };
+            var order = FuturesLimitEntryOrder("23", SharedOrderStatus.Open, price: 50000m, qty: 2m);
+
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, state, _now);
+
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryOrderMoved));
+            Assert.That(evt.Qty, Is.EqualTo(2m));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_TrackedOrderCancelled_ProducesEntryOrderCancelledAndUntracks()
+        {
+            var state = MasterTrackingState.Empty with { TrackedEntryOrders = MasterTrackingState.Empty.TrackedEntryOrders.SetItem("24", new TrackedEntryOrder(50000m, 1m)) };
+            var order = FuturesLimitEntryOrder("24", SharedOrderStatus.Canceled, price: 50000m, qty: 1m);
+
+            var (evt, newState) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, state, _now);
+
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryOrderCancelled));
+            Assert.That(newState.TrackedEntryOrders.ContainsKey("24"), Is.False);
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_UntrackedOrderCancelled_ProducesNoEvent()
+        {
+            // Never seen as Open before (e.g. link/tracking started after the order was already placed) -
+            // nothing to report cancelled.
+            var order = FuturesLimitEntryOrder("25", SharedOrderStatus.Canceled, price: 50000m, qty: 1m);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+
+            Assert.That(evt, Is.Null);
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_OpenReduceOnlyOrder_Ignored()
+        {
+            // Reduce-only open orders are exit/TP-SL territory, not entries - see ClassifyFuturesEntryOrder's doc comment.
+            var order = FuturesLimitEntryOrder("26", SharedOrderStatus.Open, price: 50000m, qty: 1m, reduceOnly: true);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+
+            Assert.That(evt, Is.Null);
+        }
+
+        [Test]
+        public void BuildDedupKey_EntryOrderMovedToDifferentPrices_ProducesDistinctKeys()
+        {
+            var evt1 = new MasterEvent { GroupId = 1, ExchangeOrderId = "22", Type = MasterEventType.EntryOrderMoved, Price = 51000m, Qty = 1m };
+            var evt2 = new MasterEvent { GroupId = 1, ExchangeOrderId = "22", Type = MasterEventType.EntryOrderMoved, Price = 52000m, Qty = 1m };
+
+            Assert.That(MasterOrderClassifier.BuildDedupKey(evt1), Is.Not.EqualTo(MasterOrderClassifier.BuildDedupKey(evt2)));
         }
 
         [Test]
@@ -194,6 +306,40 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var current = Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 120m);
             var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, MasterTrackingState.Empty, _now);
             Assert.That(events.Single().Type, Is.EqualTo(MasterEventType.TpSet));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_TakeProfitSet_PopulatesMasterEntryPriceFromAverageOpenPrice()
+        {
+            // Prompt 2.3: CopyTradeExecutor.HandleTpSlEventAsync needs the Master's own entry price to
+            // translate an absolute trigger price into a percentage-of-entry offset for the Child.
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 120m, averageOpenPrice: 100m);
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, MasterTrackingState.Empty, _now);
+            Assert.That(events.Single().MasterEntryPrice, Is.EqualTo(100m));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_InitialFlatPositionWithZeroTpSl_ProducesNoEvents()
+        {
+            // Regression: Bybit reports TakeProfitPrice/StopLossPrice as 0 (not null) on the very first,
+            // flat position snapshot after a tracking session starts. Observed live: this was spuriously
+            // classified as TpSet/SlSet at Price=0 before NormalizePrice treated 0 the same as "not set".
+            var current = Position("SOLUSDT", SharedPositionSide.Long, 0m, tp: 0m, sl: 0m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, MasterTrackingState.Empty, _now);
+
+            Assert.That(events, Is.Empty);
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_TakeProfitValueToZero_ProducesTpCancelled()
+        {
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 120m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 0m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            Assert.That(events.Single().Type, Is.EqualTo(MasterEventType.TpCancelled));
         }
 
         [Test]
@@ -259,6 +405,97 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
 
             Assert.That(events.Single().Type, Is.EqualTo(MasterEventType.TpMoved));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_SizeDropsToZero_ProducesExitFilled()
+        {
+            // The Position-update-based fallback close signal (Prompt 2.2): independent of
+            // ClassifyFuturesOrder's order-fill classification, so a close is still detected even if no
+            // matching order-fill event ever arrives at all (e.g. liquidation/ADL, or a dropped order-stream
+            // frame) - on any exchange whose SDK adapter actually delivers a zero-size update here.
+            var closedAt = _now.AddMinutes(5);
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 2m, tp: 120m, averageOpenPrice: 100m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 0m, updateTime: closedAt);
+
+            var (events, newState) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            var exitEvent = events.Single(x => x.Type == MasterEventType.ExitFilled);
+            Assert.That(exitEvent.Qty, Is.EqualTo(2m)); // the size that was closed, not the (now zero) current size
+            Assert.That(exitEvent.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(newState.LastKnownPositions["BTCUSDT|Long"].PositionSize, Is.EqualTo(0m));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_SizeDropsToZero_AlsoProducesTpCancelled()
+        {
+            // A close naturally also clears whatever TP/SL was set - both events should be emitted, not just one.
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 120m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 0m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            Assert.That(events.Select(x => x.Type), Is.EquivalentTo(new[] { MasterEventType.ExitFilled, MasterEventType.TpCancelled }));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_PartialSizeReduction_DoesNotProduceExitFilled()
+        {
+            // A partial close (size shrinks but stays non-zero) must not be misclassified as a full exit.
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 2m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 1m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            Assert.That(events.Any(x => x.Type == MasterEventType.ExitFilled), Is.False);
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_AlreadyFlat_NoSpuriousExitFilledOnRepeatedZeroUpdates()
+        {
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 0m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Long, 0m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            Assert.That(events.Any(x => x.Type == MasterEventType.ExitFilled), Is.False);
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_SizeDropsToZero_RedeliveredWithSameUpdateTime_ProducesIdenticalDedupKey()
+        {
+            // Same underlying close, redelivered (e.g. a restart-catchup poll) - the exchange-provided
+            // UpdateTime is unchanged, so this must dedup away via ProcessedMasterEvents, not double-publish.
+            var closedAt = _now.AddMinutes(5);
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 1m)) };
+
+            var (firstEvents, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, Position("BTCUSDT", SharedPositionSide.Long, 0m, updateTime: closedAt), state, _now);
+            var (secondEvents, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, Position("BTCUSDT", SharedPositionSide.Long, 0m, updateTime: closedAt), state, _now.AddSeconds(1));
+
+            Assert.That(MasterOrderClassifier.BuildDedupKey(firstEvents.Single(x => x.Type == MasterEventType.ExitFilled)),
+                Is.EqualTo(MasterOrderClassifier.BuildDedupKey(secondEvents.Single(x => x.Type == MasterEventType.ExitFilled))));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_SymbolReenteredAndClosedAgain_ProducesDistinctDedupKeyFromFirstClose()
+        {
+            // A second, genuinely later close of the same symbol/side must NOT collide with the first
+            // close's dedup row - otherwise MasterTrackerService.HandleEventAsync would silently and
+            // permanently suppress it as "already processed".
+            var firstClose = _now.AddMinutes(5);
+            var secondClose = _now.AddHours(1);
+
+            var openState = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Long", Position("BTCUSDT", SharedPositionSide.Long, 1m)) };
+            var (firstCloseEvents, afterFirstClose) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, Position("BTCUSDT", SharedPositionSide.Long, 0m, updateTime: firstClose), openState, _now);
+
+            // Master re-enters (a fresh non-zero snapshot for the same key) then closes again later.
+            var (_, afterReentry) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, Position("BTCUSDT", SharedPositionSide.Long, 1m), afterFirstClose, _now);
+            var (secondCloseEvents, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, Position("BTCUSDT", SharedPositionSide.Long, 0m, updateTime: secondClose), afterReentry, _now);
+
+            var firstKey = MasterOrderClassifier.BuildDedupKey(firstCloseEvents.Single(x => x.Type == MasterEventType.ExitFilled));
+            var secondKey = MasterOrderClassifier.BuildDedupKey(secondCloseEvents.Single(x => x.Type == MasterEventType.ExitFilled));
+
+            Assert.That(firstKey, Is.Not.EqualTo(secondKey));
         }
 
         [Test]

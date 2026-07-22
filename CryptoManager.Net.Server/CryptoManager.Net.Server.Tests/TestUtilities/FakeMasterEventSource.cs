@@ -10,6 +10,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
     public class FakeMasterEventSource : IMasterEventSource
     {
         public bool StartResult { get; set; } = true;
+        public string? StartError { get; set; }
         public int StopCallCount { get; private set; }
         public bool Started { get; private set; }
 
@@ -25,10 +26,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             TradingMode = tradingMode;
         }
 
-        public Task<bool> StartAsync(CancellationToken ct)
+        public Task<(bool Success, string? Error)> StartAsync(CancellationToken ct)
         {
             Started = StartResult;
-            return Task.FromResult(StartResult);
+            return Task.FromResult((StartResult, StartResult ? null : StartError ?? "Simulated start failure"));
         }
 
         public Task StopAsync()
