@@ -30,7 +30,7 @@ ein Deployment in dieselbe (dev-)Umgebung muss dort nichts angepasst werden.
 ## Voraussetzungen
 
 - **Azure CLI** installiert und eingeloggt (`az login`) mit Zugriff auf die Subscription
-  `b66b70d1-73fc-4022-9a13-d63c68195e64`.
+  `b66b70d1-73fc-4022-9a13-d63c68195e64` "Visual Studio Professional Subscribtion"
 - **.NET 10 SDK** installiert (`dotnet --version`).
 - **EF Core Tools** global installiert, für die Datenbank-Migration:
   ```powershell

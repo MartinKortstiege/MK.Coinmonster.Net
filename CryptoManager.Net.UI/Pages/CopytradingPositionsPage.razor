@@ -137,6 +137,7 @@ else if (_connectionIssues)
     private ApiCopyGroupDetails? _group;
     private bool _connectionIssues;
     private bool _loading;
+    private int? _loadedGroupId;
     private int? _selectedChildAccountId;
     private List<PositionRow> _rows = new();
     // A symbol can map to two rows now (Master and Child both run Hedge mode - independent, simultaneous
@@ -147,6 +148,18 @@ else if (_connectionIssues)
 
     protected override async Task OnParametersSetAsync()
     {
+        if (_loadedGroupId != GroupId)
+        {
+            // Switched to a different group (e.g. via the side menu) - the Router reuses this same page
+            // instance rather than recreating it, so without this reset, the previously selected child
+            // account id (and its already-loaded rows) would leak into the new group: LoadPositionsAsync
+            // would silently query the new group for a child id that isn't even one of its links, the
+            // request would fail server-side, and the table would just keep showing the old group's data.
+            _loadedGroupId = GroupId;
+            _selectedChildAccountId = null;
+            _rows = new();
+        }
+
         await LoadGroupAsync();
 
         _breadcrumbs = new List<BreadcrumbItem>
