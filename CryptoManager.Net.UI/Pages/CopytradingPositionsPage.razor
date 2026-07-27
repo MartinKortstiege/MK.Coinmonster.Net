@@ -121,17 +121,27 @@ else if (_connectionIssues)
     private class PositionRow
     {
         public ApiCopyPosition Data { get; set; } = null!;
-        public decimal? LastPrice { get; set; }
+
+        // Only ever set by an actual incoming ticker tick (OnTicker) - stays null until then. Previously
+        // this field was pre-seeded with the entry price on load so a "Value" could be shown immediately,
+        // but that made every PnL calculation below evaluate to (EntryPrice - EntryPrice) = 0 for every
+        // row until the first tick arrived, silently hiding the real, already-known PnL the server sends
+        // in Data.Master/ChildUnrealizedPnl (reported live: master accounts with existing, already
+        // profitable/lossy positions showed 0 PnL across the board). Keeping it null until a real tick
+        // arrives lets the PnL getters below fall back to the server-reported live PnL immediately.
+        public decimal? LivePrice { get; set; }
 
         private static int SideSign(string side) => side == "Short" ? -1 : 1;
 
-        public decimal MasterValue => Data.MasterQty * (LastPrice ?? Data.MasterEntryPrice ?? 0m);
-        public decimal? MasterPnl => Data.MasterEntryPrice != null && LastPrice != null ? (LastPrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
-        public decimal? MasterPnlPct => Data.MasterEntryPrice is > 0 && LastPrice != null ? (LastPrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
+        private decimal? DisplayPrice => LivePrice ?? Data.MasterEntryPrice ?? Data.ChildEntryPrice;
 
-        public decimal ChildValue => Data.ChildQty * (LastPrice ?? Data.ChildEntryPrice ?? 0m);
-        public decimal? ChildPnl => Data.ChildEntryPrice != null && LastPrice != null ? (LastPrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
-        public decimal? ChildPnlPct => Data.ChildEntryPrice is > 0 && LastPrice != null ? (LastPrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
+        public decimal MasterValue => Data.MasterQty * (DisplayPrice ?? 0m);
+        public decimal? MasterPnl => LivePrice != null && Data.MasterEntryPrice != null ? (LivePrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
+        public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0 ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
+
+        public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
+        public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
+        public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
     }
 
     private ApiCopyGroupDetails? _group;
@@ -207,7 +217,7 @@ else if (_connectionIssues)
             async data =>
             {
                 var childExchange = _group.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.ChildAccountExchange ?? _group.MasterAccountExchange;
-                var newRows = data.Select(x => new PositionRow { Data = x, LastPrice = x.MasterEntryPrice ?? x.ChildEntryPrice }).ToList();
+                var newRows = data.Select(x => new PositionRow { Data = x }).ToList();
                 _rows = newRows;
                 await ResubscribeTickersAsync(childExchange);
             },
@@ -255,7 +265,7 @@ else if (_connectionIssues)
             return;
 
         foreach (var row in rowsForSymbol)
-            row.LastPrice = ticker.LastPrice;
+            row.LivePrice = ticker.LastPrice;
         _ = InvokeAsync(StateHasChanged);
     }
 
