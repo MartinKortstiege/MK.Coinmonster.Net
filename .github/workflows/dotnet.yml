@@ -1,7 +1,13 @@
-# This workflow will build a .NET project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-net
+# Build + test run on every pull request and every push to main (required PR check). The deploy job only
+# runs after a push to main (i.e. once a PR has actually been merged) and only if build-and-test passed -
+# unreviewed/unmerged branches never reach the Azure dev environment.
+#
+# One-time setup required before the deploy job can succeed (cannot be done from this workflow itself):
+# an Azure AD app registration with a federated credential trusting this repo's main branch, granted
+# Contributor on rg-cryptomanager-dev-chc, plus four GitHub secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID,
+# AZURE_SUBSCRIPTION_ID, SQL_ADMIN_PASSWORD). See doc/Deployment.md for the exact commands.
 
-name: .NET
+name: Build, Test & Deploy
 
 on:
   push:
@@ -9,9 +15,11 @@ on:
   pull_request:
     branches: [ "main" ]
 
-jobs:
-  build:
+permissions:
+  contents: read
 
+jobs:
+  build-and-test:
     runs-on: ubuntu-latest
 
     steps:
@@ -19,10 +27,102 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 9.0.x
+        # The API server targets net10.0; the Blazor WASM UI (built as part of the same .sln) still targets
+        # net9.0 - both SDKs are needed, otherwise the UI project fails to restore/build.
+        dotnet-version: |
+          9.0.x
+          10.0.x
     - name: Restore dependencies
       run: dotnet restore CryptoManager.Net.Server.sln
     - name: Build
-      run: dotnet build CryptoManager.Net.Server.sln --no-restore 
+      run: dotnet build CryptoManager.Net.Server.sln --no-restore
     - name: Test
       run: dotnet test CryptoManager.Net.Server.sln --no-build --verbosity normal
+
+  deploy-dev:
+    name: Deploy to Azure (dev)
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      id-token: write # required by azure/login for OIDC federated-credential auth
+      contents: read
+
+    env:
+      resourceGroup: rg-cryptomanager-dev-chc
+      sqlServerName: sql-cryptomanager-dev-chc
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          9.0.x
+          10.0.x
+
+    - name: Azure login
+      uses: azure/login@v2
+      with:
+        client-id: ${{ secrets.AZURE_CLIENT_ID }}
+        tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+        subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+    - name: Install EF Core tools
+      run: dotnet tool install --global dotnet-ef
+
+    # The SQL Server firewall's "AllowAllWindowsAzureIps" rule (see infra/main.bicep) only allows traffic
+    # from OTHER Azure resources (e.g. the App Service) - a GitHub-hosted runner is not "an Azure service"
+    # and has an arbitrary public IP, so the EF Core migration below would otherwise time out. Opens a
+    # firewall rule for exactly this run's runner IP, and always removes it again afterward (even if the
+    # migration step fails) so no stale rule is left open.
+    - name: Determine runner public IP
+      id: runner_ip
+      run: echo "ip=$(curl -s https://api.ipify.org)" >> "$GITHUB_OUTPUT"
+
+    - name: Allow runner IP on SQL Server firewall
+      run: |
+        az sql server firewall-rule create \
+          --resource-group "$resourceGroup" \
+          --server "$sqlServerName" \
+          --name "github-actions-runner-${{ github.run_id }}" \
+          --start-ip-address "${{ steps.runner_ip.outputs.ip }}" \
+          --end-ip-address "${{ steps.runner_ip.outputs.ip }}"
+
+    - name: Apply database migrations
+      shell: pwsh
+      run: |
+        $securePassword = ConvertTo-SecureString -String "${{ secrets.SQL_ADMIN_PASSWORD }}" -AsPlainText -Force
+        ./UpdateDatabase.ps1 -SqlAdminPassword $securePassword
+
+    - name: Remove runner IP from SQL Server firewall
+      if: always()
+      run: |
+        az sql server firewall-rule delete \
+          --resource-group "$resourceGroup" \
+          --server "$sqlServerName" \
+          --name "github-actions-runner-${{ github.run_id }}" \
+          --yes || true
+
+    - name: Deploy API (Server)
+      shell: pwsh
+      run: ./DeployServer.ps1
+
+    - name: Upload server release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: server-release-${{ github.sha }}
+        path: artifacts/server.zip
+        retention-days: 30
+
+    - name: Deploy UI
+      shell: pwsh
+      run: ./DeployUi.ps1
+
+    - name: Upload UI release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ui-release-${{ github.sha }}
+        path: artifacts/ui.zip
+        retention-days: 30

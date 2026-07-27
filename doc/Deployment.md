@@ -1,10 +1,17 @@
-# Manuelles Deployment nach Azure
+# Deployment nach Azure
 
-Diese Anleitung beschreibt das manuelle Deployment von CryptoManager.Net nach Azure — sowohl die
-(einmalige) Infrastruktur-Bereitstellung als auch das laufende Deployment von Code-Änderungen. Es gibt
-aktuell **keine** CI/CD-Pipeline, die automatisch deployt (`.github/workflows/dotnet.yml` baut und testet
-nur bei jedem Push/PR, deployt aber nichts) — jedes Deployment erfolgt bewusst manuell über die
-PowerShell-Skripte im Repository-Root.
+Diese Anleitung beschreibt das Deployment von CryptoManager.Net nach Azure — die (einmalige)
+Infrastruktur-Bereitstellung, die automatische CI/CD-Pipeline für laufende Code-Änderungen, und das
+manuelle Deployment über dieselben PowerShell-Skripte (z. B. für einen Hotfix außerhalb der Pipeline, oder
+zur Fehlersuche).
+
+**Automatisch** (siehe [CI/CD-Pipeline](#cicd-pipeline) unten, `.github/workflows/dotnet.yml`): jeder Pull
+Request nach `main` durchläuft Build + alle Unit-Tests als Pflicht-Check. Erst nach dem tatsächlichen Merge
+nach `main` (nicht schon bei jedem Push auf den PR-Branch) läuft automatisch die Datenbank-Migration und
+das Deployment von API und UI in die `dev`-Umgebung — ungereviewter/ungemergter Code erreicht die
+Umgebung nie automatisch. Die Pipeline ruft dafür exakt dieselben Skripte auf, die auch für ein manuelles
+Deployment verwendet werden (siehe unten) — ein Deployment funktioniert also identisch, egal ob durch die
+Pipeline oder von Hand ausgelöst.
 
 ## Architektur-Überblick
 
@@ -27,7 +34,74 @@ Repo. Die UI ist eine reine statische Blazor-WASM-Anwendung; die URL der API ist
 eingetragen (`ApiAddress`/`WSAddress` zeigen auf `app-cryptomanager-api-dev-chc.azurewebsites.net`) — für
 ein Deployment in dieselbe (dev-)Umgebung muss dort nichts angepasst werden.
 
-## Voraussetzungen
+## CI/CD-Pipeline
+
+Definiert in [`.github/workflows/dotnet.yml`](../.github/workflows/dotnet.yml), zwei Jobs:
+
+1. **`build-and-test`** — läuft bei jedem Push nach `main` **und** bei jedem Pull Request nach `main`.
+   Baut `CryptoManager.Net.Server.sln` (enthält Server, Datenbank-Projekt und die UI als Referenz) und
+   führt alle Unit-Tests aus (`dotnet test`, ohne die `[Explicit]`-markierten Live-Tests gegen echte
+   Bybit-Testnet-Accounts — die laufen nie automatisch). Als Pflicht-Check am PR eingerichtet, blockiert
+   also den Merge bei einem roten Build/Test.
+2. **`deploy-dev`** — läuft **nur**, wenn `build-and-test` erfolgreich war **und** der auslösende Event ein
+   Push nach `main` ist (also: nach einem tatsächlichen Merge, nicht bei jedem PR-Push). Reihenfolge:
+   Azure-Login → temporäre SQL-Firewall-Regel für die Runner-IP öffnen → `UpdateDatabase.ps1` (Migration)
+   → Firewall-Regel wieder schließen (auch bei Fehlschlag der Migration, via `if: always()`) →
+   `DeployServer.ps1` → Server-Zip als Workflow-Artefakt hochladen → `DeployUi.ps1` → UI-Zip als
+   Workflow-Artefakt hochladen. Jeder Schritt bricht den Job bei Fehler ab (kein Deployment auf Basis
+   fehlgeschlagener Migration).
+
+Die temporäre SQL-Firewall-Regel ist nötig, weil `sqlFirewallAllowAzure` in `main.bicep` nur *andere Azure
+Ressourcen* durchlässt (die App Services), nicht beliebige GitHub-Actions-Runner-IPs — die Migration
+verbindet sich aber direkt per SQL-Auth (TDS), nicht über die Azure-Management-API.
+
+### Einmaliges Setup (muss vor dem ersten `deploy-dev`-Lauf von Hand gemacht werden)
+
+Dieses Setup kann **nicht** von der Pipeline selbst oder von mir übernommen werden — es erfordert
+Berechtigungen auf Azure-AD-/Subscription-Ebene sowie Schreibzugriff auf die GitHub-Repo-Secrets. Einmalig,
+lokal mit bereits eingeloggtem `az` und `gh` ausführen:
+
+```powershell
+$subscriptionId = "b66b70d1-73fc-4022-9a13-d63c68195e64"
+$resourceGroup  = "rg-cryptomanager-dev-chc"
+$repo           = "<owner>/<repo>"   # z.B. MartinKortstiege/CryptoManager.Net
+
+# 1. App-Registrierung für GitHub Actions anlegen
+$appId = (az ad app create --display-name "github-cryptomanager-deploy" --query appId -o tsv)
+az ad sp create --id $appId
+
+# 2. Contributor auf die Resource Group vergeben (App Services, SQL-Firewall-Regeln)
+az role assignment create --assignee $appId --role Contributor `
+  --scope "/subscriptions/$subscriptionId/resourceGroups/$resourceGroup"
+
+# 3. Federated Credential: vertraut GitHub Actions ausschließlich für Läufe auf dem main-Branch dieses Repos
+#    (kein Client-Secret nötig/gespeichert - OIDC-Token-Austausch bei jedem Lauf neu)
+az ad app federated-credential create --id $appId --parameters (@{
+  name      = "github-main-branch"
+  issuer    = "https://token.actions.githubusercontent.com"
+  subject   = "repo:$repo`:ref:refs/heads/main"
+  audiences = @("api://AzureADTokenExchange")
+} | ConvertTo-Json)
+
+# 4. GitHub-Secrets setzen (gh CLI, benötigt Admin-Zugriff auf das Repo)
+gh secret set AZURE_CLIENT_ID --repo $repo --body $appId
+gh secret set AZURE_TENANT_ID --repo $repo --body (az account show --query tenantId -o tsv)
+gh secret set AZURE_SUBSCRIPTION_ID --repo $repo --body $subscriptionId
+gh secret set SQL_ADMIN_PASSWORD --repo $repo --body "<das SQL-Admin-Passwort>"
+```
+
+Optional, aber empfohlen: im GitHub-Repo unter *Settings → Environments* ein Environment namens `dev`
+anlegen (der Workflow referenziert es bereits via `environment: dev`) und dort z. B. einen Required
+Reviewer eintragen — dann pausiert `deploy-dev` nach jedem Merge und wartet auf eine manuelle Freigabe,
+bevor tatsächlich nach Azure deployt wird (zusätzliche Sicherheitsstufe on top vom "nur nach Merge"-Trigger).
+
+### Workflow-Artefakte
+
+Nach jedem erfolgreichen `deploy-dev`-Lauf liegen `server.zip`/`ui.zip` als herunterladbare Artefakte
+(30 Tage Aufbewahrung) am Workflow-Run in GitHub — die exakten Bytes, die tatsächlich deployt wurden, für
+Nachvollziehbarkeit/Debugging, unabhängig vom aktuellen App-Service-Zustand.
+
+## Voraussetzungen (für manuelles Deployment)
 
 - **Azure CLI** installiert und eingeloggt (`az login`) mit Zugriff auf die Subscription
   `b66b70d1-73fc-4022-9a13-d63c68195e64` "Visual Studio Professional Subscribtion"
@@ -37,7 +111,7 @@ ein Deployment in dieselbe (dev-)Umgebung muss dort nichts angepasst werden.
   dotnet tool install --global dotnet-ef
   ```
 - PowerShell (Windows PowerShell oder pwsh) — alle Skripte liegen im Repository-Root und werden von dort
-  ausgeführt.
+  ausgeführt (sowohl lokal als auch von der CI/CD-Pipeline).
 - Für die einmalige Infrastruktur-Bereitstellung zusätzlich: das SQL-Admin-Passwort und ein
   JWT-Signing-Secret bereithalten (siehe unten).
 
@@ -75,7 +149,13 @@ Das Free-Tier der Azure SQL-Datenbank (`useFreeLimit: true`) ist **pro Subscript
 — ein zweites Deployment mit `useFreeLimit: true` in derselben Subscription schlägt fehl, falls bereits
 eine andere Free-Tier-Datenbank existiert.
 
-## 2. Anwendung deployen (Normalfall — bei jeder Code-Änderung)
+## 2. Anwendung manuell deployen
+
+Normalerweise übernimmt die CI/CD-Pipeline (oben) das nach jedem Merge automatisch — dieser Abschnitt ist
+für einen manuellen Eingriff (Hotfix, Deployment aus einem Nicht-`main`-Branch, oder wenn die Pipeline
+gerade nicht nutzbar ist). Dieselben Skripte, die auch die Pipeline aufruft; sie funktionieren identisch
+lokal (Windows PowerShell/pwsh) wie in der Pipeline (pwsh unter Linux) — die Pfade in den Skripten nutzen
+deshalb bewusst `/` statt `\`.
 
 Reihenfolge: **zuerst Datenbank-Migration** (falls sich das Schema geändert hat), **dann API**, **dann
 UI**. Die UI hat keine Laufzeit-Abhängigkeit vom API-Deployment-Zeitpunkt (sie ruft die API nur zur
@@ -102,8 +182,8 @@ werden.
 
 Das Skript (`DeployServer.ps1`):
 1. setzt die Azure-Subscription,
-2. `dotnet publish` im Release-Modus nach `artifacts\server`,
-3. zippt das Ergebnis nach `artifacts\server.zip`,
+2. `dotnet publish` im Release-Modus nach `artifacts/server`,
+3. zippt das Ergebnis nach `artifacts/server.zip`,
 4. deployt per `az webapp deploy --type zip` auf `app-cryptomanager-api-dev-chc`.
 
 Danach erreichbar unter `https://app-cryptomanager-api-dev-chc.azurewebsites.net`.

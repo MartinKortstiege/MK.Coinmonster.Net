@@ -10,8 +10,9 @@ $sqlServerFqdn = "sql-cryptomanager-dev-chc.database.windows.net"
 $sqlDatabaseName = "sqldb-cryptomanager-dev-chc"
 
 $root = $PSScriptRoot
-$databaseProj = Join-Path $root "CryptoManager.Net.Server\CryptoManager.Net.Database\CryptoManager.Net.Database.csproj"
-$startupProj = Join-Path $root "CryptoManager.Net.Server\CryptoManager.Net\CryptoManager.Net.csproj"
+# Forward slashes - see DeployServer.ps1 for why (must also run on Linux GitHub Actions runners).
+$databaseProj = Join-Path $root "CryptoManager.Net.Server/CryptoManager.Net.Database/CryptoManager.Net.Database.csproj"
+$startupProj = Join-Path $root "CryptoManager.Net.Server/CryptoManager.Net/CryptoManager.Net.csproj"
 
 if (-not (Test-Path $databaseProj)) { Write-Error "Database project not found: $databaseProj"; exit 1 }
 if (-not (Test-Path $startupProj)) { Write-Error "Startup project not found: $startupProj"; exit 1 }
