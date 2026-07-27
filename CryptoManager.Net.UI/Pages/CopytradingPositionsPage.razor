@@ -65,7 +65,7 @@
                     <MudText Typo="Typo.body2">@context.Data.MasterQty.ToString("0.########")</MudText>
                 </MudTd>
                 <MudTd DataLabel="Value">
-                    <MudText Typo="Typo.body2">@FormatMoney(context.MasterValue)</MudText>
+                    <MudText Typo="Typo.body2">@FormatMoney(context.MasterValue) @context.Data.QuoteAsset</MudText>
                 </MudTd>
                 <MudTd DataLabel="TP/SL">
                     <MudStack Spacing="0">
