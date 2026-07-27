@@ -1,37 +1,66 @@
 ﻿@page "/about"
+@using CryptoManager.Net.UI.Services.Rest
+@using System.Reflection
+@inject SystemService SystemService
 
 <PageTitle> About | CryptoManager.Net</PageTitle>
 
 <MudPaper Style="padding: 20px;" MaxWidth="1024px">
     <h1>CryptoManager.Net</h1>
+
     <p style="margin-top: 12px;">
-        CryptoManager.Net is mainly intended as a demo project for the open source, free to use dotnet CryptoExchange.Net cryptocurrency API client libraries. The application is free to use as is at your own risk.
+        This project was developed by Martin Kortstiege (<a style="text-decoration: underline" href="mailto:martink1702@gmail.com">martink1702@gmail.com</a>) and serves as a demo project for extended trading functionality.
     </p>
+
+    <p style="margin-top: 12px;">
+        It is built on top of the open source, free to use CryptoManager.Net demo application for the dotnet CryptoExchange.Net cryptocurrency API client libraries, created by Jan Korf - many thanks to him for the foundation this project builds on. The application is free to use as is, at your own risk.
+    </p>
+
     <p style="margin-top: 5px;">
         <b>More info about the libraries:</b><br />
         <a style="text-decoration: underline" href="https://cryptoexchange.jkorf.dev/">https://cryptoexchange.jkorf.dev/</a>
     </p>
     <p style="margin-top: 5px;">
-        <b>Application source code</b><br />
+        <b>Original application source code</b><br />
         <a style="text-decoration: underline" href="https://github.com/JKorf/CryptoManager.Net">https://github.com/JKorf/CryptoManager.Net</a>
     </p>
 
     <p style="margin-top: 20px;">
-        If you have feedback, questions or want to report a bug feel free to open a GitHub issue or send me an email at <a style="text-decoration: underline" href="mailto:contact@jkorf.dev">contact@jkorf.dev</a>.
+        If you have feedback, questions or want to report a bug for the original application feel free to open a GitHub issue or send an email at <a style="text-decoration: underline" href="mailto:contact@jkorf.dev">contact@jkorf.dev</a>.
     </p>
 
     <p style="margin-top: 20px;">
         No responsibility is assumed for losses for any reason using this application.
     </p>
 
-    <p style="margin-top: 20px;text-align:right">Created by Jan Korf</p>
+    <p style="margin-top: 20px;">
+        <b>Version</b><br />
+        Client: @_clientVersion<br />
+        Server: @(_serverVersion ?? "...")<br />
+        Database: @(_databaseVersion ?? "...")
+    </p>
+
+    <p style="margin-top: 20px;text-align:right">Originally created by Jan Korf, extended by Martin Kortstiege</p>
 </MudPaper>
 
 
 @code{
 
-    protected override void OnInitialized()
+    private readonly string _clientVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "-";
+    private string? _serverVersion;
+    private string? _databaseVersion;
+
+    protected override async Task OnInitializedAsync()
     {
+        await SystemService.GetVersionAsync(
+            data =>
+            {
+                _serverVersion = data.ServerVersion;
+                _databaseVersion = data.DatabaseVersion;
+                StateHasChanged();
+                return Task.CompletedTask;
+            },
+            _ => Task.CompletedTask);
     }
 
 }
