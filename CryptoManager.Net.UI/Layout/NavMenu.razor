@@ -32,6 +32,7 @@
     protected override async Task OnInitializedAsync()
     {
         AuthProvider.AuthenticationStateChanged += OnAuthStateChange;
+        CopyService.GroupsChanged += OnGroupsChanged;
         await AuthProvider.GetAuthenticationStateAsync();
         await LoadActiveGroupsAsync();
     }
@@ -55,8 +56,15 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    private async void OnGroupsChanged()
+    {
+        await LoadActiveGroupsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
     public void Dispose()
     {
         AuthProvider.AuthenticationStateChanged -= OnAuthStateChange;
+        CopyService.GroupsChanged -= OnGroupsChanged;
     }
 }

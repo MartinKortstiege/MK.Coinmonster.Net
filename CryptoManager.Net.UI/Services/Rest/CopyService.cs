@@ -9,6 +9,13 @@ namespace CryptoManager.Net.UI.Services.Rest
 {
     public class CopyService : RestService
     {
+        /// <summary>
+        /// Raised whenever a copy group is added/updated/deleted/paused/resumed, so components that show a
+        /// standing summary of groups elsewhere on the page (e.g. NavMenu's Copytrading menu entries) can
+        /// refresh without the user needing a full page reload.
+        /// </summary>
+        public event Action? GroupsChanged;
+
         public CopyService(AuthStateProvider authStateProvider, HttpClient httpClient, ISnackbar snackbar) : base(authStateProvider, httpClient, snackbar)
         {
         }
@@ -41,7 +48,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<ApiError, Task>? onError,
             AddCopyGroupRequest request)
         {
-            await PostAsync("copy/groups", onSuccess, onError ?? (x => NotifyError("Add Copy Group", x)), true, request);
+            await PostAsync("copy/groups", async (int id) =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess(id);
+            }, onError ?? (x => NotifyError("Add Copy Group", x)), true, request);
         }
 
         public async Task UpdateCopyGroupAsync(
@@ -50,7 +61,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             int id,
             UpdateCopyGroupRequest request)
         {
-            await PutAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Update Copy Group", x)), true, request);
+            await PutAsync($"copy/groups/{id}", async () =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess();
+            }, onError ?? (x => NotifyError("Update Copy Group", x)), true, request);
         }
 
         public async Task DeleteCopyGroupAsync(
@@ -58,7 +73,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<ApiError, Task>? onError,
             int id)
         {
-            await DeleteAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Delete Copy Group", x)), true);
+            await DeleteAsync($"copy/groups/{id}", async () =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess();
+            }, onError ?? (x => NotifyError("Delete Copy Group", x)), true);
         }
 
         public async Task PauseCopyGroupAsync(
@@ -66,7 +85,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<ApiError, Task>? onError,
             int id)
         {
-            await PostAsync($"copy/groups/{id}/pause", onSuccess, onError ?? (x => NotifyError("Pause Copy Group", x)), true);
+            await PostAsync($"copy/groups/{id}/pause", async () =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess();
+            }, onError ?? (x => NotifyError("Pause Copy Group", x)), true);
         }
 
         public async Task ResumeCopyGroupAsync(
@@ -74,7 +97,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<ApiError, Task>? onError,
             int id)
         {
-            await PostAsync($"copy/groups/{id}/resume", onSuccess, onError ?? (x => NotifyError("Resume Copy Group", x)), true);
+            await PostAsync($"copy/groups/{id}/resume", async () =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess();
+            }, onError ?? (x => NotifyError("Resume Copy Group", x)), true);
         }
 
         public async Task AddCopyLinkAsync(
