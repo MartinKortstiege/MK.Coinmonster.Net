@@ -1,3 +1,27 @@
+## 🟢 Bug — resolved: a Child link (or whole group) could never be deleted again once it had a single Cancelled entry order
+
+Reported live: "In einer Copyconfig kann ich keinen Child löschen" (can't delete a Child in a Copy config).
+Root cause: `CopyController.DeleteLinkAsync`'s (and `DeleteGroupAsync`'s, same pattern) "does this link have
+open trades" check treated any `CopyTradeStatus` other than `Closed`/`Rejected`/`Error` as "still open" -
+which also caught `Cancelled`, even though `CopyTradeStatus.Cancelled`'s own doc comment is explicit about
+what it means: "a mirrored entry Limit order was queued but the Master's own order was cancelled before it
+ever filled - nothing was really opened." A `Cancelled` row is a normal, safe, fully-resolved lifecycle
+outcome (see the Prompt-2.4 Limit-entry-mirroring feature - `HandleEntryOrderCancelledAsync`), not an error
+and not anything still open on either account - but the delete guard treated it exactly like a live
+`Pending`/`Copied` position, permanently blocking deletion of any link that had ever had so much as one
+cancelled entry order, with no workaround short of editing the database directly.
+
+**Fixed**: extracted the "terminal, safe to delete" status set into one shared
+`CopyController.TerminalCopyTradeStatuses` array (`Closed`, `Rejected`, `Error`, `Cancelled`), used by both
+`DeleteLinkAsync` and `DeleteGroupAsync` via `!TerminalCopyTradeStatuses.Contains(x.Status)` (translates to
+a SQL `NOT IN`) instead of two independently-maintained `!= && != && !=` chains - the exact kind of
+duplication that let this drift out of sync with `CopyTradeStatus` in the first place (the check was written
+before `Cancelled` existed, and never revisited afterward). New tests
+(`CopyDeleteTests.cs`): `DeleteLinkAsync_OnlyCancelledTrades_DeletesSuccessfully` (the exact regression),
+`..._OnlyClosedRejectedErrorTrades_DeletesSuccessfully`, `..._HasPendingTrade_ReturnsErrorAndDoesNotDelete`,
+`..._HasCopiedTrade_ReturnsErrorAndDoesNotDelete`, and the equivalent pair for
+`DeleteGroupAsync`. 184 tests passing.
+
 ## 🟡 Open — improvement idea: a smarter, bounded automatic re-sync instead of today's flag-only behavior
 
 Tracked follow-up to the entry directly below this one. Today, any out-of-sync position (including one

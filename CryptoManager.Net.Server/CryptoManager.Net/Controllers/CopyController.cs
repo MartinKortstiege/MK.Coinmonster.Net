@@ -14,6 +14,23 @@ namespace CryptoManager.Net.Controllers
     [Route("[controller]")]
     public class CopyController : ApiController
     {
+        /// <summary>
+        /// Statuses that mean a CopyTrade row no longer represents anything actually open, on either the
+        /// Master or Child side - used by DeleteLinkAsync/DeleteGroupAsync to decide whether a delete is
+        /// safe. Cancelled explicitly means "a mirrored entry Limit order was queued but the Master's own
+        /// order was cancelled before it ever filled - nothing was really opened" (see CopyTradeStatus's own
+        /// doc comment) - it was previously missing here, so a link/group that had ever had so much as one
+        /// cancelled entry order (a completely normal, safe lifecycle event, not an error) could never be
+        /// deleted again, permanently, with no workaround short of editing the database directly.
+        /// </summary>
+        private static readonly CopyTradeStatus[] TerminalCopyTradeStatuses =
+        [
+            CopyTradeStatus.Closed,
+            CopyTradeStatus.Rejected,
+            CopyTradeStatus.Error,
+            CopyTradeStatus.Cancelled
+        ];
+
         private readonly ILogger _logger;
         private readonly IAccountResolver _accountResolver;
         private readonly ICopyJournal _copyJournal;
@@ -177,7 +194,7 @@ namespace CryptoManager.Net.Controllers
 
             var hasOpenTrades = await _dbContext.CopyTrades
                 .Where(x => group.Links.Select(l => l.Id).Contains(x.CopyLinkId))
-                .AnyAsync(x => x.Status != CopyTradeStatus.Closed && x.Status != CopyTradeStatus.Rejected && x.Status != CopyTradeStatus.Error);
+                .AnyAsync(x => !TerminalCopyTradeStatuses.Contains(x.Status));
             if (hasOpenTrades)
                 return ApiResult.Error(ApiErrors.CopyGroupHasOpenTrades);
 
@@ -320,7 +337,7 @@ namespace CryptoManager.Net.Controllers
 
             var hasOpenTrades = await _dbContext.CopyTrades
                 .Where(x => x.CopyLinkId == linkId)
-                .AnyAsync(x => x.Status != CopyTradeStatus.Closed && x.Status != CopyTradeStatus.Rejected && x.Status != CopyTradeStatus.Error);
+                .AnyAsync(x => !TerminalCopyTradeStatuses.Contains(x.Status));
             if (hasOpenTrades)
                 return ApiResult.Error(ApiErrors.CopyLinkHasOpenTrades);
 
