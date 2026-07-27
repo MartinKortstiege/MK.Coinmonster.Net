@@ -15,7 +15,7 @@
                     <MudSelectItem Value="@((int?)account.Key)">@account.Value</MudSelectItem>
                 }
             </MudSelect>
-            <MudNumericField T="decimal" Label="Factor" HelperText="Volume multiplier applied to the master's trade size" @bind-Value="Factor" Min="0.00000001m" Required="true" />
+            <MudNumericField T="decimal" Label="Factor" HelperText="Volume multiplier applied to the master's trade size" @bind-Value="Factor" Min="0.00000001m" Required="true" Immediate="true" />
 
             <MudText Typo="Typo.subtitle2" Class="mt-4">Copy rules (optional)</MudText>
             <MudText Typo="Typo.caption">Leave all fields empty to copy 1:1 (no filtering).</MudText>

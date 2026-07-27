@@ -9,7 +9,7 @@
     </TitleContent>
     <DialogContent>
         <MudStack Style="width: 350px">
-            <MudTextField T="string" Label="Name" @bind-Value="Name" Required="true" />
+            <MudTextField T="string" Label="Name" @bind-Value="Name" Required="true" Immediate="true" />
             <MudSelect T="int?" Label="Master account" HelperText="The account whose trades get copied to the children" @bind-Value="MasterAccountId" Required="true">
                 @foreach (var account in Accounts)
                 {
