@@ -1,4 +1,5 @@
 using MudBlazor;
+using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.UI.Authorization;
 using CryptoManager.Net.UI.Models;
 using CryptoManager.Net.UI.Models.ApiModels.Response;
@@ -129,6 +130,45 @@ namespace CryptoManager.Net.UI.Services.Rest
                 parameters.Add("pageSize", pageSize.ToString()!);
 
             await GetPageAsync("copy/journal", onSuccess, onError ?? (x => NotifyError("Get Copy Journal", x)), true, parameters);
+        }
+
+        public async Task GetCopySyncStatusAsync(
+            Func<IEnumerable<ApiCopySyncStatus>, Task> onSuccess,
+            Func<ApiError, Task>? onError)
+        {
+            await GetAsync("copy/sync-status", onSuccess, onError ?? (x => NotifyError("Get Copy Sync Status", x)), true);
+        }
+
+        public async Task GetCopyPositionsAsync(
+            Func<IEnumerable<ApiCopyPosition>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childAccountId)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString() };
+            await GetAsync($"copy/groups/{groupId}/positions", onSuccess, onError ?? (x => NotifyError("Get Copy Positions", x)), true, parameters);
+        }
+
+        public async Task CloseCopyPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/close?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Close Copy Position", x)), true);
+        }
+
+        public async Task SyncCopyPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/sync?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Sync Copy Position", x)), true);
         }
     }
 }

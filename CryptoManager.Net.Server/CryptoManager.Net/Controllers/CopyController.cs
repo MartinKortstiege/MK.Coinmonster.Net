@@ -17,12 +17,28 @@ namespace CryptoManager.Net.Controllers
         private readonly ILogger _logger;
         private readonly IAccountResolver _accountResolver;
         private readonly ICopyJournal _copyJournal;
+        private readonly IChildTradingClientFactory _clientFactory;
+        private readonly VolumeCalculator _volumeCalculator;
+        private readonly IReconciliationTrigger _reconciliationTrigger;
+        private readonly CopyTradeExecutor _executor;
 
-        public CopyController(ILogger<CopyController> logger, TrackerContext dbContext, IAccountResolver accountResolver, ICopyJournal copyJournal) : base(dbContext)
+        public CopyController(
+            ILogger<CopyController> logger,
+            TrackerContext dbContext,
+            IAccountResolver accountResolver,
+            ICopyJournal copyJournal,
+            IChildTradingClientFactory clientFactory,
+            VolumeCalculator volumeCalculator,
+            IReconciliationTrigger reconciliationTrigger,
+            CopyTradeExecutor executor) : base(dbContext)
         {
             _logger = logger;
             _accountResolver = accountResolver;
             _copyJournal = copyJournal;
+            _clientFactory = clientFactory;
+            _volumeCalculator = volumeCalculator;
+            _reconciliationTrigger = reconciliationTrigger;
+            _executor = executor;
         }
 
         [HttpGet("groups")]
@@ -91,7 +107,10 @@ namespace CryptoManager.Net.Controllers
         [HttpGet("groups/{id}")]
         public async Task<ApiResult<ApiCopyGroupDetails>> GetGroupAsync(int id)
         {
-            var group = await _dbContext.CopyGroups.Where(x => x.UserId == UserId && x.Id == id).Include(x => x.Links).AsNoTracking().SingleOrDefaultAsync();
+            var group = await _dbContext.CopyGroups.Where(x => x.UserId == UserId && x.Id == id)
+                .Include(x => x.MasterAccount)
+                .Include(x => x.Links).ThenInclude(x => x.ChildAccount)
+                .AsNoTracking().SingleOrDefaultAsync();
             if (group == null)
                 return ApiResult<ApiCopyGroupDetails>.Error(ApiErrors.CopyGroupNotFound);
 
@@ -105,6 +124,7 @@ namespace CryptoManager.Net.Controllers
                 Status = group.Status,
                 MasterAccountId = group.MasterAccountId,
                 MasterAccountLabel = labels.GetValueOrDefault(group.MasterAccountId, string.Empty),
+                MasterAccountExchange = group.MasterAccount.Exchange,
                 MasterTradingMode = group.MasterTradingMode,
                 CreatedAt = group.CreatedAt,
                 UpdatedAt = group.UpdatedAt,
@@ -314,6 +334,210 @@ namespace CryptoManager.Net.Controllers
             return ApiResult.Ok();
         }
 
+        [HttpGet("sync-status")]
+        public async Task<ApiResult<IEnumerable<ApiCopySyncStatus>>> GetSyncStatusAsync()
+        {
+            var links = await _dbContext.CopyLinks
+                .Where(x => x.CopyGroup.UserId == UserId && x.RequiresManualSync)
+                .Select(x => new { x.Id, x.CopyGroupId, GroupName = x.CopyGroup.Name, x.ChildAccountId })
+                .AsNoTracking()
+                .ToListAsync();
+
+            var labels = await _accountResolver.GetLabelsAsync(UserId, links.Select(x => x.ChildAccountId));
+
+            return ApiResult<IEnumerable<ApiCopySyncStatus>>.Ok(links.Select(x => new ApiCopySyncStatus
+            {
+                GroupId = x.CopyGroupId,
+                GroupName = x.GroupName,
+                LinkId = x.Id,
+                ChildAccountLabel = labels.GetValueOrDefault(x.ChildAccountId, string.Empty)
+            }));
+        }
+
+        [HttpGet("groups/{id}/positions")]
+        public async Task<ApiResult<IEnumerable<ApiCopyPosition>>> GetPositionsAsync(int id, int childAccountId)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiCopyPosition>>.Error(error);
+
+            var (masterClient, childClient, clientError) = await CreateClientsAsync(group!, childAccountId);
+            if (clientError != null)
+                return ApiResult<IEnumerable<ApiCopyPosition>>.Error(clientError);
+
+            var ct = HttpContext.RequestAborted;
+            var masterPositions = await masterClient!.GetPositionsAsync(ct);
+            var childPositions = await childClient!.GetPositionsAsync(ct);
+
+            var masterOpen = masterPositions.Where(x => x.PositionSize != 0).ToList();
+            var childOpen = childPositions.Where(x => x.PositionSize != 0).ToList();
+
+            // Keyed by (Symbol, PositionSide) - NOT symbol alone. Master and Child both run Hedge mode
+            // (confirmed live), where a symbol can carry independent, simultaneous Long AND Short
+            // positions; pairing by symbol only (the old OneWay-only assumption) either merged an
+            // unrelated Long+Short pair into one nonsensical row or silently dropped whichever side a
+            // plain FirstOrDefault didn't happen to pick - confirmed live: the dashboard only ever showed
+            // one of two simultaneously-open sides for the same symbol.
+            var pairs = masterOpen.Select(x => (x.Symbol, x.PositionSide))
+                .Concat(childOpen.Select(x => (x.Symbol, x.PositionSide)))
+                .GroupBy(x => (Symbol: x.Symbol.ToUpperInvariant(), x.PositionSide))
+                .Select(g => g.First());
+
+            var result = new List<ApiCopyPosition>();
+            foreach (var (symbol, positionSide) in pairs)
+            {
+                var m = masterOpen.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide);
+                var c = childOpen.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide);
+                var masterQty = m?.PositionSize ?? 0m;
+                var childQty = c?.PositionSize ?? 0m;
+                var sample = m ?? c;
+                var (sampleBaseAsset, sampleQuoteAsset) = sample != null ? CopySyncCalculator.SplitUsdtQuotedSymbol(sample) : (string.Empty, string.Empty);
+
+                // Signed (positive = Long, negative = Short) so IsInSync also catches the Child sitting on
+                // the wrong side entirely, not just a magnitude mismatch - see CopySyncCalculator.SignedQty.
+                // Uses the pair's own positionSide (not m?.PositionSide/c?.PositionSide, which would be
+                // unavailable whenever that side is the one missing a position).
+                var signedMasterQty = CopySyncCalculator.SignedQty(masterQty, positionSide);
+                var signedChildQty = CopySyncCalculator.SignedQty(childQty, positionSide);
+
+                result.Add(new ApiCopyPosition
+                {
+                    Symbol = symbol,
+                    PositionSide = positionSide,
+                    BaseAsset = sampleBaseAsset,
+                    QuoteAsset = sampleQuoteAsset,
+                    MasterSide = m?.PositionSide.ToString() ?? string.Empty,
+                    MasterQty = masterQty,
+                    MasterEntryPrice = m?.AverageOpenPrice,
+                    MasterLeverage = m?.Leverage,
+                    MasterTpPrice = m?.TakeProfitPrice is > 0 ? m.TakeProfitPrice : null,
+                    MasterSlPrice = m?.StopLossPrice is > 0 ? m.StopLossPrice : null,
+                    MasterUnrealizedPnl = m?.UnrealizedPnl,
+                    ChildSide = c?.PositionSide.ToString() ?? string.Empty,
+                    ChildQty = childQty,
+                    ChildEntryPrice = c?.AverageOpenPrice,
+                    ChildLeverage = c?.Leverage,
+                    ChildTpPrice = c?.TakeProfitPrice is > 0 ? c.TakeProfitPrice : null,
+                    ChildSlPrice = c?.StopLossPrice is > 0 ? c.StopLossPrice : null,
+                    ChildUnrealizedPnl = c?.UnrealizedPnl,
+                    IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty)
+                });
+            }
+
+            return ApiResult<IEnumerable<ApiCopyPosition>>.Ok(result);
+        }
+
+        [HttpPost("groups/{id}/positions/{symbol}/close")]
+        public async Task<ApiResult> ClosePositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var (masterClient, childClient, clientError) = await CreateClientsAsync(group!, childAccountId);
+            if (clientError != null)
+                return ApiResult.Error(clientError);
+
+            var ct = HttpContext.RequestAborted;
+            // Master and Child both run Hedge mode - a symbol can carry independent, simultaneous Long AND
+            // Short positions, so the side must be explicit (from the dashboard row the user clicked) to
+            // disambiguate which one this close targets.
+            var masterPosition = (await masterClient!.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            var childPosition = (await childClient!.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+
+            if (masterPosition == null && childPosition == null)
+                return ApiResult.Error(ApiErrors.CopyPositionNotFound);
+
+            var sample = masterPosition ?? childPosition;
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(sample!);
+            // Closing side is always the opposite of the position's own side - Sell closes a Long, Buy closes a Short.
+            var closeSide = side == SharedPositionSide.Short ? SharedOrderSide.Buy : SharedOrderSide.Sell;
+
+            if (masterPosition != null)
+            {
+                var masterMode = await masterClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+                var masterOrderPositionSide = masterMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
+                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
+                var result = await masterClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, masterPosition.PositionSize, clientOrderId, masterPosition.AverageOpenPrice, reduceOnly: true, masterOrderPositionSide, ct);
+                if (!result.Success)
+                {
+                    // Persisted, not just a transient Snackbar - otherwise the exact exchange error is gone
+                    // the moment the toast disappears, making a failed manual action impossible to diagnose
+                    // after the fact.
+                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualClose", Side = "Master", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = masterPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
+                }
+            }
+
+            if (childPosition != null)
+            {
+                var childMode = await childClient!.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+                var childOrderPositionSide = childMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
+                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
+                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, childPosition.PositionSize, clientOrderId, childPosition.AverageOpenPrice, reduceOnly: true, childOrderPositionSide, ct);
+                if (!result.Success)
+                {
+                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualClose", Side = "Child", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = childPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
+                }
+            }
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.ManualClose,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClosedMaster = masterPosition != null, ClosedChild = childPosition != null });
+
+            // The manual close moved real exchange state without going through the normal event pipeline -
+            // nudge reconciliation to converge any stale CopyTrade/TP-SL bookkeeping onto the new reality
+            // instead of duplicating that logic here.
+            _reconciliationTrigger.RequestReconciliation();
+
+            return ApiResult.Ok();
+        }
+
+        [HttpPost("groups/{id}/positions/{symbol}/sync")]
+        public async Task<ApiResult> SyncPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var (outcome, syncError) = await _executor.SyncChildToMasterAsync(group!.Id, link!.Id, symbol, side, isAutomatic: false, HttpContext.RequestAborted);
+            if (outcome is SyncOutcome.MasterHasNoPosition or SyncOutcome.OrderFailed)
+                return ApiResult.Error(syncError!);
+            if (outcome == SyncOutcome.AlreadyInSync)
+                return ApiResult.Error(ApiErrors.CopyPositionAlreadyInSync);
+
+            _reconciliationTrigger.RequestReconciliation();
+
+            return ApiResult.Ok();
+        }
+
+        private async Task<(CopyGroup? Group, CopyLink? Link, ApiError? Error)> ResolveGroupAndLinkAsync(int groupId, int childAccountId)
+        {
+            var group = await _dbContext.CopyGroups.Where(x => x.UserId == UserId && x.Id == groupId).Include(x => x.Links).AsNoTracking().SingleOrDefaultAsync();
+            if (group == null)
+                return (null, null, ApiErrors.CopyGroupNotFound);
+
+            var link = group.Links.SingleOrDefault(x => x.ChildAccountId == childAccountId);
+            if (link == null)
+                return (null, null, ApiErrors.CopyLinkNotFound);
+
+            return (group, link, null);
+        }
+
+        private async Task<(IChildTradingClient? Master, IChildTradingClient? Child, ApiError? Error)> CreateClientsAsync(CopyGroup group, int childAccountId)
+        {
+            var masterAccount = await _accountResolver.ResolveAsync(UserId, group.MasterAccountId);
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            if (masterAccount == null || childAccount == null)
+                return (null, null, ApiErrors.NoApiKeyConfigured);
+
+            return (_clientFactory.Create(masterAccount, group.MasterTradingMode), _clientFactory.Create(childAccount, group.MasterTradingMode), null);
+        }
+
         [HttpGet("journal")]
         public async Task<ApiResultPaged<IEnumerable<ApiCopyJournalEntry>>> GetJournalAsync(int? groupId = null, DateTime? from = null, DateTime? to = null, CopyJournalEventType? eventType = null, int page = 1, int pageSize = 20)
         {
@@ -351,12 +575,14 @@ namespace CryptoManager.Net.Controllers
             CopyGroupId = link.CopyGroupId,
             ChildAccountId = link.ChildAccountId,
             ChildAccountLabel = labels.GetValueOrDefault(link.ChildAccountId, string.Empty),
+            ChildAccountExchange = link.ChildAccount.Exchange,
             Factor = link.Factor,
             MinProfitRatePct = link.MinProfitRatePct,
             MinProfitAmount = link.MinProfitAmount,
             MaxSlPct = link.MaxSlPct,
             TrailingSlPct = link.TrailingSlPct,
-            Enabled = link.Enabled
+            Enabled = link.Enabled,
+            RequiresManualSync = link.RequiresManualSync
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new

@@ -25,6 +25,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IProcessInput<MasterEvent> _input;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly TimeSpan _aggregationWindow;
+        private readonly TimeSpan _eventProcessingTimeout;
 
         // Touched only from ExecuteAsync's single loop - no locking needed (mirrors MasterTrackerService._sessions).
         private readonly Dictionary<int, Channel<MasterEvent>> _groupChannels = new();
@@ -46,42 +47,55 @@ namespace CryptoManager.Net.Copytrading
             _input = input;
             _scopeFactory = scopeFactory;
             _aggregationWindow = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:AggregationWindowSeconds") ?? 5);
+            _eventProcessingTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:EventProcessingTimeoutSeconds") ?? 60);
         }
 
         public async Task ExecuteAsync(CancellationToken ct)
         {
-            while (true)
-            {
-                PublishItem<MasterEvent>? item;
-                try
-                {
-                    item = await _input.ReadAsync(ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-
-                if (item == null)
-                    break;
-
-                foreach (var evt in item.Data)
-                {
-                    var channel = GetOrCreateGroupChannel(evt.GroupId, ct);
-                    await channel.Writer.WriteAsync(evt, ct);
-                }
-            }
-
-            foreach (var channel in _groupChannels.Values)
-                channel.Writer.TryComplete();
-
+            // This method is launched via BackgroundServiceManager as a fire-and-forget Task that is only
+            // ever awaited at final app shutdown - any exception escaping this method silently kills ALL
+            // copytrading processing for every group with zero log trace, so nothing below may throw out.
             try
             {
-                await Task.WhenAll(_groupWorkers.Values);
+                _logger.LogInformation("CopyEngineService started");
+
+                while (true)
+                {
+                    PublishItem<MasterEvent>? item;
+                    try
+                    {
+                        item = await _input.ReadAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    if (item == null)
+                        break;
+
+                    foreach (var evt in item.Data)
+                    {
+                        var channel = GetOrCreateGroupChannel(evt.GroupId, ct);
+                        await channel.Writer.WriteAsync(evt, ct);
+                    }
+                }
+
+                foreach (var channel in _groupChannels.Values)
+                    channel.Writer.TryComplete();
+
+                try
+                {
+                    await Task.WhenAll(_groupWorkers.Values);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "CopyEngineService: error awaiting group worker shutdown");
+                }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "CopyEngineService: error awaiting group worker shutdown");
+                _logger.LogCritical(ex, "CopyEngineService: main loop crashed - ALL copytrading processing is now stopped until server restart");
             }
         }
 
@@ -102,9 +116,19 @@ namespace CryptoManager.Net.Copytrading
             {
                 await foreach (var evt in reader.ReadAllAsync(ct))
                 {
+                    // A stuck REST call inside ProcessEventAsync (SDK request with no/huge timeout, network
+                    // hang, ...) must never permanently wedge this group's single consumer - that would
+                    // silently stop ALL future processing (entries, exits, TP/SL) for the group with no
+                    // logged error. Bound every event with a hard timeout so the worker always resumes.
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeoutCts.CancelAfter(_eventProcessingTimeout);
                     try
                     {
-                        await ProcessEventAsync(groupId, evt, ct);
+                        await ProcessEventAsync(groupId, evt, timeoutCts.Token);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        _logger.LogError("CopyEngine group {GroupId} event processing timed out after {Timeout} for {EventType}/{OrderId}", groupId, _eventProcessingTimeout, evt.Type, evt.ExchangeOrderId);
                     }
                     catch (Exception ex)
                     {
@@ -114,6 +138,13 @@ namespace CryptoManager.Net.Copytrading
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (Exception ex)
+            {
+                // Must never be silent: this Task is stored in _groupWorkers but only awaited at final
+                // shutdown, so an uncaught fault here would otherwise kill the group's consumer forever
+                // with zero log trace, while the writer side (unbounded channel) keeps accepting events.
+                _logger.LogCritical(ex, "CopyEngine group {GroupId} worker loop crashed - group processing is now stopped until server restart", groupId);
             }
         }
 

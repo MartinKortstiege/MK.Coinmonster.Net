@@ -1,3 +1,5 @@
+using CryptoExchange.Net.SharedApis;
+
 namespace CryptoManager.Net.Copytrading
 {
     public enum MasterEventType
@@ -29,6 +31,16 @@ namespace CryptoManager.Net.Copytrading
         public MasterEventType Type { get; init; }
         public decimal Qty { get; init; }
         public decimal Price { get; init; }
+
+        /// <summary>
+        /// The Master's futures position side this event belongs to (Long or Short) — Buy/Sell alone is
+        /// ambiguous (a Buy both opens a Long and closes a Short). Always Long for Spot (no short-selling
+        /// concept there — see MasterOrderClassifier.ClassifySpotFill/ClassifySpotTriggerOrder). Drives which
+        /// side CopyTradeExecutor places on the Child: Long opens via Buy/closes via Sell, Short opens via
+        /// Sell/closes via Buy — see MasterOrderClassifier.ClassifyFuturesFill/ClassifyFuturesEntryOrder for
+        /// how this is derived from the raw order/position.
+        /// </summary>
+        public SharedPositionSide PositionSide { get; init; } = SharedPositionSide.Long;
 
         /// <summary>
         /// The real exchange order id for order-sourced events (spot trigger orders and fills, futures

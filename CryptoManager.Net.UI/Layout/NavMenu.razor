@@ -1,5 +1,8 @@
 ﻿@inject AuthStateProvider AuthProvider
+@inject CopyService CopyService
 @using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
 @implements IDisposable
 
 <MudNavMenu>
@@ -14,19 +17,41 @@
         <MudNavLink Href="/futurebalances" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalance">Balances</MudNavLink>
         <MudNavLink Href="/trades" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ListAlt">Trades</MudNavLink>
     </MudNavGroup>
-    <MudNavLink Href="/copytrading" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ContentCopy">Copytrading</MudNavLink>
+    <MudNavGroup Title="Copytrading" Icon="@Icons.Material.Filled.ContentCopy" Expanded="true">
+        @foreach (var group in _activeGroups)
+        {
+            <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">@group.Name</MudNavLink>
+        }
+        <MudNavLink Href="/copytrading" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Settings">Configuration</MudNavLink>
+    </MudNavGroup>
 </MudNavMenu>
 
 @code{
+    private List<ApiCopyGroup> _activeGroups = new();
+
     protected override async Task OnInitializedAsync()
     {
         AuthProvider.AuthenticationStateChanged += OnAuthStateChange;
         await AuthProvider.GetAuthenticationStateAsync();
+        await LoadActiveGroupsAsync();
+    }
+
+    private async Task LoadActiveGroupsAsync()
+    {
+        if (AuthProvider.User == null)
+            return;
+
+        await CopyService.GetCopyGroupsAsync(async page =>
+        {
+            _activeGroups = page.Items.Where(x => x.Status == CopyGroupStatus.Active).ToList();
+            await InvokeAsync(StateHasChanged);
+        }, x => Task.CompletedTask, pageSize: 100);
     }
 
     private async void OnAuthStateChange(Task<AuthenticationState> authState)
     {
         await authState;
+        await LoadActiveGroupsAsync();
         await InvokeAsync(StateHasChanged);
     }
 

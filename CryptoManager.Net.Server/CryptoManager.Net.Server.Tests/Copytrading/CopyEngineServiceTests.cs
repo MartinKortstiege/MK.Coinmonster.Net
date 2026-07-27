@@ -96,8 +96,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             return (group.Id, link1.Id, link2.Id);
         }
 
-        private static MasterEvent EntryEvent(int groupId, string orderId = "master-order-1", string symbol = "BTCUSDT", decimal qty = 1.0m, decimal price = 50000m)
-            => new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = symbol, BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.EntryFilled, Qty = qty, Price = price, ExchangeOrderId = orderId, Timestamp = DateTime.UtcNow };
+        private static MasterEvent EntryEvent(int groupId, string orderId = "master-order-1", string symbol = "BTCUSDT", decimal qty = 1.0m, decimal price = 50000m, SharedPositionSide positionSide = SharedPositionSide.Long)
+            => new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = symbol, BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.EntryFilled, Qty = qty, Price = price, ExchangeOrderId = orderId, Timestamp = DateTime.UtcNow, PositionSide = positionSide };
 
         private static async Task<(int GroupId, int LinkId, int ChildAccountId)> SeedFuturesGroupWithOneLinkAsync(TrackerContext db)
         {
@@ -287,6 +287,216 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(journalTypes, Does.Contain(CopyJournalEventType.Copied));
             Assert.That(journalTypes, Does.Contain(CopyJournalEventType.Closed));
             Assert.That(journalTypes.IndexOf(CopyJournalEventType.Copied), Is.LessThan(journalTypes.IndexOf(CopyJournalEventType.Closed)));
+        }
+
+        [Test]
+        public async Task FullLifecycle_ShortEntryThenExit_ChildOpensAndClosesShortNotLong()
+        {
+            // Regression for the reported bug: opening a Short on the Master used to always create a Long
+            // on the Child (CopyTradeExecutor hardcoded SharedOrderSide.Buy for every entry). A Short entry
+            // must place a Sell on the Child, and closing it must place a reduce-only Buy, not a Sell.
+            using var fixture = new Fixture();
+            int groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (groupId, linkId, _) = await SeedFuturesGroupWithOneLinkAsync(db);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, positionSide: SharedPositionSide.Short));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Copied) == 1;
+            });
+
+            using (var db = fixture.CreateDbContext())
+            {
+                var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.Side, Is.EqualTo(SharedOrderSide.Sell), "Short entry must place a Sell (open Short), not a Buy (open Long)");
+            }
+            Assert.That(fixture.ExchangeState.Orders.Single().Side, Is.EqualTo(SharedOrderSide.Sell));
+
+            var exitEvent = new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 1.0m, Price = 49000m, ExchangeOrderId = "master-order-1-exit", Timestamp = DateTime.UtcNow, PositionSide = SharedPositionSide.Short };
+            await fixture.PublishAsync(exitEvent);
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Closed) == 1;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            // Closing a Short must be a reduce-only Buy (covers the short), never a Sell (which would
+            // instead enlarge the Short further).
+            var closeOrder = fixture.ExchangeState.Orders.Single(x => x.ClientOrderId != null && x.ClientOrderId.Contains("-X"));
+            Assert.That(closeOrder.Side, Is.EqualTo(SharedOrderSide.Buy));
+        }
+
+        [Test]
+        public async Task ExitFilled_PartialClose_ClosesOnlyProportionalAmountAndKeepsTradeOpen()
+        {
+            // Confirmed live: a Master closing e.g. 50% of its position was fully closing the Child too,
+            // because HandleExitFilledAsync ignored evt.Qty entirely and always closed trade.ChildQty in
+            // full. A partial close must only reduce the Child by the matching proportion and leave the
+            // CopyTrade open (Status still Copied) until the Master's position is actually fully closed.
+            using var fixture = new Fixture();
+            int groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+            {
+                // Single link deliberately (not SeedGroupWithTwoLinksAsync) - this test isolates the
+                // per-trade partial-close proportioning; with two links each would legitimately get its own
+                // close order, which would make the exchange-order-count assertions below ambiguous.
+                var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
+                var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
+                db.UserApiKeys.AddRange(master, child);
+                await db.SaveChangesAsync();
+
+                var group = new CopyGroup { UserId = 1, Name = "G", MasterAccountId = master.Id, MasterTradingMode = TradingMode.Spot, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+                db.CopyGroups.Add(group);
+                await db.SaveChangesAsync();
+
+                var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = 1.0m, Enabled = true };
+                db.CopyLinks.Add(link);
+                await db.SaveChangesAsync();
+
+                groupId = group.Id;
+                linkId = link.Id;
+            }
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, qty: 1.0m));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Copied) == 1;
+            });
+
+            // Master closes 50% of its 1.0 position.
+            var partialExit = new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 0.5m, Price = 51000m, ExchangeOrderId = "master-order-1-exit-partial", Timestamp = DateTime.UtcNow };
+            await fixture.PublishAsync(partialExit);
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                return trade.MasterQty == 0.5m;
+            });
+
+            using (var midDb = fixture.CreateDbContext())
+            {
+                var trade = await midDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied), "a 50% close must not close the whole tracked trade");
+                Assert.That(trade.ChildQty, Is.EqualTo(0.5m));
+
+                var journalTypes = await midDb.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).Select(x => x.EventType).ToListAsync();
+                Assert.That(journalTypes, Does.Contain(CopyJournalEventType.PartiallyClosed));
+                Assert.That(journalTypes, Does.Not.Contain(CopyJournalEventType.Closed));
+            }
+
+            Assert.That(fixture.ExchangeState.Orders.Count(x => x.Side == SharedOrderSide.Sell), Is.EqualTo(1));
+            Assert.That(fixture.ExchangeState.Orders.Single(x => x.Side == SharedOrderSide.Sell).Quantity, Is.EqualTo(0.5m));
+            var firstExitClientOrderId = fixture.ExchangeState.Orders.Single(x => x.Side == SharedOrderSide.Sell).ClientOrderId;
+
+            // Master closes the remaining 50%.
+            var finalExit = new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 0.5m, Price = 52000m, ExchangeOrderId = "master-order-1-exit-final", Timestamp = DateTime.UtcNow };
+            await fixture.PublishAsync(finalExit);
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return (await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status == CopyTradeStatus.Closed;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            var sellOrders = fixture.ExchangeState.Orders.Where(x => x.Side == SharedOrderSide.Sell).ToList();
+            Assert.That(sellOrders, Has.Count.EqualTo(2)); // two distinct close orders, not a duplicate-rejected retry
+            Assert.That(sellOrders.Select(x => x.ClientOrderId).Distinct().Count(), Is.EqualTo(2)); // ExitAttemptCount gave each its own ClientOrderId
+            Assert.That(sellOrders.Single(x => x.ClientOrderId != firstExitClientOrderId).Quantity, Is.EqualTo(0.5m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var journalTypesFinal = await verifyDb.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).Select(x => x.EventType).ToListAsync();
+            Assert.That(journalTypesFinal, Does.Contain(CopyJournalEventType.Closed));
+        }
+
+        [Test]
+        public async Task ExitFilled_ReduceOnlyRejectedBecauseAlreadyFlatOnChild_MarksTradeClosedInstead()
+        {
+            // Confirmed live against Bybit testnet: a reduce-only close order is only ever rejected for
+            // "nothing left to reduce" when the Child's real position is already flat - by definition that
+            // can't happen while a real position remains open (e.g. a reconciliation-synthesized exit racing
+            // with something else that already closed it). Before this fix, that rejection just logged an
+            // Error and left the CopyTrade stuck as "Copied" forever - PositionReconciliationService would
+            // then re-synthesize and re-fail the same exit on every ~15s sweep indefinitely.
+            using var fixture = new Fixture();
+            int groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
+                var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
+                db.UserApiKeys.AddRange(master, child);
+                await db.SaveChangesAsync();
+
+                var group = new CopyGroup { UserId = 1, Name = "G", MasterAccountId = master.Id, MasterTradingMode = TradingMode.Spot, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+                db.CopyGroups.Add(group);
+                await db.SaveChangesAsync();
+
+                var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = 1.0m, Enabled = true };
+                db.CopyLinks.Add(link);
+                await db.SaveChangesAsync();
+
+                groupId = group.Id;
+                linkId = link.Id;
+            }
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, qty: 1.0m));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Copied) == 1;
+            });
+
+            // Simulate the Child already being flat on the exchange (e.g. closed by something else already)
+            // while our DB still thinks it's Copied - the fake's PositionsByAccountId defaults to empty for
+            // any account, which is exactly "no open position", so no explicit setup is needed for that part.
+            fixture.ExchangeState.NextPlaceShouldFail = true;
+
+            var exitEvent = new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 1.0m, Price = 51000m, ExchangeOrderId = "master-order-1-exit", Timestamp = DateTime.UtcNow };
+            await fixture.PublishAsync(exitEvent);
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return (await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status == CopyTradeStatus.Closed;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            Assert.That(fixture.ExchangeState.Orders.Any(x => x.Side == SharedOrderSide.Sell), Is.False); // the rejected placement never actually created an order
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+            Assert.That(trade.ClosedAt, Is.Not.Null);
+
+            var journalTypes = await verifyDb.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).Select(x => x.EventType).ToListAsync();
+            Assert.That(journalTypes, Does.Contain(CopyJournalEventType.Closed));
+            Assert.That(journalTypes, Does.Not.Contain(CopyJournalEventType.Error)); // resolved via the fallback path, not left as a bare error
         }
 
         [Test]
@@ -714,6 +924,83 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var verifyDb = fixture.CreateDbContext();
             var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
             Assert.That(trade.EntryAmendCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task EntryFilled_LinkRequiresManualSync_RejectsWithoutPlacingOrder()
+        {
+            using var fixture = new Fixture();
+            int groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (groupId, linkId, _) = await SeedFuturesGroupWithOneLinkAsync(db);
+                var link = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+                link.RequiresManualSync = true;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, qty: 1.0m));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Rejected) == 1;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty); // no Child order was ever placed
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+            Assert.That(trade.RejectReasonCode, Is.EqualTo("ManualSyncRequired"));
+        }
+
+        [Test]
+        public async Task ExitFilled_LinkRequiresManualSync_StillClosesTradeNormally()
+        {
+            // Safety requirement (explicit from the user): RequiresManualSync only ever blocks new/enlarging
+            // entries. Exits (and TP/SL) must always keep running regardless - loss-avoidance/profit-taking
+            // must never be held hostage by an out-of-sync flag.
+            using var fixture = new Fixture();
+            int groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (groupId, linkId, _) = await SeedFuturesGroupWithOneLinkAsync(db);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, qty: 1.0m));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Copied) == 1;
+            });
+
+            using (var db = fixture.CreateDbContext())
+            {
+                var link = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+                link.RequiresManualSync = true;
+                await db.SaveChangesAsync();
+            }
+
+            await fixture.PublishAsync(new MasterEvent { GroupId = groupId, MasterAccountId = 1, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 1.0m, Price = 51000m, ExchangeOrderId = "master-order-exit", Timestamp = DateTime.UtcNow });
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return (await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status == CopyTradeStatus.Closed;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
         }
     }
 }

@@ -9,6 +9,7 @@ namespace CryptoManager.Net.Models.Response
         public CopyGroupStatus Status { get; set; }
         public int MasterAccountId { get; set; }
         public string MasterAccountLabel { get; set; } = string.Empty;
+        public string MasterAccountExchange { get; set; } = string.Empty;
         public CryptoExchange.Net.SharedApis.TradingMode MasterTradingMode { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }

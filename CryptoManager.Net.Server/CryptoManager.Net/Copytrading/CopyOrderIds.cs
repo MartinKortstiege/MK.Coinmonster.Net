@@ -7,7 +7,13 @@ namespace CryptoManager.Net.Copytrading
         Entry,
         TakeProfit,
         StopLoss,
-        Exit
+        Exit,
+
+        /// <summary>User-triggered Close/Copy dashboard buttons (CopyController) - not tied to a CopyTrade.Id
+        /// and not idempotency/resume-tracked like the event-driven tags above, since they're a direct,
+        /// synchronous, one-shot user action rather than a background retry loop. See BuildManual.</summary>
+        ManualClose,
+        ManualSync
     }
 
     /// <summary>
@@ -69,12 +75,28 @@ namespace CryptoManager.Net.Copytrading
         public static bool IsOwnedBy(string? clientOrderId, int copyLinkId)
             => clientOrderId != null && clientOrderId.StartsWith($"{Prefix}{copyLinkId:x8}-", StringComparison.Ordinal);
 
+        /// <summary>
+        /// ClientOrderId for a manually-triggered dashboard action (Close/Copy buttons) - unlike Build, not
+        /// keyed to any CopyTrade.Id (there may not be one, e.g. a first-time manual sync onto a Child that
+        /// never had a tracked entry) and not meant to be reproducible/resumable across a crash - fine for a
+        /// synchronous, directly user-triggered action: if it fails, the user sees the error and can just
+        /// click again, unlike the event pipeline's unattended background retries. Uses a random suffix, not
+        /// DateTime.UtcNow.Ticks - Windows' clock resolution (~15ms) means two calls in quick succession (a
+        /// double-click, or the same request closing both Master and Child) could otherwise produce the
+        /// exact same id, which Bybit rejects as a duplicate ClientOrderId (it remembers ids even after
+        /// cancel/fill).
+        /// </summary>
+        public static string BuildManual(int copyLinkId, CopyOrderTag tag)
+            => $"{Prefix}{copyLinkId:x8}-{TagText(tag)}{Guid.NewGuid().ToString("N")[..16]}";
+
         private static string TagText(CopyOrderTag tag) => tag switch
         {
             CopyOrderTag.Entry => "E",
             CopyOrderTag.TakeProfit => "TP",
             CopyOrderTag.StopLoss => "SL",
             CopyOrderTag.Exit => "X",
+            CopyOrderTag.ManualClose => "MC",
+            CopyOrderTag.ManualSync => "MS",
             _ => throw new ArgumentOutOfRangeException(nameof(tag))
         };
 

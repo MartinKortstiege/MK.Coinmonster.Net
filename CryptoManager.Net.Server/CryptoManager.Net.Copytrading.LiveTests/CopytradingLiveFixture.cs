@@ -13,10 +13,11 @@ using Microsoft.Extensions.Logging;
 namespace CryptoManager.Net.Copytrading.LiveTests;
 
 /// <summary>
-/// Wires up the real MasterTrackerService + CopyEngineService against real Bybit testnet accounts, backed
-/// by an InMemory TrackerContext, mirroring Program.cs's DI wiring but without the ASP.NET host. Uses the
-/// same static ChannelRegistrations.MasterEventChannel the production app uses (a process-wide singleton),
-/// so this must be the only thing in the test process publishing to/consuming from it.
+/// Wires up the real MasterTrackerService + CopyEngineService + PositionReconciliationService against real
+/// Bybit testnet accounts, backed by an InMemory TrackerContext, mirroring Program.cs's DI wiring but
+/// without the ASP.NET host. Uses the same static ChannelRegistrations.MasterEventChannel the production
+/// app uses (a process-wide singleton), so this must be the only thing in the test process publishing
+/// to/consuming from it.
 /// </summary>
 internal sealed class CopytradingLiveFixture : IAsyncDisposable
 {
@@ -24,6 +25,7 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
     public IDbContextFactory<TrackerContext> DbContextFactory { get; }
     public MasterTrackerService MasterTracker { get; }
     public CopyEngineService CopyEngine { get; }
+    public PositionReconciliationService Reconciliation { get; }
 
     public int GroupId { get; private set; }
     public int LinkId { get; private set; }
@@ -33,6 +35,7 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private Task? _masterTrackerTask;
     private Task? _copyEngineTask;
+    private Task? _reconciliationTask;
 
     private CopytradingLiveFixture(ServiceProvider provider)
     {
@@ -40,9 +43,18 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
         DbContextFactory = provider.GetRequiredService<IDbContextFactory<TrackerContext>>();
         MasterTracker = provider.GetRequiredService<MasterTrackerService>();
         CopyEngine = provider.GetRequiredService<CopyEngineService>();
+        Reconciliation = provider.GetRequiredService<PositionReconciliationService>();
     }
 
-    public static async Task<CopytradingLiveFixture> CreateAsync()
+    /// <summary>
+    /// dbName/existing*Id let a caller attach a *second* fixture instance to the exact same seeded
+    /// group/link/accounts backed by the same InMemory database (Prompt 2.5's "clean restart" scenario) -
+    /// disposing the first fixture stops all its background loops, and the second one's DI container/
+    /// services are entirely fresh, while the underlying data (CopyGroup/CopyLink/CopyTrade rows) persists,
+    /// the same "process restarted, state reloaded from the DB" simulation CopyEngineServiceTests already
+    /// uses for its own restart test. Omit all four to seed a brand-new group/link (the normal case).
+    /// </summary>
+    public static async Task<CopytradingLiveFixture> CreateAsync(string? dbName = null, int? existingGroupId = null, int? existingLinkId = null, int? existingMasterAccountId = null, int? existingChildAccountId = null)
     {
         // This test bypasses Program.cs entirely, so the same process-wide static default it sets there
         // (required for Bybit's V5 API when listing futures orders/positions/symbols without a specific
@@ -63,6 +75,9 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
             // reflected on a GetOrder call, especially on testnet.
             ["Copytrading:FillPollAttempts"] = "15",
             ["Copytrading:FillPollDelayMs"] = "1000",
+            // Sped up from the 15s production default so the "reconciliation catches it" scenarios
+            // (Prompt 2.1/2.4/2.6) don't need multi-minute waits to observe the effect.
+            ["Copytrading:ReconciliationIntervalSeconds"] = "5",
         }).Build();
         services.AddSingleton<IConfiguration>(config);
 
@@ -74,15 +89,29 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
         services.AddScoped<CopyTradeExecutor>();
         services.AddScoped<IAccountResolver, AccountResolver>();
         services.AddScoped<ICopyJournal, CopyJournal>();
+        services.AddSingleton<PositionReconciliationService>();
+        services.AddSingleton<IReconciliationTrigger>(x => x.GetRequiredService<PositionReconciliationService>());
         services.AddSingleton<MasterTrackerService>();
         services.AddSingleton<CopyEngineService>();
 
-        var dbName = $"copytrading-live-{Guid.NewGuid()}";
+        dbName ??= $"copytrading-live-{Guid.NewGuid()}";
         services.AddDbContextFactory<TrackerContext>(o => o.UseInMemoryDatabase(dbName));
 
         var provider = services.BuildServiceProvider();
         var fixture = new CopytradingLiveFixture(provider);
-        await fixture.SeedAsync();
+
+        if (existingGroupId != null)
+        {
+            fixture.GroupId = existingGroupId.Value;
+            fixture.LinkId = existingLinkId!.Value;
+            fixture.MasterAccountId = existingMasterAccountId!.Value;
+            fixture.ChildAccountId = existingChildAccountId!.Value;
+        }
+        else
+        {
+            await fixture.SeedAsync();
+        }
+
         return fixture;
     }
 
@@ -152,13 +181,38 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
     /// <summary>
     /// Deterministically starts the Master tracking session (calling ReconcileSessionsAsync directly,
     /// once, before the background config-watch loop) so the caller can safely place an order immediately
-    /// afterwards without racing the session's own startup.
+    /// afterwards without racing the session's own startup. Also runs one deterministic
+    /// PositionReconciliationService sweep up front (covers a position/order already open before this
+    /// fixture instance started - Prompt 2.5's "clean restart" scenario) before starting its background loop.
     /// </summary>
     public async Task StartAsync()
     {
         await MasterTracker.ReconcileSessionsAsync(_cts.Token);
+        await Reconciliation.ReconcileAllAsync(_cts.Token);
         _masterTrackerTask = MasterTracker.ExecuteAsync(_cts.Token);
         _copyEngineTask = CopyEngine.ExecuteAsync(_cts.Token);
+        _reconciliationTask = Reconciliation.ExecuteAsync(_cts.Token);
+    }
+
+    /// <summary>
+    /// Pauses (or resumes) the seeded CopyGroup - pausing stops MasterTrackerService's session on its next
+    /// config-watch pass (same mechanism MasterTrackerServiceTests.
+    /// ReconcileSessionsAsync_GroupPausedBetweenPasses_StopsSessionAndIgnoresFurtherEmissions exercises),
+    /// which is Prompt 2.5's way of deterministically making the Master-tracking pipeline miss an event
+    /// entirely - a controlled stand-in for "the websocket connection dropped and an update was lost", far
+    /// more reliable in a black-box live test than actually interfering with network traffic.
+    /// </summary>
+    public async Task SetGroupPausedAsync(bool paused)
+    {
+        await using var db = await DbContextFactory.CreateDbContextAsync();
+        var group = await db.CopyGroups.SingleAsync(x => x.Id == GroupId);
+        group.Status = paused ? CopyGroupStatus.Paused : CopyGroupStatus.Active;
+        group.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+
+        // Force MasterTrackerService's own config-watch loop to notice the change immediately rather than
+        // waiting up to Copytrading:ConfigWatchIntervalSeconds (3s here, but still non-deterministic timing).
+        await MasterTracker.ReconcileSessionsAsync(CancellationToken.None);
     }
 
     public async ValueTask DisposeAsync()
@@ -175,6 +229,13 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
         {
             if (_copyEngineTask != null)
                 await _copyEngineTask;
+        }
+        catch (OperationCanceledException) { }
+
+        try
+        {
+            if (_reconciliationTask != null)
+                await _reconciliationTask;
         }
         catch (OperationCanceledException) { }
 

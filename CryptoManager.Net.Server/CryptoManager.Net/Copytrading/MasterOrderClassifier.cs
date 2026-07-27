@@ -119,9 +119,17 @@ namespace CryptoManager.Net.Copytrading
             // fallback: a reduce-only order can by definition never open a new position from flat, so
             // ReduceOnly == true is an unambiguous "this is an exit" signal on any exchange that sets it
             // (confirmed: Bybit does, via GetFuturesOrderAsync's BybitOrder.ReduceOnly mapping).
-            var eventType = order.IsCloseOrder == true || order.ReduceOnly == true ? MasterEventType.ExitFilled : MasterEventType.EntryFilled;
+            var isExit = order.IsCloseOrder == true || order.ReduceOnly == true;
+            var eventType = isExit ? MasterEventType.ExitFilled : MasterEventType.EntryFilled;
 
-            return BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, eventType, qty, price, order.OrderId, timestamp, order);
+            // order.Side alone is ambiguous (a Buy both opens a Long and closes a Short) - derive which
+            // position this fill actually belongs to: a non-reduce-only Buy opens Long / Sell opens Short;
+            // a reduce-only Sell closes a Long / Buy closes a Short (the opposite of what opened it). Not
+            // read from order.PositionSide - confirmed (decompiling Bybit.Net) that's only populated in
+            // Hedge mode, which this codebase doesn't use (see SdkChildTradingClient's OneWay assumption).
+            var positionSide = (order.Side == SharedOrderSide.Buy) == !isExit ? SharedPositionSide.Long : SharedPositionSide.Short;
+
+            return BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, eventType, qty, price, order.OrderId, timestamp, order, positionSide: positionSide);
         }
 
         /// <summary>
@@ -145,6 +153,9 @@ namespace CryptoManager.Net.Copytrading
 
             var qty = GetQuantity(order.OrderQuantity);
             var price = order.OrderPrice ?? 0m;
+            // ReduceOnly/IsCloseOrder are already filtered out above, so this is always an opening order -
+            // Buy opens Long, Sell opens Short.
+            var positionSide = order.Side == SharedOrderSide.Buy ? SharedPositionSide.Long : SharedPositionSide.Short;
 
             if (order.Status == SharedOrderStatus.Canceled)
             {
@@ -152,7 +163,7 @@ namespace CryptoManager.Net.Copytrading
                     return (null, state); // never tracked as open (e.g. added after the fact, or an order type we don't track) - nothing to report
 
                 var newState = state with { TrackedEntryOrders = state.TrackedEntryOrders.Remove(order.OrderId) };
-                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderCancelled, qty, price, order.OrderId, timestamp, order), newState);
+                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderCancelled, qty, price, order.OrderId, timestamp, order, positionSide: positionSide), newState);
             }
 
             if (order.Status != SharedOrderStatus.Open)
@@ -161,14 +172,14 @@ namespace CryptoManager.Net.Copytrading
             if (!state.TrackedEntryOrders.TryGetValue(order.OrderId, out var existing))
             {
                 var newState = state with { TrackedEntryOrders = state.TrackedEntryOrders.SetItem(order.OrderId, new TrackedEntryOrder(price, qty)) };
-                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderPlaced, qty, price, order.OrderId, timestamp, order), newState);
+                return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderPlaced, qty, price, order.OrderId, timestamp, order, positionSide: positionSide), newState);
             }
 
             if (existing.Price == price && existing.Qty == qty)
                 return (null, state); // unchanged - a repeated snapshot of the same still-open order
 
             var movedState = state with { TrackedEntryOrders = state.TrackedEntryOrders.SetItem(order.OrderId, new TrackedEntryOrder(price, qty)) };
-            return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderMoved, qty, price, order.OrderId, timestamp, order), movedState);
+            return (BuildEvent(groupId, masterAccountId, order.Symbol, order.SharedSymbol, MasterEventType.EntryOrderMoved, qty, price, order.OrderId, timestamp, order, positionSide: positionSide), movedState);
         }
 
         /// <summary>
@@ -207,13 +218,24 @@ namespace CryptoManager.Net.Copytrading
                 // symbol/side (re-entered and closed again) must NOT collide with the first one's dedup row -
                 // it would otherwise be silently and permanently dropped by MasterTrackerService.HandleEventAsync.
                 var exitEventId = $"{key}|{(current.UpdateTime ?? timestamp):O}";
-                events.Add(BuildEvent(groupId, masterAccountId, current.Symbol, current.SharedSymbol, MasterEventType.ExitFilled, previous.PositionSize, current.AverageOpenPrice ?? previous.AverageOpenPrice ?? 0m, exitEventId, timestamp, current));
+                events.Add(BuildEvent(groupId, masterAccountId, current.Symbol, current.SharedSymbol, MasterEventType.ExitFilled, previous.PositionSize, current.AverageOpenPrice ?? previous.AverageOpenPrice ?? 0m, exitEventId, timestamp, current, positionSide: current.PositionSide));
             }
 
             AppendDiffEvent(events, groupId, masterAccountId, current, key, NormalizePrice(previous?.TakeProfitPrice), NormalizePrice(current.TakeProfitPrice), isTp: true, timestamp);
             AppendDiffEvent(events, groupId, masterAccountId, current, key, NormalizePrice(previous?.StopLossPrice), NormalizePrice(current.StopLossPrice), isTp: false, timestamp);
 
-            var newState = state with { LastKnownPositions = state.LastKnownPositions.SetItem(key, current) };
+            // Defensive copy ("with {}" - SharedPosition is a record, this is a shallow clone), NOT the raw
+            // `current` reference: confirmed live and by decompiling CryptoExchange.Net's PositionTracker
+            // that it mutates the SAME SharedPosition instance in place on every subsequent poll/push
+            // (Update() assigns directly onto the tracked object rather than replacing it, and the exact
+            // instance we're handed here as `current` IS that tracked object, not a copy). Storing the raw
+            // reference here meant the "previous" snapshot silently mutated itself to match "current" before
+            // the NEXT diff ever ran - previous.TakeProfitPrice == current.TakeProfitPrice by the time
+            // AppendDiffEvent runs, because they'd become the same object - so exactly one TpSet/SlSet fired
+            // per position ever, and no TpMoved/SlMoved/TpCancelled/SlCancelled ever fired again, confirmed
+            // live across multiple symbols/positions. Every field compared above is a value type or an
+            // effectively-immutable reference (SharedSymbol), so a shallow clone is a fully safe snapshot.
+            var newState = state with { LastKnownPositions = state.LastKnownPositions.SetItem(key, current with { }) };
             return (events, newState);
         }
 
@@ -233,7 +255,8 @@ namespace CryptoManager.Net.Copytrading
         /// Without this, a fresh session would spuriously emit TpSet/SlSet at Price=0 on startup. Treat
         /// zero-or-below the same as "not set".
         /// </summary>
-        private static decimal? NormalizePrice(decimal? price) => price is null or <= 0m ? null : price;
+        /// <summary>Internal, not private: also used by PositionReconciliationService.ReconcileTpSlAsync, which needs the exact same "0 means unset" convention when deriving the desired Child TP/SL straight from the Master's live position.</summary>
+        internal static decimal? NormalizePrice(decimal? price) => price is null or <= 0m ? null : price;
 
         private static void AppendDiffEvent(List<MasterEvent> events, int groupId, int masterAccountId, SharedPosition position, string exchangeOrderId, decimal? oldPrice, decimal? newPrice, bool isTp, DateTime timestamp)
         {
@@ -248,7 +271,7 @@ namespace CryptoManager.Net.Copytrading
             else
                 type = isTp ? MasterEventType.TpMoved : MasterEventType.SlMoved;
 
-            events.Add(BuildEvent(groupId, masterAccountId, position.Symbol, position.SharedSymbol, type, position.PositionSize, newPrice ?? oldPrice ?? 0m, exchangeOrderId, timestamp, position, masterEntryPrice: position.AverageOpenPrice));
+            events.Add(BuildEvent(groupId, masterAccountId, position.Symbol, position.SharedSymbol, type, position.PositionSize, newPrice ?? oldPrice ?? 0m, exchangeOrderId, timestamp, position, masterEntryPrice: position.AverageOpenPrice, positionSide: position.PositionSide));
         }
 
         private static bool IsOwnedByEngine(string? clientOrderId)
@@ -259,7 +282,7 @@ namespace CryptoManager.Net.Copytrading
         private static decimal GetQuantity(SharedOrderQuantity? quantity)
             => quantity?.QuantityInBaseAsset ?? quantity?.QuantityInContracts ?? quantity?.QuantityInQuoteAsset ?? 0m;
 
-        private static MasterEvent BuildEvent(int groupId, int masterAccountId, string symbol, SharedSymbol? sharedSymbol, MasterEventType type, decimal qty, decimal price, string exchangeOrderId, DateTime timestamp, object raw, decimal? masterEntryPrice = null)
+        private static MasterEvent BuildEvent(int groupId, int masterAccountId, string symbol, SharedSymbol? sharedSymbol, MasterEventType type, decimal qty, decimal price, string exchangeOrderId, DateTime timestamp, object raw, decimal? masterEntryPrice = null, SharedPositionSide positionSide = SharedPositionSide.Long)
             => new MasterEvent
             {
                 GroupId = groupId,
@@ -278,7 +301,8 @@ namespace CryptoManager.Net.Copytrading
                 ExchangeOrderId = exchangeOrderId,
                 Timestamp = timestamp,
                 RawJson = JsonSerializer.Serialize(raw, raw.GetType(), _jsonOptions),
-                MasterEntryPrice = masterEntryPrice
+                MasterEntryPrice = masterEntryPrice,
+                PositionSide = positionSide
             };
     }
 }

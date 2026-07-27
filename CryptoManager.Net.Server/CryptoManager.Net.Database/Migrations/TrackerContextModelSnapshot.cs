@@ -163,6 +163,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
 
+                    b.Property<bool>("RequiresManualSync")
+                        .HasColumnType("bit");
+
                     b.Property<decimal?>("TrailingSlPct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
@@ -216,6 +219,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<int>("EntryAmendCount")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ExitAttemptCount")
                         .HasColumnType("int");
 
                     b.Property<decimal>("MasterEntryPrice")

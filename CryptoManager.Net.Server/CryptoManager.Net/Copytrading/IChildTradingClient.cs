@@ -28,14 +28,21 @@ namespace CryptoManager.Net.Copytrading
         /// quantity that's even slightly off from the actual held position (rounding drift, a redelivered
         /// event, anything) doesn't get safely clamped/rejected by the exchange, it flips the position to
         /// the opposite side instead. Ignored for Spot (no leverage/position concept there).
+        /// positionSide must be null for a OneWay-mode account/symbol (the exchange infers the position from
+        /// side/reduceOnly alone) and the actual Long/Short position side for a Hedge-mode one (where Long
+        /// and Short are independent, simultaneous positions and the exchange needs to be told which one
+        /// this order targets) - see GetPositionModeAsync. Passing a non-null value against a OneWay
+        /// account/symbol (or vice versa) is rejected by the exchange (confirmed: Bybit errors "position idx
+        /// not match position mode").
         /// </summary>
-        Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, CancellationToken ct);
+        Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct);
 
         /// <summary>
         /// Places a Limit entry order (Prompt 2.4 — mirrors a still-open Master Limit entry order onto the
-        /// Child before it fills). Futures only; not called for Spot links.
+        /// Child before it fills). Futures only; not called for Spot links. See PlaceMarketOrderAsync's doc
+        /// comment for positionSide's OneWay-vs-Hedge contract.
         /// </summary>
-        Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, CancellationToken ct);
+        Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct);
 
         Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct);
 
@@ -62,17 +69,28 @@ namespace CryptoManager.Net.Copytrading
 
         /// <summary>
         /// Sets or moves the Take Profit or Stop Loss on the account's currently open Futures position for
-        /// this symbol — a position-level attribute (e.g. Bybit's Full-mode trading-stop), not a separate
-        /// order, via CryptoExchange.Net.SharedApis.IFuturesTpSlRestClient. The returned string is whatever
-        /// SharedId the exchange adapter reports (empty for Bybit specifically — its trading-stop endpoint
-        /// doesn't return an order id, there being no separate order). Not meaningful for Spot (no position
-        /// TP/SL concept in this codebase — Spot TP/SL, where it exists, is a separate trigger order, a
-        /// different mechanism this does not cover); callers must not invoke this for Spot links.
+        /// this symbol/side — a position-level attribute (e.g. Bybit's Full-mode trading-stop), not a
+        /// separate order, via CryptoExchange.Net.SharedApis.IFuturesTpSlRestClient. The returned string is
+        /// whatever SharedId the exchange adapter reports (empty for Bybit specifically — its trading-stop
+        /// endpoint doesn't return an order id, there being no separate order). Not meaningful for Spot (no
+        /// position TP/SL concept in this codebase — Spot TP/SL, where it exists, is a separate trigger
+        /// order, a different mechanism this does not cover); callers must not invoke this for Spot links.
+        /// positionMode/positionSide identify exactly which position (Hedge: Long or Short independently: OneWay:
+        /// the account's single position, side is still required by the shared request type but is ignored
+        /// by the exchange when positionMode is OneWay) this applies to - see GetPositionModeAsync.
         /// </summary>
-        Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, CancellationToken ct);
+        Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
 
-        /// <summary>Clears an active Take Profit or Stop Loss on the account's open Futures position for this symbol.</summary>
-        Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, CancellationToken ct);
+        /// <summary>Clears an active Take Profit or Stop Loss on the account's open Futures position for this symbol/side. See SetPositionTpSlAsync for positionMode/positionSide.</summary>
+        Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
+
+        /// <summary>
+        /// The account's configured position mode for this symbol (Bybit: configurable per symbol, not just
+        /// per account - SharedPositionModeSelection.PerSymbol). Needed before placing a brand-new entry
+        /// order, where there's no existing live SharedPosition.PositionMode to read yet (every other caller
+        /// that already has a live position in hand should prefer that field over calling this again).
+        /// </summary>
+        Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

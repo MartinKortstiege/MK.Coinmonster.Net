@@ -1,0 +1,37 @@
+using CryptoExchange.Net.SharedApis;
+
+namespace CryptoManager.Net.Models.Response
+{
+    public record ApiCopyPosition
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string BaseAsset { get; set; } = string.Empty;
+        public string QuoteAsset { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The Long/Short slot this row represents - Master and Child both run Hedge mode, so a symbol can
+        /// have two independent rows (one per side) open at once. Required by the Close/Sync endpoints to
+        /// disambiguate which side to act on; MasterSide/ChildSide below are display-only strings that can
+        /// each be empty when only one side of the pair holds a position.
+        /// </summary>
+        public SharedPositionSide PositionSide { get; set; }
+
+        public string MasterSide { get; set; } = string.Empty;
+        public decimal MasterQty { get; set; }
+        public decimal? MasterEntryPrice { get; set; }
+        public decimal? MasterLeverage { get; set; }
+        public decimal? MasterTpPrice { get; set; }
+        public decimal? MasterSlPrice { get; set; }
+        public decimal? MasterUnrealizedPnl { get; set; }
+
+        public string ChildSide { get; set; } = string.Empty;
+        public decimal ChildQty { get; set; }
+        public decimal? ChildEntryPrice { get; set; }
+        public decimal? ChildLeverage { get; set; }
+        public decimal? ChildTpPrice { get; set; }
+        public decimal? ChildSlPrice { get; set; }
+        public decimal? ChildUnrealizedPnl { get; set; }
+
+        public bool IsInSync { get; set; }
+    }
+}

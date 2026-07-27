@@ -359,6 +359,30 @@ Stornierung kopieren, Race Condition (Order wurde zwischen Event und
 Reconciliation gefüllt).
 
 --------------------------------------------------------------------------------
+Zusammenfassung Prompt 2.4
+--------------------------------------------------------------------------------
+Wichtiger Befund vor der Umsetzung: Das System kopierte bisher ausschließlich bereits gefüllte Master-Orders (als Market-Order beim Child). Eine noch offene Master-Limit-Order wurde gar nicht erst gespiegelt — es gab also nichts, was man hätte "anpassen" oder "stornieren" können. Mit deiner Entscheidung habe ich das Basis-Feature zuerst gebaut (offene Limit-Entry-Orders spiegeln) und darauf die eigentliche 2.4-Logik aufgesetzt.
+
+Kernentscheidungen (bestätigt im Code recherchiert):
+
+Kein Amend/Edit-Order-Konzept existiert irgendwo in CryptoExchange.Net.SharedApis — Bybit hat zwar ein natives Amend, aber nicht über SharedApis verfügbar. Daher: Cancel+Replace ist der einzige exchange-agnostische Weg, keine Fallback-Notlösung.
+Scope: nur Limit-Orders (nicht Conditional/Trigger — eigene SharedApis-Schnittstelle, deutlich mehr Aufwand), nur Futures (konsistent mit 2.1–2.3).
+Neu gebaut:
+
+MasterOrderClassifier: klassifiziert jetzt auch offene/stornierte Limit-Entry-Orders (EntryOrderPlaced/Moved/Cancelled), mit eigenem Tracking-State.
+CopyTradeExecutor: drei neue Handler fürs Spiegeln/Anpassen/Stornieren, plus ein gezielter Fix in HandleEntryFilledAsync für die Race Condition (Master füllt, Childs gespiegelte Limit-Order ist noch offen → wird storniert und durch eine Market-Order ersetzt — abgesichert per Order-Typ-Check, damit der bestehende, bewusst konservative Markt-Order-Crash-Restart-Pfad unangetastet bleibt).
+PositionReconciliationService: neuer Open-Order-Abgleich als Sicherheitsnetz (Master vs. Child offene Orders), der bei fehlenden Amend/Cancel/Fill-Events die passenden synthetischen Events nachliefert — über denselben Kanal wie die bestehenden Passes, keine neue Sperrlogik.
+Schema: CopyTradeStatus.Cancelled, CopyTrade.EntryAmendCount, CopyTrade.BaseAsset/QuoteAsset (behebt ein wiederkehrendes Problem: Base/Quote aus einem reinen Symbol-String war nicht sicher rekonstruierbar) — zwei EF-Migrationen erzeugt.
+CopyOrderIds.Build um optionalen revision-Parameter erweitert (Format bei revision=0 unverändert) für kollisionsfreie ClientOrderIds beim Replace.
+ChildOrderSnapshot um Type, Price, Quantity, SharedSymbol erweitert; neue PlaceLimitOrderAsync/GetAllOpenOrdersAsync.
+Nebenbei gefunden und mit-synchronisiert: Die UI-seitige Spiegel-Enum (CryptoManager.Net.UI) war schon vor dieser Änderung unvollständig (fehlende Master-Tp/Sl/Entry-Werte aus 2.2/2.3) — nicht rückwirkend repariert (out of scope), aber meine neuen Werte wurden dort mit ergänzt, damit ich das Problem nicht vergrößere.
+
+Tests: 16 neue (8 Classifier, 4 CopyEngineService-Integration inkl. Race-Condition, 4 Reconciliation) — dabei zwei eigene Testfehler gefunden und behoben (SingleAsync statt CountAsync in Poll-Loops, das erste Objekt existiert ja noch nicht).
+
+Build grün, 132/132 Tests grün (116 vorher + 16 neu), UI-Projekt baut ebenfalls sauber. Keine Änderungen an Bybit.Net/CryptoExchange.Net. Nächster Schritt: Prompt 2.5 (Live-Tests gegen Bybit Test01/Test02).
+
+
+--------------------------------------------------------------------------------
 PROMPT 2.5 - Live-Tests gegen Bybit Test01 (Master) / Test02 (Child)
 --------------------------------------------------------------------------------
 

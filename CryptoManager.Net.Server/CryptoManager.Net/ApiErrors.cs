@@ -24,6 +24,10 @@ namespace CryptoManager.Net
         public static ApiError CopyGroupHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 15).ToString(), "Copy group has open copy trades and cannot be deleted");
         public static ApiError CopyLinkHasOpenTrades { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 16).ToString(), "Copy link has open copy trades and cannot be deleted");
         public static ApiError UnsupportedTradingMode { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 17).ToString(), "Master trading mode must be Spot or PerpetualLinear");
+        public static ApiError CopyPositionNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 18).ToString(), "Neither the Master nor the Child has an open position for this symbol");
+        public static ApiError CopyPositionAlreadyInSync { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 19).ToString(), "The Child position is already in sync with the Master");
+        public static ApiError OrderPlacementFailed(string? message) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 20).ToString(), $"Order placement failed: {message}");
+        public static ApiError CannotSyncWithoutMasterPosition { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 21).ToString(), "Master has no position for this symbol - use Close instead of Copy");
     }
 
 }

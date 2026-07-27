@@ -57,6 +57,24 @@ namespace CryptoManager.Net.Copytrading
             return new VolumeResult(rounded, null);
         }
 
+        /// <summary>
+        /// Rounds a raw quantity to the Child symbol's step/decimals without any of CalculateAsync's
+        /// MinOrderSize/MinNotionalValue reject checks - those are meant for opening a brand new position,
+        /// not for a partial close (CopyTradeExecutor.HandleExitFilledAsync), where a small remaining amount
+        /// must still be reducible even if it wouldn't have qualified as a fresh entry. Falls back to the
+        /// raw (unrounded) quantity if no matching rule is found - shouldn't normally happen since the
+        /// original entry already succeeded with a match for this same symbol.
+        /// </summary>
+        public async Task<decimal> RoundToSymbolStepAsync(IChildTradingClient client, string cacheKey, string baseAsset, string quoteAsset, decimal quantity, CancellationToken ct)
+        {
+            var rules = await GetRulesAsync(client, cacheKey, ct);
+            var match = rules.FirstOrDefault(x => x.BaseAsset.Equals(baseAsset, StringComparison.OrdinalIgnoreCase) && x.QuoteAsset.Equals(quoteAsset, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
+                return quantity;
+
+            return ExchangeHelpers.ApplyRules(quantity, match.QuantityDecimals, match.QuantityStep);
+        }
+
         private async Task<IReadOnlyList<SymbolRules>> GetRulesAsync(IChildTradingClient client, string cacheKey, CancellationToken ct)
         {
             if (_cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.FetchedAt < _cacheTtl)

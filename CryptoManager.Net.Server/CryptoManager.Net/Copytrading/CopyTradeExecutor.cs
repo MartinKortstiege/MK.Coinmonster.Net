@@ -2,12 +2,21 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
+using CryptoManager.Net.Models.Response;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace CryptoManager.Net.Copytrading
 {
+    public enum SyncOutcome
+    {
+        AlreadyInSync,
+        MasterHasNoPosition,
+        Synced,
+        OrderFailed
+    }
+
     /// <summary>
     /// Executes a single CopyLink's reaction to a MasterEvent. Scoped (same lifetime as ICopyJournal/
     /// IAccountResolver) — CopyEngineService resolves a fresh instance (and fresh scope/TrackerContext)
@@ -59,6 +68,9 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
+            // Long opens via Buy, Short opens via Sell - see MasterEvent.PositionSide's doc comment.
+            var entrySide = evt.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+
             if (trade == null)
             {
                 trade = new CopyTrade
@@ -68,7 +80,7 @@ namespace CryptoManager.Net.Copytrading
                     Symbol = evt.Symbol,
                     BaseAsset = evt.BaseAsset,
                     QuoteAsset = evt.QuoteAsset,
-                    Side = SharedOrderSide.Buy,
+                    Side = entrySide,
                     MasterQty = evt.Qty,
                     MasterEntryPrice = evt.Price,
                     Status = CopyTradeStatus.Pending,
@@ -87,6 +99,21 @@ namespace CryptoManager.Net.Copytrading
                 }
             }
 
+            if (link.RequiresManualSync)
+            {
+                // Only new/enlarging entries are blocked while this link is flagged out of sync -
+                // HandleExitFilledAsync/HandleTpSlEventAsync never check this flag, so exits and TP/SL
+                // safety events always keep running (explicit safety requirement: copying must never
+                // itself create/enlarge a position at a stale, possibly-far-off entry point, but must
+                // never block loss-avoidance/profit-taking either). See
+                // PositionReconciliationService.ReconcileSyncStatusAsync for where this flag is set/cleared.
+                trade.Status = CopyTradeStatus.Rejected;
+                trade.RejectReasonCode = "ManualSyncRequired";
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                return;
+            }
+
             if (await CheckAndApplyDailyLimitBrakeAsync(group, link, trade, ct))
                 return;
 
@@ -103,6 +130,11 @@ namespace CryptoManager.Net.Copytrading
 
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
+            // Null for a OneWay account/symbol (exchange infers everything from side/reduceOnly alone), the
+            // actual Long/Short side for a Hedge one (Long and Short are independent positions there - see
+            // IChildTradingClient.GetPositionModeAsync's doc comment). Resolved once and reused for both the
+            // initial placement and the race-escalation replacement below.
+            var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
 
             // Also true when this row was created by HandleEntryOrderPlacedAsync (Prompt 2.4) with a mirrored
             // Limit order already placed - distinguishes "reused, possibly still-open Limit order" from
@@ -147,7 +179,7 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
-                    var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, SharedOrderSide.Buy, childQty, clientOrderId, evt.Price, reduceOnly: false, ct);
+                    var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, clientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
                         trade.Status = CopyTradeStatus.Error;
@@ -190,7 +222,7 @@ namespace CryptoManager.Net.Copytrading
                     await _dbContext.SaveChangesAsync(ct);
 
                     var marketClientOrderId = CopyOrderIds.Build(link.Id, CopyOrderTag.Entry, trade.Id, revision: trade.EntryAmendCount);
-                    var escalationResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, SharedOrderSide.Buy, trade.ChildQty, marketClientOrderId, evt.Price, reduceOnly: false, ct);
+                    var escalationResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, trade.ChildQty, marketClientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!escalationResult.Success)
                     {
                         trade.Status = CopyTradeStatus.Error;
@@ -228,6 +260,15 @@ namespace CryptoManager.Net.Copytrading
             await _dbContext.SaveChangesAsync(ct);
         }
 
+        /// <summary>
+        /// Handles a Master exit fill, which may only be a PARTIAL close of the Master's position (e.g. the
+        /// Master closes 50%) - evt.Qty is exactly what the Master's own reduce-only order filled, not
+        /// necessarily the whole tracked position. Allocated across open trades oldest-first (FIFO); a trade
+        /// that isn't being fully closed by this allocation has its MasterQty/ChildQty reduced proportionally
+        /// and stays open (Status Copied) instead of being closed outright - previously this method always
+        /// closed the *entire* tracked CopyTrade regardless of how much the Master actually closed, which
+        /// meant a 50% Master close fully closed the Child (confirmed live).
+        /// </summary>
         public async Task HandleExitFilledAsync(int groupId, int linkId, MasterEvent evt, CancellationToken ct)
         {
             var link = await _dbContext.CopyLinks.Include(x => x.CopyGroup).SingleOrDefaultAsync(x => x.Id == linkId, ct);
@@ -236,11 +277,17 @@ namespace CryptoManager.Net.Copytrading
 
             var group = link.CopyGroup;
 
+            // Side-filtered: in Hedge mode a symbol can have independent Long AND Short CopyTrade rows open
+            // at once (accounts confirmed to run Hedge mode both Master- and Child-side - see IMPROVEMENTS.md).
+            // evt.PositionSide identifies which one this exit actually closes; grabbing every Copied row for
+            // the symbol regardless of side would incorrectly also touch the OTHER, unrelated side's position.
+            var exitedEntrySide = evt.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
             var openTrades = await _dbContext.CopyTrades
-                .Where(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.Status == CopyTradeStatus.Copied)
+                .Where(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.Status == CopyTradeStatus.Copied && x.Side == exitedEntrySide)
+                .OrderBy(x => x.CreatedAt)
                 .ToListAsync(ct);
             if (openTrades.Count == 0)
-                return; // normal no-op: nothing open on this child for this symbol (link added after entry, or entry was rejected)
+                return; // normal no-op: nothing open on this child for this symbol/side (link added after entry, or entry was rejected)
 
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
@@ -250,29 +297,76 @@ namespace CryptoManager.Net.Copytrading
             }
 
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
+            var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
+            var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
+
+            var remainingMasterQtyToClose = evt.Qty;
 
             foreach (var trade in openTrades)
             {
+                if (remainingMasterQtyToClose <= 0m)
+                    break;
+
+                var masterQtyForTrade = Math.Min(trade.MasterQty, remainingMasterQtyToClose);
+                if (masterQtyForTrade <= 0m)
+                    continue;
+
+                remainingMasterQtyToClose -= masterQtyForTrade;
+                var isFullyClosingThisTrade = masterQtyForTrade >= trade.MasterQty;
+
+                decimal childQtyForTrade;
+                if (isFullyClosingThisTrade)
+                {
+                    // Close exactly what was actually recorded as bought/still open, not a recomputed
+                    // fraction - avoids leaving exchange-side dust from rounding drift.
+                    childQtyForTrade = trade.ChildQty;
+                }
+                else
+                {
+                    var rawChildQty = trade.ChildQty * (masterQtyForTrade / trade.MasterQty);
+                    childQtyForTrade = await _volumeCalculator.RoundToSymbolStepAsync(childClient, cacheKey, evt.BaseAsset, evt.QuoteAsset, rawChildQty, ct);
+                    if (childQtyForTrade <= 0m)
+                    {
+                        // Rounds down to nothing to close yet on the Child - record the Master-side
+                        // reduction and wait for a later partial (or the final full) close to push the
+                        // remaining amount over the exchange's minimum step.
+                        trade.MasterQty -= masterQtyForTrade;
+                        continue;
+                    }
+                }
+
                 // Best-effort TP/SL cleanup — defensive only, never fail the close over this. Most exchanges
                 // (Bybit included) clear a position's own TP/SL automatically once the position itself is
                 // closed, but this covers the ones that don't and clears our own bookkeeping either way.
-                // Position-based (Prompt 2.3's SetPositionTpSlAsync/CancelPositionTpSlAsync), gated on
-                // TpPrice/SlPrice — NOT the old CancelOrderAsync(ChildTpOrderId) call this used to be: for
-                // exchanges like Bybit whose TP/SL isn't a separate order, ChildTpOrderId is an empty string
-                // (see SdkChildTradingClient.SetPositionTpSlAsync), so CancelOrderAsync would silently do
-                // nothing. Skipped implicitly for Spot - HandleTpSlEventAsync never sets TpPrice/SlPrice there.
-                if (trade.TpPrice != null)
+                // Only on a FULL close — a partial close should leave the Child's existing TP/SL in place,
+                // it's still valid for the remaining position. Position-based (Prompt 2.3's
+                // SetPositionTpSlAsync/CancelPositionTpSlAsync), gated on TpPrice/SlPrice — NOT the old
+                // CancelOrderAsync(ChildTpOrderId) call this used to be: for exchanges like Bybit whose TP/SL
+                // isn't a separate order, ChildTpOrderId is an empty string (see
+                // SdkChildTradingClient.SetPositionTpSlAsync), so CancelOrderAsync would silently do nothing.
+                // Skipped implicitly for Spot - HandleTpSlEventAsync never sets TpPrice/SlPrice there.
+                if (isFullyClosingThisTrade)
                 {
-                    try { await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: true, ct); }
-                    catch (Exception ex) { _logger.LogWarning(ex, "Failed to cancel child TP for trade {TradeId}", trade.Id); }
-                }
-                if (trade.SlPrice != null)
-                {
-                    try { await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: false, ct); }
-                    catch (Exception ex) { _logger.LogWarning(ex, "Failed to cancel child SL for trade {TradeId}", trade.Id); }
+                    if (trade.TpPrice != null)
+                    {
+                        try { await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: true, positionMode, evt.PositionSide, ct); }
+                        catch (Exception ex) { _logger.LogWarning(ex, "Failed to cancel child TP for trade {TradeId}", trade.Id); }
+                    }
+                    if (trade.SlPrice != null)
+                    {
+                        try { await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: false, positionMode, evt.PositionSide, ct); }
+                        catch (Exception ex) { _logger.LogWarning(ex, "Failed to cancel child SL for trade {TradeId}", trade.Id); }
+                    }
                 }
 
-                var clientOrderId = CopyOrderIds.Build(link.Id, CopyOrderTag.Exit, trade.Id);
+                // A trade can be closed across multiple exit events (repeated partial closes) - each needs
+                // its own ClientOrderId, same reasoning/mechanism as EntryAmendCount for entry replacements.
+                // Durably record the attempt before placing, so a crash mid-attempt resumes deterministically.
+                trade.ExitAttemptCount++;
+                await _dbContext.SaveChangesAsync(ct);
+
+                var clientOrderId = CopyOrderIds.Build(link.Id, CopyOrderTag.Exit, trade.Id, revision: trade.ExitAttemptCount);
                 var openOrders = await childClient.GetOpenOrdersAsync(evt.BaseAsset, evt.QuoteAsset, ct);
                 var existing = openOrders.FirstOrDefault(x => x.ClientOrderId == clientOrderId);
 
@@ -283,15 +377,36 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
-                    // Close exactly what was actually recorded as bought, not a freshly-recomputed
-                    // evt.Qty*Factor (which could drift from what's actually held after rounding).
-                    // reduceOnly: true is the critical safety net here - if trade.ChildQty is ever even
+                    // reduceOnly: true is the critical safety net here - if childQtyForTrade is ever even
                     // slightly off from what's actually held (rounding drift, a redelivered event), this
                     // makes the exchange clamp/reject the order instead of flipping the position to the
                     // opposite side. Confirmed via live testing: without it, exactly that happened.
-                    var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, SharedOrderSide.Sell, trade.ChildQty, clientOrderId, evt.Price, reduceOnly: true, ct);
+                    // Closing side is always the opposite of how the trade was opened (trade.Side) - a Short
+                    // (opened via Sell) closes via Buy, not evt's own side, which for a real order-fill exit
+                    // matches anyway but for other paths isn't guaranteed to be set at all.
+                    var exitSide = trade.Side == SharedOrderSide.Buy ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+                    var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, exitSide, childQtyForTrade, clientOrderId, evt.Price, reduceOnly: true, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
+                        // A reduce-only order can only ever be rejected for "nothing left to reduce" if the
+                        // Child's real position is already flat - that can't happen while a real position
+                        // remains open. Re-check ground truth before giving up: if it's genuinely gone (a
+                        // race with something else that closed it - a redelivered/reconciliation-synthesized
+                        // exit that got there first, or a manual action), mark this trade Closed instead of
+                        // leaving it stuck as "Copied" forever. Without this, PositionReconciliationService
+                        // re-synthesizes the same failing exit on every sweep indefinitely - confirmed live
+                        // against Bybit testnet ("current position is zero, cannot fix reduce-only order qty"
+                        // repeating every ~15s with the CopyTrade never actually closing).
+                        var stillOpenOnChild = await IsChildPositionStillOpenAsync(childClient, evt.Symbol, evt.PositionSide, ct);
+                        if (!stillOpenOnChild)
+                        {
+                            trade.Status = CopyTradeStatus.Closed;
+                            trade.ClosedAt = DateTime.UtcNow;
+                            await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Closed,
+                                before: null, after: new { Reason = "AlreadyFlatOnChild", Message = placeResult.Error?.Message }, ct);
+                            continue;
+                        }
+
                         await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Error, CopyJournalEventType.Error, before: null, after: new { Reason = "ExitPlaceOrderFailed", Message = placeResult.Error?.Message }, ct);
                         continue; // don't block other open trades for this link
                     }
@@ -300,15 +415,26 @@ namespace CryptoManager.Net.Copytrading
 
                 var exitPrice = await PollForFillAsync(childClient, evt.BaseAsset, evt.QuoteAsset, orderId, ct);
 
-                trade.Status = CopyTradeStatus.Closed;
-                trade.ClosedAt = DateTime.UtcNow;
-
                 decimal? realizedPnl = exitPrice != null && trade.ChildEntryPrice != null
-                    ? (exitPrice.Value - trade.ChildEntryPrice.Value) * trade.ChildQty
+                    ? (exitPrice.Value - trade.ChildEntryPrice.Value) * childQtyForTrade
                     : null;
 
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Closed,
-                    before: null, after: new { ExitPrice = exitPrice, RealizedPnl = realizedPnl }, ct);
+                if (isFullyClosingThisTrade)
+                {
+                    trade.Status = CopyTradeStatus.Closed;
+                    trade.ClosedAt = DateTime.UtcNow;
+
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Closed,
+                        before: null, after: new { ExitPrice = exitPrice, RealizedPnl = realizedPnl }, ct);
+                }
+                else
+                {
+                    trade.MasterQty -= masterQtyForTrade;
+                    trade.ChildQty -= childQtyForTrade;
+
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.PartiallyClosed,
+                        before: null, after: new { ExitPrice = exitPrice, RealizedPnl = realizedPnl, ClosedQty = childQtyForTrade, RemainingMasterQty = trade.MasterQty, RemainingChildQty = trade.ChildQty }, ct);
+                }
             }
 
             await _dbContext.SaveChangesAsync(ct);
@@ -348,11 +474,16 @@ namespace CryptoManager.Net.Copytrading
             if (group.MasterTradingMode == TradingMode.Spot)
                 return; // Spot TP/SL is a different mechanism, not mirrored here - see method doc comment.
 
+            // Side-filtered: in Hedge mode Long and Short are independent positions each with their own
+            // TP/SL - evt.PositionSide identifies which one this event belongs to (see MasterEvent.PositionSide's
+            // doc comment); grabbing every Copied row for the symbol regardless of side would incorrectly
+            // apply this TP/SL to the OTHER side's Child position too.
+            var eventEntrySide = evt.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
             var openTrades = await _dbContext.CopyTrades
-                .Where(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.Status == CopyTradeStatus.Copied)
+                .Where(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.Status == CopyTradeStatus.Copied && x.Side == eventEntrySide)
                 .ToListAsync(ct);
             if (openTrades.Count == 0)
-                return; // nothing open on this child for this symbol to attach a TP/SL to
+                return; // nothing open on this child for this symbol/side to attach a TP/SL to
 
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
@@ -362,6 +493,8 @@ namespace CryptoManager.Net.Copytrading
             }
 
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
+            var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
             var isTakeProfit = evt.Type is MasterEventType.TpSet or MasterEventType.TpMoved or MasterEventType.TpCancelled;
             var isCancel = evt.Type is MasterEventType.TpCancelled or MasterEventType.SlCancelled;
             var side = isTakeProfit ? "TP" : "SL";
@@ -378,7 +511,7 @@ namespace CryptoManager.Net.Copytrading
                 if ((isTakeProfit ? referenceTrade.TpPrice : referenceTrade.SlPrice) == null)
                     return; // already cleared (or never set) - nothing to do
 
-                var cancelled = await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, ct);
+                var cancelled = await childClient.CancelPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, positionMode, evt.PositionSide, ct);
                 if (!cancelled)
                 {
                     _logger.LogWarning("CopyTradeExecutor: failed to cancel Child {Side} for link {LinkId} symbol {Symbol}", side, link.Id, evt.Symbol);
@@ -408,7 +541,7 @@ namespace CryptoManager.Net.Copytrading
             var ratio = (evt.Price - evt.MasterEntryPrice.Value) / evt.MasterEntryPrice.Value;
             var childTriggerPrice = referenceTrade.ChildEntryPrice.Value * (1 + ratio);
 
-            var setResult = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, childTriggerPrice, ct);
+            var setResult = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, childTriggerPrice, positionMode, evt.PositionSide, ct);
             if (!setResult.Success)
             {
                 _logger.LogWarning("CopyTradeExecutor: failed to set Child {Side} for link {LinkId} symbol {Symbol}: {Error}", side, link.Id, evt.Symbol, setResult.Error?.Message);
@@ -453,6 +586,9 @@ namespace CryptoManager.Net.Copytrading
             if (trade != null && trade.ChildEntryOrderId != null)
                 return; // already fully placed - redelivered event, no-op
 
+            // Long opens via Buy, Short opens via Sell - see MasterEvent.PositionSide's doc comment.
+            var entrySide = evt.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+
             if (trade == null)
             {
                 trade = new CopyTrade
@@ -462,7 +598,7 @@ namespace CryptoManager.Net.Copytrading
                     Symbol = evt.Symbol,
                     BaseAsset = evt.BaseAsset,
                     QuoteAsset = evt.QuoteAsset,
-                    Side = SharedOrderSide.Buy,
+                    Side = entrySide,
                     MasterQty = evt.Qty,
                     MasterEntryPrice = evt.Price,
                     Status = CopyTradeStatus.Pending,
@@ -478,6 +614,21 @@ namespace CryptoManager.Net.Copytrading
                     await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { evt.ExchangeOrderId, Reason = "DuplicateEventRace" }, ct);
                     return;
                 }
+            }
+
+            if (link.RequiresManualSync)
+            {
+                // Only new/enlarging entries are blocked while this link is flagged out of sync -
+                // HandleExitFilledAsync/HandleTpSlEventAsync never check this flag, so exits and TP/SL
+                // safety events always keep running (explicit safety requirement: copying must never
+                // itself create/enlarge a position at a stale, possibly-far-off entry point, but must
+                // never block loss-avoidance/profit-taking either). See
+                // PositionReconciliationService.ReconcileSyncStatusAsync for where this flag is set/cleared.
+                trade.Status = CopyTradeStatus.Rejected;
+                trade.RejectReasonCode = "ManualSyncRequired";
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                return;
             }
 
             if (await CheckAndApplyDailyLimitBrakeAsync(group, link, trade, ct))
@@ -496,6 +647,7 @@ namespace CryptoManager.Net.Copytrading
 
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
+            var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
 
             var volumeResult = await _volumeCalculator.CalculateAsync(childClient, cacheKey, evt.BaseAsset, evt.QuoteAsset, evt.Qty, link.Factor, evt.Price, ct);
             if (volumeResult.RejectCode != null)
@@ -522,7 +674,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, SharedOrderSide.Buy, childQty, evt.Price, clientOrderId, ct);
+                var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {
                     trade.Status = CopyTradeStatus.Error;
@@ -621,7 +773,11 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, SharedOrderSide.Buy, childQty, evt.Price, clientOrderId, ct);
+                // Uses trade.Side (recorded when the mirrored order was first placed - HandleEntryOrderPlacedAsync),
+                // not evt.PositionSide - an amendment can't change which side the Master's order is on.
+                var tradePositionSide = trade.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long;
+                var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, tradePositionSide, ct);
+                var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, trade.Side, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {
                     trade.Status = CopyTradeStatus.Error;
@@ -704,6 +860,178 @@ namespace CryptoManager.Net.Copytrading
 
             await _dbContext.SaveChangesAsync(ct);
             return true;
+        }
+
+        /// <summary>
+        /// Brings the Child's live position for (link, symbol, side) to Master*Factor via a real delta order
+        /// - shared by CopyController.SyncPositionAsync (the dashboard's manual "Copy" button) and
+        /// PositionReconciliationService (automatic correction on sweeps after the first one since startup -
+        /// see that class's doc comment for why the first sweep is observe-only). Never trades on the
+        /// Master account - if Master has no position for this symbol/side, "syncing" would really just be a
+        /// Close under a confusing label, so this refuses (MasterHasNoPosition) rather than guessing.
+        ///
+        /// positionSide identifies WHICH of the Master's positions for this symbol to sync - in Hedge mode
+        /// (confirmed live: both Master- and Child-side accounts can run Hedge mode, where Long and Short are
+        /// independent, simultaneous positions - see IMPROVEMENTS.md) a symbol can have two, and callers
+        /// (PositionReconciliationService, CopyController) invoke this once per (symbol, side) pair actually
+        /// found on the Master. The Master lookup below always filters strictly by this side (the caller
+        /// already discovered it from Master's own live data, Hedge or OneWay makes no difference there). The
+        /// Child lookup is mode-aware: a Hedge-mode Child also has independent Long/Short slots, so it's
+        /// filtered strictly by side too (the OTHER side's Child position, if any, is unrelated and must not
+        /// be touched); a OneWay-mode Child has only one slot for the whole symbol regardless of side, so any
+        /// position found there is presumed to belong to it - matched without a side filter, which is what
+        /// lets the signed-quantity comparison below self-heal a Child that's on the wrong side entirely
+        /// (only possible under OneWay, since Hedge can't misfile a position under the wrong slot).
+        /// </summary>
+        public async Task<(SyncOutcome Outcome, ApiError? Error)> SyncChildToMasterAsync(int groupId, int linkId, string symbol, SharedPositionSide positionSide, bool isAutomatic, CancellationToken ct)
+        {
+            var link = await _dbContext.CopyLinks.Include(x => x.CopyGroup).SingleOrDefaultAsync(x => x.Id == linkId, ct);
+            if (link == null || !link.Enabled)
+                return (SyncOutcome.MasterHasNoPosition, ApiErrors.CopyLinkNotFound);
+
+            var group = link.CopyGroup;
+            var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
+            var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
+            if (masterAccount == null || childAccount == null)
+                return (SyncOutcome.MasterHasNoPosition, ApiErrors.NoApiKeyConfigured);
+
+            var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+
+            var masterPosition = (await masterClient.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
+            if (masterPosition == null)
+                return (SyncOutcome.MasterHasNoPosition, ApiErrors.CannotSyncWithoutMasterPosition);
+
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(masterPosition);
+            var childPositions = await childClient.GetPositionsAsync(ct);
+            var childMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            // OneWay: only one slot for the whole symbol - match on symbol alone so a Child wrongly sitting
+            // on the opposite side is still found (and then corrected via the signed comparison below).
+            // Hedge: Long/Short are independent slots - matching the OTHER side's position here would
+            // incorrectly treat an unrelated, legitimately-open position as this side's current state.
+            var childPosition = childMode == SharedPositionMode.HedgeMode
+                ? childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0)
+                : childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSize != 0);
+
+            // Signed (positive = Long, negative = Short) so a single comparison/delta catches both magnitude
+            // drift and (OneWay Child only - see above) the Child sitting on the wrong side entirely - see
+            // CopySyncCalculator.SignedQty.
+            var masterQty = masterPosition.PositionSize;
+            var childQty = childPosition?.PositionSize ?? 0m;
+            var signedMasterQty = CopySyncCalculator.SignedQty(masterQty, masterPosition.PositionSide);
+            var signedChildQty = childPosition == null ? 0m : CopySyncCalculator.SignedQty(childQty, childPosition.PositionSide);
+            if (CopySyncCalculator.IsInSync(signedMasterQty, link.Factor, signedChildQty))
+                return (SyncOutcome.AlreadyInSync, null);
+
+            var cacheKey = $"{group.MasterAccountId}:{link.ChildAccountId}:{group.MasterTradingMode}";
+            // Rounded as a magnitude (RoundToSymbolStepAsync/ExchangeHelpers.ApplyRules isn't guaranteed
+            // correct for a negative input) - masterQty*factor is always >= 0, sign is reapplied after.
+            var desiredChildQty = await _volumeCalculator.RoundToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, masterQty * link.Factor, ct);
+            var desiredSignedChildQty = CopySyncCalculator.SignedQty(desiredChildQty, masterPosition.PositionSide);
+            var delta = desiredSignedChildQty - signedChildQty;
+            var entrySide = masterPosition.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+            var orderPositionSide = childMode == SharedPositionMode.HedgeMode ? positionSide : (SharedPositionSide?)null;
+
+            if (delta != 0m)
+            {
+                var clientOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync);
+                var side = delta > 0 ? SharedOrderSide.Buy : SharedOrderSide.Sell;
+                // Only safe to mark reduceOnly when this order purely shrinks the Child's existing position
+                // toward zero without crossing it - otherwise (opening from flat, enlarging further in the
+                // same direction, or flipping straight through zero to the opposite side, e.g. a Child
+                // wrongly sitting Long while the Master is Short - exactly the bug this signed comparison
+                // exists to self-heal) reduceOnly would get the order clamped/rejected instead of correcting
+                // the position, so it must be a normal (non-reduce-only) order in those cases.
+                var reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
+                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, side, Math.Abs(delta), clientOrderId, masterPosition.AverageOpenPrice, reduceOnly: reduceOnly, orderPositionSide, ct);
+                if (!result.Success)
+                {
+                    await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = Math.Abs(delta), ReduceOnly = reduceOnly, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message }, ct);
+                    return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed(result.Error?.Message));
+                }
+            }
+
+            link.RequiresManualSync = false;
+
+            // Keep the normal DB bookkeeping in sync with what just happened on the exchange - without this,
+            // a synced position would stay invisible to TP/SL reconciliation and the event-driven exit path
+            // (both key off CopyTrade rows), so a later Master close would never correctly close this Child
+            // position again. Uses the just-computed desiredChildQty rather than re-reading the Child's
+            // position immediately after the order - exchange position endpoints can lag a fill by a poll
+            // cycle or more (confirmed live for Bybit's TP/SL propagation elsewhere in this codebase), so a
+            // re-read here risks seeing stale "still 0" data and silently skipping the bookkeeping.
+            var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide, ct);
+            if (desiredChildQty <= 0m)
+            {
+                if (trade != null)
+                {
+                    trade.Status = CopyTradeStatus.Closed;
+                    trade.ClosedAt = DateTime.UtcNow;
+                }
+            }
+            else if (trade == null)
+            {
+                _dbContext.CopyTrades.Add(new CopyTrade
+                {
+                    CopyLinkId = link.Id,
+                    MasterOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync),
+                    Symbol = symbol,
+                    BaseAsset = baseAsset,
+                    QuoteAsset = quoteAsset,
+                    Side = entrySide,
+                    MasterQty = masterQty,
+                    MasterEntryPrice = masterPosition.AverageOpenPrice ?? 0m,
+                    ChildQty = desiredChildQty,
+                    ChildEntryPrice = childPosition?.AverageOpenPrice ?? masterPosition.AverageOpenPrice,
+                    Status = CopyTradeStatus.Copied,
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                // Also re-corrects trade.Side if it was ever recorded wrong (e.g. a Short bootstrapped/synced
+                // before this side-awareness existed) - self-healing, same reasoning as the signed-quantity
+                // comparison above.
+                trade.Side = entrySide;
+                trade.MasterQty = masterQty;
+                trade.ChildQty = desiredChildQty;
+            }
+
+            await _dbContext.SaveChangesAsync(ct);
+
+            await _copyJournal.LogAsync(group.UserId, group.Id, trade?.Id, CopyJournalLevel.Info, CopyJournalEventType.ManualSync,
+                before: new { MasterQty = masterQty, ChildQty = childQty }, after: new { MasterQty = masterQty, DesiredChildQty = desiredChildQty, PositionSide = masterPosition.PositionSide, LinkId = link.Id, Trigger = isAutomatic ? "Reconciliation" : "Manual" }, ct);
+
+            return (SyncOutcome.Synced, null);
+        }
+
+        /// <summary>Ground-truth check used when a reduce-only close order gets rejected - see the call site in HandleExitFilledAsync. Fails safe (returns true, "still open") on any error, so a transient REST failure never causes a false-positive Close. Side-specific - a Hedge account's OTHER side for this symbol being open doesn't mean THIS side still is.</summary>
+        private static async Task<bool> IsChildPositionStillOpenAsync(IChildTradingClient client, string symbol, SharedPositionSide positionSide, CancellationToken ct)
+        {
+            try
+            {
+                var positions = await client.GetPositionsAsync(ct);
+                return positions.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Resolves the PositionSide to pass on an order/TP-SL request: null for a OneWay account/symbol
+        /// (the exchange infers everything from side/reduceOnly alone), or the given side itself for a Hedge
+        /// one (Long and Short are independent, simultaneous positions there and the exchange needs to be
+        /// told which one this applies to) - see IChildTradingClient.GetPositionModeAsync/PlaceMarketOrderAsync's
+        /// doc comments for why this can't be hardcoded either way.
+        /// </summary>
+        private static async Task<SharedPositionSide?> ResolveOrderPositionSideAsync(IChildTradingClient client, string baseAsset, string quoteAsset, SharedPositionSide side, CancellationToken ct)
+        {
+            var mode = await client.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            return mode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
         }
 
         private async Task<decimal?> PollForFillAsync(IChildTradingClient client, string baseAsset, string quoteAsset, string orderId, CancellationToken ct)

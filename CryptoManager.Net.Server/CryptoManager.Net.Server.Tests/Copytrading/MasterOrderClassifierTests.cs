@@ -11,11 +11,11 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         private static SharedSpotOrder SpotOrder(string orderId, SharedOrderSide side, SharedOrderStatus status, string symbol = "BTCUSDT", string? clientOrderId = null)
             => new SharedSpotOrder(null, symbol, orderId, SharedOrderType.Limit, side, status, _now) { ClientOrderId = clientOrderId };
 
-        private static SharedFuturesOrder FuturesOrder(string orderId, SharedOrderStatus status, bool? isCloseOrder, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null)
-            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Market, SharedOrderSide.Buy, status, _now) { IsCloseOrder = isCloseOrder, ReduceOnly = reduceOnly, ClientOrderId = clientOrderId };
+        private static SharedFuturesOrder FuturesOrder(string orderId, SharedOrderStatus status, bool? isCloseOrder, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null, SharedOrderSide side = SharedOrderSide.Buy)
+            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Market, side, status, _now) { IsCloseOrder = isCloseOrder, ReduceOnly = reduceOnly, ClientOrderId = clientOrderId };
 
-        private static SharedFuturesOrder FuturesLimitEntryOrder(string orderId, SharedOrderStatus status, decimal price, decimal qty, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null)
-            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Limit, SharedOrderSide.Buy, status, _now)
+        private static SharedFuturesOrder FuturesLimitEntryOrder(string orderId, SharedOrderStatus status, decimal price, decimal qty, string symbol = "BTCUSDT", string? clientOrderId = null, bool? reduceOnly = null, SharedOrderSide side = SharedOrderSide.Buy)
+            => new SharedFuturesOrder(null, symbol, orderId, SharedOrderType.Limit, side, status, _now)
             {
                 OrderPrice = price,
                 OrderQuantity = new SharedOrderQuantity(baseAssetQuantity: qty),
@@ -208,6 +208,59 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(evt, Is.Null);
         }
 
+        // --- Short-side classification (a Buy/Sell fill alone is ambiguous - PositionSide disambiguates) ---
+
+        [Test]
+        public void ClassifyFuturesOrder_BuyNotReduceOnly_ProducesEntryFilledWithLongPositionSide()
+        {
+            var order = FuturesOrder("30", SharedOrderStatus.Filled, isCloseOrder: false, reduceOnly: false, side: SharedOrderSide.Buy);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryFilled));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Long));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_SellNotReduceOnly_ProducesEntryFilledWithShortPositionSide()
+        {
+            // Opening a Short: a plain (non-reduce-only) Sell, exactly what a Master "open Short" produces.
+            var order = FuturesOrder("31", SharedOrderStatus.Filled, isCloseOrder: false, reduceOnly: false, side: SharedOrderSide.Sell);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryFilled));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Short));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_SellReduceOnly_ProducesExitFilledWithLongPositionSide()
+        {
+            // Closing a Long: a reduce-only Sell.
+            var order = FuturesOrder("32", SharedOrderStatus.Filled, isCloseOrder: null, reduceOnly: true, side: SharedOrderSide.Sell);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Long));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_BuyReduceOnly_ProducesExitFilledWithShortPositionSide()
+        {
+            // Closing a Short: a reduce-only Buy (covers), not an Entry - this is the exact case that used
+            // to be misclassified as opening a new Long.
+            var order = FuturesOrder("33", SharedOrderStatus.Filled, isCloseOrder: null, reduceOnly: true, side: SharedOrderSide.Buy);
+            var (evt, _) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Short));
+        }
+
+        [Test]
+        public void ClassifyFuturesOrder_NewOpenLimitSellOrder_ProducesEntryOrderPlacedWithShortPositionSide()
+        {
+            var order = FuturesLimitEntryOrder("34", SharedOrderStatus.Open, price: 50000m, qty: 1m, side: SharedOrderSide.Sell);
+            var (evt, newState) = MasterOrderClassifier.ClassifyFuturesOrder(1, 2, order, MasterTrackingState.Empty, _now);
+
+            Assert.That(evt!.Type, Is.EqualTo(MasterEventType.EntryOrderPlaced));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Short));
+            Assert.That(newState.TrackedEntryOrders["34"], Is.EqualTo(new TrackedEntryOrder(50000m, 1m)));
+        }
+
         // --- Futures entry-order mirroring (Prompt 2.4) ---
 
         [Test]
@@ -395,6 +448,27 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public void ClassifyPositionDiff_SameUnderlyingPositionInstanceMutatedBetweenCalls_StillDetectsTpMoved()
+        {
+            // Regression (confirmed live, no Moved/Cancelled event ever fired after the initial Set for any
+            // symbol): CryptoExchange.Net's PositionTracker mutates the SAME SharedPosition instance in
+            // place on every subsequent poll (Update() assigns directly onto the tracked object rather than
+            // replacing it) - the object handed to ClassifyPositionDiff as `current` on a later call IS that
+            // same instance, not a fresh one. If LastKnownPositions stored a raw reference to it instead of
+            // a defensive copy, "previous" would silently mutate itself to match "current" before the next
+            // diff ran, so oldPrice == newPrice and a genuine TpMoved would never be detected.
+            var position = Position("BTCUSDT", SharedPositionSide.Long, 1m, tp: 120m);
+            var (_, state) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, position, MasterTrackingState.Empty, _now);
+
+            // Simulate the SDK tracker mutating the exact same instance in place, exactly like PositionTracker.Update does.
+            position.TakeProfitPrice = 130m;
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, position, state, _now);
+
+            Assert.That(events.Single().Type, Is.EqualTo(MasterEventType.TpMoved));
+        }
+
+        [Test]
         public void ClassifyPositionDiff_ShortPosition_NoSpecialCasingNeeded()
         {
             // The diff logic is direction-agnostic: a Short position's TP/SL are still just native
@@ -436,6 +510,18 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
 
             Assert.That(events.Select(x => x.Type), Is.EquivalentTo(new[] { MasterEventType.ExitFilled, MasterEventType.TpCancelled }));
+        }
+
+        [Test]
+        public void ClassifyPositionDiff_ShortSizeDropsToZero_ProducesExitFilledWithShortPositionSide()
+        {
+            var state = MasterTrackingState.Empty with { LastKnownPositions = MasterTrackingState.Empty.LastKnownPositions.SetItem("BTCUSDT|Short", Position("BTCUSDT", SharedPositionSide.Short, 2m, averageOpenPrice: 100m)) };
+            var current = Position("BTCUSDT", SharedPositionSide.Short, 0m);
+
+            var (events, _) = MasterOrderClassifier.ClassifyPositionDiff(1, 2, current, state, _now);
+
+            var exitEvent = events.Single(x => x.Type == MasterEventType.ExitFilled);
+            Assert.That(exitEvent.PositionSide, Is.EqualTo(SharedPositionSide.Short));
         }
 
         [Test]

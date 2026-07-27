@@ -58,6 +58,17 @@ namespace CryptoManager.Net.Database.Models
         /// </summary>
         public int EntryAmendCount { get; set; }
 
+        /// <summary>
+        /// Incremented each time a new Child-side close order is placed for this trade (CopyTradeExecutor.
+        /// HandleExitFilledAsync). A single trade can be closed across multiple exit events when the Master
+        /// only partially closes its position at a time (Status stays Copied with reduced MasterQty/ChildQty
+        /// until the final exit fully closes it) - reusing the same ClientOrderId for a second, later partial
+        /// close would collide with the first (Bybit remembers ClientOrderIds even after fill/cancel and
+        /// rejects a repeat, the same reason EntryAmendCount exists). Fed into CopyOrderIds.Build's revision
+        /// parameter, same mechanism as EntryAmendCount.
+        /// </summary>
+        public int ExitAttemptCount { get; set; }
+
         public string? RejectReasonCode { get; set; }
         public string? RejectDetailJson { get; set; }
 

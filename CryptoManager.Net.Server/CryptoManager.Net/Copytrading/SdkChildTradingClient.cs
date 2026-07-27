@@ -33,7 +33,18 @@ namespace CryptoManager.Net.Copytrading
             var apiCredential = ExchangeCredentials.CreateCredentialsForExchange(account.Exchange, new DynamicCredentials(tradingMode, account.Key, account.Secret, account.Pass));
             var credentials = ExchangeCredentials.CreateFrom(account.Exchange, apiCredential);
             var environments = new Dictionary<string, string?> { { account.Exchange, account.Environment } };
-            _client = clientProvider.GetRestClient(account.UserId.ToString(), credentials, environments);
+            // Must be unique per UserApiKey, not per app UserId - IExchangeUserClientProvider.GetRestClient
+            // caches by this string alone (CryptoClients.Net's per-exchange providers, e.g.
+            // BybitUserClientProvider, return the EXISTING cached client on a hit and silently ignore the
+            // credentials argument entirely). A Master and Child account belonging to the same app user
+            // (the normal case - one person's own two exchange API keys) would otherwise collide on the same
+            // cache key, meaning "the Child client" could silently BE the Master client (or vice versa,
+            // whichever credentials got cached first), depending purely on call order within the process's
+            // lifetime. Confirmed live: a manual Close/Copy action resolving both clients back-to-back in the
+            // same request hit exactly this - one side silently operated against the wrong account. Matches
+            // the cache-key convention BalancesController.cs already uses for the same reason
+            // ($"{UserId}-{key.Id}-{mode}").
+            _client = clientProvider.GetRestClient($"{account.UserId}-{account.Id}-{tradingMode}", credentials, environments);
         }
 
         public async Task<IReadOnlyList<SymbolRules>> GetAllSymbolRulesAsync(CancellationToken ct)
@@ -56,7 +67,7 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, CancellationToken ct)
+        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
@@ -82,15 +93,19 @@ namespace CryptoManager.Net.Copytrading
                 if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceFuturesOrderRequest.Price)))
                     futuresPrice = referencePrice;
 
-                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId), ct);
+                // PositionSide is "Required when in hedge mode, ignored in one-way mode" (SharedApis' own
+                // doc comment) - null here for a OneWay account/symbol, the actual Long/Short side for a
+                // Hedge one (see GetPositionModeAsync/IChildTradingClient's doc comment on why this can't be
+                // hardcoded one way or the other).
+                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
                 return result.As(result.Data?.Id!);
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, CancellationToken ct)
+        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
-            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId), ct);
+            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
             return result.As(result.Data?.Id!);
         }
 
@@ -172,26 +187,37 @@ namespace CryptoManager.Net.Copytrading
             return result.Success ? result.Data : [];
         }
 
-        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, CancellationToken ct)
+        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
-            var request = new SetTpSlRequest(symbol, SharedPositionSide.Long, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, triggerPrice, BuildFuturesExchangeParameters(_account.Exchange))
+            var request = new SetTpSlRequest(symbol, positionSide, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, triggerPrice, BuildFuturesExchangeParameters(_account.Exchange))
             {
-                // v1 copytrading is Long-only end-to-end (CopyTradeExecutor.HandleEntryFilledAsync always
-                // buys) and has no per-account position-mode tracking - OneWay is the common default and the
-                // same assumption PositionReconciliationService already makes for matching.
-                PositionMode = SharedPositionMode.OneWay
+                PositionMode = positionMode
             };
             var result = await _client.SetFuturesTpSlAsync(_account.Exchange, request, ct);
             return result.As(result.Data?.Id ?? string.Empty);
         }
 
-        public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, CancellationToken ct)
+        public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
-            var request = new CancelTpSlRequest(symbol, SharedPositionMode.OneWay, SharedPositionSide.Long, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, BuildFuturesExchangeParameters(_account.Exchange));
+            var request = new CancelTpSlRequest(symbol, positionMode, positionSide, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, BuildFuturesExchangeParameters(_account.Exchange));
             var result = await _client.CancelFuturesTpSlAsync(_account.Exchange, request, ct);
             return result.Success;
+        }
+
+        /// <summary>
+        /// Bybit's position mode is configurable per symbol (SharedPositionModeSelection.PerSymbol), so this
+        /// must be queried per (baseAsset, quoteAsset) rather than assumed once for the whole account.
+        /// Defensive default: OneWay if the exchange call fails, since that's this app's long-standing
+        /// assumption and callers already handle a OneWay account/symbol correctly everywhere - failing
+        /// closed to the previously-only-supported mode is safer than guessing Hedge.
+        /// </summary>
+        public async Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var result = await _client.GetPositionModeAsync(_account.Exchange, new GetPositionModeRequest(symbol, BuildFuturesExchangeParameters(_account.Exchange)), ct);
+            return result.Success ? result.Data.PositionMode : SharedPositionMode.OneWay;
         }
 
         /// <summary>

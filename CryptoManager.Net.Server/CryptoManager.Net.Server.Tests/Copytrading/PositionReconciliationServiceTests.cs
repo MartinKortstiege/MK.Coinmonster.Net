@@ -2,10 +2,12 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using System.Diagnostics;
@@ -45,9 +47,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();
 
-            public void Dispose()
-            {
-            }
+            public void Dispose() { }
         }
 
         private static async Task<(int GroupId, int LinkId, int MasterAccountId)> SeedGroupWithLinkAsync(
@@ -69,12 +69,14 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             return (group.Id, link.Id, master.Id);
         }
 
-        private static CopyTrade OpenTrade(int linkId, string symbol, string masterOrderId)
+        private static CopyTrade OpenTrade(int linkId, string symbol, string masterOrderId, string baseAsset = "BTC", string quoteAsset = "USDT")
             => new CopyTrade
             {
                 CopyLinkId = linkId,
                 MasterOrderId = masterOrderId,
                 Symbol = symbol,
+                BaseAsset = baseAsset,
+                QuoteAsset = quoteAsset,
                 Side = SharedOrderSide.Buy,
                 MasterQty = 1m,
                 MasterEntryPrice = 100m,
@@ -84,8 +86,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 CreatedAt = DateTime.UtcNow
             };
 
-        private static SharedPosition Position(string baseAsset, string quoteAsset, decimal size, SharedPositionSide side)
-            => new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), $"{baseAsset}{quoteAsset}", size, DateTime.UtcNow) { PositionSide = side };
+        private static SharedPosition Position(string baseAsset, string quoteAsset, decimal size, SharedPositionSide side, decimal? averageOpenPrice = null, decimal? tp = null, decimal? sl = null)
+            => new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), $"{baseAsset}{quoteAsset}", size, DateTime.UtcNow) { PositionSide = side, AverageOpenPrice = averageOpenPrice, TakeProfitPrice = tp, StopLossPrice = sl };
 
         private static CopyTrade PendingEntryOrderTrade(int linkId, string masterOrderId, string childOrderId, decimal masterEntryPrice, decimal masterQty)
             => new CopyTrade
@@ -105,52 +107,84 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             };
 
         [Test]
-        public async Task ReconcileAllAsync_ChildOpenButMasterFlat_PublishesSyntheticExitFilled()
+        public async Task ReconcileAllAsync_ChildOpenButMasterFlat_DoesNotAutoCloseLeavesOpenForManualReview()
         {
+            // Reversed product decision (was: auto-close via a synthesized ExitFilled): a real incident
+            // showed this firing incorrectly right after a server restart, closing a Child position that
+            // should have stayed open pending manual review. "Master appears empty" turned out to be a
+            // signal that was wrong more than once this session (see IMPROVEMENTS.md - the account-mixup
+            // and empty-BaseAsset bugs), so acting on it unilaterally/irreversibly is exactly the wrong
+            // failure mode now. The live positions dashboard shows this row directly (Master empty, Child
+            // populated, Copy disabled, only Close enabled) from the same REST reads - no DB/event action here.
             using var fixture = new Fixture();
-            int groupId, linkId;
+            int groupId, linkId, childAccountId;
             using (var db = fixture.CreateDbContext())
             {
                 (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
                 db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
                 await db.SaveChangesAsync();
             }
-            // No position seeded on the "exchange" for the Master at all - fully flat.
+            // No position seeded on the "exchange" for the Master at all - fully flat. Child genuinely
+            // still holds its real position (unlike a stale/already-flat row - see the cleanup test below).
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
-            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
-            var evt = published!.Data.Single();
-            Assert.That(evt.Type, Is.EqualTo(MasterEventType.ExitFilled));
-            Assert.That(evt.GroupId, Is.EqualTo(groupId));
-            Assert.That(evt.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied));
         }
 
         [Test]
-        public async Task ReconcileAllAsync_LiquidationOrAdlWithNoOrderFillOrPositionUpdateAtAll_StillClosesTheChildCopy()
+        public async Task ReconcileAllAsync_LiquidationOrAdlWithNoOrderFillOrPositionUpdateAtAll_NoLongerAutoCloses()
         {
-            // Prompt 2.2, bullet 3: models a liquidation/ADL close specifically - no order-fill event ever
-            // arrives (MasterOrderClassifier.ClassifyFuturesOrder never fires) and no position-diff event
-            // either (ClassifyPositionDiff never even runs for this symbol/side again - the position simply
-            // stops being reported, which is exactly Bybit's real behavior per PositionTracker.
-            // HandleUpdateAsync, see MasterOrderClassifier.ClassifyPositionDiff's doc comment). This
-            // reconciliation sweep is the only one of the three sources that doesn't depend on classifying
-            // *why* the Master became flat - it just compares the current REST snapshot, so it catches this
-            // case unconditionally.
+            // Prompt 2.2, bullet 3 originally modeled a liquidation/ADL close here and asserted an automatic
+            // close - reversed (see the test above): even this case now only surfaces on the dashboard for
+            // manual confirmation, never acts unilaterally.
             using var fixture = new Fixture();
-            int groupId, linkId;
+            int groupId, linkId, childAccountId;
             using (var db = fixture.CreateDbContext())
             {
                 (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
                 db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
                 await db.SaveChangesAsync();
             }
             // Master account's position snapshot for BTCUSDT is simply absent - no zero-size entry, nothing.
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
-            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
-            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_BothMasterAndChildGenuinelyFlat_MarksStaleCopyTradeClosedWithoutPublishing()
+        {
+            // Distinct from the two tests above: here the Child's REAL exchange position is also already
+            // gone (e.g. closed via the dashboard's Close button, or independently) - nothing left on either
+            // side to close, so this is pure DB bookkeeping cleanup (no order placement, no event needed).
+            using var fixture = new Fixture();
+            int linkId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, _) = await SeedGroupWithLinkAsync(db);
+                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+                await db.SaveChangesAsync();
+            }
+            // Master flat (nothing seeded) AND Child flat (nothing seeded either) - genuinely nothing open.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
         }
 
         [Test]
@@ -173,25 +207,30 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
-        public async Task ReconcileAllAsync_MasterHasOnlyShortForSymbol_ChildLongCopyStillTreatedAsFlat_PublishesExit()
+        public async Task ReconcileAllAsync_MasterHasOnlyShortForSymbol_ChildLongCopyStillTreatedAsFlat_NoAutoClose()
         {
             // v1 copytrading only ever opens Long child positions (see CopyTradeExecutor.HandleEntryFilledAsync) -
-            // a Master Short on the same symbol must not mask a closed Long from reconciliation's perspective.
+            // a Master Short on the same symbol must not mask a closed Long from reconciliation's perspective
+            // (still correctly treated as "Master doesn't hold the Long") - but per the reversed decision
+            // above, this no longer auto-closes either; it's left open for manual review same as the rest.
             using var fixture = new Fixture();
-            int masterAccountId;
+            int linkId, masterAccountId, childAccountId;
             using (var db = fixture.CreateDbContext())
             {
-                int linkId;
                 (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
                 db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
                 await db.SaveChangesAsync();
             }
             fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2m, SharedPositionSide.Short));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
-            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
-            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied));
         }
 
         [Test]
@@ -243,43 +282,49 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
-        public async Task ReconcileAllAsync_RepeatedSweepAfterConsumerClosesTrade_StopsPublishing()
+        public async Task ReconcileAllAsync_ChildManuallyClosedBetweenSweeps_NextSweepMarksRowClosed()
         {
             using var fixture = new Fixture();
-            int linkId;
+            int linkId, childAccountId;
             using (var db = fixture.CreateDbContext())
             {
                 (_, linkId, _) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
                 db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
                 await db.SaveChangesAsync();
             }
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
-            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.True); // divergence found on the first sweep
+            using (var db1 = fixture.CreateDbContext())
+                Assert.That((await db1.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status, Is.EqualTo(CopyTradeStatus.Copied)); // still genuinely open - left alone
 
-            // Simulate CopyEngineService/CopyTradeExecutor having processed that synthetic ExitFilled already.
-            using (var db = fixture.CreateDbContext())
-            {
-                var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
-                trade.Status = CopyTradeStatus.Closed;
-                await db.SaveChangesAsync();
-            }
+            // Simulate the user manually closing it via the dashboard's Close button (or independently) -
+            // the real exchange position is gone, but the DB row hasn't been told yet.
+            fixture.ExchangeState.PositionsFor(childAccountId).Remove(childPosition);
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
-            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False); // nothing left marked Copied -> no re-publish
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False); // pure DB cleanup, never publishes an event
+            using var db2 = fixture.CreateDbContext();
+            Assert.That((await db2.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status, Is.EqualTo(CopyTradeStatus.Closed));
         }
 
         [Test]
         public async Task ExecuteAsync_RunsAnImmediateSweepBeforeWaitingOnTheTimer()
         {
-            // Interval deliberately far longer than the test timeout - only the startup pass could produce this.
+            // Interval deliberately far longer than the test timeout - only the startup pass could produce
+            // this. Uses the open-order safety net (EntryOrderMoved) as the event source for this scheduling
+            // test, since the exit-divergence pass no longer publishes anything on its own (see the tests
+            // above) - any other event source that a sweep can produce works equally well here.
             using var fixture = new Fixture(reconciliationIntervalSeconds: 3600);
             using (var db = fixture.CreateDbContext())
             {
                 var (_, linkId, _) = await SeedGroupWithLinkAsync(db);
-                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+                db.CopyTrades.Add(PendingEntryOrderTrade(linkId, "master-order-1", "child-order-1", masterEntryPrice: 50000m, masterQty: 1m));
                 await db.SaveChangesAsync();
             }
+            fixture.ExchangeState.Orders.Add(new FakeOrder { OrderId = "master-order-1", BaseAsset = "BTC", QuoteAsset = "USDT", Quantity = 1m, Price = 51000m, Type = SharedOrderType.Limit, Status = SharedOrderStatus.Open });
 
             using var cts = new CancellationTokenSource();
             var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
@@ -292,7 +337,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             try { await serviceTask; } catch (OperationCanceledException) { }
 
             Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
-            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.EntryOrderMoved));
         }
 
         [Test]
@@ -309,9 +354,10 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             using (var db = fixture.CreateDbContext())
             {
-                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+                db.CopyTrades.Add(PendingEntryOrderTrade(linkId, "master-order-1", "child-order-1", masterEntryPrice: 50000m, masterQty: 1m));
                 await db.SaveChangesAsync();
             }
+            fixture.ExchangeState.Orders.Add(new FakeOrder { OrderId = "master-order-1", BaseAsset = "BTC", QuoteAsset = "USDT", Quantity = 1m, Price = 51000m, Type = SharedOrderType.Limit, Status = SharedOrderStatus.Open });
 
             fixture.Service.RequestReconciliation();
 
@@ -323,20 +369,25 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             try { await serviceTask; } catch (OperationCanceledException) { }
 
             Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
-            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.EntryOrderMoved));
         }
 
-        // --- TP/SL safety net (Prompt 2.3) ---
+        // --- TP/SL safety net (Prompt 2.3, widened - see IMPROVEMENTS.md) ---
+        //
+        // Desired Child TP/SL is now derived every sweep straight from the Master's own LIVE position
+        // (AverageOpenPrice + TakeProfitPrice/StopLossPrice), translated via the same ratio math
+        // CopyTradeExecutor.HandleTpSlEventAsync uses, NOT read from CopyTrade.TpPrice/SlPrice - so these
+        // tests seed the Master's position with real entry/TP/SL values instead of pre-setting
+        // CopyTrade.TpPrice directly. OpenTrade's MasterEntryPrice/ChildEntryPrice both default to 100m,
+        // so Master AverageOpenPrice=100 keeps the ratio translation an identity (desired Child price ==
+        // Master's own price) - simplest to reason about without changing what's actually being exercised.
 
-        private static async Task<(int GroupId, int LinkId, int MasterAccountId, int ChildAccountId)> SeedGroupWithLinkAndOpenPositionsAsync(TrackerContext db, decimal? tpPrice = null, decimal? slPrice = null)
+        private static async Task<(int GroupId, int LinkId, int MasterAccountId, int ChildAccountId)> SeedGroupWithLinkAndOpenPositionsAsync(TrackerContext db)
         {
             var (groupId, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
             var childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
 
-            var trade = OpenTrade(linkId, "BTCUSDT", "m-1");
-            trade.TpPrice = tpPrice;
-            trade.SlPrice = slPrice;
-            db.CopyTrades.Add(trade);
+            db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
             await db.SaveChangesAsync();
 
             return (groupId, linkId, masterAccountId, childAccountId);
@@ -348,15 +399,52 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var fixture = new Fixture();
             int masterAccountId, childAccountId;
             using (var db = fixture.CreateDbContext())
-                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db, tpPrice: 56000m);
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
 
-            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
             fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long)); // no TP set yet
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
             var childPosition = fixture.ExchangeState.PositionsFor(childAccountId).Single();
-            Assert.That(childPosition.TakeProfitPrice, Is.EqualTo(56000m));
+            Assert.That(childPosition.TakeProfitPrice, Is.EqualTo(112m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterTpNeverRecordedOnCopyTrade_StillDerivesAndSetsFromLiveMasterPosition()
+        {
+            // Regression for the confirmed live bug: a Master position observed with its TP/SL already set
+            // on the very first poll after a fresh entry fires TpSet/SlSet before HandleEntryFilledAsync has
+            // necessarily created the matching CopyTrade row yet (Order tracker and Position tracker
+            // poll/push independently, no ordering guarantee) - HandleTpSlEventAsync then finds nothing open
+            // to attach it to and silently no-ops, and since the event only fires once (deduped, no
+            // timestamp in the key), CopyTrade.TpPrice/SlPrice stay permanently null. Confirmed live via
+            // Trade 72/74 (SOLUSDT) - the Master genuinely had TP/SL set, but it was never copied and never
+            // recovered. This must now self-heal from the Master's live position regardless.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            using (var db = fixture.CreateDbContext())
+            {
+                var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+                Assert.That(trade.TpPrice, Is.Null, "sanity check: simulating the exact 'never recorded' state");
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m, sl: 90m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            var childPosition = fixture.ExchangeState.PositionsFor(childAccountId).Single();
+            Assert.That(childPosition.TakeProfitPrice, Is.EqualTo(112m));
+            Assert.That(childPosition.StopLossPrice, Is.EqualTo(90m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var updatedTrade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(updatedTrade.TpPrice, Is.EqualTo(112m), "DB bookkeeping must also be repaired, not just the exchange side");
+            Assert.That(updatedTrade.SlPrice, Is.EqualTo(90m));
         }
 
         [Test]
@@ -365,16 +453,16 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var fixture = new Fixture();
             int masterAccountId, childAccountId;
             using (var db = fixture.CreateDbContext())
-                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db, tpPrice: 56000m);
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
 
-            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
             var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
-            childPosition.TakeProfitPrice = 50000m; // stale/manually changed - well outside tolerance of desired 56000
+            childPosition.TakeProfitPrice = 50000m; // stale/manually changed - well outside tolerance of desired 112
             fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
-            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(56000m));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m));
         }
 
         [Test]
@@ -383,33 +471,38 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             // Absorbs exchange tick-size rounding of a submitted trigger price - a successful set shouldn't
             // immediately look like drift on the very next sweep.
             using var fixture = new Fixture();
-            int masterAccountId, childAccountId;
+            int masterAccountId, childAccountId, linkId;
             using (var db = fixture.CreateDbContext())
-                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db, tpPrice: 56000m);
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
 
-            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
             var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
-            childPosition.TakeProfitPrice = 56000.01m; // within the 0.1% tolerance
+            childPosition.TakeProfitPrice = 112.01m; // within the 0.1% tolerance
             fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
 
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
             Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0)); // no correction attempted
-            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(56000.01m));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112.01m));
+
+            // DB bookkeeping is still kept truthful even though nothing needed correcting on the exchange.
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.TpPrice, Is.EqualTo(112m));
         }
 
         [Test]
         public async Task ReconcileAllAsync_DesiredNullButChildStillHasTp_CancelsIt()
         {
-            // Models a previously-failed CancelPositionTpSlAsync call in HandleTpSlEventAsync: CopyTrade.
-            // TpPrice is already null (the desired state), but the exchange-side cancel never actually took
-            // effect - only reconciliation retries it.
+            // Models a previously-failed CancelPositionTpSlAsync call in HandleTpSlEventAsync: the Master
+            // itself has no TP set, but the exchange-side cancel on the Child never actually took effect -
+            // only reconciliation retries it.
             using var fixture = new Fixture();
             int masterAccountId, childAccountId;
             using (var db = fixture.CreateDbContext())
-                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db, tpPrice: null);
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
 
-            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m)); // no TP set on the Master
             var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
             childPosition.TakeProfitPrice = 56000m; // still live on the exchange despite Master having cancelled it
             fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
@@ -418,6 +511,60 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(1));
             Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.Null);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterFlatForSymbol_DoesNotTouchOrphanedChildTpSl()
+        {
+            // Safety: an orphaned Child (Master doesn't hold this symbol at all - possibly left open on
+            // purpose per the exit-divergence pass's "manual review" decision elsewhere in this class) must
+            // keep its own TP/SL intact. Must NOT be reinterpreted as "Master has no TP, cancel the Child's".
+            using var fixture = new Fixture();
+            int childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, _, _, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            // No Master position seeded at all for BTCUSDT - genuinely flat/untracked.
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
+            childPosition.TakeProfitPrice = 112m;
+            childPosition.StopLossPrice = 90m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(0));
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0));
+            var untouched = fixture.ExchangeState.PositionsFor(childAccountId).Single();
+            Assert.That(untouched.TakeProfitPrice, Is.EqualTo(112m));
+            Assert.That(untouched.StopLossPrice, Is.EqualTo(90m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildEntryPriceNotYetConfirmed_SkipsTpSlThisSweep()
+        {
+            // Can't translate a ratio without the Child's own confirmed entry fill price - must not
+            // misinterpret "unknown yet" as "Master has no TP" and cancel a legitimately-desired one.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+                trade.ChildEntryPrice = null;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
+            childPosition.TakeProfitPrice = 200m; // arbitrary pre-existing value - must be left alone this sweep
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(0));
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(200m));
         }
 
         // --- Open-order safety net (Prompt 2.4) ---
@@ -508,6 +655,303 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True);
             Assert.That(published!.Data.Single().Type, Is.EqualTo(MasterEventType.EntryOrderCancelled));
+        }
+
+        // --- Untracked Master position bootstrap ---
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedPosition_FirstSweepOnlyNotesCandidate_DoesNotBootstrapYet()
+        {
+            // Deferred by one sweep on purpose (see the bootstrap loop's doc comment in
+            // ReconcileGroupAsync): bootstrapping on the very first sighting could race a real,
+            // still-in-flight EntryFilled event for the same position and create a duplicate CopyTrade row
+            // - confirmed live (Trade 68/69, Trade 71/72 - see IMPROVEMENTS.md).
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyTrades.CountAsync(x => x.CopyLinkId == linkId), Is.EqualTo(0));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedPosition_StillUntrackedOnSecondSweep_BootstrapsCopyTradeReflectingRealState()
+        {
+            // The "state after restart" gap: a Master position that predates tracking (or a missed
+            // EntryFilled event) previously only produced a log line, forever - nothing ever became
+            // trackable, so a later Master close would never be noticed either. Now it must bootstrap a
+            // real CopyTrade row instead, reflecting the Child's actual (here: still flat) state at the
+            // moment of bootstrap - not silently place a Child order itself. Bootstrapping only happens on
+            // the sweep AFTER first observing the symbol untracked (see the one-sweep deferral test above).
+            // The bootstrapped divergence is then only ever flagged (RequiresManualSync), never
+            // auto-corrected by placing an order - see ReconcileSyncStatusAsync's doc comment and
+            // IMPROVEMENTS.md (Trade 84): an orphaned position discovered after a restart must wait for the
+            // human to confirm via the dashboard's "Copy" button, since a stale REST snapshot after an
+            // unknown-length outage is not a safe basis for an unattended re-entry.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            // Child left with no seeded position - genuinely flat, matching the live-reported symptom.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 1: only notes the candidate
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 2: still untracked - bootstraps, flags out-of-sync
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied));
+            Assert.That(trade.MasterQty, Is.EqualTo(1m));
+            Assert.That(trade.ChildQty, Is.EqualTo(0m)); // reflects the Child's real (flat) state - never auto-placed an order
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link.RequiresManualSync, Is.True); // flagged for the dashboard's red dot / manual "Copy" button
+            Assert.That(trade.BaseAsset, Is.EqualTo("BTC"));
+            Assert.That(trade.QuoteAsset, Is.EqualTo("USDT"));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedPosition_RealEntryEventWinsRaceBeforeSecondSweep_NoBootstrapDuplicate()
+        {
+            // The actual race the one-sweep deferral protects against: a real EntryFilled event, processed
+            // independently by CopyEngineService/CopyTradeExecutor (not through this service at all),
+            // creates the CopyTrade row in between sweeps - the second sweep must recognize the symbol is
+            // no longer untracked and must NOT also bootstrap a duplicate alongside it.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 1: notes the candidate
+
+            using (var db = fixture.CreateDbContext())
+            {
+                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "real-order-1"));
+                await db.SaveChangesAsync();
+            }
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 2: real row already exists
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT"), Is.EqualTo(1));
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.MasterOrderId, Is.EqualTo("real-order-1")); // the real row, not a bootstrap placeholder
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedPosition_SharedSymbolNull_FallsBackToSplittingSymbolString()
+        {
+            // Confirmed live against Bybit testnet: GetPositionsAsync doesn't always populate SharedSymbol.
+            // A bootstrap that trusted it blindly recorded BaseAsset/QuoteAsset as empty strings, which then
+            // made every downstream Bybit call for that CopyTrade fail ("symbol invalid"/"missing settleCoin").
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            var positionWithoutSharedSymbol = new SharedPosition(null, "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long };
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(positionWithoutSharedSymbol);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.BaseAsset, Is.EqualTo("BTC"));
+            Assert.That(trade.QuoteAsset, Is.EqualTo("USDT"));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedPosition_RunThreeTimes_DoesNotDuplicateBootstrap()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyTrades.CountAsync(x => x.CopyLinkId == linkId), Is.EqualTo(1));
+        }
+
+        // --- Sync-status flag (RequiresManualSync) ---
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildQtyDivergesMoreThan2PctFromMasterTimesFactor_SetsRequiresManualSync()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // 50% short of Master*Factor(1.0)
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link.RequiresManualSync, Is.True);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildQtyWithinTolerance_DoesNotSetRequiresManualSync()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.005m, SharedPositionSide.Long)); // 0.5% off, within the 2% threshold
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link.RequiresManualSync, Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_PreviouslyFlaggedButNowBackInSync_ClearsRequiresManualSync()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+                childAccountId = seededLink.ChildAccountId;
+                seededLink.RequiresManualSync = true;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long)); // exact match now
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link.RequiresManualSync, Is.False);
+        }
+
+        // --- Never auto-corrects (see PositionReconciliationService.ReconcileSyncStatusAsync's doc comment
+        // and IMPROVEMENTS.md - Trade 84): a Master position enlarged/reduced directly on the exchange, or a
+        // position orphaned by a server outage, bypasses the normal order-fill classification pipeline
+        // entirely (confirmed live - no EntryFilled/ExitFilled event ever appeared for it either way), but
+        // this service must never place an order on its own to fix it - only flag RequiresManualSync and let
+        // the dashboard's red/green dot + "Copy" button drive the actual re-sync, since a stale REST snapshot
+        // taken after an unknown-length outage or a fast market move is not a safe basis for an unattended
+        // re-entry at whatever price happens to be current. ---
+
+        [Test]
+        public async Task ReconcileAllAsync_OutOfSync_OnlyFlags_NeverPlacesOrder_EvenAcrossManySweeps()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            for (var i = 0; i < 5; i++)
+                await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty); // observe-only, forever - no automatic correction
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True);
+        }
+
+        // --- Short-side support (regression: opening a Short on the Master used to be invisible to
+        // reconciliation entirely - every position lookup here filtered PositionSide == Long only) ---
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterHoldsUntrackedShortPosition_BootstrapsCopyTradeWithSellSide()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 1: only notes the candidate
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // sweep 2: still untracked - bootstraps
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Side, Is.EqualTo(SharedOrderSide.Sell));
+            Assert.That(trade.MasterQty, Is.EqualTo(1m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildWronglyLongWhileMasterShort_FlagsRequiresManualSyncDespiteMatchingMagnitude()
+        {
+            // Exactly the reported bug's live symptom: same magnitude on both sides, but the Child is Long
+            // while the Master is Short. A magnitude-only comparison would have called this "in sync" -
+            // IsInSync must catch it via signed quantities (positive = Long, negative = Short).
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildWronglyLongWhileMasterShort_StaysFlaggedNeverAutoFlips_EvenAcrossManySweeps()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            for (var i = 0; i < 5; i++)
+                await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty); // never auto-flips - the dashboard's manual "Copy" button is required
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True);
         }
     }
 }

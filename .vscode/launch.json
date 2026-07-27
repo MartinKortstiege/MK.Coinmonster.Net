@@ -1,0 +1,36 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Server (Debug)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build-server",
+      "program": "${workspaceFolder}/CryptoManager.Net.Server/CryptoManager.Net/bin/Debug/net10.0/CryptoManager.Net.dll",
+      "cwd": "${workspaceFolder}/CryptoManager.Net.Server/CryptoManager.Net",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ASPNETCORE_URLS": "http://localhost:5253"
+      },
+      "console": "integratedTerminal",
+      "stopAtEntry": false
+    },
+    {
+      "name": "UI (Debug)",
+      "type": "blazorwasm",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/CryptoManager.Net.UI",
+      "url": "http://localhost:5122",
+      "browser": "chrome",
+      "userDataDir": false,
+      "runtimeArgs": ["--profile-directory=Default"]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Server + UI (Debug)",
+      "configurations": ["Server (Debug)", "UI (Debug)"],
+      "stopAll": true
+    }
+  ]
+}

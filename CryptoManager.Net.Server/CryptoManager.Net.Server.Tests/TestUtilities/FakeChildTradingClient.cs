@@ -12,6 +12,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public required string BaseAsset { get; init; }
         public required string QuoteAsset { get; init; }
         public SharedOrderSide Side { get; init; }
+        public SharedPositionSide? PositionSide { get; init; }
         public decimal Quantity { get; init; }
         public decimal? Price { get; init; }
         public SharedOrderType Type { get; init; } = SharedOrderType.Market;
@@ -33,6 +34,8 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public bool AutoFill { get; set; } = true;
         public bool NextPlaceShouldFail { get; set; }
         public bool NextTpSlSetShouldFail { get; set; }
+        /// <summary>Global for simplicity (real exchanges configure this per symbol - SharedPositionModeSelection.PerSymbol) - tests that need a Hedge-mode account set this to SharedPositionMode.HedgeMode.</summary>
+        public SharedPositionMode PositionMode { get; set; } = SharedPositionMode.OneWay;
         public int GetAllSymbolRulesCallCount;
         public int SetPositionTpSlCallCount;
         public int CancelPositionTpSlCallCount;
@@ -68,7 +71,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult<IReadOnlyList<SymbolRules>>(_state.Rules.ToList());
         }
 
-        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, CancellationToken ct)
+        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
         {
             if (_state.NextPlaceShouldFail)
             {
@@ -83,6 +86,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
                 BaseAsset = baseAsset,
                 QuoteAsset = quoteAsset,
                 Side = side,
+                PositionSide = positionSide,
                 Quantity = quantity,
                 Status = _state.AutoFill ? SharedOrderStatus.Filled : SharedOrderStatus.Open,
                 AveragePrice = _state.AutoFill ? (referencePrice ?? 0m) : null
@@ -92,7 +96,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(order.OrderId));
         }
 
-        public Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, CancellationToken ct)
+        public Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             if (_state.NextPlaceShouldFail)
             {
@@ -110,6 +114,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
                 BaseAsset = baseAsset,
                 QuoteAsset = quoteAsset,
                 Side = side,
+                PositionSide = positionSide,
                 Quantity = quantity,
                 Price = price,
                 Type = SharedOrderType.Limit,
@@ -157,7 +162,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<IReadOnlyList<SharedPosition>> GetPositionsAsync(CancellationToken ct)
             => Task.FromResult<IReadOnlyList<SharedPosition>>(_state.PositionsFor(_accountId).ToList());
 
-        public Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, CancellationToken ct)
+        public Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.SetPositionTpSlCallCount++;
             if (_state.NextTpSlSetShouldFail)
@@ -166,7 +171,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
                 return Task.FromResult(Failure(ArgumentError.Invalid("TpSl", "Simulated TP/SL failure")));
             }
 
-            var position = FindOrCreatePosition(baseAsset, quoteAsset);
+            var position = FindOrCreatePosition(baseAsset, quoteAsset, positionSide);
             if (isTakeProfit)
                 position.TakeProfitPrice = triggerPrice;
             else
@@ -175,10 +180,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(string.Empty)); // mirrors Bybit's real adapter, which returns an empty SharedId (no separate order)
         }
 
-        public Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, CancellationToken ct)
+        public Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.CancelPositionTpSlCallCount++;
-            var position = _state.PositionsFor(_accountId).FirstOrDefault(x => x.Symbol == $"{baseAsset}{quoteAsset}");
+            var position = _state.PositionsFor(_accountId).FirstOrDefault(x => x.Symbol == $"{baseAsset}{quoteAsset}" && x.PositionSide == positionSide);
             if (position == null)
                 return Task.FromResult(true); // nothing open to cancel - treat as already-cleared success
 
@@ -190,15 +195,18 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(true);
         }
 
-        private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset)
+        public Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+            => Task.FromResult(_state.PositionMode);
+
+        private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
         {
             var symbol = $"{baseAsset}{quoteAsset}";
             var positions = _state.PositionsFor(_accountId);
-            var existing = positions.FirstOrDefault(x => x.Symbol == symbol);
+            var existing = positions.FirstOrDefault(x => x.Symbol == symbol && x.PositionSide == positionSide);
             if (existing != null)
                 return existing;
 
-            var created = new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), symbol, 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long };
+            var created = new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), symbol, 1m, DateTime.UtcNow) { PositionSide = positionSide };
             positions.Add(created);
             return created;
         }

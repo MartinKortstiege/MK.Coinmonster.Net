@@ -14,7 +14,21 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
     {
         private static CopyController CreateController(CryptoManager.Net.Database.TrackerContext dbContext, int userId)
         {
-            var controller = new CopyController(NullLogger<CopyController>.Instance, dbContext, new FakeAccountResolver(), new CopyJournal(dbContext))
+            var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+            var accountResolver = new FakeAccountResolver();
+            var copyJournal = new CopyJournal(dbContext);
+            var clientFactory = new FakeChildTradingClientFactory(new FakeExchangeState());
+            var volumeCalculator = new VolumeCalculator(configuration);
+            var executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance);
+            var controller = new CopyController(
+                NullLogger<CopyController>.Instance,
+                dbContext,
+                accountResolver,
+                copyJournal,
+                clientFactory,
+                volumeCalculator,
+                new FakeReconciliationTrigger(),
+                executor)
             {
                 ControllerContext = new ControllerContext
                 {

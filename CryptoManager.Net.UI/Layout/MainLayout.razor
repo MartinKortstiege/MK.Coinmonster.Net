@@ -6,6 +6,7 @@
 @inject BalanceService BalanceService
 @inject OrderService OrderService
 @inject LoginService LoginService
+@inject CopyService CopyService
 @inject IDialogService DialogService
 @using CryptoExchange.Net.SharedApis
 @using CryptoManager.Net.UI.Dialogs
@@ -111,6 +112,20 @@
         StreamService.Start();
 
         _ = BalanceService.UpdateBalancesAsync(() => Task.CompletedTask, null);
+        _ = LoadCopySyncStatusAsync();
+    }
+
+    private async Task LoadCopySyncStatusAsync()
+    {
+        if (UserState.User == null)
+            return;
+
+        await CopyService.GetCopySyncStatusAsync(items =>
+        {
+            foreach (var item in items)
+                Snackbar.Add($"Copytrading '{item.GroupName}' ({item.ChildAccountLabel}) nicht in sync. Bitte manuell synchronisieren.", Severity.Warning);
+            return Task.CompletedTask;
+        }, null);
     }
 
     private Task OnAuthSubChanged(string exchange, string info, SubscriptionStatus status)

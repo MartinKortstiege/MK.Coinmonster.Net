@@ -1,7 +1,701 @@
+## 🟡 Open — improvement idea: a smarter, bounded automatic re-sync instead of today's flag-only behavior
+
+Tracked follow-up to the entry directly below this one. Today, any out-of-sync position (including one
+orphaned by a server restart) is only ever flagged (`RequiresManualSync`) - never auto-corrected - and
+requires a human to click "Copy" on the dashboard. That's the safe default, but fully manual for every
+case, including ones where an automatic fix would clearly be fine (e.g. a few seconds of downtime with
+negligible price movement - the exact scenario the user's own restart simulation for Trade 84 hit, where
+re-syncing automatically would have been harmless).
+
+**Idea** (from the user, not yet designed or implemented): allow automatic re-sync again, but only within
+safety bounds that make an unattended re-entry/enlargement order defensible even after an unknown-length
+outage or a fast market move - for example:
+- Only auto-correct if the Master's current price has moved less than **x%** from the Child's original
+  entry price (or from the Master's own entry price) since the divergence was last known to be in sync -
+  bounds the "how stale is this fix" risk directly.
+- Only auto-correct if doing so still leaves at least a **y:1** reward-to-risk ratio intact relative to the
+  position's existing (or Master-mirrored) TP/SL - bounds the "is this still a trade worth being in"
+  risk instead of just the price-drift risk.
+- Possibly: only within the first N minutes of an outage, falling back to flag-only beyond that (splits the
+  difference between "restart glitch" and "genuinely long outage").
+
+None of this is implemented yet - needs a concrete threshold design (config per group/link? global
+default?) and a decision on which of the above (or a combination) the user actually wants before touching
+`ReconcileSyncStatusAsync` again.
+
+## 🟢 Feature — resolved: orphaned/out-of-sync positions after a server restart are never auto-corrected, only flagged and shown in the dashboard (red/green sync dot)
+
+Reported live via Trade 84: after a simulated server outage (restart), the Master's ETH position was
+"orphaned" (flagged out of sync, no CopyTrade action taken) - so far, correct. But once a *new*, unrelated
+BTC trade triggered another reconciliation sweep, ETH got automatically re-synced (a real order placed to
+bring the Child back in line with the Master) without any human confirmation. In this particular test the
+price had barely moved since the original entry, so it was harmless - but the user pointed out that after a
+longer outage (e.g. 1 hour) or a fast market move, an unattended re-entry/enlargement order placed at
+whatever price happens to be current when the sweep runs could be placed at a materially worse price than
+intended, with no human in the loop to notice before it fires. This was working exactly as designed (see
+the "auto-mirrored after a startup grace period" product decision further below) - the grace period just
+turned out to be far too narrow: it only protects the first ~15s after startup, not "however long the
+outage actually was."
+
+**Fixed**: `PositionReconciliationService.ReconcileSyncStatusAsync` no longer places any order under any
+circumstance - it only ever sets/clears `CopyLink.RequiresManualSync`, regardless of how many sweeps have
+run. Re-syncing an out-of-sync position now always requires the human to click "Copy" on the dashboard.
+Removed the now-dead `_hasCompletedFirstSweep`/`isFirstSweep` plumbing and the `IServiceScopeFactory`
+dependency this method used to resolve `CopyTradeExecutor` for the auto-correction call (the manual "Copy"
+button in `CopyController.SyncPositionAsync` still uses `CopyTradeExecutor.SyncChildToMasterAsync` directly
+via normal request-scoped DI - unaffected). The dashboard (`CopytradingPositionsPage.razor`) gained a new
+first column: a green dot when `ApiCopyPosition.IsInSync` is true, a red dot (with a tooltip explaining
+"manual Copy required") when false - the same live, factor-normalized comparison the sweep itself uses,
+computed fresh on every page load/refresh, not dependent on `RequiresManualSync` having been written by a
+sweep yet. Tests updated: the old `..._SecondSweepStillOutOfSync_Automatically...` /
+`..._SecondSweep_ChildWronglyLongWhileMasterShort_AutoCorrectsByFlippingToShort` tests (which asserted the
+now-removed auto-correction) replaced with
+`ReconcileAllAsync_OutOfSync_OnlyFlags_NeverPlacesOrder_EvenAcrossManySweeps` and
+`..._ChildWronglyLongWhileMasterShort_StaysFlaggedNeverAutoFlips_EvenAcrossManySweeps`, each running 5
+sweeps and asserting zero orders are ever placed; the untracked-position bootstrap test updated to expect
+`ChildQty == 0`/`RequiresManualSync == true` after bootstrap (previously asserted the bootstrap was
+immediately auto-corrected in the same pass). 178 tests passing. See the entry directly above this one for
+the tracked follow-up on a smarter, bounded version of automatic re-sync.
+
+## 🟢 Feature — resolved: full Hedge-mode support (Master and Child can each hold independent, simultaneous Long AND Short positions)
+
+Reported live: "Der Börsenaccount läuft im Hedgemodus. Also kann gleichzeitig eine Long und eine
+Shortposition geöffnet sein. Aktuell ist eine XRP Long und eine XRP Short offen. In der Tabelle wird aber
+nur die Short Position angezeigt." Every piece of Short-support work earlier in this project (see the
+"Short position copied as Long" entry below) had been built on an explicit, then-correct assumption: the
+account runs Bybit's **OneWay** position mode, so at most one position per symbol can ever be open, and a
+symbol string alone is always enough to identify "the" position. Confirmed with the user that **both**
+Master and Child accounts actually run **Hedge mode** - that assumption is now false everywhere it was
+baked in, and every symbol-keyed lookup across the copy pipeline needed to become a (symbol, side)-keyed
+lookup instead.
+
+Two independent Bybit adapter quirks made this more than a find-and-replace:
+- `SetFuturesTpSlAsync`/`CancelFuturesTpSlAsync` compute Bybit's `positionIdx` from the request's
+  **`PositionMode`** field: OneWay(1) → idx 0; anything else (including an unset/default value, which is
+  `HedgeMode`, **not** OneWay - `SharedPositionMode.HedgeMode = 0`) → idx derived from `PositionSide`.
+- `PlaceFuturesOrderAsync` computes `positionIdx` from a **different** field entirely - whether
+  `PositionSide` is supplied at all: present → Hedge idx; absent → `PositionIdx.OneWayMode`. Passing
+  `PositionSide` against a OneWay account/symbol (or omitting it against a Hedge one) is rejected by Bybit
+  ("position idx not match position mode").
+
+Both mode and side must therefore be threaded through explicitly and correctly everywhere an order or a
+TP/SL is placed - there is no safe "leave it unset" default, since unset resolves to Hedge, not OneWay.
+
+**Fixed**, comprehensively, across the whole pipeline:
+- `IChildTradingClient`: `PlaceMarketOrderAsync`/`PlaceLimitOrderAsync` gained a `SharedPositionSide?
+  positionSide` parameter (`null` = OneWay, a value = the exact Hedge slot); `SetPositionTpSlAsync`/
+  `CancelPositionTpSlAsync` gained explicit `SharedPositionMode positionMode, SharedPositionSide
+  positionSide` parameters (previously hardcoded to `SharedPositionSide.Long`/`SharedPositionMode.OneWay`
+  in `SdkChildTradingClient` - silently wrong for every Short position and every Hedge account already).
+  New `GetPositionModeAsync(baseAsset, quoteAsset, ct)` - needed specifically for placing a brand-new entry
+  order, the one case with no existing live `SharedPosition.PositionMode` to read the mode from yet
+  (`IPositionModeRestClient.GetPositionModeAsync` - Bybit configures this **per symbol**, not per account).
+- `CopyTradeExecutor`: every handler (`HandleEntryFilledAsync`, `HandleExitFilledAsync`,
+  `HandleTpSlEventAsync`, `HandleEntryOrderPlacedAsync`, `HandleEntryOrderMovedAsync`) now resolves the
+  correct `positionSide` argument via a new `ResolveOrderPositionSideAsync` helper (queries the Child's
+  mode, passes the side through only if Hedge) before placing any order or touching TP/SL.
+  `HandleExitFilledAsync`/`HandleTpSlEventAsync` also now filter their `CopyTrade` lookups by `Side` (derived
+  from the event's `PositionSide`) - previously they could grab **both** a Long and a Short row for the same
+  symbol off one Master-side event, since a symbol no longer uniquely identifies one open trade.
+  `SyncChildToMasterAsync` gained a required `positionSide` parameter and now matches the Master position by
+  strict (symbol, side); the Child-side match is **mode-aware** - strict (symbol, side) under Hedge
+  (independent slots must never cross-contaminate), but symbol-only under OneWay (preserves the existing
+  self-heal behavior for "Child ended up on the wrong side of its one slot").
+- `PositionReconciliationService`: every pass (`ReconcileGroupAsync`'s exit-divergence check and its
+  untracked-position bootstrap, `ReconcileSyncStatusAsync`, `ReconcileTpSlAsync`) now iterates
+  (symbol, side) pairs from `masterClient.GetPositionsAsync()` directly instead of a `HashSet<string>` of
+  distinct symbols - the exact data loss that produced the reported symptom ("only the Short position shows
+  up") lived here: collapsing two live positions for the same symbol down to a single symbol string
+  necessarily drops one of them. The untracked-position bootstrap's `_pendingBootstrapCandidates` key and
+  each bootstrapped `CopyTrade.MasterOrderId` now include the side too, so a simultaneous Long+Short
+  untracked pair bootstraps as two independent rows instead of colliding.
+- `CopyController`: `GetPositionsAsync` now pairs Master/Child positions by (symbol, side) - a symbol with
+  both a Master Short and a Child Long produces **two** independent dashboard rows (each individually
+  flagged out-of-sync) rather than one row that either merges them nonsensically or silently drops
+  whichever side a plain `FirstOrDefault` didn't pick. `ClosePositionAsync`/`SyncPositionAsync` (and the
+  underlying `/positions/{symbol}/close|sync` routes) gained a required `side` parameter so the dashboard's
+  per-row Close/Copy buttons can disambiguate which of the two possible slots to act on. `ApiCopyPosition`
+  (server and UI copies) gained a `PositionSide` field for this purpose.
+- UI (`CopytradingPositionsPage.razor`, `CopyService.cs`): Close/Copy now pass the row's `PositionSide`
+  through to the new required route parameter; the ticker-subscription map changed from "one row per
+  symbol" to "a list of rows per symbol" (`Dictionary<string, List<PositionRow>>`), since a Long row and a
+  Short row for the same symbol now legitimately share one ticker subscription and must both have their
+  price updated on each tick, not just whichever row a plain overwrite happened to keep.
+
+All 180 existing tests updated/passing plus new Hedge-mode-specific coverage (`ClosePositionAsync`/
+`SyncPositionAsync` tests now require an explicit `side`; `GetPositionsAsync_MasterShortChildLong_...`
+reworked to assert two independent out-of-sync rows instead of one merged row). Full solution (server +
+UI) builds clean.
+
+## 🟢 Bug — resolved: TP/SL sometimes never copied at all, even the very first time (race with the entry-fill pipeline)
+
+Reported live via Trade 74/72 (SOLUSDT): after the previous fix (below), initial TP/SL still sometimes never
+appeared - not delayed, never. Root-caused by adding temporary diagnostic logging directly to
+`SdkMasterEventSource` (guessing `CryptoExchange.Net`'s own internal logger category names, "Bybit" and
+"CryptoExchange.Net.Trackers", surfaced nothing at Debug level - our own code's logging was the only way to
+get a definitive answer). The logs proved the Position tracker was healthy and delivered `tp=80 sl=60`
+starting from its very first poll after session start - **14 seconds before** the corresponding CopyTrade
+row (Trade 74) was even created. `MasterOrderClassifier.ClassifyPositionDiff` only emits `TpSet`/`SlSet` on
+the transition from "no TP known" to "TP known" (deduped via a key with no timestamp component, so it never
+re-fires once the value stops changing) - since the Order tracker (creates the CopyTrade row via
+`HandleEntryFilledAsync`) and the Position tracker (fires `TpSet`) poll/push completely independently with
+no ordering guarantee between them, a TP/SL that's already set by the time the Master's brand-new position
+is first observed can have its one-and-only `TpSet` event arrive before `HandleEntryFilledAsync` has created
+the row to attach it to - `CopyTradeExecutor.HandleTpSlEventAsync` then finds nothing open ("nothing open on
+this child for this symbol to attach a TP/SL to"), silently no-ops, and the value is lost forever since nothing
+ever re-emits it. The existing TP/SL reconciliation safety net couldn't catch this either - it only compared
+the Child's live TP/SL against `CopyTrade.TpPrice` (the Soll value _the same broken event path_ was supposed
+to have written), so a value that was never recorded anywhere had nothing to reconcile against.
+
+**Fixed**: `PositionReconciliationService.ReconcileTpSlAsync` no longer trusts `CopyTrade.TpPrice`/`SlPrice`
+as the desired value at all - it now derives the desired Child TP/SL **fresh every sweep directly from the
+Master's own live position** (`masterPositions`, already fetched once per sweep in `ReconcileGroupAsync`),
+translated through the exact same entry-price-ratio math `CopyTradeExecutor.HandleTpSlEventAsync` uses
+(new `PositionReconciliationService.TranslateMasterPriceToChild`, and `MasterOrderClassifier.NormalizePrice`
+widened from `private` to `internal` so both call sites share the same "0 means unset" convention). This
+makes TP/SL reconciliation genuinely self-healing against a missed/raced event, exactly like
+`ReconcileSyncStatusAsync` already is for quantity drift - it no longer matters whether the event-driven
+path ever successfully recorded anything. Guarded against two new hazards this introduces: skips the symbol
+entirely (leaves the Child's TP/SL untouched) when the Master has no live position at all for it (preserves
+an intentionally-orphaned Child's own safety net rather than misreading "Master absent" as "Master wants no
+TP/SL"), and also skips when either entry price needed for the ratio isn't known yet (Child's own fill not
+yet confirmed) rather than misreading "can't compute" as "desired is null" and wrongly cancelling a
+legitimate TP/SL. `ReconcileOneSideAsync` now also always writes the freshly-derived price into
+`CopyTrade.TpPrice`/`SlPrice` (previously only touched inside the correction branches), so the DB bookkeeping
+stays truthful even on sweeps where nothing needed correcting on the exchange side. New tests:
+`ReconcileAllAsync_MasterTpNeverRecordedOnCopyTrade_StillDerivesAndSetsFromLiveMasterPosition` (the exact
+regression), `..._MasterFlatForSymbol_DoesNotTouchOrphanedChildTpSl`,
+`..._ChildEntryPriceNotYetConfirmed_SkipsTpSlThisSweep`.
+
+## 🟢 Bug — resolved: reconciliation could bootstrap a duplicate CopyTrade row racing a real, in-flight entry-fill event, crashing every later sync attempt for that symbol
+
+Found while diagnosing the TP/SL issue above (a separate, additional bug in the same area): logs showed
+`PositionReconciliationService: group 2 link 2 symbol {DOGEUSDT,SOLUSDT} auto-correction threw` /
+`System.InvalidOperationException: Sequence contains more than one element` at
+`CopyTradeExecutor.SyncChildToMasterAsync` on two separate real occasions. DB inspection confirmed the exact
+cause both times: two `Copied` `CopyTrade` rows existed simultaneously for the same (link, symbol) - one
+with a synthetic `MasterOrderId` (`BOOTSTRAP-...`, from `ReconcileGroupAsync`'s untracked-position bootstrap)
+and one with a real Bybit order id, created **2-4 seconds apart**. The Master had just opened a fresh
+position; the reconciliation sweep's untracked-position bootstrap ran in the narrow window before
+`CopyEngineService`/`CopyTradeExecutor.HandleEntryFilledAsync` had processed the real, already-in-flight
+`EntryFilled` event for that exact same position, and neither path knew about the other. Every subsequent
+sweep then crashed trying to sync that symbol, since `SyncChildToMasterAsync`'s `SingleOrDefaultAsync` query
+assumes at most one `Copied` row per (link, symbol) - true under the OneWay position mode this app assumes,
+but violated by the duplicate.
+
+**Fixed**: the untracked-position bootstrap is now deferred by one sweep. A new instance field,
+`_pendingBootstrapCandidates` (keyed `"{groupId}|{linkId}|{symbol}"`), tracks symbols seen untracked on a
+prior sweep; a symbol is only actually bootstrapped once it's *still* untracked on a later sweep (this
+service's own interval, ~15-30s) - the first sighting only adds it to the candidate set. This gives the
+event-driven pipeline, which normally completes an entry (order placement + a short fill-confirmation poll)
+within a few seconds, time to win the race and create the real row first; by the next sweep the bootstrap
+loop's own `hasTrade` check then finds it and skips bootstrapping entirely. A position that genuinely
+predates tracking doesn't need to be bootstrapped instantly, only eventually, so the extra sweep of latency
+is free. New tests: `ReconcileAllAsync_MasterHoldsUntrackedPosition_FirstSweepOnlyNotesCandidate_DoesNotBootstrapYet`,
+`..._RealEntryEventWinsRaceBeforeSecondSweep_NoBootstrapDuplicate`; existing bootstrap tests updated to call
+`ReconcileAllAsync` twice. 180 tests passing.
+
+## 🟢 Bug — resolved: TP/SL was set correctly once, but never adjusted again on a later Master TP/SL change
+
+Reported live via Trade 65 (DOGEUSDT): the initial TP/SL got copied to the Child correctly right after
+entry (`TpSlSynced` journal entries present), but a later TP move on the Master was never mirrored - the
+Child's TP stayed at the original value forever. Checked across the group's *entire* journal history: only
+`MasterTpSet`/`MasterSlSet` events had ever fired, for every symbol (ETH/SOL/DOGE) - not a single
+`MasterTpMoved`/`MasterSlMoved`/`*Cancelled` event had ever been recorded, meaning this wasn't specific to
+Trade 65 or to DOGEUSDT, but a systemic "only the very first observation is ever detected" pattern.
+
+**Root-caused**: a reference-aliasing bug in `MasterOrderClassifier.ClassifyPositionDiff` (this codebase,
+not the SDK this time — unlike the previous two position-tracker bugs above). It diffs the incoming
+`current` `SharedPosition` against a `previous` snapshot read from `MasterTrackingState.LastKnownPositions`,
+then stores `current` itself (the raw object reference) back into that dictionary for next time. But
+`current` isn't a fresh, independent object — it's the exact same `SharedPosition` instance
+`CryptoExchange.Net`'s `PositionTracker` keeps internally and **mutates in place** on every subsequent
+poll (`PositionTracker.Update()` assigns directly onto the tracked object: `existingItem.TakeProfitPrice =
+updateItem.TakeProfitPrice`, confirmed by decompiling it, rather than replacing it with a new instance).
+So by the time the *next* poll's diff ran, the "previous" snapshot pulled from `LastKnownPositions` had
+already been silently mutated to the *new* value too — because it was literally the same object as
+"current" — making `previous.TakeProfitPrice == current.TakeProfitPrice` trivially true and suppressing
+every event after the first. The very first observation for any given position always worked (no
+`previous` existed yet to alias), which is exactly the "Set works, Moved never does" symptom.
+
+**Fixed**: store a defensive shallow copy (`current with { }` — `SharedPosition` is a record, and every
+field it carries is a value type or an effectively-immutable reference, so `with {}` is a fully safe
+snapshot) into `LastKnownPositions` instead of the raw reference, so a later in-place mutation of the
+SDK-owned object can never retroactively corrupt an already-stored "previous" snapshot. Also fixes the
+same latent aliasing hazard in the (mostly Bybit-unreachable, see above) zero-size-position ExitFilled
+fallback path, which reads the same `previous`/`current` pair. New regression test
+`ClassifyPositionDiff_SameUnderlyingPositionInstanceMutatedBetweenCalls_StillDetectsTpMoved` explicitly
+mutates the *same* position instance between two calls (mirroring what the SDK actually does) and asserts
+`TpMoved` still fires — this test fails against the old code and passes against the fix. 175 tests passing.
+
+## 🔴 Bug — resolved (severe): opening a Short on the Master was copied as a Long on the Child
+
+Reported live: "Wenn ich eine Short Position eröffne, dann wird diese als Long auf dem Child erstellt" - a
+Short Master position got mirrored as a Long Child position, which is the exact opposite market exposure
+(if the Master's Short profits from a price drop, the wrongly-Long Child loses instead of also profiting).
+
+Root cause was architectural, not a single hardcoded value: `MasterEvent` never carried which side (Long/
+Short) a Master order or position belonged to at all - `MasterOrderClassifier.ClassifyFuturesFill` decided
+Entry vs Exit purely from `ReduceOnly`/`IsCloseOrder`, discarding `order.Side` context, and every downstream
+consumer (`CopyTradeExecutor.HandleEntryFilledAsync`/`HandleEntryOrderPlacedAsync`/`HandleExitFilledAsync`,
+`PositionReconciliationService`'s bootstrap/exit-divergence/sync-status/TP-SL passes, `CopyController`'s
+position endpoints) either hardcoded `SharedOrderSide.Buy`/`SharedPositionSide.Long` or filtered
+`PositionSide == Long`, silently treating any Short Master position as if it didn't exist. This was a
+deliberate "v1 is Long-only" scoping decision from earlier in the project (documented in several now-removed
+comments), not a regression - but the user asked for it to be fixed properly rather than papered over.
+
+**Fixed** (full symmetric Short support, confirmed via a clarifying question - not just a "reject Short"
+safety patch): accounts operate in Bybit's OneWay position mode (`SdkChildTradingClient` already assumed
+this for TP/SL), so at most one position per symbol can ever be open at a time - true hedge-mode (parallel
+Long+Short tracking per symbol) was **not** needed, only side-correctness:
+- `MasterEvent.PositionSide` (new field, defaults to `Long`) is now populated by `MasterOrderClassifier`:
+  for a futures fill, derived from `(order.Side == Buy) == !isExit` (a non-reduce-only Buy or a reduce-only
+  Sell → Long; a non-reduce-only Sell or a reduce-only Buy → Short) rather than read from
+  `SharedFuturesOrder.PositionSide`, which is only populated by Bybit's adapter in Hedge mode (confirmed via
+  decompiling `Bybit.Net`); for the Limit-entry-order mirror path (Prompt 2.4) and the position-diff-derived
+  TP/SL/zero-size-exit path, it's either derived the same way (`order.Side`, reduce-only already filtered
+  out) or passed straight through from `SharedPosition.PositionSide`.
+- `CopyTradeExecutor`: every place that opened a Child position now places `Buy` for Long / `Sell` for Short
+  (`HandleEntryFilledAsync`, `HandleEntryOrderPlacedAsync`, the race-escalation branch,
+  `HandleEntryOrderMovedAsync`'s cancel+replace) and records the real side on `CopyTrade.Side` (previously
+  always hardcoded `Buy`, an existing-but-unused field). Closing (`HandleExitFilledAsync`) now always uses
+  the *opposite* of `trade.Side`, not a hardcoded `Sell` - a Short closes via reduce-only `Buy`.
+- **TP/SL required no change**: confirmed via decompiling `Bybit.Net`'s `SetFuturesTpSlAsync`/
+  `CancelFuturesTpSlAsync` that `PositionIdx` (Bybit's actual side selector) is forced to `0`
+  (`PositionIdx.OneWayMode`) whenever `SetTpSlRequest.PositionMode == OneWay` **regardless of
+  `PositionSide`** - `SdkChildTradingClient`'s hardcoded `SharedPositionSide.Long` there is inert for this
+  account setup, not a bug. The trigger-price-to-child-entry ratio math in `HandleTpSlEventAsync` was
+  already direction-agnostic (a relative price offset applies the same way to either side).
+- **`CopySyncCalculator.IsInSync`/`SignedQty`** (new): signed quantities (positive = Long, negative = Short)
+  so a single comparison catches both magnitude drift *and* the Child sitting on the wrong side entirely -
+  a magnitude-only check (the old behavior) would have called "Master Short 1 BTC, Child Long 1 BTC"
+  perfectly in sync, since `1 == 1`. Used by `PositionReconciliationService.ReconcileSyncStatusAsync`,
+  `CopyTradeExecutor.SyncChildToMasterAsync`, and `CopyController.GetPositionsAsync`.
+- **`SyncChildToMasterAsync`** (manual "Copy" button + automatic reconciliation correction) now computes its
+  delta in signed-quantity space and can self-heal a Child that's on the *wrong side entirely* (exactly the
+  live-affected scenario) by placing one non-reduce-only order that closes the wrong side and opens the
+  correct one in a single fill - `reduceOnly` is only set `true` when the order purely shrinks the existing
+  position toward zero without crossing it, `false` whenever it would open from flat, enlarge further, or
+  flip across zero (a reduce-only order would otherwise get clamped/rejected instead of correcting the
+  position). Also re-corrects `trade.Side` on an existing row if it was ever recorded wrong under the old bug.
+- `PositionReconciliationService`'s bootstrap and exit-divergence passes, and `CopyController.GetPositionsAsync`/
+  `ClosePositionAsync`, all dropped their `PositionSide == Long` filters in favor of "the position for this
+  symbol, whichever side, non-zero" (safe under OneWay's one-position-per-symbol guarantee) and derive the
+  correct close/entry side from the position's own `PositionSide` rather than assuming Long.
+- `ApiCopyPosition` gained `MasterSide`/`ChildSide` (string, e.g. `"Short"`) for the dashboard; `MudBlazor`
+  positions table shows the real side instead of a hardcoded "Long" label, and PnL sign is flipped for Short
+  (`(LastPrice - EntryPrice) * Qty * (Short ? -1 : 1)`).
+
+New tests: `MasterOrderClassifierTests` (Short entry/exit/limit-entry-order classification, Short
+`ClassifyPositionDiff` PositionSide passthrough), `CopyEngineServiceTests.FullLifecycle_ShortEntryThenExit_...`
+(end-to-end Sell-to-open/Buy-to-close through the real event pipeline), `PositionReconciliationServiceTests`
+(Short bootstrap, wrong-side-despite-matching-magnitude flagging, auto-correction flip),
+`CopyControllerPositionsTests` (Short dashboard row, Short manual close/sync, wrong-side-flip sync), and a
+new `CopySyncCalculatorTests` for the signed `IsInSync`/`SignedQty` logic directly. 174 tests passing (21 new).
+
+## ⚠️ Product decision: enlarging/reducing the Master directly on the exchange is now auto-mirrored (after a startup grace period)
+
+Reported live: enlarging the Master directly on Bybit (bypassing the app) never grew the Child
+(`RequiresManualSync` just sat flagged, blocking any further automatic entry per the existing gate); a
+partial Master reduce done the same way ended up fully closing the Child instead of reducing it
+proportionally. Root-caused via the journal history: a direct-exchange order (not placed through the app,
+and apparently not always reliably classified by `MasterTrackerService`'s order-stream tracking either) never
+produced an `EntryFilled`/`ExitFilled` event at all - the only thing that ever caught the divergence was
+`PositionReconciliationService.ReconcileSyncStatusAsync`, which (until now) only ever *flagged*
+`RequiresManualSync`, never corrected it - a real fix required a human to click "Copy" every time
+(confirmed live via a `ManualSync` journal entry with `"Before":{"MasterQty":0.002,"ChildQty":0.001}`, i.e.
+the mismatch had existed for ~90s before the manual click fixed it). This also explains the "partial close
+fully closes" symptom: an un-mirrored partial reduce eventually reached full-flat (deliberately or via lot-
+size rounding), at which point the *old* exit-divergence auto-close (since reversed - previous section)
+picked it up and closed the whole thing, rather than tracking it down proportionally the entire time.
+
+**Changed** (explicit user decision after two clarifying questions): `ReconcileSyncStatusAsync` now
+automatically corrects a qty mismatch on an already-tracked (`Copied`) position - both enlarging and
+reducing - by placing the same delta order the dashboard's "Copy" button would, **except on the very first
+reconciliation sweep after this service starts** (tracked via a new `_hasCompletedFirstSweep` field): that
+one sweep only flags (`RequiresManualSync = true`), matching the user's explicit "nothing should change
+automatically right after a restart" requirement - a mismatch discovered at that exact moment could stem
+from literally anything that happened while the process was down. Every sweep after that (still ~15s apart)
+auto-corrects. The core delta-order logic was extracted out of `CopyController.SyncPositionAsync` into a new
+shared `CopyTradeExecutor.SyncChildToMasterAsync(groupId, linkId, symbol, isAutomatic, ct)` (returns a
+`SyncOutcome`), so the manual "Copy" button and this automatic path share one implementation - `CopyController`
+is now a thin wrapper around it. New tests: `ReconcileAllAsync_FirstSweepOutOfSync_OnlyFlags_DoesNotPlaceOrder`,
+`..._SecondSweepStillOutOfSync_AutomaticallyEnlargesChildToMatchMaster`,
+`..._SecondSweepStillOutOfSync_AutomaticallyReducesChildToMatchMaster`. 153 tests passing.
+
+**Unchanged**: the untracked-Master-position bootstrap (previous section) and the "Child open, Master fully
+flat" case (also previous section) both remain manual-only regardless of sweep count - this auto-correction
+only applies to a symbol where **both** sides already hold a live position and a `CopyTrade` already exists,
+which is a narrower and better-understood situation than "is there anything on either side at all".
+
+**Reversed** (see the top-of-file "flag-only, never auto-corrects" entry, Trade 84): the "except on the very
+first sweep" grace period turned out to be too narrow - it only protects against a mismatch discovered in
+the first ~15s after startup, but an outage can last much longer, and every sweep after that first one still
+placed an unattended re-entry/enlargement order at whatever price happened to be current when the sweep
+ran, with no bound on how far that price had drifted from the original entry. `ReconcileSyncStatusAsync` no
+longer auto-corrects at all, regardless of sweep count - see the top-of-file entry for the current behavior
+and the tracked follow-up for a smarter, bounded version of this feature.
+
+## ⚠️ Product decision (reversal): "Child open, Master flat" is no longer auto-closed - left open for manual review
+
+Reported live: Trade 44 (BTCUSDT) got auto-closed by `PositionReconciliationService`'s exit-divergence pass
+right after a server restart, when the user's intended/expected behavior was for it to stay open, show up on
+the dashboard with an empty Master side, and require an explicit manual Close click. This **reverses**
+Prompt 2.2's original design (`Recon.txt`) of closing a Child position unconditionally whenever Master
+appears flat (built specifically to cover liquidation/ADL and other "no order-fill event ever arrives"
+cases) - the user's own reasoning: this session repeatedly found real bugs (the `SdkChildTradingClient`
+account-mixup cache-key bug, the empty-BaseAsset bug, both above) that could make "Master appears empty"
+a **wrong** signal, so acting on it unilaterally and irreversibly (placing a real close order) is exactly
+the wrong failure mode, especially right after a restart when trust in that signal is lowest.
+
+**Changed**: `PositionReconciliationService.ReconcileGroupAsync`'s exit-divergence pass now does two
+different things depending on the Child's *real, live* position for that (link, symbol) - not just the
+`CopyTrade` row's DB status:
+- **Child's real position is also already flat** (closed via the dashboard's Close button, or
+  independently) → pure DB bookkeeping cleanup: mark the stale `CopyTrade` row(s) `Closed` directly, no
+  order placement, no event synthesis - there's nothing left on either side to act on. This also directly
+  answers the user's own earlier request ("alles was nicht mehr auf den Börsen ist kann aus der Datenbank
+  gelöscht/deaktiviert werden").
+- **Child's real position is still genuinely open** → left alone entirely (previously: synthesized an
+  `ExitFilled` and auto-closed it). Only a `LogWarning` for visibility. The live positions dashboard already
+  shows this exact state directly from the same REST reads (Master empty, Child populated) - the "Copy"
+  button is now disabled whenever `MasterQty == 0` (both client-side in `CopytradingPositionsPage.razor` and
+  server-side in `CopyController.SyncPositionAsync`, which now rejects with `CannotSyncWithoutMasterPosition`
+  - "syncing" a flat Master down to a flat Child is really just a Close under a confusing label, and Sync
+  must never be usable to open/re-open a Master position from the Child side, since it only ever places
+  orders on the Child account anyway). Only the **Close** button is available for this row - the human must
+  explicitly confirm.
+
+**Not changed**: a *real*, event-driven Master exit (a genuine `MasterExitFilled` classified from the order
+stream) still closes the Child automatically via `HandleExitFilledAsync`, exactly as before and ungated by
+`RequiresManualSync` - this reversal is scoped strictly to the reconciliation safety-net's own *inference*
+that Master might be flat, not to confirmed real exit events.
+
+Tests rewritten: `PositionReconciliationServiceTests` - `ReconcileAllAsync_ChildOpenButMasterFlat_*`,
+`..._LiquidationOrAdlWithNoOrderFillOrPositionUpdateAtAll_*`,
+`..._MasterHasOnlyShortForSymbol_ChildLongCopyStillTreatedAsFlat_*`, and a new
+`ReconcileAllAsync_ChildManuallyClosedBetweenSweeps_NextSweepMarksRowClosed` covering the DB-cleanup path;
+`ExecuteAsync_RunsAnImmediateSweepBeforeWaitingOnTheTimer`/`RequestReconciliation_WakesLoopBeforeTimerIntervalElapses`
+switched to a different event source (open-order `EntryOrderMoved`) since the exit-divergence pass no
+longer publishes anything itself. 150 tests passing.
+
+--------------------------------------------------------------------------------
+PROMPT 3.1 - GetRestClient cache-key collision outside Copytrading
+--------------------------------------------------------------------------------
+
+Kontext: In dieser Session wurde ein schwerwiegender Bug in `SdkChildTradingClient`
+gefunden und behoben (siehe "🔴 Bug — resolved" weiter unten in dieser Datei):
+`IExchangeUserClientProvider.GetRestClient(userIdentifier, credentials, environments)`
+(aus dem NuGet-Paket `CryptoClients.Net`, pro Börse implementiert z.B. in
+`Bybit.Net.Clients.BybitUserClientProvider`) cached den REST-Client rein nach dem
+String-Schlüssel `userIdentifier` - bei einem Cache-Hit wird das übergebene
+`credentials`-Argument komplett ignoriert:
+
+```csharp
+public IBybitRestClient GetRestClient(string userIdentifier, BybitCredentials? credentials = null, ...)
+{
+    if (!_restClients.TryGetValue(userIdentifier, out var value) || value.Disposed)
+        return CreateRestClient(userIdentifier, credentials, environment);
+    return value; // credentials-Argument wird stillschweigend ignoriert
+}
+```
+
+`SdkChildTradingClient` wurde bereits gefixt (Schlüssel jetzt
+`$"{account.UserId}-{account.Id}-{tradingMode}"` statt nur `account.UserId`,
+siehe `CryptoManager.Net/Copytrading/SdkChildTradingClient.cs`). Derselbe Bug
+existiert aber noch unverändert an folgenden Stellen (alle nutzen weiterhin
+`_clientProvider.GetRestClient(UserId.ToString(), ...)` mit dem bloßen
+App-User-Id als Schlüssel):
+- `CryptoManager.Net/Controllers/OrdersController.cs` (4 Stellen, Zeilen ~166,
+  222, 281, 331)
+- `CryptoManager.Net/Controllers/TradesController.cs` (2 Stellen, Zeilen ~136,
+  292)
+- `CryptoManager.Net/Controllers/ExchangesController.cs` (1 Stelle, Zeile ~177)
+- `CryptoManager.Net/Controllers/BalancesController.cs` (1 von 2 Stellen ist
+  bereits korrekt gefixt, Zeile ~287: `$"{UserId}-{key.Id}-{mode}"` - die ANDERE
+  Stelle, Zeile ~196, nutzt noch den bloßen `UserId.ToString()`)
+
+Auswirkung: Jeder Benutzer, der **zwei oder mehr API-Keys auf derselben Börse**
+konfiguriert hat (unabhängig von Copytrading - z.B. zwei normale Bybit-Konten
+für manuelles Trading), riskiert, dass ein REST-Call über einen dieser
+Controller-Endpunkte am FALSCHEN Konto ausgeführt wird, sobald für denselben
+Benutzer bereits zuvor ein Client für einen ANDEREN Key auf derselben Börse
+gecacht wurde - je nachdem, welcher Key im Prozess-Lebenszyklus zuerst einen
+Client angefordert hat. Kein Fehler, keine Exception - einfach die falschen
+Handelsdaten/Orders am falschen Konto, still und ohne Hinweis.
+
+Aufgabe: In allen oben gelisteten Call-Sites den Cache-Key von
+`UserId.ToString()` auf einen key-spezifischen String ändern (Muster:
+`$"{UserId}-{key.Id}-{mode}"`, exakt wie in `BalancesController.cs:287` bereits
+korrekt gemacht - dort als Vorlage verwenden, `mode` ist z.B. `TradingMode`
+oder wonach der jeweilige Endpunkt den API-Key gerade abfragt). Prüfen, ob
+`key`/`UserApiKey` an der jeweiligen Stelle schon im Scope verfügbar ist (in
+den meisten Fällen ja, da der Endpunkt ohnehin einen bestimmten API-Key aus der
+DB auflöst, bevor er den Client erstellt).
+
+Verifikation: Bestehende Tests dürfen nicht brechen (dotnet test, beide
+Solutions). Manuell/live: zwei API-Keys derselben Börse im selben User-Account
+anlegen, nacheinander über zwei verschiedene betroffene Endpunkte abfragen
+(z.B. Balances für Key A, dann Orders für Key B) und prüfen, dass die
+zurückgegebenen Daten tatsächlich zum jeweils angefragten Key gehören, nicht
+zum zuerst gecachten.
+
+## 🔴 Bug — resolved (severe, root cause of most Master/Child mixups this session): SdkChildTradingClient cached its Bybit REST client per app-user, not per API key, so Master and Child could silently share one client
+
+Reported live: clicking "Close" for a position closed the Child but left the Master genuinely open (confirmed
+both ways via direct live position checks), with no consistent, reproducible per-call error to explain it.
+Root cause, found by decompiling `CryptoClients.Net`/`Bybit.Net` (`BybitUserClientProvider.GetRestClient`):
+
+```csharp
+public IBybitRestClient GetRestClient(string userIdentifier, BybitCredentials? credentials = null, ...)
+{
+    if (!_restClients.TryGetValue(userIdentifier, out var value) || value.Disposed)
+        return CreateRestClient(userIdentifier, credentials, environment);
+    return value; // cache hit - credentials argument is silently ignored entirely
+}
+```
+
+`SdkChildTradingClient`'s constructor called this with `account.UserId.ToString()` as the cache key - the
+**app user's own DB id**, not the specific `UserApiKey`/API-key id. A Master account and a Child account
+normally belong to the *same* app user (one person's own two exchange API keys, exactly this project's
+whole premise) - so `GetRestClient("1", masterCreds, ...)` and `GetRestClient("1", childCreds, ...)` hit the
+**same cache key**. Whichever credentials got cached *first* for that key silently won for **every**
+subsequent call using that key, for the rest of the process's lifetime - meaning "the Child client" could
+literally *be* the Master client (or vice versa) depending purely on incidental call order, not on which
+`UserApiKey` was actually requested. This explains the otherwise-inexplicable Master/Child mixups this
+session, including probably contributing to some of the earlier "symbol invalid"/timing confusion (though
+that specific incident had its own separately-confirmed empty-BaseAsset cause, above) - two REST calls
+resolving both a Master and a Child client back-to-back in the same request (exactly what
+`CopyController`'s Close/Sync/positions endpoints do) is exactly the shape that triggers this.
+`CryptoManager.Net.Server\CryptoManager.Net\Controllers\BalancesController.cs` already worked around the
+same issue in one spot with a more specific key (`$"{UserId}-{key.Id}-{mode}"`, line ~287) - this is the
+general pattern that needed to apply everywhere a `UserApiKey` becomes a REST client. **Fixed**:
+`SdkChildTradingClient` now keys on `$"{account.UserId}-{account.Id}-{tradingMode}"`, unique per API key,
+matching that existing convention - Master and Child (or any two API keys under the same app user) can
+never collide again. Confirmed fixed live: closed the two positions this bug had left stranded
+(Master BTCUSDT and Master ETHUSDT, both previously silently un-closeable via the Close button) directly
+against Bybit testnet after deploying the fix; both flat now on both accounts.
+
+**Not fixed (same underlying pattern, found but out of today's scope)**: `OrdersController`,
+`TradesController`, `ExchangesController`, and one call site in `BalancesController` (line ~196) all still
+call `_clientProvider.GetRestClient(UserId.ToString(), ...)` with the same bare-UserId key - any user who
+configures **two API keys on the same exchange** for non-copytrading use (not just Master/Child) is
+latently exposed to the same silent cross-account mixup there. Left alone since it's unrelated to
+copytrading and touches four other controllers - worth a dedicated follow-up if that scenario matters.
+
+## 🟢 Bug — resolved: synthesized exit events (and bootstrapped positions) could end up with empty BaseAsset/QuoteAsset, breaking every downstream Bybit call for that trade
+
+Reported live via server logs after the fixes above went out: repeated `Bybit.RestClient` warnings
+`[ServerError.InvalidParameter] 10001: params error: symbol invalid` and `Missing some parameters... symbol
+or settleCoin or baseCoin`, right around `PositionReconciliationService`'s "closing via synthesized
+ExitFilled" lines. Root cause: `SharedPosition.SharedSymbol` is **not reliably populated by every exchange
+adapter** - confirmed live (a real Bybit testnet position came back with `SharedSymbol == null`). Two
+places trusted it blindly with a `?? string.Empty` fallback:
+1. The exit-divergence pass's synthetic `ExitFilled` event derived `BaseAsset`/`QuoteAsset` from
+   `masterPositions.FirstOrDefault(symbol)` - but by definition this branch only runs when Master **no
+   longer reports the symbol at all**, so that lookup was reliably `null` too, not just occasionally.
+2. The untracked-Master-position bootstrap (previous section) sampled the Master's own live position for
+   the same fields - usually populated, but not always, per the above.
+Empty `BaseAsset`/`QuoteAsset` on a `CopyTrade` means `SdkChildTradingClient` builds a `SharedSymbol` from
+two empty strings for every subsequent call (`GetOpenOrdersAsync`, `PlaceMarketOrderAsync`,
+`CancelPositionTpSlAsync`) - Bybit correctly rejects all of them. The existing `AlreadyFlatOnChild` fallback
+(see the reduce-only-rejection fix earlier) still caught the failure and closed the trade regardless, so
+this was **noisy but not silently broken** - checked all 5 trades from the affected session directly via
+DB: every real entry (not a still-unsynced bootstrap) had a correctly-populated `ChildQty`/`ChildEntryPrice`,
+confirming entries *were* actually copying to the Child throughout. **Fixed**: BaseAsset/QuoteAsset for the
+exit-divergence event now come from the `CopyTrade` rows themselves (reliable - set once at creation and
+never changed), not from re-sampling `masterPositions`. The bootstrap path now falls back to splitting the
+combined `Symbol` string on this project's existing single-quote-asset assumption
+(`CopySyncCalculator.SplitUsdtQuotedSymbol` - SettleAsset is hardcoded to `"USDT"` everywhere already, see
+the SettleAsset fix earlier in this doc) whenever `SharedSymbol` is null, instead of giving up to empty
+strings. Also manually repaired the one already-broken row in the local dev DB. New tests:
+`PositionReconciliationServiceTests.ReconcileAllAsync_ChildOpenButMasterFlat_PublishesSyntheticExitFilled`
+(extended) and `..._SharedSymbolNull_FallsBackToSplittingSymbolString`.
+
+## 🟢 Bug — resolved: a Master position that predates tracking (server restart while it's already open) was never bootstrapped into a CopyTrade, so it stayed permanently untracked
+
+Reported live by the user, together with "the position still open on the Master doesn't show up on the new
+positions page either" - both symptoms trace to the exact same gap. `PositionReconciliationService`
+already handled "Child open, Master flat" (auto-closes via a synthesized `ExitFilled`, see the `Qty = 0`
+fix above) but "Master open, no CopyTrade on any enabled link" was **log-only by design** (see
+`Recon.txt`, Prompt 2.1) - a position that predates tracking, or a genuinely missed `EntryFilled`, produced
+one warning log line per sweep, forever, and never became trackable. **Fixed**, matching the user's own
+spec for what startup initialization should do (read Master exchange -> write its positions into the DB ->
+read Child exchange -> reconcile): `ReconcileGroupAsync` now bootstraps a real `CopyTrade` row (`Status =
+Copied`) per affected enabled link, using the Master's real qty/price and the Child's real current
+qty/price (0 if the Child never had anything) - not a guess. This runs on every sweep (including the
+existing "run once immediately on start" pass), so it also self-heals if a position appears mid-session
+without ever producing an `EntryFilled` event. Deliberately does **not** place any Child-side order itself
+- the existing `ReconcileSyncStatusAsync` pass (previous section) then flags `CopyLink.RequiresManualSync`
+since the bootstrapped Child qty won't match Master*Factor, and the user must explicitly click "Copy" on
+the dashboard to actually place the mirroring order, per the standing safety requirement that copying must
+never itself open/enlarge a position unattended. Once bootstrapped, the position is a normal `CopyTrade`
+row again - TP/SL reconciliation, the exit-divergence pass, and `HandleExitFilledAsync`'s event-driven path
+all pick it up like any other trade, so a later Master close correctly closes it too instead of going
+unnoticed forever. Also fixed `CopyController.SyncPositionAsync` (the "Copy" button), which previously
+placed the delta order but never touched `CopyTrade` at all - a manual sync would otherwise re-open exactly
+the same "invisible to everything" problem for the newly-synced position. New tests:
+`PositionReconciliationServiceTests.ReconcileAllAsync_MasterHoldsUntrackedPosition_*`,
+`CopyControllerPositionsTests.SyncPositionAsync_NoExistingCopyTrade_CreatesOneSoFutureExitsAreTracked`.
+
+**Not implemented**: the user's spec also mentioned "bestehende offene Positionen und Orders deaktivieren"
+(deactivate existing open positions/orders) as an explicit first startup step. Left out for now - unclear
+without more specifics whether this means something beyond what `ReconcileOpenOrdersAsync` (Prompt 2.4,
+already existing) already does for *tracked* Pending entry orders, and cancelling real live orders/positions
+speculatively felt too risky to guess at. Worth a follow-up conversation if something concrete is still
+missing here.
+
+## ✅ Feature: Positions dashboard (dynamic menu, live Master/Child table, Close/Copy buttons, manual-sync gating)
+
+Built end-to-end this session, on top of the `Qty = 0` fix above:
+- `CopyLink.RequiresManualSync` (migration `RequiresManualSync`): set/cleared by a new
+  `PositionReconciliationService.ReconcileSyncStatusAsync` pass, comparing each held symbol's live Child
+  qty against Master*Factor with a 2% factor-normalized tolerance (`CopySyncCalculator`, shared with the
+  new positions endpoint so the threshold only lives in one place). `CopyTradeExecutor.HandleEntryFilledAsync`
+  and `HandleEntryOrderPlacedAsync` reject (`RejectReasonCode = "ManualSyncRequired"`) while the flag is
+  set — `HandleExitFilledAsync`/`HandleTpSlEventAsync` never check it, per the explicit safety requirement
+  that exits and TP/SL must always run regardless of sync state.
+- New `CopyController` endpoints: `GET Copy/sync-status`, `GET Copy/groups/{id}/positions`,
+  `POST .../positions/{symbol}/close`, `POST .../positions/{symbol}/sync`. Close/Sync are direct,
+  synchronous REST actions against the live exchange (new `CopyOrderTag.ManualClose`/`ManualSync`,
+  `CopyOrderIds.BuildManual` — not tied to a `CopyTrade.Id`, not idempotency-tracked, since a manual button
+  click isn't a background retry loop) and both trigger `IReconciliationTrigger.RequestReconciliation()`
+  afterward so the normal reconciliation pass converges any DB bookkeeping onto the new exchange reality,
+  rather than duplicating that logic in the controller.
+- `NavMenu.razor` now lists one entry per Active Copy-Config; `CopytradingPositionsPage.razor`
+  (`/copytrading/{GroupId}/positions`) shows a live Master/Child table with two-line cells, ticker-driven
+  Value/PnL updates (one `StreamService` subscription per unique symbol, diffed on child-switch/reload —
+  `StreamService.UnsubscribeAsync` assumes exactly one subscriber per symbol, so double-subscribing a
+  symbol across rows would throw), and Close/Copy buttons. `MainLayout.razor` checks `Copy/sync-status`
+  once on load and shows a warning Snackbar per out-of-sync link.
+- Test coverage: `CopyEngineServiceTests` (entry blocked while flagged, exit unaffected),
+  `PositionReconciliationServiceTests` (flag set/cleared at the 2% boundary), `CopyControllerPositionsTests`
+  (sync-status listing, position pairing/IsInSync, close both-sides, sync-clears-flag, already-in-sync
+  rejected). 145 server-side tests passing at time of writing.
+- **Not yet manually verified in a real browser** (no visual browser access in this environment) — backend
+  confirmed via the test suite plus a live server smoke check (clean startup, real DB migration applied,
+  UI dev server serving the new route with HTTP 200). The existing `.vscode/launch.json` "Server + UI
+  (Debug)" compound config is the fastest way to actually click through it.
+
 # Copytrading — Open Items, Known Gaps & Improvement Ideas
 
 Consolidated from the US-2/US-3/US-4 implementation sessions. Not blocking, but worth tracking so
 these don't get lost. Grouped by area; each item notes where it came from and why it matters.
+
+## 🟢 Bug — resolved: reconciliation's synthesized close event used `Qty = 0`, silently closing nothing, forever, with zero error
+
+Reported live by the user after a server restart + DB cleanup: "nothing syncs anymore — Master still
+has a position, Child has none." Traced through several layers before finding the real cause:
+
+1. `PositionReconciliationService.ReconcileGroupAsync` correctly detects "Child has an open `CopyTrade`
+   for a symbol the Master no longer holds" every ~15s sweep and publishes a synthesized `ExitFilled`
+   `MasterEvent` onto the shared channel `CopyEngineService` consumes — this part worked.
+2. `CopyEngineService` picked the event up, resolved the enabled link, and called
+   `CopyTradeExecutor.HandleExitFilledAsync` every single sweep (confirmed via temporary trace logging)
+   — so the "per-group worker Task silently dies" theory (plausible from the symptoms: an unbounded
+   channel drinks writes forever while nothing downstream ever changes) turned out to be a red herring.
+3. **Actual root cause**: the synthesized event hardcoded `Qty = 0m` (there's no real Master fill to
+   report a quantity for — Master is simply flat). But `HandleExitFilledAsync` treats `evt.Qty` as the
+   master-side "budget" to allocate across a link's open trades for that symbol
+   (`remainingMasterQtyToClose = evt.Qty`), and its very first loop statement is
+   `if (remainingMasterQtyToClose <= 0m) break;` — with `Qty = 0`, every single invocation exited
+   instantly, before touching the DB, placing any order, or logging anything at all. Repeated every
+   sweep indefinitely with zero observable effect and zero error, which is what made it so hard to
+   pin down — every layer above and below this one line was working exactly as designed.
+   **Fixed**: `ReconcileGroupAsync` now sums the recorded `MasterQty` of every open `CopyTrade` for that
+   symbol across the group's enabled links and uses that sum as `Qty`, guaranteeing the loop's budget
+   covers every tracked open trade — matching the actual intent ("Master doesn't hold this at all
+   anymore, so fully close everything Child-side we're tracking"). Confirmed fixed live: previously-stuck
+   `CopyTrade` immediately closed (via the already-in-place `IsChildPositionStillOpenAsync` fallback,
+   see below) on the very next sweep after the fix deployed, and the repeating warning stopped.
+4. Along the way, hardened `CopyEngineService` against the *actual* silent-death risk this investigation
+   surfaced (real, just not the cause this time): `BackgroundServiceManager` starts each
+   `IBackgroundService.ExecuteAsync` as a fire-and-forget `Task` that's only ever awaited at final app
+   shutdown, and `CopyEngineService`'s per-group worker `Task.Run(...)`s are similarly unobserved — an
+   unhandled exception in either would have silently halted all (or one group's) copytrading processing
+   forever with no log trace. Added: a catch-all around `ExecuteAsync`'s entire body (`LogCritical` on
+   any escape), a catch-all around each group worker's loop, and a hard per-event timeout
+   (`Copytrading:EventProcessingTimeoutSeconds`, default 60s) so one hung REST call can never wedge a
+   group's single consumer permanently.
+
+## 🟢 Bug — resolved: `CopyTrade` left permanently stuck as `Copied` when a reduce-only close is rejected because the Child is already flat
+
+Companion fix found while diagnosing the above (before the `Qty = 0` root cause was isolated):
+`HandleExitFilledAsync`'s failure branch only journaled an `Error` and moved on, never updating
+`trade.Status` — combined with reconciliation retrying every sweep, a trade whose Child-side close got
+rejected (race with something else that already closed it) would loop forever, "Copied" but never
+"Closed". **Fixed**: on a rejected reduce-only close, re-check the Child's real position; if genuinely
+flat, mark the trade `Closed` (`Reason: AlreadyFlatOnChild`) instead of leaving it stuck. New helper
+`CopyTradeExecutor.IsChildPositionStillOpenAsync`, new test
+`CopyEngineServiceTests.ExitFilled_ReduceOnlyRejectedBecauseAlreadyFlatOnChild_MarksTradeClosedInstead`.
+
+## 🟢 Bug — resolved: a partial Master close fully closed the Child instead of closing the same proportion
+
+Reported directly by the user after the two fixes above got entry-copying working again: "wenn ich eine
+Position zu 50% schliesse wird die gesamte Position auf dem Child geschlossen." Root cause:
+`CopyTradeExecutor.HandleExitFilledAsync` never looked at `evt.Qty` (the amount the Master's own
+reduce-only order actually filled) at all — it always closed the *entire* tracked `CopyTrade.ChildQty`
+regardless of whether the Master's exit was a partial or full close. **Fixed**: `HandleExitFilledAsync`
+now allocates `evt.Qty` across open trades for the symbol (oldest first / FIFO), and for a trade that
+isn't being fully closed by that allocation, reduces `MasterQty`/`ChildQty` proportionally and keeps the
+trade open (`Status` stays `Copied`) instead of closing it outright — only a close that actually consumes
+a trade's full remaining `MasterQty` marks it `Closed`. The proportional Child quantity is rounded via a
+new `VolumeCalculator.RoundToSymbolStepAsync` (step/decimals only, deliberately without
+`CalculateAsync`'s `MinOrderSize`/`MinNotionalValue` reject checks — those are for opening a *new*
+position, not for reducing an existing one, where even a small remaining amount must still be closeable).
+A trade closed across multiple partial-close events needs a distinct `ClientOrderId` per attempt (reusing
+one collides with Bybit's remembered-even-after-fill IDs, the same reason `EntryAmendCount` exists for
+entry replacements) — added a matching `CopyTrade.ExitAttemptCount` column (migration
+`PartialExitSupport`, applied to the local dev DB) feeding `CopyOrderIds.Build`'s `revision` parameter.
+New journal event `CopyJournalEventType.PartiallyClosed` distinguishes a partial reduction from a full
+`Closed` in the log. New test:
+`CopyEngineServiceTests.ExitFilled_PartialClose_ClosesOnlyProportionalAmountAndKeepsTradeOpen`. Not yet
+verified against a real partial close on live Bybit at time of writing — the fake-exchange test is the
+only coverage so far.
+
+## 🟢 Bug — resolved: futures ORDER tracker had the exact same "no backup poll while connected" gap as the position tracker, causing rapid successive fills to be silently dropped
+
+Reported as "trades aren't being copied anymore" after running a DB-cleanup script and restarting the
+server — turned out unrelated to the script (confirmed: `CopyGroups`/`CopyLinks` were untouched and the
+group was still Active). Root-caused by fetching the Master's *real* order history directly from Bybit
+(`V5Api.Trading.GetOrderHistoryAsync`) and comparing it against what got journaled:
+
+```
+19:49:26.343 Buy 0.001 -> classified as MasterEntryFilled, copied (CopyTrade 13)
+19:49:30.601 Buy 0.001 -> NEVER classified, no journal entry at all
+19:50:57.609 Sell 0.002 (reduceOnly, closing BOTH buys) -> classified as MasterExitFilled
+19:51:01.536 Buy 0.001 -> classified as MasterEntryFilled, copied (CopyTrade 14)
+19:51:01.881 Buy 0.001 -> NEVER classified (only ~0.3s after the previous fill)
+```
+
+Every time the Master filled two orders within a few seconds (once within ~0.3s) of each other, only the
+*first* ever produced a `MasterEntryFilled` event — the second vanished with no error, no journal entry,
+nothing. This silently drifted `CopyTrade.ChildQty` away from the Master's real position size, so when
+the Master later closed its *full* (drifted) position, the exit-copy tried to reduce only the tracked
+(smaller) amount — before the `reduceOnly` fix (see below) this risked flipping the Child short; after
+that fix it correctly rejects with `"current position is zero, cannot fix reduce-only order qty"`, which
+is safe but still means the Child never actually gets closed/kept in sync.
+
+Root cause: **the exact same bug class as the position-tracker fix above, just on `OrdersConfig` instead
+of `PositionConfig`.** `SdkMasterEventSource.BuildFuturesTrackerConfig()` only overrode `PositionConfig`;
+`OrdersConfig` was left at `CryptoExchange.Net`'s library default, which also sets
+`PollIntervalConnected = TimeSpan.Zero` — no backup poll while the websocket stays connected. Confirmed
+by decompiling `FuturesOrderTracker.DoPollAsync`: it calls `GetClosedFuturesOrdersAsync` per tracked
+symbol, which *would* have caught a fill missed by the websocket push — but with polling effectively
+disabled while connected, that reconciliation path never runs. (Checked Bybit.Net's own websocket
+message mapping and `CryptoExchange.Net`'s generic multi-item batch-publish logic first — both correctly
+handle multiple different orders arriving in one push, so the loss happens either in Bybit's own
+websocket delivery for rapid-fire fills, or somewhere not yet identified beyond that — not fixable on
+our side either way, hence why the backup poll matters.) **Fixed**: `BuildFuturesTrackerConfig()` now
+also sets `OrdersConfig.PollIntervalConnected = 30s`. Not yet re-verified live at time of writing (all
+132 unit tests pass; the live reproduction case needs a fresh clean-slate run to confirm the missing
+second fill no longer occurs).
+
+**Known DB inconsistency needing manual reconciliation** (as of this finding, group id 2, "Bybit Test",
+BTC/USDT): Master (Test01) is really Long 0.002 BTC; Child (Test02) is flat. `CopyTrade` rows 13 and 14
+both show `Status=Copied` (never closed) even though the Master's full position was actually closed and
+reopened in between — the DB state does not reflect exchange reality here. Needs manual cleanup/resync,
+not something to infer automatically after the fact.
 
 ## 🟢 Bug — resolved: futures position tracker never re-polled once the websocket connected
 
@@ -22,7 +716,7 @@ even with healthy 30s polling (confirmed via HTTP 200 responses every ~30s), `Ma
 sometimes never appears within several minutes — but a live diagnostic (see below) ruled out Bybit-side
 propagation lag as the cause. There's a second, separate bug still open.
 
-## 🔴 Bug — NOT resolved: position tracker's poll doesn't detect a TP/SL-only change even though the data is available
+## 🟢 Bug — resolved: position tracker's poll doesn't detect a TP/SL-only change even though the data is available
 
 With the poll-interval fix above confirmed active (position-list polled every ~30s throughout), the
 `MasterTpSet` journal entry still failed to appear within a 150s/6-poll window in two separate live runs
@@ -30,16 +724,38 @@ With the poll-interval fix above confirmed active (position-list polled every ~3
 `CopytradingLiveTests.cs`: immediately after `SetTradingStopAsync` succeeds, poll Bybit's REST position
 endpoint *directly* (bypassing `MasterTrackerService`'s tracker entirely, via a plain `ExchangeRestClient`
 call) — this reflected the new TP/SL in **0.4 seconds**. So the data is available on Bybit's side
-essentially immediately; **the bug is inside the tracker's own poll → diff → publish pipeline**
+essentially immediately; the bug was inside the tracker's own poll → diff → publish pipeline
 (`CryptoExchange.Net.Trackers.UserData.ItemTrackers.PositionTracker`, part of the third-party
-`CryptoExchange.Net` package, not this codebase) — it polls successfully (HTTP 200 every cycle,
-confirmed in logs) but never detects/publishes the change. Not yet root-caused further — would need
-either attaching a real debugger to the tracker's `HandleUpdateAsync`/`Update()`/`GetKey()` methods, or
-a targeted upstream bug report, since decompiled source review alone didn't surface an obvious defect.
-Not blocking day-to-day usage as badly as it first appeared: the underlying entry-copy and exit-copy
-paths both work correctly and promptly (order-fill detection via the *orders* tracker, not the
-*position* tracker, is unaffected) — only TP/SL-only amendments (with no accompanying quantity change)
-are impacted.
+`CryptoExchange.Net` package, not this codebase) — it polled successfully (HTTP 200 every cycle,
+confirmed in logs) but never detected/published the change.
+
+**Root-caused** by decompiling `CryptoExchange.Net`/`Bybit.Net`: `PositionTracker.HandleUpdateAsync`
+silently drops every polled/pushed position whose `SharedSymbol` is `null` *before* it ever reaches the
+diff/store logic (`GetKey()` needs `SharedSymbol.TradingMode`/`BaseAsset`/`QuoteAsset` to build a key,
+so a null one can't even be looked up). Bybit.Net's shared-API adapter builds every `SharedPosition` via
+`ExchangeSymbolCache.ParseSymbol("BybitFutures", symbol)` — a **static, process-wide, per-exchange
+cache** that returns `null` until something has called `GetFuturesSymbolsAsync` for that exchange at
+least once (the only place `ExchangeSymbolCache.UpdateSymbolInfo("BybitFutures", ...)` is ever
+populated, confirmed via full-assembly search). Nothing on the Master tracking side ever called that —
+only `VolumeCalculator.GetAllSymbolRulesAsync` did, lazily, per Child, the first time a trade needed
+volume-rounding — so a Master session starting from a clean process (or before any Child trade happened)
+polled positions that got silently discarded forever: no error, no retry, nothing to notice. This
+explains the symptom exactly ("polls successfully but never detects/publishes the change") and why it
+was scoped to TP/SL only: `FuturesOrderTracker` (which drives Entry/Exit copying) keys purely by
+`OrderId`, has no `SharedSymbol` requirement, and was never affected — TP/SL Set/Moved/Cancelled comes
+exclusively from `MasterOrderClassifier.ClassifyPositionDiff`, which needs `PositionsUpdated` events from
+`PositionTracker` to ever fire at all.
+
+**Fixed**: `SdkMasterEventSource.StartAsync`'s Futures branch now calls a new `WarmSymbolCacheAsync`
+(a one-time, unauthenticated `GetFuturesSymbolsAsync` call via `IExchangeUserClientProvider`) *before*
+creating/starting the futures tracker, guaranteeing `ExchangeSymbolCache` is warm before the position
+tracker's very first poll. A failure here is treated the same as a tracker-start failure — the session
+doesn't start and `MasterTrackerService` retries it on its next config-watch pass, rather than silently
+running with a cold cache. `SdkMasterEventSourceFactory`/`SdkMasterEventSource` gained a new
+`IExchangeUserClientProvider` constructor dependency (already registered process-wide via
+`AddCryptoClients`, same provider `SdkChildTradingClient` already uses) — no other DI wiring changes
+needed. 174 tests passing (unaffected — this fix has no unit-testable surface without faking the SDK's
+own `ExchangeSymbolCache`; verify live).
 
 ## 🟢 Bug — resolved: Bybit futures closes were always misclassified as new entries
 

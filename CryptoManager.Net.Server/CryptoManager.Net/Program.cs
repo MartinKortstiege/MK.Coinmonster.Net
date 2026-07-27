@@ -22,9 +22,17 @@ using CryptoManager.Net.Subscriptions.User;
 using CryptoManager.Net.Websockets;
 using CryptoExchange.Net.SharedApis;
 using Microsoft.EntityFrameworkCore;
+using Serilog;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Config-driven (see appsettings.json's "Serilog" section) - writes to both console (unchanged
+// behavior) and a rolling daily file under logs/, so a live debugging session's output survives after
+// the process/IDE closes instead of only existing in a console window nobody captured.
+builder.Host.UseSerilog((context, services, configuration) => configuration
+    .ReadFrom.Configuration(context.Configuration)
+    .ReadFrom.Services(services));
 
 // Add services to the container.
 

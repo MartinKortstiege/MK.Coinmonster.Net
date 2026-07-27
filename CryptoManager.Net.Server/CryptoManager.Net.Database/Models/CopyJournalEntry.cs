@@ -70,6 +70,14 @@ namespace CryptoManager.Net.Database.Models
         MasterEntryOrderMoved,
         MasterEntryOrderCancelled,
         /// <summary>Child-side entry-order placed/moved/cancelled, mirroring TpSlSynced's convention of one type covering all three sub-actions, differentiated via the logged payload.</summary>
-        EntryOrderSynced
+        EntryOrderSynced,
+
+        /// <summary>Master closed only part of its position - the matching proportion was closed on the Child too, but the CopyTrade stays open (Status still Copied) with reduced MasterQty/ChildQty.</summary>
+        PartiallyClosed,
+
+        /// <summary>User-triggered Close button on the positions dashboard (CopyController.ClosePositionAsync) - independent of the automated event pipeline, so not tied to a CopyTradeId.</summary>
+        ManualClose,
+        /// <summary>User-triggered Copy/sync button on the positions dashboard (CopyController.SyncPositionAsync) - places the delta order needed to bring the Child back to Master*Factor and clears CopyLink.RequiresManualSync on success.</summary>
+        ManualSync
     }
 }
