@@ -198,6 +198,9 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.PositionMode);
 
+        public Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct)
+            => Task.FromResult<IReadOnlyDictionary<(string, SharedPositionSide), SharedMarginMode>>(new Dictionary<(string, SharedPositionSide), SharedMarginMode>());
+
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
         {
             var symbol = $"{baseAsset}{quoteAsset}";

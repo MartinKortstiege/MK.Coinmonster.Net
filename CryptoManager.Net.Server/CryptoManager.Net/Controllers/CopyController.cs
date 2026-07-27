@@ -368,6 +368,9 @@ namespace CryptoManager.Net.Controllers
             var ct = HttpContext.RequestAborted;
             var masterPositions = await masterClient!.GetPositionsAsync(ct);
             var childPositions = await childClient!.GetPositionsAsync(ct);
+            // One extra Bybit-native call (not per symbol/row) - see GetPositionMarginModesAsync's doc
+            // comment for why this can't come from the shared GetPositionsAsync call above.
+            var masterMarginModes = await masterClient.GetPositionMarginModesAsync(ct);
 
             var masterOpen = masterPositions.Where(x => x.PositionSize != 0).ToList();
             var childOpen = childPositions.Where(x => x.PositionSize != 0).ToList();
@@ -399,6 +402,7 @@ namespace CryptoManager.Net.Controllers
                 // unavailable whenever that side is the one missing a position).
                 var signedMasterQty = CopySyncCalculator.SignedQty(masterQty, positionSide);
                 var signedChildQty = CopySyncCalculator.SignedQty(childQty, positionSide);
+                var hasMasterMarginMode = masterMarginModes.TryGetValue((symbol.ToUpperInvariant(), positionSide), out var masterMarginMode);
 
                 result.Add(new ApiCopyPosition
                 {
@@ -410,6 +414,7 @@ namespace CryptoManager.Net.Controllers
                     MasterQty = masterQty,
                     MasterEntryPrice = m?.AverageOpenPrice,
                     MasterLeverage = m?.Leverage,
+                    MasterMarginMode = hasMasterMarginMode ? masterMarginMode : null,
                     MasterTpPrice = m?.TakeProfitPrice is > 0 ? m.TakeProfitPrice : null,
                     MasterSlPrice = m?.StopLossPrice is > 0 ? m.StopLossPrice : null,
                     MasterUnrealizedPnl = m?.UnrealizedPnl,

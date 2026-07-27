@@ -1,3 +1,4 @@
+using Bybit.Net.Enums;
 using CryptoClients.Net.Interfaces;
 using CryptoClients.Net.Models;
 using CryptoExchange.Net.Objects;
@@ -218,6 +219,31 @@ namespace CryptoManager.Net.Copytrading
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var result = await _client.GetPositionModeAsync(_account.Exchange, new GetPositionModeRequest(symbol, BuildFuturesExchangeParameters(_account.Exchange)), ct);
             return result.Success ? result.Data.PositionMode : SharedPositionMode.OneWay;
+        }
+
+        /// <summary>
+        /// Bybit-native call (see IChildTradingClient.GetPositionMarginModesAsync's doc comment for why this
+        /// can't go through the shared GetPositionsAsync wrapper) via the same already-authenticated
+        /// IExchangeRestClient this class already holds (IExchangeRestClient.Bybit exposes the native
+        /// Bybit.Net client directly) - no separate client is constructed, this is one additional REST call
+        /// on top of the existing shared GetPositionsAsync call, not one per symbol/position.
+        /// </summary>
+        public async Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct)
+        {
+            if (_tradingMode == TradingMode.Spot || !string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+                return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+            var result = await _client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, settleAsset: "USDT", ct: ct);
+            if (!result.Success)
+                return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+            var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+            foreach (var position in result.Data.List)
+            {
+                var side = position.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long;
+                modes[(position.Symbol.ToUpperInvariant(), side)] = position.TradeMode == TradeMode.Isolated ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+            }
+            return modes;
         }
 
         /// <summary>

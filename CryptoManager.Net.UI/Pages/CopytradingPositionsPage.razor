@@ -10,6 +10,7 @@
 @using CryptoManager.Net.Models.Response
 @using CryptoManager.Net.UI.Services.Rest
 @using CryptoManager.Net.UI.Services.Stream
+@using CryptoExchange.Net.SharedApis
 
 <PageTitle>@(_group?.Name ?? "Copytrading") | CryptoManager.Net</PageTitle>
 
@@ -57,7 +58,7 @@
                 <MudTd DataLabel="Symbol">
                     <MudStack Spacing="0">
                         <MudText Typo="Typo.body2">@context.Data.Symbol</MudText>
-                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@context.Data.PositionSide @(context.Data.MasterLeverage != null ? $"{context.Data.MasterLeverage}x" : "")</MudText>
+                        <MudText Typo="Typo.caption" Color="@SideColor(context.Data.PositionSide)">@context.Data.PositionSide @(context.Data.MasterLeverage != null ? $"{context.Data.MasterLeverage}x" : "") @context.Data.MasterMarginMode</MudText>
                     </MudStack>
                 </MudTd>
                 <MudTd DataLabel="Quantity">
@@ -308,6 +309,7 @@ else if (_connectionIssues)
     private static string FormatMoney(decimal? value) => value == null ? "-" : value.Value.ToString("0.##");
     private static string FormatPct(decimal? value) => value == null ? "-" : $"{value.Value:0.##}%";
     private static Color PnlColor(decimal? value) => value == null ? Color.Default : value.Value >= 0 ? Color.Success : Color.Error;
+    private static Color SideColor(SharedPositionSide side) => side == SharedPositionSide.Long ? Color.Success : Color.Error;
 
     public async ValueTask DisposeAsync()
     {

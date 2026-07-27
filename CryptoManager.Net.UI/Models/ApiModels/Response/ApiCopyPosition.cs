@@ -15,6 +15,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal MasterQty { get; set; }
         public decimal? MasterEntryPrice { get; set; }
         public decimal? MasterLeverage { get; set; }
+        /// <summary>Cross/Isolated - null if unknown (e.g. the Bybit-native lookup failed).</summary>
+        public SharedMarginMode? MasterMarginMode { get; set; }
         public decimal? MasterTpPrice { get; set; }
         public decimal? MasterSlPrice { get; set; }
         public decimal? MasterUnrealizedPnl { get; set; }

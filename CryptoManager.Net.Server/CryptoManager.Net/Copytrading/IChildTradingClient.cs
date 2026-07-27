@@ -91,6 +91,19 @@ namespace CryptoManager.Net.Copytrading
         /// that already has a live position in hand should prefer that field over calling this again).
         /// </summary>
         Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct);
+
+        /// <summary>
+        /// Cross/Isolated margin mode per (symbol, side) for every currently open Futures position on this
+        /// account - always empty for Spot. Unlike every other member here, this is NOT exchange-agnostic:
+        /// CryptoExchange.Net.SharedApis' SharedPosition (see GetPositionsAsync) has no margin-mode field at
+        /// all, and the shared GetPositionsAsync call silently drops Bybit's own TradeMode value while
+        /// mapping into it - there is no shared-API way to get this. Implementations are expected to bypass
+        /// the shared wrapper and call the exchange's native API directly for this one piece of data (this
+        /// project is Bybit-only in practice already - see the SettleAsset/PositionIdx handling elsewhere -
+        /// so a Bybit-specific implementation is acceptable here rather than leaving this unimplementable).
+        /// Used only for display (the positions dashboard) - never for order placement/sizing decisions.
+        /// </summary>
+        Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

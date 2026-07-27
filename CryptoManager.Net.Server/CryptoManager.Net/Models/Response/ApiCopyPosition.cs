@@ -20,6 +20,13 @@ namespace CryptoManager.Net.Models.Response
         public decimal MasterQty { get; set; }
         public decimal? MasterEntryPrice { get; set; }
         public decimal? MasterLeverage { get; set; }
+        /// <summary>
+        /// Cross/Isolated - not part of CryptoExchange.Net's exchange-agnostic SharedPosition at all (the
+        /// shared GetPositionsAsync call silently drops Bybit's own TradeMode field during mapping), fetched
+        /// separately via IChildTradingClient.GetPositionMarginModesAsync (Bybit-native call). Null if that
+        /// call failed or returned nothing for this (symbol, side).
+        /// </summary>
+        public SharedMarginMode? MasterMarginMode { get; set; }
         public decimal? MasterTpPrice { get; set; }
         public decimal? MasterSlPrice { get; set; }
         public decimal? MasterUnrealizedPnl { get; set; }
