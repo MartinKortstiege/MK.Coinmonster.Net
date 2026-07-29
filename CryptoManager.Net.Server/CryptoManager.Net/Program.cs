@@ -44,10 +44,25 @@ builder.Services.AddControllers().AddJsonOptions(x =>
 builder.Services.AddOpenApi();
 builder.Services.AddResponseCaching();
 
-builder.Services.AddCryptoClients(options =>
-{
-    options.CachingEnabled = false;
-});
+builder.Services.AddCryptoClients(
+    globalOptions: options =>
+    {
+        options.CachingEnabled = false;
+    },
+    // AutoTimestamp defaults to false in the underlying SDK - every signed Bybit request includes a
+    // timestamp that must be within a tight window of Bybit's own server clock (recv_window governs how
+    // far BEHIND is tolerated, but the allowed drift AHEAD is fixed at ~1000ms regardless of recv_window).
+    // Reported live: every single Bybit REST call (balances, positions, across multiple otherwise-unrelated
+    // API keys) failed with "10002 invalid request, please check your server timestamp or recv_window
+    // param" - confirmed via the logged req_timestamp/server_timestamp values that this machine's clock
+    // was running ~1.6s ahead of Bybit's server time, comfortably past that ~1000ms tolerance. AutoTimestamp
+    // makes Bybit.Net measure and cache that offset (via a preliminary server-time call, re-measured every
+    // TimestampRecalculationInterval - 1h default) and compensate every signed request's timestamp with it,
+    // instead of trusting the local clock outright.
+    bybitOptions: options =>
+    {
+        options.Rest.AutoTimestamp = true;
+    });
 
 // Bybit's V5 API requires either a Symbol or a SettleAsset filter when listing futures orders/
 // positions/symbols without a specific symbol (which is exactly what MasterTrackerService's futures
@@ -100,6 +115,7 @@ builder.Services.AddTransient<AuthMiddleware>();
 
 builder.Services.AddTransient<CachingMiddleware>();
 builder.Services.AddSingleton<ITrackerCache, TrackerCache>();
+builder.Services.AddTransient<ExceptionHandlingMiddleware>();
 
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
@@ -139,6 +155,10 @@ builder.Services.AddOpenTelemetry().UseAzureMonitor(x =>
 var app = builder.Build();
 
 app.UseCors("Default");
+
+// First in the pipeline (right after CORS, so an error response still carries CORS headers) so it wraps
+// every other middleware/controller action below.
+app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())

@@ -136,6 +136,39 @@ namespace CryptoManager.Net.Copytrading
             // initial placement and the race-escalation replacement below.
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
 
+            // Same OneWay-vs-Hedge conflict guarded in SyncChildToMasterAsync (see its comment there): a
+            // OneWay Child has a single slot per symbol, so entering this side while the Child already
+            // holds an independent opposite-side position would net against/close it instead of opening a
+            // second, independent one. Only checked for a genuinely fresh placement (not the resumed-after-
+            // crash branch below, where the order was already placed in an earlier run and it's too late to
+            // refuse).
+            if (orderPositionSide == null && trade.ChildEntryOrderId == null)
+            {
+                var oppositeSide = evt.PositionSide == SharedPositionSide.Long ? SharedPositionSide.Short : SharedPositionSide.Long;
+                var existingChildPositions = await childClient.GetPositionsAsync(ct);
+                var hasOppositeChildPosition = existingChildPositions.Any(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == oppositeSide && x.PositionSize != 0);
+                if (hasOppositeChildPosition)
+                {
+                    // Only attempted here (not for every entry, unlike SyncChildToMasterAsync's manual sync)
+                    // to keep the common case - no conflicting position - fast. Bybit generally rejects a
+                    // mode switch while any position is open on the symbol, so this will typically still
+                    // fail given the opposite-side position that triggered this branch in the first place -
+                    // attempted anyway since it's cheap here and costs nothing if it fails.
+                    if (await childClient.TrySetHedgeModeAsync(evt.BaseAsset, evt.QuoteAsset, ct))
+                    {
+                        orderPositionSide = evt.PositionSide;
+                    }
+                    else
+                    {
+                        trade.Status = CopyTradeStatus.Rejected;
+                        trade.RejectReasonCode = "ChildAccountNotInHedgeMode";
+                        await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Error, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode, ExistingChildSide = oppositeSide }, ct);
+                        await _dbContext.SaveChangesAsync(ct);
+                        return;
+                    }
+                }
+            }
+
             // Also true when this row was created by HandleEntryOrderPlacedAsync (Prompt 2.4) with a mirrored
             // Limit order already placed - distinguishes "reused, possibly still-open Limit order" from
             // "freshly placed Market order" below, used after the poll to decide whether escalating is safe.
@@ -898,7 +931,8 @@ namespace CryptoManager.Net.Copytrading
             var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
 
-            var masterPosition = (await masterClient.GetPositionsAsync(ct))
+            var masterPositions = await masterClient.GetPositionsAsync(ct);
+            var masterPosition = masterPositions
                 .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
             if (masterPosition == null)
                 return (SyncOutcome.MasterHasNoPosition, ApiErrors.CannotSyncWithoutMasterPosition);
@@ -906,6 +940,14 @@ namespace CryptoManager.Net.Copytrading
             var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(masterPosition);
             var childPositions = await childClient.GetPositionsAsync(ct);
             var childMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            // A manual sync is explicitly user-triggered and comparatively rare, so the extra REST call is
+            // acceptable here - unlike the automated entry path (HandleEntryFilledAsync), which only
+            // attempts this narrower, opposite-side-only check to avoid adding latency to every single
+            // trade. Bybit rejects the switch outright if the symbol already has any open position or
+            // order (see TrySetHedgeModeAsync's doc comment) - expected and harmless, the OneWay handling
+            // below still applies whenever that happens.
+            if (childMode == SharedPositionMode.OneWay && await childClient.TrySetHedgeModeAsync(baseAsset, quoteAsset, ct))
+                childMode = SharedPositionMode.HedgeMode;
             // OneWay: only one slot for the whole symbol - match on symbol alone so a Child wrongly sitting
             // on the opposite side is still found (and then corrected via the signed comparison below).
             // Hedge: Long/Short are independent slots - matching the OTHER side's position here would
@@ -913,6 +955,26 @@ namespace CryptoManager.Net.Copytrading
             var childPosition = childMode == SharedPositionMode.HedgeMode
                 ? childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0)
                 : childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSize != 0);
+
+            // The OneWay self-heal above (matching on symbol alone) assumes any position sitting in that
+            // single slot is a Child mistake on the wrong side - true only when the Master itself holds
+            // just one side. If the Master legitimately holds BOTH sides independently (Hedge-style) for
+            // this symbol, the Child's single OneWay slot can never mirror both; placing a plain
+            // (non-positionSide) order here would net against/close the existing opposite-side Child
+            // position instead of opening an independent one - confirmed live: syncing a Master NEAR Long
+            // replaced an existing, unrelated Child NEAR Short. Refuse instead of silently destroying that
+            // position - the Child must be switched to Hedge mode for this symbol first.
+            if (childMode == SharedPositionMode.OneWay && childPosition != null && childPosition.PositionSide != positionSide)
+            {
+                var oppositeSide = childPosition.PositionSide;
+                var masterHoldsOppositeSideToo = masterPositions.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == oppositeSide && x.PositionSize != 0);
+                if (masterHoldsOppositeSideToo)
+                {
+                    await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = "ChildAccountNotInHedgeMode", ExistingChildSide = oppositeSide }, ct);
+                    return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed($"Child account is in One-Way mode for {symbol} and already holds a {oppositeSide} position, but Master holds independent Long and Short positions on this symbol. Switch the Child account to Hedge mode for {symbol} before syncing - otherwise this order would close/replace the existing {oppositeSide} position instead of opening an independent one."));
+                }
+            }
 
             // Signed (positive = Long, negative = Short) so a single comparison/delta catches both magnitude
             // drift and (OneWay Child only - see above) the Child sitting on the wrong side entirely - see
@@ -933,6 +995,7 @@ namespace CryptoManager.Net.Copytrading
             var entrySide = masterPosition.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
             var orderPositionSide = childMode == SharedPositionMode.HedgeMode ? positionSide : (SharedPositionSide?)null;
 
+            decimal? confirmedFillPrice = null;
             if (delta != 0m)
             {
                 var clientOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync);
@@ -944,12 +1007,42 @@ namespace CryptoManager.Net.Copytrading
                 // exists to self-heal) reduceOnly would get the order clamped/rejected instead of correcting
                 // the position, so it must be a normal (non-reduce-only) order in those cases.
                 var reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
-                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, side, Math.Abs(delta), clientOrderId, masterPosition.AverageOpenPrice, reduceOnly: reduceOnly, orderPositionSide, ct);
+                // A manually-synced Master position can have been open for days/weeks - AverageOpenPrice is
+                // its cost basis, not a current market price, and exchanges that need a reference price to
+                // simulate a Market order (confirmed: Bybit) use it as a price-band anchor, not a limit price
+                // to fill at. A stale cost basis there gets the order rejected outright (confirmed live:
+                // LINKUSDT "order price higher than the maximum buying price") or, worse, silently accepted
+                // as a resting order that never fills (confirmed live: NEARUSDT). Prefer an actually-fresh
+                // ticker price; only fall back to the stale cost basis if the ticker call itself fails.
+                var referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct) ?? masterPosition.AverageOpenPrice;
+                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, side, Math.Abs(delta), clientOrderId, referencePrice, reduceOnly: reduceOnly, orderPositionSide, ct);
                 if (!result.Success)
                 {
                     await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
                         before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = Math.Abs(delta), ReduceOnly = reduceOnly, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message }, ct);
                     return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed(result.Error?.Message));
+                }
+
+                // A successful *submission* (result.Success) is not the same as a successful *fill*.
+                // PlaceMarketOrderAsync passes masterPosition.AverageOpenPrice as a reference price - needed
+                // by exchanges (confirmed: Bybit) that don't have a true unconditional Market order and
+                // instead simulate one via an aggressively-priced Limit order using that reference price. For
+                // a position that's been open a while, AverageOpenPrice is a cost basis, not a current market
+                // price - if the market has since moved away from it, Bybit either rejects the order outright
+                // (confirmed live: "30208/30209 order price higher/lower than max/min buying/selling price")
+                // or - the more dangerous case, confirmed live via Trade/group 4 link 5 NEARUSDT Short -
+                // silently ACCEPTS it as a resting Limit order that never actually fills, while this method
+                // would otherwise happily mark the sync as successful and write the (never-actually-reached)
+                // desired quantity into the DB. Reusing the same fill-confirmation poll HandleEntryFilledAsync
+                // already uses for exactly this reason.
+                confirmedFillPrice = await PollForFillAsync(childClient, baseAsset, quoteAsset, result.Data!, ct);
+                if (confirmedFillPrice == null)
+                {
+                    // Best-effort cleanup - don't leave a stray, unfilled order resting on the exchange book.
+                    await childClient.CancelOrderAsync(baseAsset, quoteAsset, result.Data!, ct);
+                    await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = Math.Abs(delta), ReduceOnly = reduceOnly, Reason = "OrderNotFilled" }, ct);
+                    return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed("Order was accepted but did not fill in time and was cancelled - the reference price may have been too far from the current market."));
                 }
             }
 
@@ -984,7 +1077,7 @@ namespace CryptoManager.Net.Copytrading
                     MasterQty = masterQty,
                     MasterEntryPrice = masterPosition.AverageOpenPrice ?? 0m,
                     ChildQty = desiredChildQty,
-                    ChildEntryPrice = childPosition?.AverageOpenPrice ?? masterPosition.AverageOpenPrice,
+                    ChildEntryPrice = confirmedFillPrice ?? childPosition?.AverageOpenPrice ?? masterPosition.AverageOpenPrice,
                     Status = CopyTradeStatus.Copied,
                     CreatedAt = DateTime.UtcNow
                 });

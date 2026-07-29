@@ -104,6 +104,26 @@ namespace CryptoManager.Net.Copytrading
         /// Used only for display (the positions dashboard) - never for order placement/sizing decisions.
         /// </summary>
         Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct);
+
+        /// <summary>
+        /// A fresh current market price for this symbol (Futures: LastPrice, falling back to MarkPrice; Spot:
+        /// LastPrice) - null if the ticker call fails. Meant as the reference price for PlaceMarketOrderAsync
+        /// when no better one is available (e.g. a manual sync, where the Master's position AverageOpenPrice
+        /// can be stale by days/weeks - confirmed live: Bybit rejected/never-filled orders using that stale
+        /// cost-basis price as the simulated-Market reference). Prefer an actually-fresh price you already
+        /// have (e.g. a just-filled MasterEvent.Price) over calling this when one's available.
+        /// </summary>
+        Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct);
+
+        /// <summary>
+        /// Best-effort switch to Hedge mode for this symbol - returns false (and leaves the account exactly
+        /// as it was) rather than throwing if the exchange refuses, which is expected and common: Bybit
+        /// rejects a position-mode switch outright while the symbol has any open position or active order,
+        /// regardless of side. Safe to call unconditionally when already in Hedge mode (a no-op success).
+        /// Callers must re-check/assume Hedge only after this returns true - a false result means the
+        /// account is still whatever mode GetPositionModeAsync last reported.
+        /// </summary>
+        Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

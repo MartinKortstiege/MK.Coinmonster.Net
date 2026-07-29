@@ -58,7 +58,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResultPaged<IEnumerable<T>>? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResultPaged<IEnumerable<T>>>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -73,7 +73,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResultPaged<IEnumerable<T>>>(_jsonOptions);
                     }
                     else
@@ -109,7 +109,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 {
                     var result = await _httpClient.PostAsync("users/refresh", null);
                     ApiResult<ApiUser>? data = null;
-                    if (result.IsSuccessStatusCode)
+                    if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                         data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>(_jsonOptions);
 
                     var error = ParseError(result, data);
@@ -158,7 +158,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult<T>? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -173,7 +173,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
                     }
                     else
@@ -224,7 +224,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -242,7 +242,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                     }
                     else
@@ -293,7 +293,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult<T>? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -310,7 +310,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
                     }
                     else
@@ -360,7 +360,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -375,7 +375,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                     }
                     else
@@ -425,7 +425,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult<T>? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -440,7 +440,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult<T>>(_jsonOptions);
                     }
                     else
@@ -491,7 +491,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             {
                 var result = await _httpClient.SendAsync(request);
                 ApiResult? data = null;
-                if (result.IsSuccessStatusCode)
+                if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                     data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
 
                 if (result.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -509,7 +509,7 @@ namespace CryptoManager.Net.UI.Services.Rest
 
                         // Refreshed, try the request again
                         result = await _httpClient.SendAsync(request);
-                        if (result.IsSuccessStatusCode)
+                        if (result.IsSuccessStatusCode || result.StatusCode == System.Net.HttpStatusCode.InternalServerError)
                             data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                     }
                     else
@@ -543,7 +543,15 @@ namespace CryptoManager.Net.UI.Services.Rest
                 return new ApiError { ErrorType = ErrorType.InvalidParameter, Message = "Request error" };
 
             if (responseMessage.StatusCode == System.Net.HttpStatusCode.InternalServerError)
+            {
+                // Server now returns a normal ApiResult body for unhandled exceptions too
+                // (ExceptionHandlingMiddleware) - use the real message when it parsed successfully, only
+                // fall back to a generic one if it genuinely didn't (e.g. a failure outside that middleware).
+                if (result != null && !result.Success && result.Errors.Any())
+                    return result.Errors.First();
+
                 return new ApiError { ErrorType = ErrorType.SystemError, Message = "Internal server error" };
+            }
 
             if ((allowNullSuccessResult || responseMessage.IsSuccessStatusCode) && result == null)
                 return null;

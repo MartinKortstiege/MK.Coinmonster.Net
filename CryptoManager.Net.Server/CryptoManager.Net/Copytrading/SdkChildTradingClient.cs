@@ -4,30 +4,35 @@ using CryptoClients.Net.Models;
 using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database.Models;
+using Microsoft.Extensions.Logging;
 
 namespace CryptoManager.Net.Copytrading
 {
     public class SdkChildTradingClientFactory : IChildTradingClientFactory
     {
         private readonly IExchangeUserClientProvider _clientProvider;
+        private readonly ILoggerFactory _loggerFactory;
 
-        public SdkChildTradingClientFactory(IExchangeUserClientProvider clientProvider)
+        public SdkChildTradingClientFactory(IExchangeUserClientProvider clientProvider, ILoggerFactory loggerFactory)
         {
             _clientProvider = clientProvider;
+            _loggerFactory = loggerFactory;
         }
 
         public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
-            => new SdkChildTradingClient(_clientProvider, childAccount, tradingMode);
+            => new SdkChildTradingClient(_clientProvider, _loggerFactory.CreateLogger<SdkChildTradingClient>(), childAccount, tradingMode);
     }
 
     public class SdkChildTradingClient : IChildTradingClient
     {
         private readonly IExchangeRestClient _client;
+        private readonly ILogger _logger;
         private readonly UserApiKey _account;
         private readonly TradingMode _tradingMode;
 
-        public SdkChildTradingClient(IExchangeUserClientProvider clientProvider, UserApiKey account, TradingMode tradingMode)
+        public SdkChildTradingClient(IExchangeUserClientProvider clientProvider, ILogger logger, UserApiKey account, TradingMode tradingMode)
         {
+            _logger = logger;
             _account = account;
             _tradingMode = tradingMode;
 
@@ -86,6 +91,35 @@ namespace CryptoManager.Net.Copytrading
 
                 var result = await _client.PlaceSpotOrderAsync(_account.Exchange, new PlaceSpotOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), price, null, clientOrderId), ct);
                 return result.As(result.Data?.Id!);
+            }
+            else if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                // Confirmed via reflection: Bybit's PlaceFuturesOrderOptions.RequiredOptionalParameters is
+                // empty, so the shared PlaceFuturesOrderAsync path below never actually sends referencePrice
+                // to Bybit at all for a Market order (it really is a plain, priceless Market order there) -
+                // the repeated live "-10020 ... order price is higher than the maximum buying price"
+                // rejections (Bybit error 30208, e.g. LINKUSDT/NEARUSDT) were never caused by a stale
+                // reference price reaching Bybit, since none ever did. The real cause is Bybit's own
+                // internal Market-order slippage protection, which rejects an order whose estimated fill
+                // would move too far from the current price using an undocumented default tolerance -
+                // apparently too tight for some symbols/conditions - independent of anything the client
+                // sends. Bybit exposes an explicit override for this (slippageToleranceType/
+                // slippageTolerance) only through its native API, not CryptoExchange.Net's SharedApis -
+                // bypass the shared wrapper here, same pattern as GetPositionMarginModesAsync. 5% is
+                // comfortably inside Bybit's allowed range ([0.01, 10]) and generous enough that this
+                // shouldn't reject under normal market conditions, while still protecting against a
+                // genuinely broken price.
+                var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+                var bybitSide = side == SharedOrderSide.Buy ? OrderSide.Buy : OrderSide.Sell;
+                // PositionIdx is Bybit's native equivalent of positionSide - OneWayMode for a OneWay
+                // account/symbol, the actual Buy/SellHedgeMode slot for a Hedge one (see
+                // GetPositionModeAsync/IChildTradingClient's doc comment on why this can't be hardcoded one
+                // way or the other).
+                var positionIdx = positionSide == null ? PositionIdx.OneWayMode : positionSide == SharedPositionSide.Long ? PositionIdx.BuyHedgeMode : PositionIdx.SellHedgeMode;
+                var nativeResult = await _client.Bybit.V5Api.Trading.PlaceOrderAsync(Category.Linear, bybitSymbol, bybitSide, NewOrderType.Market, quantity,
+                    positionIdx: positionIdx, reduceOnly: reduceOnly, clientOrderId: clientOrderId,
+                    slippageToleranceType: SlippageToleranceType.Percentage, slippageTolerance: 5m, ct: ct);
+                return nativeResult.AsExchangeResult<string>(_account.Exchange, _tradingMode, nativeResult.Data?.OrderId!);
             }
             else
             {
@@ -184,8 +218,35 @@ namespace CryptoManager.Net.Copytrading
             if (_tradingMode == TradingMode.Spot)
                 return [];
 
-            var result = await _client.GetPositionsAsync(_account.Exchange, new GetPositionsRequest(_tradingMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
-            return result.Success ? result.Data : [];
+            // Bybit linear perpetuals can be margined in USDT *or* USDC - a single "SettleAsset" exchange
+            // parameter only ever returns one of the two (confirmed: previously hardcoded to "USDT" only
+            // here, silently missing every USDC-margined position - BalancesController.ListFuturesPositionsAsync
+            // already queries both for exactly this reason). Query both for Bybit and merge; every other
+            // exchange keeps the single BuildFuturesExchangeParameters call (SettleAsset is a Bybit-specific
+            // exchange parameter, ignored/inapplicable elsewhere).
+            var settleAssets = string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase) && _tradingMode == TradingMode.PerpetualLinear
+                ? ["USDT", "USDC"]
+                : new[] { (string?)null };
+
+            var positions = new List<SharedPosition>();
+            foreach (var settleAsset in settleAssets)
+            {
+                var parameters = settleAsset != null
+                    ? new ExchangeParameters(new ExchangeParameter(_account.Exchange, "SettleAsset", settleAsset))
+                    : BuildFuturesExchangeParameters(_account.Exchange);
+
+                var result = await _client.GetPositionsAsync(_account.Exchange, new GetPositionsRequest(_tradingMode, parameters), ct);
+                if (!result.Success)
+                {
+                    _logger.LogWarning("SdkChildTradingClient: failed to fetch positions for account {AccountId} ({Exchange}, {Environment}), mode {TradingMode}, settleAsset {SettleAsset}: {ErrorCode} {Error}",
+                        _account.Id, _account.Exchange, _account.Environment, _tradingMode, settleAsset ?? "-", result.Error?.ErrorCode, result.Error?.Message);
+                    continue;
+                }
+
+                positions.AddRange(result.Data);
+            }
+
+            return positions;
         }
 
         public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
@@ -244,6 +305,32 @@ namespace CryptoManager.Net.Copytrading
                 modes[(position.Symbol.ToUpperInvariant(), side)] = position.TradeMode == TradeMode.Isolated ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
             }
             return modes;
+        }
+
+        public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+        {
+            if (_tradingMode == TradingMode.Spot)
+                return false;
+
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var result = await _client.SetPositionModeAsync(_account.Exchange, new SetPositionModeRequest(symbol, SharedPositionMode.HedgeMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
+            return result.Success;
+        }
+
+        public async Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+
+            if (_tradingMode == TradingMode.Spot)
+            {
+                var result = await _client.GetSpotTickerAsync(_account.Exchange, new GetTickerRequest(symbol), ct);
+                return result.Success ? result.Data.LastPrice : null;
+            }
+            else
+            {
+                var result = await _client.GetFuturesTickerAsync(_account.Exchange, new GetTickerRequest(symbol), ct);
+                return result.Success ? result.Data.LastPrice ?? result.Data.MarkPrice : null;
+            }
         }
 
         /// <summary>

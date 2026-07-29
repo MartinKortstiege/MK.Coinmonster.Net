@@ -169,5 +169,51 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(result.Success, Is.False);
             Assert.That(await dbContext.CopyGroups.AnyAsync(x => x.Id == link.CopyGroupId), Is.True);
         }
+
+        // --- Regression: CopyJournalEntry.CopyTradeId -> CopyTrade is DeleteBehavior.Restrict at the DB
+        // level (SQL Server disallows a second cascade path to the same table). Reported live: deleting a
+        // real, previously-used group ("Bybit Test", with journalled Copied/Closed/... entries tied to
+        // specific trades) failed with an internal server error. These seed an actual CopyJournalEntry
+        // referencing the trade via CopyTradeId (not just the trade row itself, as the tests above do) to
+        // exercise the exact shape that broke live. ---
+
+        [Test]
+        public async Task DeleteLinkAsync_TradeHasJournalEntryReferencingIt_DeletesSuccessfullyAndDetachesEntry()
+        {
+            using var dbContext = InMemoryTrackerContextFactory.Create();
+            var link = await AddGroupWithLinkAsync(dbContext, 1);
+            await AddTradeAsync(dbContext, link.Id, CopyTradeStatus.Closed);
+            var trade = await dbContext.CopyTrades.SingleAsync(x => x.CopyLinkId == link.Id);
+            var journal = new CopyJournal(dbContext);
+            await journal.LogAsync(1, link.CopyGroupId, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Copied, before: null, after: new { });
+            var controller = CreateController(dbContext, 1);
+
+            var result = await controller.DeleteLinkAsync(link.CopyGroupId, link.Id);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(await dbContext.CopyLinks.AnyAsync(x => x.Id == link.Id), Is.False);
+            // The group survives (only the link was deleted) - its journal history, including the entry that
+            // referenced the now-gone trade, must still be there, just detached (CopyTradeId nulled) rather
+            // than either blocking the delete or vanishing along with the trade.
+            var preservedEntry = await dbContext.CopyJournalEntries.SingleAsync(x => x.EventType == CopyJournalEventType.Copied);
+            Assert.That(preservedEntry.CopyTradeId, Is.Null);
+        }
+
+        [Test]
+        public async Task DeleteGroupAsync_TradeHasJournalEntryReferencingIt_DeletesSuccessfully()
+        {
+            using var dbContext = InMemoryTrackerContextFactory.Create();
+            var link = await AddGroupWithLinkAsync(dbContext, 1);
+            await AddTradeAsync(dbContext, link.Id, CopyTradeStatus.Closed);
+            var trade = await dbContext.CopyTrades.SingleAsync(x => x.CopyLinkId == link.Id);
+            var journal = new CopyJournal(dbContext);
+            await journal.LogAsync(1, link.CopyGroupId, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Copied, before: null, after: new { });
+            var controller = CreateController(dbContext, 1);
+
+            var result = await controller.DeleteGroupAsync(link.CopyGroupId);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(await dbContext.CopyGroups.AnyAsync(x => x.Id == link.CopyGroupId), Is.False);
+        }
     }
 }

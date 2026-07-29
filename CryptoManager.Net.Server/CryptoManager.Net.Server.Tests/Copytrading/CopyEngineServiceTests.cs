@@ -962,6 +962,43 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task EntryFilled_ChildOneWayModeHoldsOppositeSide_RejectsWithoutNettingAgainstIt()
+        {
+            // Same real-money risk as the manual-sync guard (CopyControllerPositionsTests), reached via the
+            // automated entry path instead: a Child stuck in One-Way mode for a symbol has only one slot,
+            // so placing a plain (non-positionSide) entry order while it already holds an independent
+            // opposite-side position would net against/close it instead of opening a second, independent
+            // one - must be refused, not silently executed.
+            using var fixture = new Fixture();
+            int groupId, linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (groupId, linkId, childAccountId) = await SeedFuturesGroupWithOneLinkAsync(db);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionMode = SharedPositionMode.OneWay;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Short, AverageOpenPrice = 50000m });
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(EntryEvent(groupId, qty: 1.0m, positionSide: SharedPositionSide.Long));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.CopyTrades.CountAsync(x => x.CopyLinkId == linkId && x.Status == CopyTradeStatus.Rejected) == 1;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty); // no order placed - existing Short left untouched
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+            Assert.That(trade.RejectReasonCode, Is.EqualTo("ChildAccountNotInHedgeMode"));
+        }
+
+        [Test]
         public async Task ExitFilled_LinkRequiresManualSync_StillClosesTradeNormally()
         {
             // Safety requirement (explicit from the user): RequiresManualSync only ever blocks new/enlarging

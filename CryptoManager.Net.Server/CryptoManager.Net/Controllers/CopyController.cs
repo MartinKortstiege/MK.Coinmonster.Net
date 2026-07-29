@@ -192,11 +192,15 @@ namespace CryptoManager.Net.Controllers
             if (group == null)
                 return ApiResult.Ok();
 
+            var linkIds = group.Links.Select(l => l.Id).ToList();
             var hasOpenTrades = await _dbContext.CopyTrades
-                .Where(x => group.Links.Select(l => l.Id).Contains(x.CopyLinkId))
+                .Where(x => linkIds.Contains(x.CopyLinkId))
                 .AnyAsync(x => !TerminalCopyTradeStatuses.Contains(x.Status));
             if (hasOpenTrades)
                 return ApiResult.Error(ApiErrors.CopyGroupHasOpenTrades);
+
+            var tradeIds = await _dbContext.CopyTrades.Where(x => linkIds.Contains(x.CopyLinkId)).Select(x => x.Id).ToListAsync();
+            await DetachJournalEntriesFromTradesAsync(tradeIds);
 
             await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.GroupDeleted,
                 before: new { group.Name, group.MasterAccountId, group.Status, LinkCount = group.Links.Count },
@@ -341,6 +345,9 @@ namespace CryptoManager.Net.Controllers
             if (hasOpenTrades)
                 return ApiResult.Error(ApiErrors.CopyLinkHasOpenTrades);
 
+            var tradeIds = await _dbContext.CopyTrades.Where(x => x.CopyLinkId == linkId).Select(x => x.Id).ToListAsync();
+            await DetachJournalEntriesFromTradesAsync(tradeIds);
+
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkDeleted,
                 before: ToLinkSnapshot(link),
                 after: null);
@@ -349,6 +356,30 @@ namespace CryptoManager.Net.Controllers
             await _dbContext.SaveChangesAsync();
 
             return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// CopyJournalEntry.CopyTradeId -&gt; CopyTrade is configured DeleteBehavior.Restrict (SQL Server
+        /// disallows a second cascade path to the same table - CopyJournalEntry is already reachable via
+        /// CopyGroupId with Cascade, so this second edge had to be Restrict/NO ACTION at the DB level).
+        /// Deleting a CopyLink/CopyGroup cascades down through CopyTrade, but the DB then refuses that
+        /// delete for any CopyTrade a CopyJournalEntry still points to via CopyTradeId - even one that would
+        /// itself also be removed a moment later via the CopyGroupId cascade - surfacing as an unhandled
+        /// DbUpdateException (HTTP 500) rather than the intended ApiErrors.Copy{Link,Group}HasOpenTrades
+        /// check above (which only guards against genuinely open trades, not this). Reported live: "Bybit
+        /// Test" group delete failed with an internal server error. Fixed by explicitly detaching (nulling
+        /// CopyTradeId on, not removing - keeps the historical log entry's text/timestamp intact) every
+        /// CopyJournalEntry referencing one of the about-to-be-cascade-deleted trades, BEFORE the actual
+        /// group/link delete - CopyTradeId is nullable specifically to support this.
+        /// </summary>
+        private async Task DetachJournalEntriesFromTradesAsync(List<int> tradeIds)
+        {
+            if (tradeIds.Count == 0)
+                return;
+
+            var entries = await _dbContext.CopyJournalEntries.Where(x => x.CopyTradeId != null && tradeIds.Contains(x.CopyTradeId!.Value)).ToListAsync();
+            foreach (var entry in entries)
+                entry.CopyTradeId = null;
         }
 
         [HttpGet("sync-status")]
@@ -460,7 +491,10 @@ namespace CryptoManager.Net.Controllers
             if (clientError != null)
                 return ApiResult.Error(clientError);
 
-            var ct = HttpContext.RequestAborted;
+            // Deliberately not HttpContext.RequestAborted - see SyncPositionAsync's identical comment. This
+            // places real reduce-only close orders; a client-side disconnect/timeout must not cancel an
+            // order already committed to the exchange.
+            var ct = CancellationToken.None;
             // Master and Child both run Hedge mode - a symbol can carry independent, simultaneous Long AND
             // Short positions, so the side must be explicit (from the dashboard row the user clicked) to
             // disambiguate which one this close targets.
@@ -526,7 +560,12 @@ namespace CryptoManager.Net.Controllers
             if (error != null)
                 return ApiResult.Error(error);
 
-            var (outcome, syncError) = await _executor.SyncChildToMasterAsync(group!.Id, link!.Id, symbol, side, isAutomatic: false, HttpContext.RequestAborted);
+            // Deliberately not HttpContext.RequestAborted: this places (and, since the fill-confirmation
+            // poll, may take several seconds to confirm) a real exchange order. A client-side disconnect or
+            // HttpClient timeout (confirmed live: the UI's 15s timeout can be shorter than this flow now
+            // legitimately takes) must not cancel a real, in-flight order operation - the browser giving up
+            // on the response is not a reason to abandon money already committed to the exchange.
+            var (outcome, syncError) = await _executor.SyncChildToMasterAsync(group!.Id, link!.Id, symbol, side, isAutomatic: false, CancellationToken.None);
             if (outcome is SyncOutcome.MasterHasNoPosition or SyncOutcome.OrderFailed)
                 return ApiResult.Error(syncError!);
             if (outcome == SyncOutcome.AlreadyInSync)

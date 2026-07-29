@@ -32,6 +32,8 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         /// FakeChildTradingClient was created for — see FakeChildTradingClientFactory.</summary>
         public Dictionary<int, List<SharedPosition>> PositionsByAccountId { get; } = new();
         public bool AutoFill { get; set; } = true;
+        /// <summary>Null by default (GetLastPriceAsync returns null, exercising the AverageOpenPrice fallback) - set to simulate a live ticker price.</summary>
+        public decimal? LastPrice { get; set; }
         public bool NextPlaceShouldFail { get; set; }
         public bool NextTpSlSetShouldFail { get; set; }
         /// <summary>Global for simplicity (real exchanges configure this per symbol - SharedPositionModeSelection.PerSymbol) - tests that need a Hedge-mode account set this to SharedPositionMode.HedgeMode.</summary>
@@ -200,6 +202,22 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct)
             => Task.FromResult<IReadOnlyDictionary<(string, SharedPositionSide), SharedMarginMode>>(new Dictionary<(string, SharedPositionSide), SharedMarginMode>());
+
+        public Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+            => Task.FromResult(_state.LastPrice);
+
+        public Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+        {
+            // Mirrors Bybit's real restriction: switching position mode fails outright while the symbol has
+            // any open position, on either side.
+            var symbol = $"{baseAsset}{quoteAsset}";
+            var hasOpenPosition = _state.PositionsFor(_accountId).Any(x => x.Symbol == symbol && x.PositionSize != 0);
+            if (hasOpenPosition)
+                return Task.FromResult(false);
+
+            _state.PositionMode = SharedPositionMode.HedgeMode; // global for simplicity - see FakeExchangeState.PositionMode
+            return Task.FromResult(true);
+        }
 
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
         {

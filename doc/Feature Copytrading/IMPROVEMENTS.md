@@ -1,3 +1,321 @@
+## 🔴 Bug — resolved (severe, corrects an earlier misdiagnosis): Bybit Market orders were rejected by Bybit's own slippage protection, unrelated to the reference-price fix below
+
+Reported live, persisting *after* the "stale reference price" fix below had already been deployed: LINKUSDT
+manual sync kept failing identically - `-10020 ... order price is higher than the maximum buying price`
+(Bybit error `30208`). Since the previous fix specifically targeted the reference price, an unchanged error
+after deploying it meant that fix's premise needed re-checking rather than assuming a second, unrelated
+cause.
+
+Verified by reflecting on the actually-installed `Bybit.Net 6.13.0`/`CryptoExchange.Net 11.2.1` packages
+(cloned the matching tagged source from `JKorf/Bybit.Net` and `JKorf/CryptoExchange.Net` on GitHub, plus a
+throwaway console app to inspect the live object graph - the pattern already used earlier this session for
+`AutoTimestamp`): Bybit's shared `PlaceFuturesOrderAsync` implementation declares **zero**
+`RequiredOptionalParameters` for `Price` (`new PlaceFuturesOrderOptions(true)`, confirmed via
+`opts.RequiredOptionalParameters.Count == 0` at runtime). `SdkChildTradingClient.PlaceMarketOrderAsync`'s
+own gate (`if (... RequiredOptionalParameters.Any(x => x.Name == "Price")) futuresPrice = referencePrice;`)
+therefore always evaluated to `false` for Bybit - **no reference price, fresh or stale, was ever actually
+being sent to Bybit for a Market order, before or after that fix**. The fix wasn't wrong to make (a fresher
+reference price is still correct for Spot and any future non-Bybit futures exchange, where the gate can be
+`true`), but it could never have addressed this specific rejection, since Bybit Market orders here really
+are plain, priceless Market orders.
+
+The real cause: Bybit's own V5 API applies an **internal slippage-protection band** to Market orders
+(rejecting a fill that would move too far from the current price) using an *undocumented default tolerance*
+- independent of anything the client sends - which is apparently tight enough to reject on some
+symbols/conditions (confirmed live and repeatable for `LINKUSDT`, previously also the underlying mechanism
+behind the `NEARUSDT` "accepted but never fills" case investigated earlier, which was actually the *same*
+protection rejecting/starving the order, not a stale-price coincidence). Bybit's native API (undocumented in
+`CryptoExchange.Net`'s exchange-agnostic SharedApis, only on Bybit's own client) exposes an explicit override
+for exactly this: `slippageToleranceType`/`slippageTolerance` on `/v5/order/create`, confirmed via Bybit's
+own API docs (`Percent` type: `slippageTolerance` is a plain percentage, range `[0.01, 10]`, formula
+`highest buy price = ask1 × (1 + slippageTolerance × 0.01)`).
+
+**Fixed**: `SdkChildTradingClient.PlaceMarketOrderAsync`'s futures branch now special-cases Bybit, bypassing
+the shared `PlaceFuturesOrderAsync` wrapper entirely and calling the native
+`_client.Bybit.V5Api.Trading.PlaceOrderAsync(...)` directly (same bypass pattern already established by
+`GetPositionMarginModesAsync` for a different Bybit-only gap) with `slippageToleranceType:
+SlippageToleranceType.Percentage, slippageTolerance: 5m` - comfortably inside Bybit's allowed range and
+generous enough not to reject under normal conditions, while still protecting against a genuinely broken
+price. Applies to every `PlaceMarketOrderAsync` caller uniformly (manual sync, automated entry copy, manual
+close, exit copy) since it's the same shared method - not just the manually-reported LINK case.
+
+**Not unit-testable**: this is exchange-SDK integration code (constructs and calls the real
+`Bybit.Net`/`CryptoExchange.Net` types directly, bypassing the app's own `IChildTradingClient` abstraction
+that `FakeChildTradingClient` stands in for) - the existing 191 unit tests don't and can't exercise this
+branch, they only cover `FakeChildTradingClient`'s independent fake implementation. Confirmed to *compile*
+cleanly against the real installed packages; actual behavior against Bybit itself is unverified until
+retried live. `CryptoManager.Net.Copytrading.LiveTests` exists for exactly this kind of verification but
+requires live Bybit credentials this session doesn't have configured.
+
+## 🟢 Improvement: proactively switch a still-OneWay Child to Hedge mode instead of only refusing/self-healing around it
+
+Follow-up to the One-Way/Hedge netting bug above, requested explicitly: rather than only detecting and
+refusing the dangerous case, actively switch the Child to Hedge mode for the symbol before it becomes a
+problem, where that's actually possible.
+
+New `IChildTradingClient.TrySetHedgeModeAsync(baseAsset, quoteAsset, ct)` (`SdkChildTradingClient`: Bybit's
+shared `SetPositionModeAsync`, symbol-scoped). Returns `false` without throwing on an exchange rejection -
+expected and common, since Bybit refuses a position-mode switch outright while the symbol has **any** open
+position or active order, on either side. A `false` result changes nothing; callers keep using whatever
+mode `GetPositionModeAsync` already reported.
+
+Wired in at two different granularities, per the very different latency budgets of each call site:
+
+- **Manual sync** (`SyncChildToMasterAsync`, the "Copy" button - explicitly user-triggered, comparatively
+  rare): always attempts the switch first when the Child is still OneWay for the symbol, before any of the
+  existing self-heal/refuse logic runs. In practice this only actually succeeds while the Child is flat for
+  that symbol (Bybit's restriction above) - but that's exactly the common case for a first-time manual sync
+  of a symbol the Child has never traded, so the account ends up correctly configured *before* it would
+  otherwise hit the refusal case later.
+- **Automated entry-copy** (`HandleEntryFilledAsync`): unconditionally checking/switching on every single
+  trade would add an extra REST round-trip to the hot path for no benefit in the overwhelmingly common
+  case. Only attempted inside the existing narrow branch that already detected a genuine opposite-side
+  conflict (Master holds both sides, Child is OneWay and already holds the other one) - i.e. exactly the
+  case that otherwise gets rejected. Per Bybit's restriction, this will typically still fail here too
+  (there's already an open position on the symbol), so this mostly just means the rejection path is
+  unchanged in practice - but costs nothing extra since that branch already does a `GetPositionsAsync` call,
+  and it correctly self-resolves the rare case where the conflicting position closed in the meantime.
+
+**Does not retroactively fix an existing conflict**: once the dangerous case has already been reached (Child
+OneWay, holding the opposite side, Master holding both), the switch will almost always fail because that
+open position is exactly what blocks it - manual intervention on the exchange itself (close one side, or
+switch mode directly) is still required in that specific situation. This only prevents *reaching* that
+situation in the first place, going forward.
+
+New tests: `CopyControllerPositionsTests.SyncPositionAsync_ChildFlatInOneWayMode_SwitchesToHedgeBeforeOpening`
+(switch succeeds, order placed with the correct `PositionSide`) and the existing OneWay-conflict tests for
+both the manual and automated paths continue to pass unchanged, now exercising the switch-attempt-then-
+fallback path (`FakeChildTradingClient.TrySetHedgeModeAsync` mirrors Bybit's "no open position" restriction
+so both outcomes are actually covered, not just assumed). 191 tests passing.
+
+## 🟡 Bug — resolved: manual Copy sync used a stale reference price, causing real (not just theoretical) order rejections
+
+Reported live, follow-up to the fill-confirmation fix below: manually syncing LINK kept failing with
+`Unknown | Sync Copy Position | -10020 Order placement failed: Failed to submit order(s). The order price is
+higher than the maximum buying price.` The order type sent really is `Market` - but Bybit's futures adapter
+declares `Price` as a required optional parameter even for Market orders (used internally as a price-band
+anchor to simulate one, since Bybit's V5 API has no true unconditional Market order for this product type -
+see the fill-confirmation entry below for the full mechanism). `SyncChildToMasterAsync` was passing
+`masterPosition.AverageOpenPrice` for this - the Master's cost basis, which can be days/weeks stale for a
+long-held position and far enough from the live price to fall outside Bybit's allowed band, so the order is
+rejected outright before it ever has a chance to fill.
+
+**Fixed**: added `IChildTradingClient.GetLastPriceAsync` (Futures: ticker `LastPrice`, falling back to
+`MarkPrice`; Spot: ticker `LastPrice` - `SdkChildTradingClient` implementation uses the existing
+`IExchangeRestClient.GetFuturesTickerAsync`/`GetSpotTickerAsync`, no new client/connection needed).
+`SyncChildToMasterAsync` now fetches a fresh price via this and uses it as the reference price, falling back
+to the old `AverageOpenPrice` behavior only if the ticker call itself fails. New test
+`CopyControllerPositionsTests.SyncPositionAsync_UsesFreshTickerPriceNotStaleMasterEntryPrice`. 190 tests
+passing.
+
+**Not fixed / follow-up**: the automated entry-copy path (`HandleEntryFilledAsync`) still uses
+`evt.Price` (the Master's own just-filled price) as the reference for its Market orders - not touched here,
+since that price is inherently fresh at the moment of that event (unlike a manual sync against a
+possibly-long-held position) and changing it wasn't part of what was reported.
+
+## 🟡 Bug — resolved: a client-side UI timeout could abort a real, in-flight exchange order
+
+Reported live: a manual "Copy" (sync) for LINK Long showed a Timeout exception as a browser snackbar right
+after a fresh server restart, with **no trace at all** in the server log for that attempt (no Bybit calls,
+no journal entries) - odd given the server was confirmed freshly built and running.
+
+Root cause: `CopyController.SyncPositionAsync`/`ClosePositionAsync` passed `HttpContext.RequestAborted` as
+the cancellation token all the way down into `CopyTradeExecutor`'s real order-placement and
+fill-confirmation-poll calls. The UI's shared `HttpClient.Timeout` was 15s
+(`CryptoManager.Net.UI/Program.cs`) - and the manual-sync flow's fill-confirmation poll (added in the fix
+above) plus its several sequential Bybit REST calls can legitimately take longer than that under real
+network/exchange latency. When the client gives up at 15s, its `HttpClient` aborts the underlying request,
+which the server observes as `HttpContext.RequestAborted` - cancelling `ct` mid-flight, which can throw
+inside whatever Bybit call happens to be running at that moment before it gets a chance to log anything,
+explaining the complete absence of server-side log evidence. Worse than a UX annoyance: this can abort a
+real order operation that's already been submitted to the exchange, mid-poll, with the app never finding
+out whether it filled.
+
+**Fixed**: `SyncPositionAsync` and `ClosePositionAsync` now pass `CancellationToken.None` to the
+executor/exchange calls instead of `HttpContext.RequestAborted` - once the app has decided to place a real
+order, a client disconnect/timeout can no longer cancel it mid-flight; the operation runs to a determinate
+outcome (filled, rejected, or the existing fill-confirmation timeout) regardless of whether the browser is
+still waiting. Also bumped the UI's `HttpClient.Timeout` from 15s to 45s
+(`CryptoManager.Net.UI/Program.cs`) so a genuinely slower-but-successful sync doesn't surface a confusing
+false-failure toast to the user.
+
+**Not fixed / follow-up**: this same `HttpContext.RequestAborted` pattern is still used for read-only
+endpoints in `CopyController` (positions list, sync-status) - left as-is deliberately, since cancelling a
+read has no side effects and saves resources when the user navigates away.
+
+## 🔴 Bug — resolved (severe): a Child stuck in One-Way position mode could have an existing position silently closed/replaced instead of getting an independent second one
+
+Reported live: the Child had a real, standalone NEARUSDT **Short** position (opened earlier, no matching
+Master counterpart at the time). The Master later independently opened a NEARUSDT **Long** (Master runs
+Hedge mode, so both sides coexist there). Manually syncing that Master Long via the dashboard's "Copy"
+button **replaced** the Child's Short with a Long instead of opening an independent Long alongside it - the
+Short was gone.
+
+Root cause: `CopyTradeExecutor.SyncChildToMasterAsync` and the automated `HandleEntryFilledAsync` path both
+resolve whether to pass an explicit `PositionSide` to the exchange based on the Child's *current* position
+mode (`GetPositionModeAsync` - Bybit sets this **per symbol**, not account-wide). For a One-Way-mode
+symbol, orders are placed without a `PositionSide` and the exchange nets them against whatever the account
+currently holds for that symbol - by design, this is also what lets the app self-heal a Child that's
+genuinely on the wrong side by mistake (see `SyncChildToMasterAsync`'s doc comment, and the existing test
+`SyncPositionAsync_ChildWronglyLongWhileMasterShort_FlipsToShortInOneOrder`). That self-heal assumption
+silently broke when the Master itself legitimately holds **both** sides for a symbol at once but the Child
+is still stuck in One-Way mode for it: the Child's single position slot isn't a mistake to correct, it's a
+real, independent position - and a plain netting order against it closes/overwrites it instead.
+
+**Fixed**: both `SyncChildToMasterAsync` (manual "Copy" button) and `HandleEntryFilledAsync` (automated
+entry-copy path) now check, before placing an order for a One-Way-mode Child: does the Child already hold
+an *opposite-side* position for this symbol, **and** does the Master also independently hold that opposite
+side? If so, the order is refused instead of placed - no netting, existing position left untouched. Manual
+sync journals a `CopyJournalEventType.Error` (`Reason: "ChildAccountNotInHedgeMode"`) and returns
+`SyncOutcome.OrderFailed` with a message telling the user to switch the Child to Hedge mode for that symbol
+first; the automated path rejects the `CopyTrade` with `RejectReasonCode: "ChildAccountNotInHedgeMode"` (the
+existing `RequiresManualSync`/rejection UI surfaces this the same way as any other rejection). New tests:
+`CopyControllerPositionsTests.SyncPositionAsync_ChildOneWayModeHoldsOppositeSideMasterHasBoth_RefusesInsteadOfNetting`
+and `CopyEngineServiceTests.EntryFilled_ChildOneWayModeHoldsOppositeSide_RejectsWithoutNettingAgainstIt`. 189
+tests passing.
+
+**Action required on the exchange, not just in the app**: this only prevents the *app* from causing the
+same damage again - it does not (and structurally cannot) restore the NEAR Short that was already replaced,
+and it does not fix the underlying account configuration. On Bybit, switch the Child account to Hedge mode
+specifically for **NEAR-USDT** (Contracts → Preferences → Position Mode, per-symbol) before syncing that
+symbol again; the same per-symbol gap likely applies to any other symbol the Child has never manually
+switched to Hedge mode, not just NEAR - worth checking for other Hedge-mode Master symbols against the
+Child's actual per-symbol mode on Bybit before relying on Copy for them.
+
+## 🔴 Bug — resolved (severe): manual "Copy" sync could mark a position as synced in the DB while the actual order never filled on the exchange
+
+Reported live: after manually syncing 4 positions (AAVE Long, AAVE Short, NEAR Long, NEAR Short) via the
+dashboard's "Copy" button, NEAR Short showed as synced (green dot briefly, `CopyTrade.ChildQty` matching
+Master in the DB) but was **not actually present on the Child account** on Bybit. Traced via direct DB/log
+inspection (group 4 "CoinTech01", link 5):
+
+1. The Master's NEARUSDT Short position was fully closed and immediately reopened at a new size (136.8 →
+   0 → 139) within ~100ms, right around when the user was syncing - two independent, already-correct
+   safety nets handled this cleanly (the stale bootstrap row closed via `AlreadyFlatOnChild`; the new
+   position's real `EntryFilled` event was correctly rejected with `ManualSyncRequired` since the link was
+   still flagged) - reconciliation re-bootstrapped NEARUSDT Short a sweep later, and the user's follow-up
+   manual sync then ran against it.
+2. That manual sync's `CopyController.SyncPositionAsync` → `CopyTradeExecutor.SyncChildToMasterAsync` calls
+   `PlaceMarketOrderAsync` with `masterPosition.AverageOpenPrice` as the reference price (used by exchanges
+   that don't support a true unconditional Market order and instead simulate one via an aggressively-priced
+   Limit order - confirmed live: **Bybit is one of these**). `AverageOpenPrice` is the position's *cost
+   basis*, not a current market price - for a position that's been open even a couple of minutes, if the
+   market has since moved away from it, Bybit either **rejects the order outright** (confirmed live and
+   reproducible: `LINKUSDT` manual syncs failed repeatedly, even on retry, with
+   `30208/30209: Failed to submit order(s). The order price is higher/lower than the maximum/minimum
+   buying/selling price.`) or - the more dangerous case, confirmed for `NEARUSDT` Short - **silently accepts
+   it as a resting, unfilled Limit order**. `SyncChildToMasterAsync` treated a successful order *submission*
+   (`result.Success`) as equivalent to a successful *fill*, immediately writing the desired quantity into
+   `CopyTrade.ChildQty` and clearing `RequiresManualSync` - with no confirmation the order ever actually
+   executed. The stray, unfilled order was left resting on the exchange, invisible to the app.
+
+**Fixed**: `SyncChildToMasterAsync` now reuses the same `PollForFillAsync` fill-confirmation helper
+`HandleEntryFilledAsync` already relies on for the normal event-driven entry-copy path (this manual-sync
+path never had it at all). If the order doesn't confirm filled within the poll window, the stray order is
+best-effort cancelled (`CancelOrderAsync`), a `CopyJournalEventType.Error` is logged
+(`Reason: "OrderNotFilled"`), and the method returns `SyncOutcome.OrderFailed` - `RequiresManualSync` stays
+set and no `CopyTrade` row is created/updated, so the dashboard continues correctly showing the position as
+out of sync instead of falsely marking it done. Also now uses the *confirmed fill price* (not the Master's
+possibly-stale entry price) for `ChildEntryPrice` when bootstrapping a new `CopyTrade` row, since it's now
+available. New test `CopyControllerPositionsTests.SyncPositionAsync_OrderAcceptedButNeverFills_ReturnsFailureCancelsOrderAndDoesNotMarkSynced`
+(uses `FakeExchangeState.AutoFill = false` to simulate an order that's accepted but never fills). 187 tests
+passing.
+
+**Follow-up now fixed too**: the root *cause* of the stale reference price (`AverageOpenPrice` passed to
+`PlaceMarketOrderAsync`) was left open here deliberately, on the reasoning that the remaining risk was a
+*visible*, retryable rejection rather than a silent one. That turned out to still actively block real usage
+(reported live: `LINKUSDT` manual sync kept failing with `-10020 ... order price is higher than the maximum
+buying price`, i.e. exactly the predicted rejection, on every retry) - see "manual Copy sync used a stale
+reference price" below for the actual fix (a new `IChildTradingClient.GetLastPriceAsync`).
+
+## 🟢 Bug — resolved (cross-cutting, not Copytrading-specific): every Bybit REST call could silently fail account-wide due to local clock drift
+
+Reported live as "no positions shown" on both the Futures Balances page and a Copytrading positions
+dashboard for a specific account/group ("CoinTech01") - initially investigated as if it might be
+account/config-specific (checked `CopyGroup.MasterTradingMode`, `UserApiKey.Invalid`, Master/Child
+environment mismatch - all ruled out via direct DB inspection). The *actual* fix needed first was
+upgrading two previously-silent failure paths (`BalancesController.ListFuturesPositionsAsync` was logging
+at `Debug` - invisible at this app's default `Information` Serilog level; `SdkChildTradingClient.GetPositionsAsync`
+wasn't logging failures *at all*) to `Warning` with the full Bybit error - see the "USDC settle-asset gap"
+and observability fixes below. Once that was in place, the real log output showed the true cause, and it
+had nothing to do with `CoinTech01`, hedge mode, or any Copytrading-specific code at all: **every** Bybit
+REST call across **multiple, unrelated** API keys (`Bybit Test02`, `Coin01`, ...) was failing identically
+with `10002 invalid request, please check your server timestamp or recv_window param`.
+
+**Root-caused**: comparing the logged `req_timestamp`/`server_timestamp` values showed this machine's
+clock running consistently ~1.6s *ahead* of Bybit's server clock. Bybit's timestamp validation allows a
+request timestamp to be behind server time by up to `recv_window` (this app uses the 5000ms default), but
+only allows it to be *ahead* by a fixed ~1000ms, independent of `recv_window` - so no amount of increasing
+`recv_window` would have fixed this; the request was always going to be rejected once local-vs-server drift
+exceeded that fixed ~1s ahead-tolerance. `CryptoExchange.Net`/`Bybit.Net` ship an `AutoTimestamp` option
+specifically for exactly this (measures the client/server offset via a preliminary call and compensates
+every signed request's timestamp with it, re-measured every `TimestampRecalculationInterval` - 1h default)
+- but it **defaults to `false`**, and `Program.cs`'s `AddCryptoClients(...)` call never enabled it.
+
+**Fixed**: `Program.cs` now passes a `bybitOptions` callback to `AddCryptoClients` setting
+`options.Rest.AutoTimestamp = true`. Scoped to Bybit specifically (the only exchange with live evidence of
+this) rather than all ~20 configured exchanges, to keep the change precisely scoped to what was actually
+reproduced and verified - the same underlying local-clock-drift condition would equally affect any other
+signature-based exchange API this app talks to, so revisit if the same symptom ever appears for a
+different exchange. Recommend the user also check their machine's own clock sync (Windows time service) -
+this app-level fix compensates for it going forward regardless, but a persistently-drifting local clock is
+worth fixing at the OS level too.
+
+Also fixed the same gap in `CopytradingLiveTests.cs`'s standalone `CreateBybitRestClient` helper - it
+builds its own `BybitRestClient` directly rather than through `Program.cs`'s `AddCryptoClients` DI
+registration, so it didn't inherit the fix and would hit the identical `10002` error if run on a
+clock-drifted machine. Confirmed **not** needed for WebSocket connections (live tracking, ticker streams):
+`BybitSocketOptions.AutoTimestamp` already defaults to `true` in the SDK (only the REST side defaulted to
+`false`) - the symptom was always REST-only.
+
+**When testing another exchange and seeing similarly inexplicable "empty results" or
+auth/timestamp-flavored REST errors**: check the (now `Warning`-level, see above) logs for a timestamp
+validation error first, then add that exchange's own equivalent of
+`xxxOptions: options => { options.Rest.AutoTimestamp = true; }` to the same `AddCryptoClients(...)` call in
+`Program.cs`, alongside the existing `bybitOptions` one - the property name/path may differ slightly per
+exchange's own `*.Net` options type, but the concept (and the default-off REST behavior) is shared
+infrastructure from `CryptoExchange.Net`, so it very likely applies the same way everywhere.
+
+## 🟢 Bug — resolved: deleting a real, previously-used Copy group failed with an internal server error
+
+Reported live directly after the fix above: "Ich kann die Copy Gruppe 'Bybit Test' nicht löschen internal
+server error" (deleting the group now correctly passes the "any open trades?" check - `Cancelled` is no
+longer mistaken for open - but the delete itself then throws). Root cause: `CopyJournalEntry.CopyTradeId ->
+CopyTrade` is configured `DeleteBehavior.Restrict` in `TrackerContext.OnModelCreating` - not a mistake, but
+forced: `CopyJournalEntry` is already reachable from `CopyGroup` via one cascading path
+(`CopyJournalEntry.CopyGroupId -> CopyGroup`, `Cascade`), and SQL Server refuses to create a *second*
+cascading path to the same table (`CopyJournalEntry.CopyTradeId -> CopyTrade -> CopyLink -> CopyGroup`,
+all `Cascade`) - the migration would fail with error 1785 ("may cause cycles or multiple cascade paths") if
+that second edge weren't `Restrict`/`NO ACTION`. Deleting a `CopyGroup` (or a single `CopyLink`) cascades
+down and tries to delete its `CopyTrade` rows - but SQL Server's `NO ACTION` check on `CopyTradeId` blocks
+that delete for any trade a `CopyJournalEntry` still references via `CopyTradeId`, **even though that exact
+journal row would itself also be deleted a moment later** via the (unrelated, from the constraint's point
+of view) `CopyGroupId` cascade path - `NO ACTION` doesn't reason about "it'll be gone anyway via a different
+path" within the same statement. "Bybit Test" is a group with real trading history from this whole
+session (`Copied`/`TpSlSynced`/`PartiallyClosed`/`Closed`/... journal entries, virtually all tied to a
+specific `CopyTradeId`), so it hit this on the very first real-world delete attempt; the earlier
+`CopyDeleteTests.cs` regression tests didn't catch it because they only seeded bare `CopyTrade` rows,
+never an actual `CopyJournalEntry` referencing one via `CopyTradeId`. Manifested as an unhandled
+`DbUpdateException`/`SqlException` (nothing in `DeleteGroupAsync`/`DeleteLinkAsync` catches it) -> ASP.NET
+Core's default handler -> HTTP 500, not the intended `ApiErrors.CopyGroupHasOpenTrades`/`CopyLinkHasOpenTrades`.
+
+**Fixed**: new `CopyController.DetachJournalEntriesFromTradesAsync` explicitly loads and nulls
+`CopyTradeId` (not deletes - keeps the historical log entry's text/timestamp/event type intact; the column
+is nullable specifically to support this) on every `CopyJournalEntry` referencing one of the about-to-be-
+cascade-deleted trades, called right before the group/link removal in both `DeleteGroupAsync` and
+`DeleteLinkAsync` - by the time the cascade reaches those `CopyTrade` rows, nothing references them via
+`CopyTradeId` anymore, so the `NO ACTION` check passes. For `DeleteLinkAsync` specifically (group survives,
+only the link goes) this also means the group's journal history for that link's trades stays visible,
+just detached from the now-gone trade rows, rather than either blocking the delete or silently
+disappearing. New tests `DeleteLinkAsync_TradeHasJournalEntryReferencingIt_...`/
+`DeleteGroupAsync_TradeHasJournalEntryReferencingIt_...` seed a real `CopyJournalEntry` (via
+`CopyJournal.LogAsync`, not just a bare trade row) to reproduce the exact shape that broke live -
+**caveat**: confirmed these pass even with the fix temporarily reverted, because the EF Core InMemory
+provider (all unit tests here) doesn't enforce `DeleteBehavior.Restrict`/FK constraints the way SQL Server
+does - they lock in the intended new behavior (`CopyTradeId` nulled, delete succeeds) but can't reproduce
+the underlying DB-engine-level constraint violation itself; this project has no SQL-Server-backed test
+infrastructure to do that. 186 tests passing.
+
 ## 🟢 Bug — resolved: a Child link (or whole group) could never be deleted again once it had a single Cancelled entry order
 
 Reported live: "In einer Copyconfig kann ich keinen Child löschen" (can't delete a Child in a Copy config).

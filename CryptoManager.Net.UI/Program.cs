@@ -19,9 +19,14 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 
 builder.Services.AddSingleton<IConfiguration>(configuration);
 
-builder.Services.AddScoped(sp => new HttpClient(new CookieHandler()) { 
+builder.Services.AddScoped(sp => new HttpClient(new CookieHandler()) {
     BaseAddress = new Uri(configuration["ApiAddress"]!),
-    Timeout = TimeSpan.FromSeconds(15)
+    // Copy/close-position requests can chain several sequential exchange REST calls plus a multi-second
+    // fill-confirmation poll (CopyTradeExecutor.PollForFillAsync) - 15s was cutting it close enough that a
+    // genuinely successful sync could still show as a client-side timeout (server has since been decoupled
+    // from this timeout for the actual order-placement work, but a needlessly tight timeout here still
+    // produces a confusing false-failure toast for the user).
+    Timeout = TimeSpan.FromSeconds(45)
 });
 
 builder.Services.AddScoped<SymbolService>();
