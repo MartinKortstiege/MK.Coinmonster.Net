@@ -151,11 +151,17 @@ builder.Services.AddCors(x =>
     });
 });
 
+// Config-gated, not just #if !DEBUG-gated: a Release build with no connection string configured (e.g. the
+// local "CryptoManager-Runtime" setup, doc/Local-Runtime.md) would otherwise crash on startup -
+// AzureMonitorTransmitter throws in its constructor when none is found, before the host even starts.
 #if !DEBUG
-builder.Services.AddOpenTelemetry().UseAzureMonitor(x =>
+if (!string.IsNullOrEmpty(builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"]))
 {
-    x.SamplingRatio = 0.02f;
-});
+    builder.Services.AddOpenTelemetry().UseAzureMonitor(x =>
+    {
+        x.SamplingRatio = 0.02f;
+    });
+}
 #endif
 var app = builder.Build();
 

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Not part of any .sln - this is a small standalone host that serves an already-published
+    CryptoManager.Net.UI (Blazor WASM) output as static files with SPA fallback, for the local
+    "CryptoManager-Runtime" setup (see doc/Local-Runtime.md). Kept out of the solutions so it doesn't
+    affect the normal build/test/CI surface of the app itself.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="9.0.0" />
+  </ItemGroup>
+
+</Project>
