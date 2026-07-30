@@ -24,33 +24,33 @@ kurz überlegen (und hier notieren), ob derselbe Wert auch in der Zielumgebung s
 ja, ihn in die Basis-`appsettings.json` (gilt überall) oder als eigenes Bicep-App-Setting (gilt nur dort,
 überschreibbar ohne Code-Deployment) übernehmen.
 
-## Offene Punkte (Stand: 2026-07-30)
+## Entschiedene Punkte (Stand: 2026-07-30, umgesetzt im Rahmen von `doc/Production-Readiness.md`)
 
-### 1. `EnabledExchanges` - Entscheidung nötig
+### 1. `EnabledExchanges` - entschieden: `"Bybit"`, in die Basis-Config übernommen
 
-- **Aktuell**: nur in `appsettings.Development.json` auf `"Bybit"` gesetzt (siehe IMPROVEMENTS.md,
-  "positions dashboard froze" - Ticker-/Symbol-Abos wurden bisher ungefiltert für **alle** unterstützten
-  Börsen (`Exchange.All`) angelegt, inkl. OKX, obwohl aktuell nur Bybit-API-Keys existieren).
-- **In der Azure-`dev`-Umgebung fehlt dieser Wert komplett** → dort läuft weiterhin die ungefilterte
-  Variante (alle Börsen), inklusive derselben OKX-Verbindungsinstabilität, die lokal die UI eingefroren
-  hat (`TickerPublishService`/`SymbolPublishService`/`UserSubscriptionService` betroffen).
-- **Empfehlung**: falls die App auch in `dev`/`prod` weiterhin nur mit Bybit-Konten genutzt wird, den Wert
-  in die **Basis-`appsettings.json`** übernehmen (gilt dann überall, auch lokal ohne Development-Override
-  nötig). Nur falls später eine zweite Börse für einen Nutzer hinzukommt, wäre stattdessen ein
-  Bicep-App-Setting (umgebungsspezifisch, ohne Code-Redeploy änderbar) die bessere Wahl.
-- **Aktion**: noch nicht umgesetzt - offen, bis entschieden ist, ob/wo der Wert für `dev` übernommen wird.
+- **Umgesetzt**: steht jetzt in der **Basis-`appsettings.json`** (`"EnabledExchanges": "Bybit"`) und gilt
+  damit überall (lokal, `dev`, `prod`) ohne weiteren Environment-Override. Der bisherige
+  `appsettings.Development.json`-Eintrag wurde entfernt (redundant geworden).
+- Grund unverändert: ungefiltert wurden Ticker-/Symbol-Abos für **alle** unterstützten Börsen
+  (`Exchange.All`) angelegt, inkl. OKX, obwohl aktuell nur Bybit-API-Keys existieren - das hatte die
+  Positions-Dashboard-UI lokal eingefroren (siehe IMPROVEMENTS.md, "positions dashboard froze").
+- Falls später eine zweite Börse für einen Nutzer hinzukommt, muss dieser Wert erweitert bzw. auf ein
+  umgebungsspezifisches Bicep-App-Setting umgestellt werden.
 
-### 2. `Copytrading:DailyLinkTradeLimit` - bewusst NICHT für Produktion übernehmen
+### 2. `Copytrading:DailyLinkTradeLimit` - Produktionswert bewusst gesetzt (Kurskorrektur)
 
-- **Aktuell**: nur in `appsettings.Development.json` auf `10000` gesetzt (explizite Anfrage, um die
-  Daily-Limit-Sicherheitsbremse beim intensiven manuellen Testen praktisch zu deaktivieren - siehe
-  IMPROVEMENTS.md, "DailyLinkTradeLimit safety brake silently paused the whole group").
-- **Kein Deployment-Handlungsbedarf**: in `dev`/`prod` fehlt der Wert ebenfalls, wodurch der
-  **hartcodierte Code-Default von 50** greift (`CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync`) - das
-  ist genau der sichere, gewollte Wert für eine Umgebung mit echtem Geld auf dem Master-Account. Der
-  Development-Override darf **nicht** kopiert werden.
-- **Aktion**: keine. Absichtlich hier dokumentiert, damit niemand den Dev-Wert versehentlich in eine
-  Basis-Config oder ein Bicep-App-Setting überträgt.
+- **Aktuell**: `appsettings.Development.json` behält `10000` (Daily-Limit-Bremse für intensives manuelles
+  Testen effektiv deaktiviert - siehe IMPROVEMENTS.md, "DailyLinkTradeLimit safety brake silently paused
+  the whole group"). Dieser Wert darf weiterhin **nicht** nach `prod` übernommen werden.
+- **Korrektur gegenüber der ursprünglichen Einschätzung unten**: der frühere Stand dieses Dokuments ging
+  davon aus, der hartcodierte Code-Default von 50 (`CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync`)
+  sei für Produktion geeignet. Die spätere Kapazitätsplanung (`doc/Production-Readiness.md`) ergab jedoch
+  ein erwartetes Volumen von **50-100 Trades/Bot/Tag** für den Piloten - bei diesem Volumen hätte die
+  Default-50-Bremse an einem normalen, aktiven Handelstag ausgelöst und die ganze Gruppe stillgelegt
+  (exakt der Vorfall, der in `dev` bereits einmal aufgetreten ist).
+- **Umgesetzt**: neue `appsettings.Production.json` setzt `Copytrading:DailyLinkTradeLimit` explizit auf
+  **400** - genug Spielraum für einen aktiven Tag plus ein paar manuelle Resyncs, während die Bremse bei
+  einem echten Runaway-Order-Szenario weiterhin greift.
 
 ## Code-Änderungen ohne Config-Bezug (zur Vollständigkeit, kein Handlungsbedarf)
 

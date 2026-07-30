@@ -84,9 +84,11 @@ Executed step by step per explicit request, documentation + a commit after every
 2. [ ] Azure production infrastructure (B1 App Service + Always On, SQL sizing) - **on a separate Azure
    subscription** from `dev`.
 3. [ ] Telegram alerting (bot integration, wired to the events listed in section 1).
-4. [ ] `Copytrading:DailyLinkTradeLimit` set for the `prod` environment.
+4. [x] `Copytrading:DailyLinkTradeLimit` set for the `prod` environment. New
+   `appsettings.Production.json` sets it to **400** (not the code default of 50, which would trip under
+   the pilot's expected 50-100 trades/bot/day - see `doc/Feature Copytrading/Deployment-Tasks.md`).
 5. [ ] Production deployment scripts (`DeployServer.Prod.ps1`/`DeployUi.Prod.ps1`/`UpdateDatabase.Prod.ps1`
    or a parameterized variant of the existing ones - targeting the separate subscription).
-6. [ ] `EnabledExchanges` decision for `prod` (still open from `doc/Feature Copytrading/Deployment-Tasks.md`
-   - only relevant if `prod` ever uses more than Bybit; likely still worth setting to avoid the same
-   background-load issue found in `dev`).
+6. [x] `EnabledExchanges` decision for `prod`: **`"Bybit"`**, moved into the base `appsettings.json` so it
+   applies everywhere (local, `dev`, `prod`) without a per-environment override - see
+   `doc/Feature Copytrading/Deployment-Tasks.md`.
