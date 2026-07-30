@@ -22,10 +22,14 @@ while the Master kept trading. That pattern is the throughline for most of what'
   operation.** Verified: App Service Plan is `F1` (Free) with `alwaysOn: false` (not available on Free), and
   the SQL Database is Serverless with `autoPauseDelay: 60` (minutes). Both can silently go idle/cold-start -
   structurally the same failure mode that caused all three incidents today. See section 2 for the fix.
-- **No alerting exists today.** Confirmed via a full code search: no SMTP/SendGrid/Telegram/webhook
-  integration anywhere in the codebase. Problems (`RequiresManualSync` flipping true, the DailyLimit brake
-  tripping, repeated order failures) are only visible if someone has the dashboard open, or is actively
-  watching logs/Application Insights. See section 3 (Telegram).
+- ~~**No alerting exists today.**~~ **Done (2026-07-30).** Telegram alerting implemented: every
+  `CopyJournalEntry` at Warning/Error level (covers `RequiresManualSync` flipping true - newly journaled
+  for this, see below - the DailyLimit brake tripping, rejected/failed orders, TP/SL set failures) is
+  best-effort forwarded to a Telegram chat via `CopyJournalTelegramDecorator`/`TelegramNotifier`
+  (`CryptoManager.Net/Copytrading/`). A startup notification also closes the "was the app down and nobody
+  noticed" blind spot. No-op until `Telegram:BotToken`/`Telegram:ChatId` are actually configured (empty by
+  default in every `appsettings*.json`; wired as optional secure params in `infra/main.bicep` for Azure -
+  see `infra/README.md` for how to create a bot via @BotFather).
 - **`Copytrading:DailyLinkTradeLimit` must be set deliberately for production** - never copy the `dev`
   environment's value (raised to `10000`, i.e. effectively disabled, explicitly for heavy manual testing).
   At 50-100 trades/bot/day, a value around **300-500** gives headroom for a busy day plus a few manual
@@ -83,7 +87,11 @@ Executed step by step per explicit request, documentation + a commit after every
 1. [x] This document.
 2. [ ] Azure production infrastructure (B1 App Service + Always On, SQL sizing) - **on a separate Azure
    subscription** from `dev`.
-3. [ ] Telegram alerting (bot integration, wired to the events listed in section 1).
+3. [x] Telegram alerting - `CopyJournalTelegramDecorator`/`TelegramNotifier` forward every Warning/Error
+   journal entry, plus an app-startup notification. `RequiresManualSync` flips are now journaled too
+   (previously only `ILogger`, not `ICopyJournal` - a real gap, since only the journal reaches Telegram).
+   Still needs a **real Bot Token + Chat ID** from the user before it actually alerts anywhere (currently a
+   safe no-op everywhere - local, `dev`, and the not-yet-deployed `prod`).
 4. [x] `Copytrading:DailyLinkTradeLimit` set for the `prod` environment. New
    `appsettings.Production.json` sets it to **400** (not the code default of 50, which would trip under
    the pilot's expected 50-100 trades/bot/day - see `doc/Feature Copytrading/Deployment-Tasks.md`).

@@ -32,6 +32,13 @@ param openExchangeRatesApiKey string = ''
 @description('Extra allowed CORS origin(s), semicolon separated (e.g. https://localhost:7088 for local UI development). The deployed UI URL is always allowed automatically.')
 param additionalCorsOrigin string = ''
 
+@description('Telegram bot token for alerting (optional, leave empty to disable - see doc/Production-Readiness.md)')
+@secure()
+param telegramBotToken string = ''
+
+@description('Telegram chat id to send alerts to (optional, leave empty to disable)')
+param telegramChatId string = ''
+
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
@@ -111,6 +118,14 @@ resource openExchangeRatesSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' 
   name: 'OpenExchangeRatesApiKey'
   properties: {
     value: openExchangeRatesApiKey
+  }
+}
+
+resource telegramBotTokenSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'TelegramBotToken'
+  properties: {
+    value: telegramBotToken
   }
 }
 
@@ -227,6 +242,14 @@ resource apiApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
           value: appInsights.properties.ConnectionString
+        }
+        {
+          name: 'Telegram__BotToken'
+          value: '@Microsoft.KeyVault(SecretUri=${telegramBotTokenSecret.properties.secretUri})'
+        }
+        {
+          name: 'Telegram__ChatId'
+          value: telegramChatId
         }
       ]
     }

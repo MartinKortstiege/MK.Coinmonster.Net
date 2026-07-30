@@ -1,0 +1,123 @@
+using CryptoManager.Net.Copytrading;
+using CryptoManager.Net.Database.Models;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using NUnit.Framework;
+using System.Net;
+
+namespace CryptoManager.Net.Server.Tests.Copytrading
+{
+    public class TelegramAlertingTests
+    {
+        private sealed class RecordingHandler : HttpMessageHandler
+        {
+            public List<(string Url, string Body)> Requests { get; } = [];
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
+                Requests.Add((request.RequestUri!.ToString(), body));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+        }
+
+        private sealed class ThrowingHandler : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+                => throw new HttpRequestException("simulated network failure");
+        }
+
+        private static IConfiguration BuildConfig(string? botToken, string? chatId)
+        {
+            var values = new Dictionary<string, string?>();
+            if (botToken != null)
+                values["Telegram:BotToken"] = botToken;
+            if (chatId != null)
+                values["Telegram:ChatId"] = chatId;
+            return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        }
+
+        [Test]
+        public async Task NotifyAsync_NoConfig_DoesNotSendRequest()
+        {
+            var handler = new RecordingHandler();
+            var notifier = new TelegramNotifier(new HttpClient(handler), BuildConfig(null, null), NullLogger<TelegramNotifier>.Instance);
+
+            await notifier.NotifyAsync("test");
+
+            Assert.That(handler.Requests, Is.Empty);
+        }
+
+        [Test]
+        public async Task NotifyAsync_Configured_SendsToTelegramApi()
+        {
+            var handler = new RecordingHandler();
+            var notifier = new TelegramNotifier(new HttpClient(handler), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);
+
+            await notifier.NotifyAsync("hello world");
+
+            Assert.That(handler.Requests, Has.Count.EqualTo(1));
+            Assert.That(handler.Requests[0].Url, Does.Contain("bot123/sendMessage"));
+            Assert.That(handler.Requests[0].Body, Does.Contain("chat456"));
+            Assert.That(handler.Requests[0].Body, Does.Contain("hello world"));
+        }
+
+        [Test]
+        public async Task NotifyAsync_HttpFailure_DoesNotThrow()
+        {
+            var notifier = new TelegramNotifier(new HttpClient(new ThrowingHandler()), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);
+
+            Assert.DoesNotThrowAsync(async () => await notifier.NotifyAsync("hello"));
+        }
+
+        private sealed class FakeJournal : ICopyJournal
+        {
+            public List<CopyJournalLevel> LoggedLevels { get; } = [];
+
+            public Task LogAsync(int userId, int copyGroupId, int? copyTradeId, CopyJournalLevel level, CopyJournalEventType eventType, object? before, object? after, CancellationToken ct = default)
+            {
+                LoggedLevels.Add(level);
+                return Task.CompletedTask;
+            }
+        }
+
+        private sealed class FakeNotifier : ITelegramNotifier
+        {
+            public List<string> Messages { get; } = [];
+
+            public Task NotifyAsync(string message, CancellationToken ct = default)
+            {
+                Messages.Add(message);
+                return Task.CompletedTask;
+            }
+        }
+
+        [Test]
+        public async Task Decorator_InfoLevel_WritesJournalButDoesNotNotify()
+        {
+            var journal = new FakeJournal();
+            var notifier = new FakeNotifier();
+            var decorator = new CopyJournalTelegramDecorator(journal, notifier);
+
+            await decorator.LogAsync(1, 2, null, CopyJournalLevel.Info, CopyJournalEventType.Copied, null, null);
+
+            Assert.That(journal.LoggedLevels, Has.Count.EqualTo(1));
+            Assert.That(notifier.Messages, Is.Empty);
+        }
+
+        [TestCase(CopyJournalLevel.Warning)]
+        [TestCase(CopyJournalLevel.Error)]
+        public async Task Decorator_WarningOrError_WritesJournalAndNotifies(CopyJournalLevel level)
+        {
+            var journal = new FakeJournal();
+            var notifier = new FakeNotifier();
+            var decorator = new CopyJournalTelegramDecorator(journal, notifier);
+
+            await decorator.LogAsync(1, 2, null, level, CopyJournalEventType.DailyLimitExceeded, null, new { Reason = "test" });
+
+            Assert.That(journal.LoggedLevels, Has.Count.EqualTo(1));
+            Assert.That(notifier.Messages, Has.Count.EqualTo(1));
+            Assert.That(notifier.Messages[0], Does.Contain("DailyLimitExceeded"));
+        }
+    }
+}

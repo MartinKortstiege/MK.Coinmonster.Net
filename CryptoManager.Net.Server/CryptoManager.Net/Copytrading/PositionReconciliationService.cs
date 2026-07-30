@@ -49,6 +49,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IDbContextFactory<TrackerContext> _dbContextFactory;
         private readonly IChildTradingClientFactory _clientFactory;
         private readonly IPublishOutput<MasterEvent> _publishOutput;
+        private readonly ITelegramNotifier _telegramNotifier;
         private readonly TimeSpan _interval;
 
         // Bounded to 1 and DropWrite: this is a "please sweep soon" doorbell, not a work queue - a burst of
@@ -67,12 +68,14 @@ namespace CryptoManager.Net.Copytrading
             IConfiguration configuration,
             IDbContextFactory<TrackerContext> dbContextFactory,
             IChildTradingClientFactory clientFactory,
-            IPublishOutput<MasterEvent> publishOutput)
+            IPublishOutput<MasterEvent> publishOutput,
+            ITelegramNotifier telegramNotifier)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
             _clientFactory = clientFactory;
             _publishOutput = publishOutput;
+            _telegramNotifier = telegramNotifier;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReconciliationIntervalSeconds") ?? 15);
         }
 
@@ -485,6 +488,18 @@ namespace CryptoManager.Net.Copytrading
             trackedLink.RequiresManualSync = value;
             await db.SaveChangesAsync(ct);
             _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} RequiresManualSync changed to {Value}", group.Id, link.Id, value);
+
+            // Built on the same CopyJournal type CopyController/CopyTradeExecutor use via DI, just constructed
+            // directly against this sweep's own `db` (this class uses IDbContextFactory, not the ambient DI
+            // scope) - wrapped in the Telegram decorator so this alert-worthy flip reaches Telegram exactly
+            // like every other Warning/Error journal entry, without duplicating that threshold logic here.
+            var journal = new CopyJournalTelegramDecorator(new CopyJournal(db), _telegramNotifier);
+            await journal.LogAsync(group.UserId, group.Id, null,
+                value ? CopyJournalLevel.Warning : CopyJournalLevel.Info,
+                CopyJournalEventType.RequiresManualSyncChanged,
+                before: new { RequiresManualSync = !value },
+                after: new { RequiresManualSync = value, LinkId = link.Id, link.ChildAccountId },
+                ct);
         }
 
         /// <summary>

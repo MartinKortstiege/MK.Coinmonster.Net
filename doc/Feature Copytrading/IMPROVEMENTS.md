@@ -1,3 +1,27 @@
+## 🟢 Feature: Telegram alerting for Copytrading journal Warning/Error entries
+
+Part of the production-readiness rollout (`doc/Production-Readiness.md`) - closed the "no alerting exists
+at all" gap identified there. `CopyJournalTelegramDecorator` wraps `ICopyJournal` (registered in
+`Program.cs` in place of the plain `CopyJournal`) and best-effort forwards every entry logged at
+`CopyJournalLevel.Warning` or `.Error` to a Telegram chat via `TelegramNotifier`
+(`https://api.telegram.org/bot<token>/sendMessage`). The underlying journal write always happens first and
+is never skipped or delayed by a Telegram failure - `TelegramNotifier.NotifyAsync` swallows/logs any
+HTTP exception rather than throwing, and is a safe no-op whenever `Telegram:BotToken`/`Telegram:ChatId`
+aren't configured (empty by default everywhere - local, `dev`, `prod`). An app-startup notification
+(`Program.cs`, `app.Lifetime.ApplicationStarted`) additionally closes the "was the app down and nobody
+noticed" blind spot behind the MASK/NEAR/SUSHIUSDT incidents below.
+
+Found and fixed a real gap while wiring this up: `PositionReconciliationService.SetRequiresManualSyncAsync`
+only ever logged via `ILogger` (file/console only), never via `ICopyJournal` - so the single most
+alert-worthy event in the whole feature (a link silently going out of sync) would never have reached
+Telegram at all. Added a `CopyJournalEventType.RequiresManualSyncChanged` entry (Warning when flipping
+true, Info when a later sweep finds it back in sync) - a real journal/audit-trail improvement independent
+of Telegram, since this transition previously had zero trace in `CopyJournalEntry` at all.
+
+Azure wiring: `infra/main.bicep` gained two new optional deploy-time parameters (`telegramBotToken`
+secure/Key-Vault-backed, `telegramChatId` plain) - see `infra/README.md` for how to obtain them via
+@BotFather. Still needs real credentials from the user before it alerts anywhere in a deployed environment.
+
 ## 🟢 UX: positions table defaults to "Copy needed" first, Symbol ascending
 
 Explicit ask: the sort/filter feature added earlier this session required manually clicking the "Copy

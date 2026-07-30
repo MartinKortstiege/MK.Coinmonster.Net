@@ -47,7 +47,9 @@ az deployment group create \
   --parameters main.parameters.json \
   --parameters sqlAdminPassword='<starkes-passwort>' \
   --parameters jwtSecret='<zufälliger-string, z.B. openssl rand -base64 32>' \
-  --parameters openExchangeRatesApiKey='<optional>'
+  --parameters openExchangeRatesApiKey='<optional>' \
+  --parameters telegramBotToken='<optional, siehe unten>' \
+  --parameters telegramChatId='<optional>'
 ```
 
 PowerShell-Variante:
@@ -59,8 +61,15 @@ az deployment group create `
   --parameters main.parameters.json `
   --parameters sqlAdminPassword='<starkes-passwort>' `
   --parameters jwtSecret='<zufälliger-string>' `
-  --parameters openExchangeRatesApiKey='<optional>'
+  --parameters openExchangeRatesApiKey='<optional>' `
+  --parameters telegramBotToken='<optional, siehe unten>' `
+  --parameters telegramChatId='<optional>'
 ```
+
+`telegramBotToken`/`telegramChatId` sind optional - leer gelassen bleibt Alerting ein No-Op
+(`TelegramNotifier` prüft das selbst). Bot per [@BotFather](https://t.me/BotFather) anlegen
+(liefert den Token), dem Bot einmal schreiben, dann `https://api.telegram.org/bot<token>/getUpdates`
+aufrufen, um die `chat.id` der eigenen Unterhaltung zu finden.
 
 Tipp: Zum lokalen Testen kann eine **nicht committete** `main.local.json` mit den Secrets
 angelegt werden (Muster `infra/*.local.json` ist bereits in `.gitignore`), dann reicht:
@@ -77,9 +86,10 @@ az deployment group create \
 - **App Service Plan (F1/Free)** wird von API- und UI-Web-App gemeinsam genutzt. Free-Tier-
   Limits: kein "Always On", kein Deployment-Slot, ~60 CPU-Minuten/Tag, 1 GB RAM.
 - **API-Web-App** bekommt eine System-Assigned Managed Identity und liest `ConnectionStrings__Tracker`,
-  `JwtSecret` und `Keys__OpenExchangeRates` per Key-Vault-Reference direkt aus dem Key Vault
-  (Rolle *Key Vault Secrets User*, RBAC-basiert). `CorsOrigins` wird automatisch auf die URL der
-  UI-App gesetzt (plus optional `additionalCorsOrigin`, z. B. für lokale Entwicklung).
+  `JwtSecret`, `Keys__OpenExchangeRates` und `Telegram__BotToken` per Key-Vault-Reference direkt aus dem
+  Key Vault (Rolle *Key Vault Secrets User*, RBAC-basiert). `CorsOrigins` wird automatisch auf die URL der
+  UI-App gesetzt (plus optional `additionalCorsOrigin`, z. B. für lokale Entwicklung). `Telegram__ChatId`
+  ist kein Secret und wird direkt als App Setting gesetzt.
 - **UI-Web-App** dient nur dem Ausliefern der statischen Blazor-WASM-Dateien (kein Secret-Zugriff
   nötig). Die `wwwroot/appsettings.json` der UI muss nach dem Deployment weiterhin manuell/über
   die Build-Pipeline mit `ApiAddress`/`WSAddress` der ausgegebenen `apiAppUrl` gepflegt werden,

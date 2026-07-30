@@ -78,6 +78,9 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>User-triggered Close button on the positions dashboard (CopyController.ClosePositionAsync) - independent of the automated event pipeline, so not tied to a CopyTradeId.</summary>
         ManualClose,
         /// <summary>User-triggered Copy/sync button on the positions dashboard (CopyController.SyncPositionAsync) - places the delta order needed to bring the Child back to Master*Factor and clears CopyLink.RequiresManualSync on success.</summary>
-        ManualSync
+        ManualSync,
+
+        /// <summary>PositionReconciliationService flipped CopyLink.RequiresManualSync - true means a divergence was detected (Warning level), false means a subsequent sweep found it back in sync (Info level). Not tied to a CopyTradeId since it's link-wide, not trade-specific.</summary>
+        RequiresManualSyncChanged
     }
 }

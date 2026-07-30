@@ -42,7 +42,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     configuration,
                     DbContextFactory,
                     new FakeChildTradingClientFactory(ExchangeState),
-                    publishOutput);
+                    publishOutput,
+                    new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance));
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();

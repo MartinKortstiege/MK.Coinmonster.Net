@@ -107,7 +107,12 @@ builder.Services.AddSingleton<OrderBookSubscriptionService>();
 builder.Services.AddSingleton<UserSubscriptionService>();
 
 builder.Services.AddScoped<IAccountResolver, AccountResolver>();
-builder.Services.AddScoped<ICopyJournal, CopyJournal>();
+builder.Services.AddScoped<CopyJournal>();
+builder.Services.AddHttpClient<ITelegramNotifier, TelegramNotifier>();
+// Decorator, not a plain registration: every journal write at Warning/Error level is best-effort mirrored
+// to Telegram (see doc/Production-Readiness.md, "no alerting exists today"). No-ops safely if
+// Telegram:BotToken/ChatId aren't configured.
+builder.Services.AddScoped<ICopyJournal>(x => new CopyJournalTelegramDecorator(x.GetRequiredService<CopyJournal>(), x.GetRequiredService<ITelegramNotifier>()));
 
 builder.Services.AddTransient<JwtService>();
 builder.Services.AddTransient<AuthService>();
@@ -183,5 +188,14 @@ app.UseWebSockets(new WebSocketOptions
 app.UseAuthorization();
 
 app.MapControllers();
+
+// Closes the "was the app down and nobody noticed" blind spot (the same failure mode behind the MASK/NEAR/
+// SUSHIUSDT incidents - see doc/Production-Readiness.md) - a restart is otherwise silent unless someone is
+// watching the dashboard or logs. Fire-and-forget: NotifyAsync itself is a safe no-op/never-throws.
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var notifier = app.Services.GetRequiredService<ITelegramNotifier>();
+    _ = notifier.NotifyAsync($"✅ CryptoManager.Net gestartet ({app.Environment.EnvironmentName})");
+});
 
 app.Run();
