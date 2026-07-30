@@ -21,7 +21,7 @@
 ## New config keys (all environments currently have these empty/default - safe no-ops)
 
 ```json
-"Email": { "SendGridApiKey": "", "FromAddress": "MartinKortstiege@web.de", "FromName": "CryptoManager.Net" },
+"Email": { "SendGridApiKey": "", "FromAddress": "Info.AsbestFrei@Gmail.com", "FromName": "CryptoManager.Net" },
 "PasswordResetTokenLifeTimeMinutes": 60,
 "EmailConfirmationTokenLifeTimeMinutes": 1440
 ```
