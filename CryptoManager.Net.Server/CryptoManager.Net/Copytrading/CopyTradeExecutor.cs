@@ -107,8 +107,21 @@ namespace CryptoManager.Net.Copytrading
                 // itself create/enlarge a position at a stale, possibly-far-off entry point, but must
                 // never block loss-avoidance/profit-taking either). See
                 // PositionReconciliationService.ReconcileSyncStatusAsync for where this flag is set/cleared.
+                //
+                // Automatic mode gets one more chance before falling back to the same rejection: see
+                // EvaluateAutomaticRecoveryAsync for the exact price-improvement rule. Manual mode (the
+                // default) skips straight to rejecting, unchanged from before this branch existed.
+                if (link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic && await EvaluateAutomaticRecoveryAsync(group, link, evt, ct))
+                {
+                    trade.Status = CopyTradeStatus.Rejected;
+                    trade.RejectReasonCode = "AutoRecoverySynced";
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    await _dbContext.SaveChangesAsync(ct);
+                    return;
+                }
+
                 trade.Status = CopyTradeStatus.Rejected;
-                trade.RejectReasonCode = "ManualSyncRequired";
+                trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
                 await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
@@ -657,8 +670,21 @@ namespace CryptoManager.Net.Copytrading
                 // itself create/enlarge a position at a stale, possibly-far-off entry point, but must
                 // never block loss-avoidance/profit-taking either). See
                 // PositionReconciliationService.ReconcileSyncStatusAsync for where this flag is set/cleared.
+                //
+                // Automatic mode gets one more chance before falling back to the same rejection: see
+                // EvaluateAutomaticRecoveryAsync for the exact price-improvement rule. Manual mode (the
+                // default) skips straight to rejecting, unchanged from before this branch existed.
+                if (link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic && await EvaluateAutomaticRecoveryAsync(group, link, evt, ct))
+                {
+                    trade.Status = CopyTradeStatus.Rejected;
+                    trade.RejectReasonCode = "AutoRecoverySynced";
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    await _dbContext.SaveChangesAsync(ct);
+                    return;
+                }
+
                 trade.Status = CopyTradeStatus.Rejected;
-                trade.RejectReasonCode = "ManualSyncRequired";
+                trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
                 await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
@@ -896,6 +922,52 @@ namespace CryptoManager.Net.Copytrading
         }
 
         /// <summary>
+        /// Only called when link.OutOfSyncRecoveryMode == Automatic and the link is currently flagged
+        /// RequiresManualSync - decides whether THIS entry event's price makes it worth catching the Child
+        /// fully up to Master*Factor right now, instead of continuing to wait for a better opportunity (see
+        /// CopyLinkRecoveryMode's doc comment for the exact rule):
+        ///   - Child currently flat for this symbol/side: favorable if this fill's price is better than the
+        ///     Master's own current average entry price (Long: lower, Short: higher).
+        ///   - Child already holds a (too-small) position: favorable only if enlarging it to the full target
+        ///     size at this fill's price would improve the CHILD's own resulting blended average - never
+        ///     enlarges into a worse average, per explicit requirement.
+        /// Does its own small live-position fetch (Master + Child) rather than threading this through
+        /// SyncChildToMasterAsync itself, to avoid touching that already-hardened, heavily-tested method's
+        /// internals - if favorable, delegates the actual catch-up to it unchanged.
+        /// Returns true if a catch-up sync was attempted (SyncChildToMasterAsync logs/handles its own
+        /// outcome independently, including a failure), false if conditions weren't favorable and the
+        /// caller should keep waiting (reject exactly as Manual mode does today).
+        /// </summary>
+        private async Task<bool> EvaluateAutomaticRecoveryAsync(CopyGroup group, CopyLink link, MasterEvent evt, CancellationToken ct)
+        {
+            var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
+            if (masterAccount == null)
+                return false;
+
+            var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
+            var masterPositions = await masterClient.GetPositionsAsync(ct);
+            var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
+            // Master already flat again (closed between the event firing and this check), or no usable
+            // average price to compare against - nothing to evaluate, keep waiting.
+            if (masterPosition == null || masterPosition.AverageOpenPrice is not > 0)
+                return false;
+
+            var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
+            if (childAccount == null)
+                return false;
+
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childPositions = await childClient.GetPositionsAsync(ct);
+            var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
+
+            if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(evt.Price, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, evt.PositionSide))
+                return false;
+
+            await SyncChildToMasterAsync(group.Id, link.Id, evt.Symbol, evt.PositionSide, isAutomatic: true, ct);
+            return true;
+        }
+
+        /// <summary>
         /// Brings the Child's live position for (link, symbol, side) to Master*Factor via a real delta order
         /// - shared by CopyController.SyncPositionAsync (the dashboard's manual "Copy" button) and
         /// PositionReconciliationService (automatic correction on sweeps after the first one since startup -
@@ -998,6 +1070,10 @@ namespace CryptoManager.Net.Copytrading
             decimal? confirmedFillPrice = null;
             ApiError? chunkFailureError = null;
             var filledQty = 0m;
+            // Hoisted out of the `if (delta != 0m)` block below (default false, matching "no order placed")
+            // so ChildEntryPrice computation after the block can see whether the order that just ran was a
+            // pure reduction or not - needed to know whether the average price should even change.
+            var reduceOnly = false;
             if (delta != 0m)
             {
                 var side = delta > 0 ? SharedOrderSide.Buy : SharedOrderSide.Sell;
@@ -1007,7 +1083,7 @@ namespace CryptoManager.Net.Copytrading
                 // wrongly sitting Long while the Master is Short - exactly the bug this signed comparison
                 // exists to self-heal) reduceOnly would get the order clamped/rejected instead of correcting
                 // the position, so it must be a normal (non-reduce-only) order in those cases.
-                var reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
+                reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
                 // A manually-synced Master position can have been open for days/weeks - AverageOpenPrice is
                 // its cost basis, not a current market price, and exchanges that need a reference price to
                 // simulate a Market order (confirmed: Bybit) use it as a price-band anchor, not a limit price
@@ -1095,6 +1171,37 @@ namespace CryptoManager.Net.Copytrading
                 confirmedFillPrice = filledQty > 0m ? filledNotional / filledQty : null;
             }
 
+            // The Child's new average entry price for this position - previously this method only ever
+            // updated MasterQty/ChildQty when enlarging/reducing an already-tracked position, leaving
+            // ChildEntryPrice permanently stale/null even after a real fill changed it (confirmed live:
+            // SUSHIUSDT's Short average was never recorded across two real syncs, so a later "was this sync
+            // actually favorable" check had nothing in the DB to compare against). Three cases:
+            // - A pure reduction never changes the average of what remains - backfilled from the live
+            //   exchange snapshot only because this method has never recorded it before, not because a
+            //   reduction itself would change it.
+            // - Opening from flat, or flipping straight through zero to the opposite side: the entire
+            //   resulting position was acquired at this order's own (chunk-blended) fill price.
+            // - Enlarging in the same direction: blend the LIVE pre-order Child position (not this trade's
+            //   own possibly-stale/never-set ChildEntryPrice - childPosition is a fresh REST read from
+            //   earlier in this same call) with this order's fill price, weighted by size.
+            decimal? newChildEntryPrice;
+            if (reduceOnly)
+            {
+                newChildEntryPrice = childPosition?.AverageOpenPrice;
+            }
+            else if (signedChildQty == 0m || Math.Sign(signedChildQty) != Math.Sign(desiredSignedChildQty))
+            {
+                newChildEntryPrice = confirmedFillPrice;
+            }
+            else if (confirmedFillPrice != null && childPosition?.AverageOpenPrice != null && (childQty + filledQty) > 0m)
+            {
+                newChildEntryPrice = (childQty * childPosition.AverageOpenPrice.Value + filledQty * confirmedFillPrice.Value) / (childQty + filledQty);
+            }
+            else
+            {
+                newChildEntryPrice = confirmedFillPrice ?? childPosition?.AverageOpenPrice;
+            }
+
             // Reflects only what actually filled - may be less than the full desiredChildQty if a later
             // chunk failed partway through a split sync (see above). Never assume the full target was
             // reached just because some chunks succeeded; the DB must match the real exchange state, not the
@@ -1115,6 +1222,10 @@ namespace CryptoManager.Net.Copytrading
             // regardless of chunkFailureError - a partial fill is still a real change to the Child's
             // position and must be recorded, not just the fully-successful case.
             var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide, ct);
+            // Captured before trade.ChildEntryPrice is possibly overwritten below - the journal entry logs
+            // both the before and after price so a sync's actual price impact is visible after the fact,
+            // not just the desired/actual quantities.
+            var previousChildEntryPrice = trade?.ChildEntryPrice ?? childPosition?.AverageOpenPrice;
             if (actualNewChildQty <= 0m)
             {
                 if (trade != null)
@@ -1136,7 +1247,7 @@ namespace CryptoManager.Net.Copytrading
                     MasterQty = masterQty,
                     MasterEntryPrice = masterPosition.AverageOpenPrice ?? 0m,
                     ChildQty = actualNewChildQty,
-                    ChildEntryPrice = confirmedFillPrice ?? childPosition?.AverageOpenPrice ?? masterPosition.AverageOpenPrice,
+                    ChildEntryPrice = newChildEntryPrice ?? masterPosition.AverageOpenPrice,
                     Status = CopyTradeStatus.Copied,
                     CreatedAt = DateTime.UtcNow
                 });
@@ -1149,12 +1260,17 @@ namespace CryptoManager.Net.Copytrading
                 trade.Side = entrySide;
                 trade.MasterQty = masterQty;
                 trade.ChildQty = actualNewChildQty;
+                // Falls back to whatever was already recorded rather than clobbering it with null, in the
+                // rare case newChildEntryPrice couldn't be determined at all (e.g. the live Child position
+                // read failed to report an AverageOpenPrice).
+                trade.ChildEntryPrice = newChildEntryPrice ?? trade.ChildEntryPrice;
             }
 
             await _dbContext.SaveChangesAsync(ct);
 
             await _copyJournal.LogAsync(group.UserId, group.Id, trade?.Id, CopyJournalLevel.Info, CopyJournalEventType.ManualSync,
-                before: new { MasterQty = masterQty, ChildQty = childQty }, after: new { MasterQty = masterQty, DesiredChildQty = desiredChildQty, ActualNewChildQty = actualNewChildQty, PositionSide = masterPosition.PositionSide, LinkId = link.Id, Trigger = isAutomatic ? "Reconciliation" : "Manual" }, ct);
+                before: new { MasterQty = masterQty, ChildQty = childQty, ChildEntryPrice = previousChildEntryPrice },
+                after: new { MasterQty = masterQty, DesiredChildQty = desiredChildQty, ActualNewChildQty = actualNewChildQty, ChildEntryPrice = trade?.ChildEntryPrice ?? newChildEntryPrice, PositionSide = masterPosition.PositionSide, LinkId = link.Id, Trigger = isAutomatic ? "Reconciliation" : "Manual" }, ct);
 
             if (chunkFailureError != null)
                 return (SyncOutcome.OrderFailed, chunkFailureError);

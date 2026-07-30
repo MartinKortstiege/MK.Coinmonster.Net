@@ -1,3 +1,125 @@
+## 🟢 UX: positions table defaults to "Copy needed" first, Symbol ascending
+
+Explicit ask: the sort/filter feature added earlier this session required manually clicking the "Copy
+needed" toggle every time the page loads - positions needing attention weren't on top by default.
+`CopytradingPositionsPage._copyFirst` now defaults to `true` (the Symbol/ascending sort was already the
+default for the other two fields, `_sortField`/`_sortDescending`, so no change needed there) - combined,
+the table now opens with out-of-sync rows grouped to the top, sorted by Symbol ascending within that group,
+exactly matching the additive "Copy-first, then chosen field" behavior already built, just applied as the
+initial state instead of only after a manual toggle. Verified via UI build only (no Razor-component test
+harness in this codebase for this kind of initial-state assertion).
+
+## 🟢 Bug — resolved: SyncChildToMasterAsync never persisted ChildEntryPrice when enlarging/reducing an already-tracked position
+
+Follow-up to verifying the SUSHIUSDT automatic recovery (entry below): asked to confirm the resulting
+average entry price was actually better than before, and found the DB had never recorded it at all -
+`ChildEntryPrice` stayed `NULL` across two real syncs of the same position. Root cause:
+`CopyTradeExecutor.SyncChildToMasterAsync`'s "update an existing CopyTrade row" branch only ever touched
+`MasterQty`/`ChildQty` - `ChildEntryPrice` was exclusively set on the "create a brand new row" branch, so
+any symbol that had already been bootstrapped/synced once before (the common case after the first sync)
+never got its entry price written again, no matter how many real fills happened afterward.
+
+**Fixed**: three cases, all computed from the *live* pre-order Child position snapshot already fetched
+earlier in the same call (not the DB's own possibly-stale `ChildEntryPrice`, which is exactly what was
+broken):
+- Pure reduction (`reduceOnly`): the average of what remains is unchanged by definition - backfilled from
+  the live snapshot only because it had never been recorded before, not because the reduction itself
+  changes it.
+- Opening from flat, or flipping straight through zero to the opposite side: the entire resulting position
+  was acquired at this order's own (chunk-blended, for a split sync) fill price.
+- Enlarging in the same direction: blends the live pre-order position with this order's fill price,
+  weighted by size - the same formula `CopySyncCalculator.IsAutomaticRecoveryFavorable` already uses for
+  its own favorability check, now also used for the bookkeeping that actually gets persisted.
+
+The `ManualSync` journal entry (both the manual dashboard button and the automatic-recovery path above) now
+also logs `ChildEntryPrice` in both `before` and `after`, so a sync's real price impact - not just the
+quantity change - is visible in the position's Detail history afterward.
+
+New tests in `CopyControllerPositionsTests.cs`: opening from flat records the fill price directly,
+enlarging blends correctly, reducing leaves the average untouched. 214 tests passing (211 + 3 new).
+
+## 🔴 Bug — resolved: Automatic recovery mode could get permanently stuck on a divergence caused by downtime
+
+Reported live: SUSHIUSDT's Master Short grew from 752.1 to 1470.7 entirely during a ~1h42min server outage.
+`PositionReconciliationService` correctly flagged the link `RequiresManualSync` on reconnect, but nothing
+ever re-synced it despite the link being set to `Automatic` - the Child sat at the stale size indefinitely.
+
+Root cause: `CopyTradeExecutor.EvaluateAutomaticRecoveryAsync` (the entry below) only ever runs when a real
+`MasterEntryFilled`/`EntryOrderPlaced` event fires. `MasterOrderClassifier.ClassifyPositionDiff` - the
+poll-based diff detector that runs on reconnect - only ever synthesizes an `ExitFilled` event (position
+dropping to zero), never an entry event for a position that *grew*; growth is normally only ever detected
+from the Master's live order-fill push stream. Since the actual fill happened entirely during the outage,
+that push notification was never delivered and Bybit doesn't redeliver it after reconnecting - so Automatic
+mode had no trigger to react to at all, and would have waited forever unless the Master traded that exact
+symbol again.
+
+**Fixed**: `PositionReconciliationService.ReconcileSyncStatusAsync` gained a second Automatic-mode trigger,
+`TryOpportunisticAutomaticRecoveryAsync` - for any out-of-sync (symbol, side) where the Child needs to
+*grow* (same direction as Master, undersized or flat - an oversized or wrong-side Child is still left for
+the exit-divergence pass/manual review, unchanged), it fetches a live ticker price and pre-checks
+favorability itself before deciding whether to publish a synthetic `MasterEntryFilled` event onto the same
+channel `CopyEngineService` already consumes - reusing the exact existing pipeline
+(`CopyTradeExecutor.HandleEntryFilledAsync` → `EvaluateAutomaticRecoveryAsync` → `SyncChildToMasterAsync`)
+rather than duplicating order-placement logic. The price math itself was extracted into a new shared
+`CopySyncCalculator.IsAutomaticRecoveryFavorable`/`IsBetterPrice` (previously private/inline in
+`CopyTradeExecutor`) so both call sites use identical logic.
+
+**Spam safety, deliberately designed in**: this pre-check means a *still waiting* sweep publishes nothing
+at all - no CopyTrade row, no journal entry - so every ~15s reconciliation sweep gets a free re-check
+without ever risking `CheckAndApplyDailyLimitBrakeAsync`'s 24h counter (a naive "publish every sweep
+regardless" design would have created a new Rejected row every ~15s on a slow-moving market, tripping the
+daily-limit safety brake within minutes - exactly the kind of self-inflicted incident this session already
+hit once today from unrelated causes). The synthetic event's `ExchangeOrderId` is stable per distinct Master
+position size (not time-stamped) - `HandleEntryFilledAsync`'s own existing "already-finished trade for this
+MasterOrderId" duplicate check makes a repeat publish for the same size a safe no-op, so it only becomes
+eligible to fire again once the Master's position size itself changes further.
+
+This intentionally differs from the auto-correction approach reverted earlier this session (see "Trade 84"
+below) in the one way that matters: that version corrected *unconditionally* for every group; this one only
+ever acts for a link the user explicitly opted into Automatic mode for, and only when the price-improvement
+gate says it's genuinely favorable - never blindly re-entering at a stale post-outage price.
+
+New tests in `PositionReconciliationServiceTests.cs`: favorable/unfavorable live price, Manual mode's
+unaffected-behavior regression guard, and an oversized-Child guard (this path never handles reductions).
+211 tests passing (207 + 4 new). Not yet applied to the live SUSHIUSDT case that surfaced this - that link
+still needs a manual Copy click for this specific occurrence; the fix only prevents the *next* one.
+
+## 🟢 Feature: per-Child "out-of-sync recovery mode" - opportunistic automatic re-sync as an alternative to Manual
+
+Explicit ask: give each Child link a choice for how it recovers once flagged out of sync
+(`CopyLink.RequiresManualSync`) - today's **Manual** (unchanged: blocked until a dashboard Copy click, red
+status dot) or a new **Automatic** mode (yellow dot) that self-heals opportunistically instead of waiting
+for a human.
+
+**Automatic's exact rule** (`CopyTradeExecutor.EvaluateAutomaticRecoveryAsync`, called from the same
+`RequiresManualSync` gate inside `HandleEntryFilledAsync`/`HandleEntryOrderPlacedAsync` that Manual mode
+already had - exits/TP-SL remain fully unconditional, untouched): on the *next* Master entry event for that
+symbol, compare this fill's price against a reference, direction-aware (Long: lower is better, Short:
+higher is better):
+- **Child flat**: compare against the Master's own current average entry price.
+- **Child holds a wrong-sized position**: compute the Child's *hypothetical* blended average if enlarged to
+  the full target size at this fill's price, and compare that against the Child's own current average -
+  never enlarges into a worse average (explicit requirement).
+
+Only if favorable does it act - and then, per explicit choice, as a single full catch-up to
+`MasterQty × Factor` (not a gradual multi-step approach), reusing the existing, already-hardened
+`SyncChildToMasterAsync` (order-splitting, chunk-failure handling, etc.) unchanged rather than writing new
+order-placement logic. Unfavorable → stays rejected (new `RejectReasonCode`:
+`AutoRecoveryWaitingForBetterPrice`, distinct from Manual's `ManualSyncRequired`) and waits for the next
+Master action.
+
+**New**: `CopyLink.OutOfSyncRecoveryMode` (`CopyLinkRecoveryMode.Manual`/`Automatic`, migration
+`OutOfSyncRecoveryMode`, defaults to `Manual` so every existing link keeps today's behavior unchanged) -
+editable in `CopyLinkDialog.razor`, shown in `CopytradingGroupPage.razor`'s links table. The positions
+dashboard's status dot is now 3-way (green/yellow/red), derived **client-side** with no new API field
+needed - `CopytradingPositionsPage` already loads the selected child's full `ApiCopyLink` (including the
+new mode) via `_group.Links`, and the page only ever shows one child at a time. The Copy button stays
+manually clickable regardless of mode (an always-available override, not replaced by Automatic).
+
+New `AutomaticRecoveryTests.cs`: favorable/unfavorable price for both the flat-Child and wrong-sized-Child
+cases, Manual mode's unchanged-behavior regression guard, and an exit-events-still-unconditional regression
+guard. 207 tests passing (201 baseline + 6 new).
+
 ## 🟢 UX: paused groups were invisible in the UI - now clearly flagged in two places
 
 Direct follow-up to the DailyLinkTradeLimit incident below: after that pause, the user landed back on the
@@ -727,6 +849,12 @@ before `Cancelled` existed, and never revisited afterward). New tests
 `DeleteGroupAsync`. 184 tests passing.
 
 ## 🟡 Open — improvement idea: a smarter, bounded automatic re-sync instead of today's flag-only behavior
+
+**Implemented, see the "Per-Child out-of-sync recovery mode" entry near the top of this file** - the
+"Automatic" `CopyLinkRecoveryMode` is exactly the bounded auto-resync described below, just gated on
+price-improvement rather than a fixed %/time/reward-risk bound. Left this entry in place (not deleted) as
+the historical record of the original idea and the reasoning behind it; the ideas NOT adopted (a
+reward-risk-ratio check, an outage-length cutoff) remain open if ever revisited.
 
 Tracked follow-up to the entry directly below this one. Today, any out-of-sync position (including one
 orphaned by a server restart) is only ever flagged (`RequiresManualSync`) - never auto-corrected - and

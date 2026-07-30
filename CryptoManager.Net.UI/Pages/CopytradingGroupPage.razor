@@ -53,6 +53,7 @@
             <MudTh>Factor</MudTh>
             <MudTh>Rules</MudTh>
             <MudTh>Enabled</MudTh>
+            <MudTh>Out-of-sync recovery</MudTh>
             <MudTh Style="text-align:right">Actions</MudTh>
         </HeaderContent>
         <RowTemplate>
@@ -60,6 +61,7 @@
             <MudTd DataLabel="Factor">@context.Factor.ToString("0.########")x</MudTd>
             <MudTd DataLabel="Rules">@RuleSummary(context)</MudTd>
             <MudTd DataLabel="Enabled">@(context.Enabled ? "Yes" : "No")</MudTd>
+            <MudTd DataLabel="Out-of-sync recovery">@context.OutOfSyncRecoveryMode</MudTd>
             <MudTd Style="text-align:right">
                 <MudStack Row="true" Justify="Justify.FlexEnd">
                     <MudButton OnClick="@(() => EditLink(context))">Edit</MudButton>

@@ -585,6 +585,104 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(updatedLink.RequiresManualSync, Is.True, "still out of sync - the full target wasn't reached");
         }
 
+        // --- ChildEntryPrice bookkeeping (previously never updated when enlarging/reducing an already-
+        // tracked position - confirmed live: SUSHIUSDT's Short average stayed NULL across two real syncs) ---
+
+        [Test]
+        public async Task SyncPositionAsync_ChildOpeningFromFlat_RecordsChildEntryPriceAsFillPrice()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1, factor: 1.0m);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.LastPrice = 49500m; // the order's reference/fill price - Child is flat, so this becomes its entry price directly
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.ChildEntryPrice, Is.EqualTo(49500m));
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_ChildEnlargingSameDirection_BlendsExistingAndFillPrice()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1, factor: 1.0m);
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "m1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1m,
+                MasterEntryPrice = 50000m,
+                ChildQty = 1m,
+                ChildEntryPrice = 52000m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            // Master grows to 2.0 -> Child needs +1.0 more. Live position matches the seeded trade (1.0 @ 52000).
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, 52000m));
+            fixture.ExchangeState.LastPrice = 48000m; // gap fills at this price -> blended = (1*52000 + 1*48000) / 2 = 50000
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.ChildQty, Is.EqualTo(2m));
+            Assert.That(trade.ChildEntryPrice, Is.EqualTo(50000m));
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_ChildReducing_LeavesChildEntryPriceUnchanged()
+        {
+            // Reducing a position never changes the average entry price of what remains - only a growing
+            // fill does. Backfills from the live snapshot here only because the seeded trade's own
+            // ChildEntryPrice was never set (the exact pre-existing gap this fix addresses), not because the
+            // reduction itself changed anything.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1, factor: 1.0m);
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "m1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 2m,
+                MasterEntryPrice = 50000m,
+                ChildQty = 2m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            // Master shrinks to 1.0 -> Child must reduce from 2.0 to 1.0 (a reduce-only order).
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 2m, 52000m));
+            fixture.ExchangeState.LastPrice = 40000m; // irrelevant to the resulting average for a pure reduction
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.ChildQty, Is.EqualTo(1m));
+            Assert.That(trade.ChildEntryPrice, Is.EqualTo(52000m)); // backfilled from the live pre-order snapshot, unchanged by the reduction
+        }
+
         [Test]
         public async Task SyncPositionAsync_AlreadyInSync_ReturnsErrorWithoutPlacingOrder()
         {

@@ -25,6 +25,14 @@
             <MudNumericField T="decimal?" Label="Trailing SL %" HelperText="Trail the child's stop loss behind the price by this %" @bind-Value="TrailingSlPct" Min="0.0001m" />
 
             <MudSwitch T="bool" @bind-Value="Enabled" Label="Enabled" Color="Color.Primary" />
+
+            <MudSelect T="CopyLinkRecoveryMode" Label="Out-of-sync recovery" @bind-Value="OutOfSyncRecoveryMode"
+                       HelperText="@(OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic
+                           ? "Out-of-sync positions self-heal on the next favorable-price Master trade (yellow dot) instead of waiting for a manual Copy click"
+                           : "Out-of-sync positions stay blocked until you manually click Copy (red dot)")">
+                <MudSelectItem Value="CopyLinkRecoveryMode.Manual">Manual</MudSelectItem>
+                <MudSelectItem Value="CopyLinkRecoveryMode.Automatic">Automatic</MudSelectItem>
+            </MudSelect>
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -43,6 +51,7 @@
     public decimal? MaxSlPct { get; set; }
     public decimal? TrailingSlPct { get; set; }
     public bool Enabled { get; set; } = true;
+    public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
 
     [Parameter]
     public int? MasterAccountId { get; set; }
@@ -74,6 +83,7 @@
             MaxSlPct = ExistingLink.MaxSlPct;
             TrailingSlPct = ExistingLink.TrailingSlPct;
             Enabled = ExistingLink.Enabled;
+            OutOfSyncRecoveryMode = ExistingLink.OutOfSyncRecoveryMode;
         }
     }
 
@@ -90,7 +100,8 @@
                 MinProfitAmount = MinProfitAmount,
                 MaxSlPct = MaxSlPct,
                 TrailingSlPct = TrailingSlPct,
-                Enabled = Enabled
+                Enabled = Enabled,
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode
             }));
         }
         else
@@ -103,7 +114,8 @@
                 MinProfitAmount = MinProfitAmount,
                 MaxSlPct = MaxSlPct,
                 TrailingSlPct = TrailingSlPct,
-                Enabled = Enabled
+                Enabled = Enabled,
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode
             }));
         }
     }

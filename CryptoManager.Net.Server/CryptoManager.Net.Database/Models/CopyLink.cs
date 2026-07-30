@@ -2,6 +2,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CryptoManager.Net.Database.Models
 {
+    public enum CopyLinkRecoveryMode
+    {
+        /// <summary>Today's behavior: entries stay blocked until the user manually clicks Copy.</summary>
+        Manual,
+        /// <summary>Entries stay blocked too, but CopyTradeExecutor opportunistically re-syncs to the full
+        /// target size on the next Master entry event whose price would improve (never worsen) the Child's
+        /// resulting average entry price - see CopyTradeExecutor.EvaluateAutomaticRecoveryAsync.</summary>
+        Automatic
+    }
+
     [Index(nameof(CopyGroupId), nameof(ChildAccountId), IsUnique = true)]
     public class CopyLink
     {
@@ -33,6 +43,10 @@ namespace CryptoManager.Net.Database.Models
         // "don't touch it"). Cleared automatically once a sweep finds it back in sync, or manually via the
         // "Copy" (sync) endpoint.
         public bool RequiresManualSync { get; set; }
+
+        // How this link recovers once RequiresManualSync is set - see CopyLinkRecoveryMode's own doc
+        // comments. Defaults to Manual so every existing link keeps today's behavior unchanged.
+        public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
 
         public virtual List<CopyTrade> Trades { get; set; } = new List<CopyTrade>();
     }

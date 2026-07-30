@@ -1,0 +1,203 @@
+using CryptoExchange.Net.SharedApis;
+using CryptoManager.Net.Copytrading;
+using CryptoManager.Net.Database;
+using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Database.Services;
+using CryptoManager.Net.Server.Tests.TestUtilities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using NUnit.Framework;
+
+namespace CryptoManager.Net.Server.Tests.Copytrading
+{
+    /// <summary>
+    /// Covers CopyLink.OutOfSyncRecoveryMode == Automatic: CopyTradeExecutor.EvaluateAutomaticRecoveryAsync,
+    /// wired into the same RequiresManualSync gate HandleEntryFilledAsync/HandleEntryOrderPlacedAsync already
+    /// had (Manual mode's behavior, tested here too, must stay unchanged).
+    /// </summary>
+    public class AutomaticRecoveryTests
+    {
+        private sealed class Fixture
+        {
+            public CopyTradeExecutor Executor { get; }
+            public TrackerContext DbContext { get; }
+            public FakeExchangeState ExchangeState { get; }
+
+            public Fixture(TrackerContext dbContext, Dictionary<string, string?>? configOverrides = null)
+            {
+                DbContext = dbContext;
+                ExchangeState = new FakeExchangeState();
+                var configuration = new ConfigurationBuilder().AddInMemoryCollection(configOverrides ?? []).Build();
+                var accountResolver = new AccountResolver(dbContext);
+                var copyJournal = new CopyJournal(dbContext);
+                var clientFactory = new FakeChildTradingClientFactory(ExchangeState);
+                var volumeCalculator = new VolumeCalculator(configuration);
+                Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance);
+            }
+        }
+
+        private static SharedPosition Position(string baseAsset, string quoteAsset, decimal size, decimal? entryPrice, SharedPositionSide side = SharedPositionSide.Long)
+            => new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), $"{baseAsset}{quoteAsset}", size, DateTime.UtcNow) { PositionSide = side, AverageOpenPrice = entryPrice };
+
+        private static async Task<(int GroupId, int LinkId, int MasterAccountId, int ChildAccountId)> SeedGroupWithLinkAsync(
+            TrackerContext db, CopyLinkRecoveryMode recoveryMode, decimal factor = 1.0m, bool requiresManualSync = true)
+        {
+            var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
+            var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
+            db.UserApiKeys.AddRange(master, child);
+            await db.SaveChangesAsync();
+
+            var group = new CopyGroup { UserId = 1, Name = "G", MasterAccountId = master.Id, MasterTradingMode = TradingMode.PerpetualLinear, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+            db.CopyGroups.Add(group);
+            await db.SaveChangesAsync();
+
+            var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = factor, Enabled = true, RequiresManualSync = requiresManualSync, OutOfSyncRecoveryMode = recoveryMode };
+            db.CopyLinks.Add(link);
+            await db.SaveChangesAsync();
+
+            return (group.Id, link.Id, master.Id, child.Id);
+        }
+
+        private static MasterEvent EntryEvent(int groupId, int masterAccountId, decimal qty, decimal price, string orderId = "master-order-1")
+            => new MasterEvent { GroupId = groupId, MasterAccountId = masterAccountId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.EntryFilled, Qty = qty, Price = price, ExchangeOrderId = orderId, Timestamp = DateTime.UtcNow, PositionSide = SharedPositionSide.Long };
+
+        [Test]
+        public async Task ChildFlat_FillPriceBetterThanMasterAverage_OpensAtFullTargetSize()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+            // Child is flat - no position seeded.
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 49000m); // lower than Master's 50000 avg -> better for a Long
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1));
+            Assert.That(fixture.ExchangeState.Orders[0].Quantity, Is.EqualTo(1.0m));
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+        }
+
+        [Test]
+        public async Task ChildFlat_FillPriceWorseThanMasterAverage_StaysRejectedNoOrderPlaced()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 51000m); // higher than 50000 -> worse for a Long
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoveryWaitingForBetterPrice"));
+
+            var link = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link.RequiresManualSync, Is.True); // stays flagged - still waiting
+        }
+
+        [Test]
+        public async Task ChildPartiallySized_EnlargingWouldImproveBlendedAverage_EnlargedToFullTargetSize()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, 52000m));
+
+            // gap = 2.0 - 1.0 = 1.0 @ 48000 -> blended = (1.0*52000 + 1.0*48000) / 2.0 = 50000, better than 52000 for a Long.
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 48000m);
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1));
+            Assert.That(fixture.ExchangeState.Orders[0].Quantity, Is.EqualTo(1.0m)); // the gap, bringing Child to 2.0 total
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+        }
+
+        [Test]
+        public async Task ChildPartiallySized_EnlargingWouldWorsenBlendedAverage_StaysRejectedNoOrderPlaced()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, 52000m));
+
+            // gap = 1.0 @ 60000 -> blended = (1.0*52000 + 1.0*60000) / 2.0 = 56000, worse than 52000 for a Long.
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 60000m);
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoveryWaitingForBetterPrice"));
+        }
+
+        [Test]
+        public async Task ManualMode_StillRejectsOutrightRegardlessOfPrice()
+        {
+            // Regression guard: Manual (the default) must keep today's behavior unchanged - never calls
+            // EvaluateAutomaticRecoveryAsync at all, even when the price would otherwise be favorable.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Manual);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 40000m); // clearly favorable, must not matter for Manual
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("ManualSyncRequired"));
+        }
+
+        [Test]
+        public async Task ExitEvent_RunsUnconditionallyRegardlessOfRecoveryModeOrFlag()
+        {
+            // Regression guard: HandleExitFilledAsync must never consult RequiresManualSync/recovery mode -
+            // exits/loss-avoidance always run, exactly as before this feature existed.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            var openTrade = new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "master-entry-1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1.0m,
+                MasterEntryPrice = 50000m,
+                ChildQty = 1.0m,
+                ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            };
+            db.CopyTrades.Add(openTrade);
+            await db.SaveChangesAsync();
+
+            var exitEvent = new MasterEvent { GroupId = groupId, MasterAccountId = masterAccountId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = 1.0m, Price = 51000m, ExchangeOrderId = "master-exit-1", Timestamp = DateTime.UtcNow, PositionSide = SharedPositionSide.Long };
+            await fixture.Executor.HandleExitFilledAsync(groupId, linkId, exitEvent, CancellationToken.None);
+
+            var trade = await db.CopyTrades.SingleAsync(x => x.Id == openTrade.Id);
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
+        }
+    }
+}

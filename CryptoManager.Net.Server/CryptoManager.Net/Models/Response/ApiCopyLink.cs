@@ -1,3 +1,5 @@
+using CryptoManager.Net.Database.Models;
+
 namespace CryptoManager.Net.Models.Response
 {
     public record ApiCopyLink
@@ -14,5 +16,6 @@ namespace CryptoManager.Net.Models.Response
         public decimal? TrailingSlPct { get; set; }
         public bool Enabled { get; set; }
         public bool RequiresManualSync { get; set; }
+        public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; }
     }
 }

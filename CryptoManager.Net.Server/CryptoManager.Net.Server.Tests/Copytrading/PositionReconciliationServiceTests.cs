@@ -51,7 +51,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         private static async Task<(int GroupId, int LinkId, int MasterAccountId)> SeedGroupWithLinkAsync(
-            TrackerContext db, bool linkEnabled = true, CopyGroupStatus groupStatus = CopyGroupStatus.Active, TradingMode mode = TradingMode.PerpetualLinear)
+            TrackerContext db, bool linkEnabled = true, CopyGroupStatus groupStatus = CopyGroupStatus.Active, TradingMode mode = TradingMode.PerpetualLinear,
+            CopyLinkRecoveryMode recoveryMode = CopyLinkRecoveryMode.Manual, decimal factor = 1.0m)
         {
             var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
             var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
@@ -62,7 +63,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             db.CopyGroups.Add(group);
             await db.SaveChangesAsync();
 
-            var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = 1.0m, Enabled = linkEnabled };
+            var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = factor, Enabled = linkEnabled, OutOfSyncRecoveryMode = recoveryMode };
             db.CopyLinks.Add(link);
             await db.SaveChangesAsync();
 
@@ -952,6 +953,112 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.ExchangeState.Orders, Is.Empty); // never auto-flips - the dashboard's manual "Copy" button is required
             using var verifyDb = fixture.CreateDbContext();
             Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True);
+        }
+
+        // --- CopyLinkRecoveryMode.Automatic's second trigger: TryOpportunisticAutomaticRecoveryAsync
+        // (reported live: SUSHIUSDT's Short grew during a server outage - RequiresManualSync flagged
+        // correctly, but nothing ever re-synced it, because MasterOrderClassifier.ClassifyPositionDiff never
+        // synthesizes an EntryFilled from a pure position-poll diff, only ExitFilled - Automatic mode's
+        // event-driven trigger (CopyTradeExecutor.EvaluateAutomaticRecoveryAsync) never got anything to
+        // react to). This publishes a synthetic MasterEntryFilled event onto the same channel
+        // CopyEngineService consumes, but only when a live-price pre-check already finds it favorable -
+        // never for the "still waiting" case, so a slow market can't spam Rejected CopyTrade rows every
+        // sweep (risking CheckAndApplyDailyLimitBrakeAsync's 24h counter). ---
+
+        [Test]
+        public async Task ReconcileAllAsync_AutomaticModeChildUndersizedAtFavorablePrice_PublishesSyntheticEntryEvent()
+        {
+            using var fixture = new Fixture();
+            int groupId, linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (groupId, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 52000m));
+            // gap = 1.0 @ live price 48000 -> blended = (1.0*52000 + 1.0*48000) / 2.0 = 50000, better than 52000 for a Long.
+            fixture.ExchangeState.LastPrice = 48000m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var item), Is.True);
+            var evt = item!.Data.Single();
+            Assert.That(evt.Type, Is.EqualTo(MasterEventType.EntryFilled));
+            Assert.That(evt.GroupId, Is.EqualTo(groupId));
+            Assert.That(evt.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(evt.PositionSide, Is.EqualTo(SharedPositionSide.Long));
+            Assert.That(evt.Price, Is.EqualTo(48000m));
+            Assert.That(evt.Qty, Is.EqualTo(2.0m)); // Master's current full position size
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False); // exactly one
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_AutomaticModeChildUndersizedAtUnfavorablePrice_PublishesNothing()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 52000m));
+            // gap = 1.0 @ live price 60000 -> blended = (1.0*52000 + 1.0*60000) / 2.0 = 56000, worse than 52000 for a Long.
+            fixture.ExchangeState.LastPrice = 60000m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True); // still flagged, just no event published
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_ManualModeEvenAtFavorablePrice_PublishesNothing()
+        {
+            // Regression guard: this new mechanism must only ever fire for Automatic - Manual's behavior
+            // (flag-only, human clicks Copy) must stay completely unaffected.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Manual);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 52000m));
+            fixture.ExchangeState.LastPrice = 40000m; // clearly favorable - must not matter for Manual
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_AutomaticModeChildOversized_PublishesNothing()
+        {
+            // A Child that needs to SHRINK (not grow) is left for the exit-divergence pass/manual review -
+            // this mechanism only ever handles the "undersized/flat, needs to grow" case.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m)); // already double the target
+            fixture.ExchangeState.LastPrice = 40000m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
         }
     }
 }

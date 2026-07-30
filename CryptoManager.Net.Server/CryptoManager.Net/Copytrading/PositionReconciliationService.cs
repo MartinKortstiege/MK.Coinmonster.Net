@@ -340,24 +340,24 @@ namespace CryptoManager.Net.Copytrading
         /// </summary>
         private async Task ReconcileSyncStatusAsync(CopyGroup group, List<CopyLink> enabledLinks, IReadOnlyList<SharedPosition> masterPositions, TrackerContext db, CancellationToken ct)
         {
-            // Signed (positive = Long, negative = Short - see CopySyncCalculator.SignedQty) so the comparison
-            // below catches both magnitude drift and the Child sitting on the wrong side entirely. Keyed by
-            // (Symbol, PositionSide) - NOT symbol alone - since Hedge-mode accounts can hold independent
-            // Long AND Short positions for the same symbol simultaneously, each needing its own comparison.
-            var masterQtyByPosition = masterPositions
+            // Keyed by (Symbol, PositionSide) - NOT symbol alone - since Hedge-mode accounts can hold
+            // independent Long AND Short positions for the same symbol simultaneously, each needing its own
+            // comparison. Keeps the actual SharedPosition (not just the signed qty) - TryOpportunisticAutomaticRecoveryAsync
+            // below needs AverageOpenPrice too.
+            var openMasterPositionsByKey = masterPositions
                 .Where(x => x.PositionSize != 0)
-                .ToDictionary(x => (x.Symbol, x.PositionSide), x => CopySyncCalculator.SignedQty(x.PositionSize, x.PositionSide));
+                .ToDictionary(x => (x.Symbol, x.PositionSide));
 
             foreach (var link in enabledLinks)
             {
                 bool inSync;
-                if (masterQtyByPosition.Count == 0)
+                IReadOnlyList<SharedPosition> childPositions = [];
+                if (openMasterPositionsByKey.Count == 0)
                 {
                     inSync = true; // Master flat everywhere - trivially in sync, nothing to compare.
                 }
                 else
                 {
-                    IReadOnlyList<SharedPosition> childPositions;
                     try
                     {
                         var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
@@ -370,8 +370,9 @@ namespace CryptoManager.Net.Copytrading
                     }
 
                     inSync = true;
-                    foreach (var ((symbol, side), signedMasterQty) in masterQtyByPosition)
+                    foreach (var ((symbol, side), masterPosition) in openMasterPositionsByKey)
                     {
+                        var signedMasterQty = CopySyncCalculator.SignedQty(masterPosition.PositionSize, side);
                         var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
                         var signedChildQty = childPosition == null ? 0m : CopySyncCalculator.SignedQty(childPosition.PositionSize, childPosition.PositionSide);
                         if (!CopySyncCalculator.IsInSync(signedMasterQty, link.Factor, signedChildQty))
@@ -383,11 +384,95 @@ namespace CryptoManager.Net.Copytrading
                 {
                     if (link.RequiresManualSync)
                         await SetRequiresManualSyncAsync(group, link, false, db, ct);
+                    continue;
                 }
-                else if (!link.RequiresManualSync)
-                {
+
+                if (!link.RequiresManualSync)
                     await SetRequiresManualSyncAsync(group, link, true, db, ct);
+
+                if (link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic)
+                    await TryOpportunisticAutomaticRecoveryAsync(group, link, openMasterPositionsByKey, childPositions, ct);
+            }
+        }
+
+        /// <summary>
+        /// Automatic mode's second recovery trigger, alongside CopyTradeExecutor's live-entry-fill-event one
+        /// (EvaluateAutomaticRecoveryAsync): a divergence discovered purely via position polling - e.g. a
+        /// Master fill that happened entirely during a server outage - never produces a MasterEntryFilled
+        /// event to react to (MasterOrderClassifier.ClassifyPositionDiff only ever synthesizes ExitFilled
+        /// from a poll diff, never an entry - see its doc comment). Without this, an Automatic link could
+        /// stay stuck waiting for "the next Master action" forever if the Master never trades that symbol
+        /// again - confirmed live: SUSHIUSDT's Short grew during an outage, RequiresManualSync flipped true,
+        /// but nothing ever re-synced it since no entry-fill event existed to react to.
+        ///
+        /// Only eligible when the Child needs to GROW (same direction as Master, undersized or flat) - an
+        /// oversized or wrong-side Child is left for the exit-divergence pass/manual review, unchanged.
+        ///
+        /// Deliberately pre-checks favorability here (using a live ticker price - there's no fill price to
+        /// react to) and only publishes a synthetic MasterEntryFilled event once it's already favorable. If
+        /// not favorable, nothing is published/recorded at all, so every sweep gets a free re-check without
+        /// ever spamming a Rejected CopyTrade row - HandleEntryFilledAsync's event-driven path would
+        /// otherwise create one per attempt, risking tripping CheckAndApplyDailyLimitBrakeAsync's 24h
+        /// counter on a slow-moving market. The synthetic event's ExchangeOrderId is stable per distinct
+        /// Master position size (not time-varying): HandleEntryFilledAsync's own "already-finished trade for
+        /// this MasterOrderId" duplicate check makes a repeat publish for the same size a safe no-op once
+        /// the first attempt has been processed either way - it only becomes eligible to fire again once the
+        /// Master's position size itself changes. CopyTradeExecutor.EvaluateAutomaticRecoveryAsync
+        /// independently re-confirms favorability once the event actually arrives - this is only a gate on
+        /// whether to bother publishing at all, not a replacement for that check.
+        /// </summary>
+        private async Task TryOpportunisticAutomaticRecoveryAsync(CopyGroup group, CopyLink link, Dictionary<(string Symbol, SharedPositionSide Side), SharedPosition> openMasterPositionsByKey, IReadOnlyList<SharedPosition> childPositions, CancellationToken ct)
+        {
+            foreach (var ((symbol, side), masterPosition) in openMasterPositionsByKey)
+            {
+                var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+                var signedMasterQty = CopySyncCalculator.SignedQty(masterPosition.PositionSize, side);
+                var signedChildQty = childPosition == null ? 0m : CopySyncCalculator.SignedQty(childPosition.PositionSize, childPosition.PositionSide);
+                if (CopySyncCalculator.IsInSync(signedMasterQty, link.Factor, signedChildQty))
+                    continue;
+
+                var desiredSignedChildQty = signedMasterQty * link.Factor;
+                if (signedChildQty != 0m && Math.Sign(desiredSignedChildQty) != Math.Sign(signedChildQty))
+                    continue; // Child sitting on the wrong side entirely - manual review, not this path
+                if (Math.Abs(signedChildQty) >= Math.Abs(desiredSignedChildQty))
+                    continue; // Child is oversized, not undersized - a reduction, not this path's concern
+
+                var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(masterPosition);
+                decimal? livePrice;
+                try
+                {
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                 }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "PositionReconciliationService: failed to fetch a live price for opportunistic automatic recovery, group {GroupId} link {LinkId} symbol {Symbol}", group.Id, link.Id, symbol);
+                    continue;
+                }
+                if (livePrice is not > 0)
+                    continue;
+
+                if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(livePrice.Value, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, side))
+                    continue;
+
+                _logger.LogInformation("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - opportunistic automatic recovery favorable at live price {Price}, publishing synthetic entry event", group.Id, link.Id, symbol, side, livePrice.Value);
+
+                var evt = new MasterEvent
+                {
+                    GroupId = group.Id,
+                    MasterAccountId = group.MasterAccountId,
+                    Symbol = symbol,
+                    BaseAsset = baseAsset,
+                    QuoteAsset = quoteAsset,
+                    Type = MasterEventType.EntryFilled,
+                    Qty = masterPosition.PositionSize,
+                    Price = livePrice.Value,
+                    PositionSide = side,
+                    ExchangeOrderId = $"reconcile-autorecovery|{symbol}|{side}|{masterPosition.PositionSize:0.########}",
+                    Timestamp = DateTime.UtcNow
+                };
+
+                await _publishOutput.PublishAsync(new PublishItem<MasterEvent>(symbol) { Data = [evt] });
             }
         }
 

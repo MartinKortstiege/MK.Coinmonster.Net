@@ -99,8 +99,8 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="Status">
-                    <MudTooltip Text="@(context.Data.IsInSync ? "In sync" : "Out of sync - manual Copy required")">
-                        <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@(context.Data.IsInSync ? Color.Success : Color.Error)" Size="Size.Small" />
+                    <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
+                        <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
                     </MudTooltip>
                 </MudTd>
                 <MudTd DataLabel="Symbol">
@@ -237,11 +237,32 @@ else if (_connectionIssues)
     private bool _pnlUsePercent;
     // Additive to whichever of Symbol/Value/Pnl is active, not an alternative to it (explicit requirement):
     // rows needing a Copy are grouped to the top first, then ordered by the selected field within each group.
-    private bool _copyFirst;
+    // Defaults to on (combined with the default Symbol-ascending sort below) - explicit ask: positions
+    // needing attention should be on top as soon as the page loads, not only after the user toggles it.
+    private bool _copyFirst = true;
 
     // Mirrors the Copy button's own Disabled condition exactly (RowTemplate below) - kept as one shared
     // predicate so "needs Copy" always means the same thing for both the button and the Copy-first sort.
     private static bool CanCopy(PositionRow row) => !row.Data.IsInSync && row.Data.MasterQty != 0 && row.Data.ChildSymbolTradable && !row.IsSyncing;
+
+    // The page only ever shows one child/link at a time (_selectedChildAccountId), so the status dot's
+    // yellow-vs-red distinction is derived client-side from that single link's already-loaded
+    // OutOfSyncRecoveryMode - no server/API change needed for this.
+    private CopyLinkRecoveryMode SelectedLinkRecoveryMode =>
+        _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.OutOfSyncRecoveryMode ?? CopyLinkRecoveryMode.Manual;
+
+    private Color StatusColor(bool isInSync) => isInSync
+        ? Color.Success
+        : SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
+
+    private string StatusTooltip(bool isInSync)
+    {
+        if (isInSync)
+            return "In sync";
+        return SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+            ? "Out of sync - wird automatisch synchronisiert, sobald der Preis günstig ist"
+            : "Out of sync - manual Copy required";
+    }
 
     private void SetSort(SortField field)
     {

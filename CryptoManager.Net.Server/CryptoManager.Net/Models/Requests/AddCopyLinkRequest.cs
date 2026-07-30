@@ -1,3 +1,5 @@
+using CryptoManager.Net.Database.Models;
+
 namespace CryptoManager.Net.Models.Requests
 {
     public class AddCopyLinkRequest
@@ -9,5 +11,6 @@ namespace CryptoManager.Net.Models.Requests
         public decimal? MaxSlPct { get; set; }
         public decimal? TrailingSlPct { get; set; }
         public bool Enabled { get; set; } = true;
+        public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
     }
 }

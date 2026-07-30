@@ -51,5 +51,34 @@ namespace CryptoManager.Net.Copytrading
                 ? (position.Symbol[..^quoteAsset.Length], quoteAsset)
                 : (string.Empty, string.Empty);
         }
+
+        /// <summary>Direction-aware "is this price better" - Long: lower is better, Short: higher is better.</summary>
+        public static bool IsBetterPrice(decimal candidate, decimal reference, SharedPositionSide side) =>
+            side == SharedPositionSide.Short ? candidate > reference : candidate < reference;
+
+        /// <summary>
+        /// CopyLinkRecoveryMode.Automatic's price-improvement rule (see that enum's doc comment) - shared by
+        /// CopyTradeExecutor.EvaluateAutomaticRecoveryAsync (reacting to a live Master entry-fill event,
+        /// candidatePrice = that fill's price) and PositionReconciliationService (opportunistically
+        /// re-checking a divergence discovered via position polling - no live fill price to react to there,
+        /// a live ticker price is used as candidatePrice instead). Never enlarges into a worse average -
+        /// returns false (not favorable) whenever there isn't enough information to be sure.
+        /// </summary>
+        public static bool IsAutomaticRecoveryFavorable(decimal candidatePrice, decimal masterQty, decimal factor, decimal? masterAveragePrice, SharedPosition? childPosition, SharedPositionSide side)
+        {
+            if (childPosition == null || childPosition.PositionSize == 0)
+                return masterAveragePrice is > 0 && IsBetterPrice(candidatePrice, masterAveragePrice.Value, side);
+
+            if (childPosition.AverageOpenPrice is not > 0)
+                return false;
+
+            var desiredChildQty = masterQty * factor;
+            var gapQty = desiredChildQty - childPosition.PositionSize;
+            if (gapQty <= 0m)
+                return false; // Already at or above target size - nothing to catch up
+
+            var blendedAvg = (childPosition.PositionSize * childPosition.AverageOpenPrice.Value + gapQty * candidatePrice) / (childPosition.PositionSize + gapQty);
+            return IsBetterPrice(blendedAvg, childPosition.AverageOpenPrice.Value, side);
+        }
     }
 }

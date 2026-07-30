@@ -298,7 +298,8 @@ namespace CryptoManager.Net.Controllers
                 MinProfitAmount = request.MinProfitAmount,
                 MaxSlPct = request.MaxSlPct,
                 TrailingSlPct = request.TrailingSlPct,
-                Enabled = request.Enabled
+                Enabled = request.Enabled,
+                OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode
             };
             _dbContext.CopyLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -332,6 +333,7 @@ namespace CryptoManager.Net.Controllers
             link.MaxSlPct = request.MaxSlPct;
             link.TrailingSlPct = request.TrailingSlPct;
             link.Enabled = request.Enabled;
+            link.OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode;
             await _dbContext.SaveChangesAsync();
 
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkUpdated,
@@ -801,7 +803,8 @@ namespace CryptoManager.Net.Controllers
             MaxSlPct = link.MaxSlPct,
             TrailingSlPct = link.TrailingSlPct,
             Enabled = link.Enabled,
-            RequiresManualSync = link.RequiresManualSync
+            RequiresManualSync = link.RequiresManualSync,
+            OutOfSyncRecoveryMode = link.OutOfSyncRecoveryMode
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new
@@ -812,7 +815,8 @@ namespace CryptoManager.Net.Controllers
             link.MinProfitAmount,
             link.MaxSlPct,
             link.TrailingSlPct,
-            link.Enabled
+            link.Enabled,
+            link.OutOfSyncRecoveryMode
         };
     }
 }

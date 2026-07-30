@@ -1,5 +1,14 @@
 namespace CryptoManager.Net.UI.Models.ApiModels.Response
 {
+    // Mirrors the server's CryptoManager.Net.Database.Models.CopyLinkRecoveryMode - no shared project, so
+    // every enum used in an API DTO gets hand-mirrored here (same pattern as CopyGroupStatus/TradingMode
+    // just below in ApiCopyGroup.cs).
+    public enum CopyLinkRecoveryMode
+    {
+        Manual,
+        Automatic
+    }
+
     public record ApiCopyLink
     {
         public int Id { get; set; }
@@ -14,5 +23,6 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? TrailingSlPct { get; set; }
         public bool Enabled { get; set; }
         public bool RequiresManualSync { get; set; }
+        public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; }
     }
 }

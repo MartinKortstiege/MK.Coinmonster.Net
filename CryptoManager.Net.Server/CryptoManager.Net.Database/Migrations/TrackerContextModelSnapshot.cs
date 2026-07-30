@@ -163,6 +163,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
 
+                    b.Property<int>("OutOfSyncRecoveryMode")
+                        .HasColumnType("int");
+
                     b.Property<bool>("RequiresManualSync")
                         .HasColumnType("bit");
 
