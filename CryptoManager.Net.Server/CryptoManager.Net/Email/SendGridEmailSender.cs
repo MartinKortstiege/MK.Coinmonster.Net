@@ -13,15 +13,16 @@ namespace CryptoManager.Net.Email
         public SendGridEmailSender(IConfiguration configuration, ILogger<SendGridEmailSender> logger)
         {
             _logger = logger;
-            // SENDGRID_APIKEY takes precedence over Email:SendGridApiKey - lets the key live in a plain
-            // env var (e.g. on the local Runtime machine) without needing the ASP.NET Core
-            // Section__Key double-underscore naming (IConfiguration's env var provider would otherwise
-            // need "Email__SendGridApiKey" to bind to "Email:SendGridApiKey"). In Azure, the Bicep-managed
-            // Key-Vault-backed app setting is named "Email__SendGridApiKey" and binds via the normal path
-            // instead - see infra/main.bicep.
-            _apiKey = Environment.GetEnvironmentVariable("SENDGRID_APIKEY") is { Length: > 0 } envKey
-                ? envKey
-                : configuration["Email:SendGridApiKey"];
+            // Email:SendGridApiKey wins whenever explicitly configured (this is also how Azure's real
+            // value arrives - the Bicep-managed Key-Vault-backed app setting "Email__SendGridApiKey" binds
+            // into config automatically via the standard Section__Key convention, see infra/main.bicep).
+            // SENDGRID_APIKEY is only a fallback for when config has nothing - lets the key live in a
+            // plain env var on the local Runtime machine instead. Fallback, not override: an env var set
+            // on the machine must never silently outrank a value a caller (e.g. a test) explicitly
+            // configured.
+            _apiKey = !string.IsNullOrEmpty(configuration["Email:SendGridApiKey"])
+                ? configuration["Email:SendGridApiKey"]
+                : Environment.GetEnvironmentVariable("SENDGRID_APIKEY");
             _fromAddress = configuration["Email:FromAddress"] ?? "noreply@cryptomanager.net";
             _fromName = configuration["Email:FromName"] ?? "CryptoManager.Net";
         }

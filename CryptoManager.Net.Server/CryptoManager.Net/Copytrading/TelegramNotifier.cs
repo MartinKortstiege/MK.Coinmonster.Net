@@ -15,7 +15,16 @@ namespace CryptoManager.Net.Copytrading
         {
             _httpClient = httpClient;
             _logger = logger;
-            _botToken = configuration["Telegram:BotToken"];
+            // Telegram:BotToken wins whenever explicitly configured (this is also how Azure's real value
+            // arrives - the Bicep-managed Key-Vault-backed app setting "Telegram__BotToken" binds into
+            // config automatically via the standard Section__Key convention, see infra/main.bicep).
+            // CRYPTOMANAGER_TELEGRAM_DEV_APIKEY is only a fallback for when config has nothing - lets the
+            // token live in a plain env var on the local Runtime machine instead. Fallback, not override:
+            // an env var set on the machine must never silently outrank a value a caller (e.g. a test)
+            // explicitly configured.
+            _botToken = !string.IsNullOrEmpty(configuration["Telegram:BotToken"])
+                ? configuration["Telegram:BotToken"]
+                : Environment.GetEnvironmentVariable("CRYPTOMANAGER_TELEGRAM_DEV_APIKEY");
             _chatId = configuration["Telegram:ChatId"];
         }
 
