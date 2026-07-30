@@ -1,3 +1,17 @@
+## 🟢 Feature: Production Azure infrastructure + deployment scripts (separate subscription)
+
+Part of the production-readiness rollout (`doc/Production-Readiness.md`, steps 2+5). `infra/main.bicep`
+(previously dev-only, hardcoded F1/no-Always-On/free-limit SQL) is now parameterized
+(`appServicePlanSkuName`/`appServicePlanSkuTier`/`alwaysOn`/`sqlAutoPauseDelay`/`sqlUseFreeLimit`) so the
+same template serves both environments - `infra/main.parameters.json` (dev, unchanged behavior) and the
+new `infra/main.parameters.prod.json` (B1 Basic + Always On, SQL without auto-pause or the free-limit
+offer). Prod targets a separate Azure subscription (`8f76793e-56ad-4e01-ae9b-819be7464c38`), isolating it
+from anything that happens in `dev`. Three new root-level scripts (`DeployServer.Prod.ps1`,
+`DeployUi.Prod.ps1`, `UpdateDatabase.Prod.ps1`) mirror the existing dev scripts but are fixed to the prod
+subscription/resource names - no parameter to get wrong and deploy to the wrong environment. None of this
+has been executed against the real subscription yet - provisioning/deploying real, billable infrastructure
+is left as an explicit user-run step, documented in `infra/README.md` ("Prod-Umgebung").
+
 ## 🟢 Feature: Telegram alerting for Copytrading journal Warning/Error entries
 
 Part of the production-readiness rollout (`doc/Production-Readiness.md`) - closed the "no alerting exists

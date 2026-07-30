@@ -1,6 +1,7 @@
 # Azure-Infrastruktur für CryptoManager.Net
 
-Bicep-Template für die Dev-Umgebung von CryptoManager.Net. Erstellt:
+Gemeinsames Bicep-Template für die Dev- und Prod-Umgebung von CryptoManager.Net (per `environment`-Parameter
+und SKU-Parametern unterschieden - siehe Abschnitt "Prod-Umgebung" unten). Erstellt:
 
 | Ressource | Name | SKU/Tier |
 |---|---|---|
@@ -199,3 +200,64 @@ az group delete --name rg-cryptomanager-dev-chc --yes
 
 Löscht **alle** Ressourcen inkl. SQL-Datenbank und Key Vault (Soft-Delete für den Key Vault ist
 aktiv, d. h. der Name bleibt danach noch einige Tage reserviert/wiederherstellbar).
+
+## Prod-Umgebung
+
+Läuft auf einer **separaten Azure-Subscription** (`8f76793e-56ad-4e01-ae9b-819be7464c38`) - komplett
+getrennt von der Dev-Subscription oben, damit ein Fehler/Kostenproblem in `dev` nie das Echtgeld-Setup in
+`prod` berühren kann. Gleiches Bicep-Template, andere Parameter (`main.parameters.prod.json`):
+**B1 Basic** statt F1 Free (Always On möglich), SQL **ohne Auto-Pause** und **ohne** Free-Limit (das
+Free-Limit ist ohnehin nur 1× pro Subscription nutzbar - `prod` soll `dev`s Free-Tier-Kontingent nicht
+antasten und braucht die planbare Kapazität). Details/Begründung: `doc/Production-Readiness.md`.
+
+### Einmalig: Resource Group auf der Prod-Subscription anlegen
+
+```bash
+az account set --subscription 8f76793e-56ad-4e01-ae9b-819be7464c38
+
+az group create \
+  --name rg-cryptomanager-prod-chc \
+  --location switzerlandnorth
+```
+
+### Infrastruktur deployen
+
+```bash
+az deployment group create \
+  --resource-group rg-cryptomanager-prod-chc \
+  --template-file main.bicep \
+  --parameters main.parameters.prod.json \
+  --parameters sqlAdminPassword='<starkes-passwort, unabhängig vom dev-Passwort>' \
+  --parameters jwtSecret='<neuer, zufälliger-string - NICHT den dev-Wert wiederverwenden>' \
+  --parameters openExchangeRatesApiKey='<optional>' \
+  --parameters telegramBotToken='<empfohlen für prod, siehe oben>' \
+  --parameters telegramChatId='<empfohlen für prod>'
+```
+
+Gleiches Prinzip wie bei `dev`: Secrets werden nicht committet, sondern beim Deployment übergeben (oder
+über eine nicht committete `main.prod.local.json`, siehe `.gitignore`-Muster oben).
+
+### Applikation deployen
+
+Drei eigene Skripte im Repo-Root, identisch zu den Dev-Skripten aber fest auf die Prod-Subscription/
+-Ressourcennamen verdrahtet (`app-cryptomanager-*-prod-chc`, `sql-cryptomanager-prod-chc`) - **kein**
+Parameter nötig, um versehentlich in die falsche Umgebung zu deployen:
+
+```powershell
+.\UpdateDatabase.Prod.ps1
+.\DeployServer.Prod.ps1
+.\DeployUi.Prod.ps1
+```
+
+Wie bei `DeployUi.ps1`: vor dem ersten Deploy bzw. nach jeder Änderung der API-URL/App-Insights-Ressource
+muss `CryptoManager.Net.UI/wwwroot/appsettings.json` auf die **Prod**-Deployment-Outputs (`apiAppUrl`,
+`appInsightsConnectionString` aus dem Prod-Deployment) gepflegt werden, bevor `DeployUi.Prod.ps1` läuft.
+
+### Aufräumen (Prod)
+
+```bash
+az account set --subscription 8f76793e-56ad-4e01-ae9b-819be7464c38
+az group delete --name rg-cryptomanager-prod-chc --yes
+```
+
+**Vorsicht**: löscht die Prod-Datenbank inkl. aller Live-Trading-Daten. Nur mit Bedacht ausführen.

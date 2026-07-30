@@ -39,6 +39,21 @@ param telegramBotToken string = ''
 @description('Telegram chat id to send alerts to (optional, leave empty to disable)')
 param telegramChatId string = ''
 
+@description('App Service Plan SKU name (e.g. F1 for dev, B1 for prod - B1+ required for Always On)')
+param appServicePlanSkuName string = 'F1'
+
+@description('App Service Plan SKU tier (Free/Basic/...)')
+param appServicePlanSkuTier string = 'Free'
+
+@description('Whether the web apps stay warm instead of unloading when idle - not available on the Free (F1) tier, required for 24/7 real-money operation (see doc/Production-Readiness.md)')
+param alwaysOn bool = false
+
+@description('SQL serverless auto-pause delay in minutes, or -1 to disable auto-pause entirely (recommended for prod - see doc/Production-Readiness.md)')
+param sqlAutoPauseDelay int = 60
+
+@description('Whether to use the Azure SQL free-limit offer (max. 1 per subscription) - should be false for prod so dev keeps the free tier uncontested')
+param sqlUseFreeLimit bool = true
+
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
@@ -171,28 +186,28 @@ resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
     family: 'Gen5'
     capacity: 2
   }
-  properties: {
-    autoPauseDelay: 60
+  properties: union({
+    autoPauseDelay: sqlAutoPauseDelay
     minCapacity: json('0.5')
-    useFreeLimit: true
-    freeLimitExhaustionBehavior: 'AutoPause'
+    useFreeLimit: sqlUseFreeLimit
     maxSizeBytes: 34359738368
     zoneRedundant: false
-  }
+  }, sqlUseFreeLimit ? { freeLimitExhaustionBehavior: 'AutoPause' } : {})
 }
 
 // ---------------------------------------------------------------------------
-// App Service Plan (Free F1, Windows, shared by both web apps)
+// App Service Plan (Free F1 by default for dev, Windows, shared by both web apps -
+// pass appServicePlanSkuName='B1'/appServicePlanSkuTier='Basic'/alwaysOn=true for prod)
 // ---------------------------------------------------------------------------
 resource appServicePlan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: planName
   location: location
   kind: 'app'
   sku: {
-    name: 'F1'
-    tier: 'Free'
-    size: 'F1'
-    family: 'F'
+    name: appServicePlanSkuName
+    tier: appServicePlanSkuTier
+    size: appServicePlanSkuName
+    family: toUpper(substring(appServicePlanSkuName, 0, 1))
     capacity: 1
   }
   properties: {
@@ -215,7 +230,7 @@ resource apiApp 'Microsoft.Web/sites@2023-12-01' = {
     httpsOnly: true
     siteConfig: {
       netFrameworkVersion: 'v10.0'
-      alwaysOn: false // not available on the Free tier
+      alwaysOn: alwaysOn // not available on the Free (F1) tier - defaults to false, pass true for prod
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       appSettings: [
@@ -267,7 +282,7 @@ resource uiApp 'Microsoft.Web/sites@2023-12-01' = {
     serverFarmId: appServicePlan.id
     httpsOnly: true
     siteConfig: {
-      alwaysOn: false // not available on the Free tier
+      alwaysOn: alwaysOn // not available on the Free (F1) tier - defaults to false, pass true for prod
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       defaultDocuments: [

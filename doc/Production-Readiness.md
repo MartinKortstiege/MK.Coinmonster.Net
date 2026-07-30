@@ -85,8 +85,12 @@ development and the `MasterSimulator` test tool - just not the pilot itself.
 Executed step by step per explicit request, documentation + a commit after every step:
 
 1. [x] This document.
-2. [ ] Azure production infrastructure (B1 App Service + Always On, SQL sizing) - **on a separate Azure
-   subscription** from `dev`.
+2. [x] Azure production infrastructure template ready: `infra/main.bicep` parameterized
+   (`appServicePlanSkuName`/`Tier`, `alwaysOn`, `sqlAutoPauseDelay`, `sqlUseFreeLimit`), new
+   `infra/main.parameters.prod.json` (B1 Basic, Always On, SQL without auto-pause/free-limit), targeting
+   the separate Prod subscription `8f76793e-56ad-4e01-ae9b-819be7464c38` - see `infra/README.md` section
+   "Prod-Umgebung". **Not yet actually deployed** - `az deployment group create` against the real
+   subscription is a deliberate, user-run step (real cost, real infrastructure), not run automatically.
 3. [x] Telegram alerting - `CopyJournalTelegramDecorator`/`TelegramNotifier` forward every Warning/Error
    journal entry, plus an app-startup notification. `RequiresManualSync` flips are now journaled too
    (previously only `ILogger`, not `ICopyJournal` - a real gap, since only the journal reaches Telegram).
@@ -95,8 +99,18 @@ Executed step by step per explicit request, documentation + a commit after every
 4. [x] `Copytrading:DailyLinkTradeLimit` set for the `prod` environment. New
    `appsettings.Production.json` sets it to **400** (not the code default of 50, which would trip under
    the pilot's expected 50-100 trades/bot/day - see `doc/Feature Copytrading/Deployment-Tasks.md`).
-5. [ ] Production deployment scripts (`DeployServer.Prod.ps1`/`DeployUi.Prod.ps1`/`UpdateDatabase.Prod.ps1`
-   or a parameterized variant of the existing ones - targeting the separate subscription).
+5. [x] Production deployment scripts: `DeployServer.Prod.ps1`/`DeployUi.Prod.ps1`/`UpdateDatabase.Prod.ps1`
+   (repo root), fixed to the Prod subscription/resource names (`*-prod-chc`) so there's no parameter to
+   get wrong and accidentally deploy to `dev` or vice versa.
 6. [x] `EnabledExchanges` decision for `prod`: **`"Bybit"`**, moved into the base `appsettings.json` so it
    applies everywhere (local, `dev`, `prod`) without a per-environment override - see
    `doc/Feature Copytrading/Deployment-Tasks.md`.
+
+### Remaining before go-live (2026-08-01) - all real-world actions, none of them run automatically
+
+- Create the Prod resource group and run the actual `az deployment group create` against the Prod
+  subscription (`infra/README.md`, "Prod-Umgebung").
+- Get a Telegram Bot Token + Chat ID (via @BotFather) and pass them into that deployment.
+- Run `UpdateDatabase.Prod.ps1` / `DeployServer.Prod.ps1` / `DeployUi.Prod.ps1` (needs
+  `CryptoManager.Net.UI/wwwroot/appsettings.json` updated with the Prod deployment's outputs first).
+- Generate a fresh `jwtSecret` for Prod - **do not reuse the dev value**.
