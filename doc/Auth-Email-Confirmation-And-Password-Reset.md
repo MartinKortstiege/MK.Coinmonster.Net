@@ -21,7 +21,7 @@
 ## New config keys (all environments currently have these empty/default - safe no-ops)
 
 ```json
-"Email": { "SendGridApiKey": "", "FromAddress": "Info.AsbestFrei@Gmail.com", "FromName": "CryptoManager.Net" },
+"Email": { "SendGridApiKey": "", "FromAddress": "noreply@martin-kortstiege.de", "FromName": "CryptoManager.Net" },
 "PasswordResetTokenLifeTimeMinutes": 60,
 "EmailConfirmationTokenLifeTimeMinutes": 1440
 ```
@@ -39,11 +39,20 @@ when explicitly set (that's also how Azure's Key-Vault-backed value arrives, via
 as a fallback, never an override, so it can't silently outrank a value a test or a real config file set.
 
 **Sender identity requirement**: SendGrid rejects sends with HTTP 403 ("The from address does not match a
-verified Sender Identity") unless `Email:FromAddress` is verified in that SendGrid account - either via
-Single Sender Verification (SendGrid > Settings > Sender Authentication, confirmation link sent to the
-address itself) for one specific address, or Domain Authentication for an entire owned domain. Hit this
-live during rollout: `FromAddress` defaulted to a placeholder (`noreply@cryptomanager.net`) that was never
-verified - changed the default to the user's own already-verifiable address.
+verified Sender Identity") unless `Email:FromAddress` is on a domain SendGrid has verified. Two rollout
+attempts hit real deliverability problems here, in order:
+1. The initial placeholder `noreply@cryptomanager.net` was never verified at all → hard HTTP 403.
+2. `Info.AsbestFrei@Gmail.com` via **Single Sender Verification** got past the 403 (SendGrid accepted and
+   reported "processed") but never actually arrived - consumer providers like Gmail/web.de enforce strict
+   DMARC policies that cause receiving servers to silently drop or spam-filter mail relayed "from" their
+   domain by a third party. Single Sender Verification only proves mailbox ownership; it does not set up
+   SPF/DKIM alignment, so it's fundamentally unreliable for a consumer-email sender address.
+
+Fixed properly via **Domain Authentication**: `martin-kortstiege.de` (owned domain, DNS at IONOS) is now
+SendGrid-authenticated - 3 CNAME records (`emXXXX`, `s1._domainkey`, `s2._domainkey`) plus a `_dmarc` TXT
+record (`v=DMARC1; p=none;`) added at IONOS and verified in SendGrid. `FromAddress` now uses
+`noreply@martin-kortstiege.de` - any address on an authenticated domain works, no per-address verification
+needed.
 
 **Before this works for real in any deployed environment** (`dev`, `prod`, or the local
 `CryptoManager-Runtime`), a real SendGrid API key needs to be set in that environment's config (or the
