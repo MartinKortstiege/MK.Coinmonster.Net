@@ -1,3 +1,24 @@
+## 🟢 Bug: duplicate "Copied" CopyTrade rows crashed every Copy-sync for the affected symbol
+
+Live on the Runtime instance: "alle Copy-Versuche schlagen fehl" - every sync attempt threw an unhandled
+`System.InvalidOperationException: Sequence contains more than one element` from
+`CopyTradeExecutor.SyncChildToMasterAsync`'s `SingleOrDefaultAsync(... x.Status == CopyTradeStatus.Copied ...)`
+lookup. Root cause: 34 symbol/side combinations on link 7 had **two or three** simultaneously "Copied"
+rows in `CopyTrades` - a business invariant ("at most one open Copied row per link/symbol/side") that got
+violated, most likely from the burst of concurrent Automatic-Recovery reconciliation activity while the
+Debug session and this Runtime instance were both live against the same real accounts (see
+`doc/Local-Runtime.md` for that risk). Once violated, `SingleOrDefaultAsync` doesn't just fail once - it
+permanently breaks *every* future sync for that symbol until someone fixes the data by hand, since the
+same ambiguous query runs on every attempt.
+
+Fixed two ways:
+1. **Data**: closed the older duplicate row(s) in the Runtime DB, keeping only the highest-Id (most
+   recent) "Copied" row per link/symbol/side (34 rows affected).
+2. **Code**: `CopyTradeExecutor.cs` - `.OrderByDescending(x => x.Id).FirstOrDefaultAsync()` instead of
+   `SingleOrDefaultAsync`. Not a fix for *why* duplicates can occur (that's the dual-instance parallel-
+   operation risk, already documented, not something to solve here), but makes this specific query
+   self-healing instead of a hard, permanently-broken failure if it ever happens again.
+
 ## 🟢 Feature: Confirmation dialog before a Copy-sync realizes a loss
 
 Explicit ask: when the Child position is oversized and a manual Copy-sync would reduce it back to

@@ -1221,7 +1221,16 @@ namespace CryptoManager.Net.Copytrading
             // re-read here risks seeing stale "still 0" data and silently skipping the bookkeeping. Runs
             // regardless of chunkFailureError - a partial fill is still a real change to the Child's
             // position and must be recorded, not just the fully-successful case.
-            var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide, ct);
+            // OrderByDescending+FirstOrDefault, not SingleOrDefault: this business invariant (at most one
+            // Copied row per link/symbol/side) can be violated in practice - confirmed live, more than one
+            // "Copied" row existed for the same link/symbol/side after a burst of concurrent reconciliation
+            // activity. SingleOrDefaultAsync would throw and permanently break every future sync for that
+            // symbol until someone fixed the data by hand; picking the most recent row instead keeps this
+            // self-healing (the older row(s) are stale duplicates, not meaningfully different trades).
+            var trade = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide)
+                .OrderByDescending(x => x.Id)
+                .FirstOrDefaultAsync(ct);
             // Captured before trade.ChildEntryPrice is possibly overwritten below - the journal entry logs
             // both the before and after price so a sync's actual price impact is visible after the fact,
             // not just the desired/actual quantities.
