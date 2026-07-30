@@ -1,3 +1,16 @@
+## 🟢 Feature: Confirmation dialog before a Copy-sync realizes a loss
+
+Explicit ask: when the Child position is oversized and a manual Copy-sync would reduce it back to
+Master*Factor, that reduction is a real trade closing part of the position - if the position is currently
+underwater, syncing locks in that loss. `CopytradingPositionsPage.SyncAsync` now computes the projected
+realized PnL scoped to just the portion that would actually be closed (`PositionRow.ProjectedReducePnl`,
+using the same entry-price/live-price/side-sign math the existing PnL column already uses - no new API
+call or server change needed, all inputs were already in memory) and shows a confirmation dialog ("Sie
+realisieren mit dem Sync Verluste von X {QuoteAsset}. Wollen Sie wirklich synchronisieren?") before
+proceeding, reusing the existing `MessageDialog` component (same pattern as the price-tolerance retry
+prompt right below it in the same file). No dialog when the projected result is a gain, or when the sync
+would enlarge rather than reduce (nothing gets realized in that case) - Copy proceeds exactly as before.
+
 ## 🟢 Feature: Production Azure infrastructure + deployment scripts (separate subscription)
 
 Part of the production-readiness rollout (`doc/Production-Readiness.md`, steps 2+5). `infra/main.bicep`

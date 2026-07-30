@@ -213,6 +213,20 @@ else if (_connectionIssues)
         public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
         public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
         public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
+
+        /// <summary>Realized PnL a Copy-sync would lock in right now, scoped to only the portion that would
+        /// actually be closed (Child qty above Master*Factor) - not the whole position's PnL. Null when this
+        /// isn't a reduction at all (Child undersized/flat - Copy would enlarge, nothing gets realized) or
+        /// price/entry data isn't available yet. Positive = sync would realize a gain, negative = a loss.</summary>
+        public decimal? ProjectedReducePnl(decimal factor)
+        {
+            var desiredQty = Data.MasterQty * factor;
+            var reduceQty = Data.ChildQty - desiredQty;
+            if (reduceQty <= 0m || Data.ChildEntryPrice == null || DisplayPrice == null)
+                return null;
+
+            return (DisplayPrice.Value - Data.ChildEntryPrice.Value) * reduceQty * SideSign(Data.ChildSide);
+        }
     }
 
     private ApiCopyGroupDetails? _group;
@@ -513,6 +527,26 @@ else if (_connectionIssues)
     {
         if (_selectedChildAccountId == null)
             return;
+
+        // Only gate the initial click, not the price-tolerance retry re-entry (slippageTolerancePct != null)
+        // - the user already confirmed the loss once for this sync attempt.
+        if (slippageTolerancePct == null)
+        {
+            var link = _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId);
+            var projectedPnl = link != null ? row.ProjectedReducePnl(link.Factor) : null;
+            if (projectedPnl is < 0m)
+            {
+                var lossDialog = await DialogService.ShowAsync<MessageDialog>("Verlust realisieren?", parameters: new DialogParameters<MessageDialog>
+                {
+                    { x => x.Title, "Verlust realisieren?" },
+                    { x => x.Message, $"Sie realisieren mit dem Sync Verluste von {Math.Abs(projectedPnl.Value):0.##} {row.Data.QuoteAsset}. Wollen Sie wirklich synchronisieren?" },
+                    { x => x.ShowCancel, true }
+                });
+                var lossResult = await lossDialog.Result;
+                if ((bool?)lossResult?.Data != true)
+                    return;
+            }
+        }
 
         // Only the initial click (slippageTolerancePct == null) needs to flip this on - a retry re-enters
         // this method with the same row instance, already mid-flight.
