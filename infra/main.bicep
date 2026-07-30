@@ -39,6 +39,10 @@ param telegramBotToken string = ''
 @description('Telegram chat id to send alerts to (optional, leave empty to disable)')
 param telegramChatId string = ''
 
+@description('SendGrid API key for registration-confirmation/password-reset emails (optional, leave empty to disable - see doc/Auth-Email-Confirmation-And-Password-Reset.md)')
+@secure()
+param sendGridApiKey string = ''
+
 @description('App Service Plan SKU name (e.g. F1 for dev, B1 for prod - B1+ required for Always On)')
 param appServicePlanSkuName string = 'F1'
 
@@ -141,6 +145,14 @@ resource telegramBotTokenSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' =
   name: 'TelegramBotToken'
   properties: {
     value: telegramBotToken
+  }
+}
+
+resource sendGridApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'SendGridApiKey'
+  properties: {
+    value: sendGridApiKey
   }
 }
 
@@ -265,6 +277,10 @@ resource apiApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'Telegram__ChatId'
           value: telegramChatId
+        }
+        {
+          name: 'Email__SendGridApiKey'
+          value: '@Microsoft.KeyVault(SecretUri=${sendGridApiKeySecret.properties.secretUri})'
         }
       ]
     }

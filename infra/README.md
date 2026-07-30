@@ -50,7 +50,8 @@ az deployment group create \
   --parameters jwtSecret='<zufälliger-string, z.B. openssl rand -base64 32>' \
   --parameters openExchangeRatesApiKey='<optional>' \
   --parameters telegramBotToken='<optional, siehe unten>' \
-  --parameters telegramChatId='<optional>'
+  --parameters telegramChatId='<optional>' \
+  --parameters sendGridApiKey='<optional, siehe unten>'
 ```
 
 PowerShell-Variante:
@@ -64,13 +65,19 @@ az deployment group create `
   --parameters jwtSecret='<zufälliger-string>' `
   --parameters openExchangeRatesApiKey='<optional>' `
   --parameters telegramBotToken='<optional, siehe unten>' `
-  --parameters telegramChatId='<optional>'
+  --parameters telegramChatId='<optional>' `
+  --parameters sendGridApiKey='<optional, siehe unten>'
 ```
 
 `telegramBotToken`/`telegramChatId` sind optional - leer gelassen bleibt Alerting ein No-Op
 (`TelegramNotifier` prüft das selbst). Bot per [@BotFather](https://t.me/BotFather) anlegen
 (liefert den Token), dem Bot einmal schreiben, dann `https://api.telegram.org/bot<token>/getUpdates`
 aufrufen, um die `chat.id` der eigenen Unterhaltung zu finden.
+
+`sendGridApiKey` ist ebenfalls optional - leer gelassen loggt `SendGridEmailSender` den fertigen
+Bestätigungs-/Reset-Link statt ihn zu verschicken (siehe
+`doc/Auth-Email-Confirmation-And-Password-Reset.md`). Landet als Key-Vault-Secret, App Setting
+`Email__SendGridApiKey`.
 
 Tipp: Zum lokalen Testen kann eine **nicht committete** `main.local.json` mit den Secrets
 angelegt werden (Muster `infra/*.local.json` ist bereits in `.gitignore`), dann reicht:
@@ -87,7 +94,7 @@ az deployment group create \
 - **App Service Plan (F1/Free)** wird von API- und UI-Web-App gemeinsam genutzt. Free-Tier-
   Limits: kein "Always On", kein Deployment-Slot, ~60 CPU-Minuten/Tag, 1 GB RAM.
 - **API-Web-App** bekommt eine System-Assigned Managed Identity und liest `ConnectionStrings__Tracker`,
-  `JwtSecret`, `Keys__OpenExchangeRates` und `Telegram__BotToken` per Key-Vault-Reference direkt aus dem
+  `JwtSecret`, `Keys__OpenExchangeRates`, `Telegram__BotToken` und `Email__SendGridApiKey` per Key-Vault-Reference direkt aus dem
   Key Vault (Rolle *Key Vault Secrets User*, RBAC-basiert). `CorsOrigins` wird automatisch auf die URL der
   UI-App gesetzt (plus optional `additionalCorsOrigin`, z. B. für lokale Entwicklung). `Telegram__ChatId`
   ist kein Secret und wird direkt als App Setting gesetzt.
@@ -231,7 +238,8 @@ az deployment group create \
   --parameters jwtSecret='<neuer, zufälliger-string - NICHT den dev-Wert wiederverwenden>' \
   --parameters openExchangeRatesApiKey='<optional>' \
   --parameters telegramBotToken='<empfohlen für prod, siehe oben>' \
-  --parameters telegramChatId='<empfohlen für prod>'
+  --parameters telegramChatId='<empfohlen für prod>' \
+  --parameters sendGridApiKey='<empfohlen für prod, siehe oben>'
 ```
 
 Gleiches Prinzip wie bei `dev`: Secrets werden nicht committet, sondern beim Deployment übergeben (oder

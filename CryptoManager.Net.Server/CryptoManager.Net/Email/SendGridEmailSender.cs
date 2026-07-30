@@ -13,7 +13,15 @@ namespace CryptoManager.Net.Email
         public SendGridEmailSender(IConfiguration configuration, ILogger<SendGridEmailSender> logger)
         {
             _logger = logger;
-            _apiKey = configuration["Email:SendGridApiKey"];
+            // SENDGRID_APIKEY takes precedence over Email:SendGridApiKey - lets the key live in a plain
+            // env var (e.g. on the local Runtime machine) without needing the ASP.NET Core
+            // Section__Key double-underscore naming (IConfiguration's env var provider would otherwise
+            // need "Email__SendGridApiKey" to bind to "Email:SendGridApiKey"). In Azure, the Bicep-managed
+            // Key-Vault-backed app setting is named "Email__SendGridApiKey" and binds via the normal path
+            // instead - see infra/main.bicep.
+            _apiKey = Environment.GetEnvironmentVariable("SENDGRID_APIKEY") is { Length: > 0 } envKey
+                ? envKey
+                : configuration["Email:SendGridApiKey"];
             _fromAddress = configuration["Email:FromAddress"] ?? "noreply@cryptomanager.net";
             _fromName = configuration["Email:FromName"] ?? "CryptoManager.Net";
         }
