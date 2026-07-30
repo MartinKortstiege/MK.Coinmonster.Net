@@ -21,7 +21,7 @@
 ## New config keys (all environments currently have these empty/default - safe no-ops)
 
 ```json
-"Email": { "SendGridApiKey": "", "FromAddress": "noreply@cryptomanager.net", "FromName": "CryptoManager.Net" },
+"Email": { "SendGridApiKey": "", "FromAddress": "MartinKortstiege@web.de", "FromName": "CryptoManager.Net" },
 "PasswordResetTokenLifeTimeMinutes": 60,
 "EmailConfirmationTokenLifeTimeMinutes": 1440
 ```
@@ -31,10 +31,24 @@ rendered email (including the confirm/reset link) at Warning level instead, so r
 reset can still be completed manually (copy the link out of the log file) without real SendGrid credentials.
 This mirrors how `Telegram:BotToken`/`ChatId` already behave when unset.
 
+**Env-var fallback for local machines**: `SendGridEmailSender`/`TelegramNotifier` also check the plain env
+vars `SENDGRID_APIKEY`/`CRYPTOMANAGER_TELEGRAM_DEV_APIKEY` when the corresponding config key is empty - lets
+a real key live in a per-machine environment variable instead of an appsettings file. Config always wins
+when explicitly set (that's also how Azure's Key-Vault-backed value arrives, via the standard
+`Section__Key` env var naming ASP.NET Core binds automatically) - the plain-named env var is only consulted
+as a fallback, never an override, so it can't silently outrank a value a test or a real config file set.
+
+**Sender identity requirement**: SendGrid rejects sends with HTTP 403 ("The from address does not match a
+verified Sender Identity") unless `Email:FromAddress` is verified in that SendGrid account - either via
+Single Sender Verification (SendGrid > Settings > Sender Authentication, confirmation link sent to the
+address itself) for one specific address, or Domain Authentication for an entire owned domain. Hit this
+live during rollout: `FromAddress` defaulted to a placeholder (`noreply@cryptomanager.net`) that was never
+verified - changed the default to the user's own already-verifiable address.
+
 **Before this works for real in any deployed environment** (`dev`, `prod`, or the local
-`CryptoManager-Runtime`), a real SendGrid API key needs to be set in that environment's config - none of
-them have one yet, same rollout stage Telegram alerting was at when it was first added (see
-`doc/Production-Readiness.md`).
+`CryptoManager-Runtime`), a real SendGrid API key needs to be set in that environment's config (or the
+`SENDGRID_APIKEY` env var, locally) - none of them have one wired via config yet, same rollout stage
+Telegram alerting was at when it was first added (see `doc/Production-Readiness.md`).
 
 The link embedded in emails reuses the existing `CorsOrigins` config value (its first entry) as the UI's
 base URL rather than a new dedicated key - it's already set correctly per environment.
