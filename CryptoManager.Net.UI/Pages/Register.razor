@@ -1,4 +1,4 @@
-﻿@page "/Register"
+@page "/Register"
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Dialogs
 @using CryptoManager.Net.UI.Services.Rest
@@ -10,26 +10,36 @@
 
 <PageTitle>Register | CryptoManager.Net</PageTitle>
 
-<MudPaper Style="padding: 20px;" MaxWidth="500px">
-    <MudTextField @onkeyup="@(CheckEnter)" HelperText="email" @bind-Value="Email" />
-    <MudTextField @onkeyup="@(CheckEnter)" HelperText="password" InputType="InputType.Password" @bind-Value="Password" />
-    <MudTextField @onkeyup="@(CheckEnter)" HelperText="password again" InputType="InputType.Password" @bind-Value="PasswordConfirm" />
+@if (Registered)
+{
+    <MudPaper Style="padding: 20px;" MaxWidth="500px">
+        <MudText>Almost done - check your email for a confirmation link to activate your account.</MudText>
+    </MudPaper>
+}
+else
+{
+    <MudPaper Style="padding: 20px;" MaxWidth="500px">
+        <MudTextField @onkeyup="@(CheckEnter)" HelperText="email" @bind-Value="Email" />
+        <MudTextField @onkeyup="@(CheckEnter)" HelperText="password" InputType="InputType.Password" @bind-Value="Password" />
+        <MudTextField @onkeyup="@(CheckEnter)" HelperText="password again" InputType="InputType.Password" @bind-Value="PasswordConfirm" />
 
-    <MudStack AlignItems="AlignItems.End" Style="margin-top: 20px;" Row="true">
-        @if (Error != null)
-        {
-            <MudText Color="Color.Error" Style="line-height: 36px">@Error</MudText>
-        }
-        <MudSpacer />
-        <MudButton OnClick="RegisterUser" ButtonType="ButtonType.Submit" Color="Color.Success">Register</MudButton>
-    </MudStack>
-</MudPaper>
+        <MudStack AlignItems="AlignItems.End" Style="margin-top: 20px;" Row="true">
+            @if (Error != null)
+            {
+                <MudText Color="Color.Error" Style="line-height: 36px">@Error</MudText>
+            }
+            <MudSpacer />
+            <MudButton OnClick="RegisterUser" ButtonType="ButtonType.Submit" Color="Color.Success">Register</MudButton>
+        </MudStack>
+    </MudPaper>
+}
 
 @code {
     public string Email { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
     public string PasswordConfirm { get; set; } = string.Empty;
     public string? Error{ get; set; }
+    public bool Registered { get; set; }
 
     private async Task CheckEnter(KeyboardEventArgs e)
     {
@@ -75,9 +85,13 @@
         loadingDialog.Close();
         if (!result.Success)
         {
-            Error = "Registration failed";
+            // e.g. "-10024" ConfirmationEmailFailed still has a useful message worth showing directly
+            Error = result.Errors.FirstOrDefault()?.Message ?? "Registration failed";
         }
         else
-            NavManager.NavigateTo("/");
+        {
+            // No Jwt anymore - the account still needs email confirmation before it can log in.
+            Registered = true;
+        }
     }
 }

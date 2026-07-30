@@ -19,16 +19,22 @@ namespace CryptoManager.Net.Copytrading
             _chatId = configuration["Telegram:ChatId"];
         }
 
-        public async Task NotifyAsync(string message, CancellationToken ct = default)
+        public Task NotifyAsync(string message, CancellationToken ct = default)
+            => string.IsNullOrEmpty(_chatId) ? Task.CompletedTask : SendAsync(message, _chatId, ct);
+
+        public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
+            => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct);
+
+        private async Task SendAsync(string message, string chatId, CancellationToken ct)
         {
-            if (string.IsNullOrEmpty(_botToken) || string.IsNullOrEmpty(_chatId))
+            if (string.IsNullOrEmpty(_botToken))
                 return;
 
             try
             {
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendMessage",
-                    new { chat_id = _chatId, text = message },
+                    new { chat_id = chatId, text = message },
                     ct);
 
                 if (!response.IsSuccessStatusCode)

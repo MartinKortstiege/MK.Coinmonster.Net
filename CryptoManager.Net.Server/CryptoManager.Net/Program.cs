@@ -6,6 +6,7 @@ using CryptoManager.Net.Caching;
 using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Services;
+using CryptoManager.Net.Email;
 using CryptoManager.Net.Models;
 using CryptoManager.Net.Processor.FiatPrices;
 using CryptoManager.Net.Processor.Symbols;
@@ -117,6 +118,7 @@ builder.Services.AddScoped<ICopyJournal>(x => new CopyJournalTelegramDecorator(x
 builder.Services.AddTransient<JwtService>();
 builder.Services.AddTransient<AuthService>();
 builder.Services.AddTransient<AuthMiddleware>();
+builder.Services.AddSingleton<IEmailSender, SendGridEmailSender>();
 
 builder.Services.AddTransient<CachingMiddleware>();
 builder.Services.AddSingleton<ITrackerCache, TrackerCache>();

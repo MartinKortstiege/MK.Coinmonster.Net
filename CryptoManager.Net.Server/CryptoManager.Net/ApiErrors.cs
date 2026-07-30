@@ -28,6 +28,9 @@ namespace CryptoManager.Net
         public static ApiError CopyPositionAlreadyInSync { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 19).ToString(), "The Child position is already in sync with the Master");
         public static ApiError OrderPlacementFailed(string? message) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 20).ToString(), $"Order placement failed: {message}");
         public static ApiError CannotSyncWithoutMasterPosition { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 21).ToString(), "Master has no position for this symbol - use Close instead of Copy");
+        public static ApiError EmailNotConfirmed { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 22).ToString(), "Email address not confirmed yet");
+        public static ApiError InvalidOrExpiredToken { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 23).ToString(), "Invalid or expired link");
+        public static ApiError ConfirmationEmailFailed { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 24).ToString(), "Account created, but the confirmation email could not be sent - contact the administrator");
     }
 
 }

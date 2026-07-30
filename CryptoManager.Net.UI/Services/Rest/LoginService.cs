@@ -1,5 +1,6 @@
 ﻿using System.Net.Http.Json;
 using CryptoManager.Net.UI.Authorization;
+using CryptoManager.Net.UI.Models.ApiModels.Requests;
 using CryptoManager.Net.UI.Models.ApiModels.Response;
 using MudBlazor;
 
@@ -49,12 +50,119 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!data!.Success)
                     return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
 
+                // No Jwt anymore - registration now requires confirming the email address first (see
+                // ConfirmEmailAsync below), so there's nothing to log in with yet.
+                if (!string.IsNullOrEmpty(data.Data!.Jwt))
+                    await _authStateProvider.LoginAsync(data.Data);
+                return new ApiResult<ApiUser> { Success = true, Data = data.Data };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult<ApiUser>> ConfirmEmailAsync(string token)
+        {
+            var uri = "users/confirm-email";
+            try
+            {
+                var result = await _httpClient.PostAsJsonAsync(uri, new ConfirmEmailRequest { Token = token });
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Confirmation failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                if (!data!.Success)
+                    return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
+
                 await _authStateProvider.LoginAsync(data.Data!);
                 return new ApiResult<ApiUser> { Success = true, Data = data.Data };
             }
             catch (Exception ex)
             {
                 return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult> ResendConfirmationAsync(string email)
+        {
+            var uri = "users/resend-confirmation";
+            try
+            {
+                var result = await _httpClient.PostAsJsonAsync(uri, new ResendConfirmationRequest { Email = email });
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Request failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult> ForgotPasswordAsync(string email)
+        {
+            var uri = "users/forgot-password";
+            try
+            {
+                var result = await _httpClient.PostAsJsonAsync(uri, new ForgotPasswordRequest { Email = email });
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Request failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult<ApiUser>> ResetPasswordAsync(string token, string newPassword)
+        {
+            var uri = "users/reset-password";
+            try
+            {
+                var result = await _httpClient.PostAsJsonAsync(uri, new ResetPasswordRequest { Token = token, NewPassword = newPassword });
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Reset failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                if (!data!.Success)
+                    return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
+
+                await _authStateProvider.LoginAsync(data.Data!);
+                return new ApiResult<ApiUser> { Success = true, Data = data.Data };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult> UpdateTelegramChatIdAsync(string chatId)
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Put, "users/telegram-chat-id")
+                {
+                    Content = JsonContent.Create(new UpdateTelegramChatIdRequest { ChatId = chatId })
+                };
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
             }
         }
 

@@ -6,6 +6,8 @@
 @inject NavigationManager NavigationManager
 @inject LoginService LoginService
 @inject StreamService StreamService
+@inject AuthStateProvider AuthProvider
+@inject ISnackbar Snackbar
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Models.ApiModels.Requests
 @using CryptoManager.Net.UI.Services.Stream
@@ -72,6 +74,15 @@
         </MudTable>
     </MudItem>
 
+    <MudItem xs="12" md="4">
+        <MudPaper Style="padding: 16px;">
+            <MudText Typo="Typo.h6">Account</MudText>
+            <MudTextField T="string" Label="Telegram chat id" @bind-Value="_telegramChatId"
+                          HelperText="Optional - password reset links are also sent here if set. Message any 'get my chat id' bot on Telegram to find yours." />
+            <MudButton OnClick="SaveTelegramChatId" Color="Color.Primary" Style="margin-top: 12px;">Save</MudButton>
+        </MudPaper>
+    </MudItem>
+
 </MudGrid>
 
 @code {
@@ -83,6 +94,7 @@
 
     private MudTable<ApiApiKey>? keysTable;
     private Page<ApiApiKey>? keyData;
+    private string _telegramChatId = string.Empty;
 
     protected override void OnParametersSet()
     {
@@ -95,6 +107,19 @@
     protected override async Task OnInitializedAsync()
     {
         // No need to load API keys here since the table will load them
+        _telegramChatId = AuthProvider.User?.TelegramChatId ?? string.Empty;
+    }
+
+    private async Task SaveTelegramChatId()
+    {
+        var result = await LoginService.UpdateTelegramChatIdAsync(_telegramChatId);
+        if (result.Success)
+        {
+            await LoginService.RefreshUserAsync();
+            Snackbar.Add("Saved", Severity.Success);
+        }
+        else
+            Snackbar.Add("Failed to save", Severity.Warning);
     }
 
     private async Task<TableData<ApiApiKey>> ServerReloadKeys(TableState state, CancellationToken token)

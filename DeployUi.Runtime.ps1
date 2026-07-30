@@ -31,15 +31,25 @@ dotnet publish $hostProj -c Release -o $hostPublishDir
 # Points the published UI at the local Runtime API instead of whatever wwwroot/appsettings.json was
 # committed with (dev's Azure URL) - same manual step DeployUi.ps1/.Prod.ps1 document for their targets,
 # just automated here since the Runtime URLs are fixed and known.
+#
+# Patches BOTH appsettings.json and appsettings.Local.json: wwwroot/index.html picks the config file
+# purely by `window.location.hostname.includes("localhost")` (no port check) - since the Runtime UI is
+# *also* served from "localhost" (just a different port), the browser always loads appsettings.Local.json,
+# never appsettings.json. Left at its committed content (hardcoded to the Debug ports 7098/7088), this
+# silently pointed the Runtime UI at the Debug API - found live as a CORS error in the browser console
+# ("blocked by CORS policy" against localhost:7098 from origin localhost:7301) that looked like a login
+# failure but wasn't reaching the server at all. See doc/Local-Runtime.md.
 $uiWwwroot = Join-Path $uiPublishDir "wwwroot"
-$uiAppSettings = Join-Path $uiWwwroot "appsettings.json"
-Write-Host "Pointing $uiAppSettings at the local Runtime API..." -ForegroundColor Cyan
 $runtimeUiConfig = @{
     ApiAddress  = "https://localhost:7300/"
     WSAddress   = "wss://localhost:7300"
     AppInsights = "InstrumentationKey=f9d7062d-8058-421d-a96e-5a629499d449;IngestionEndpoint=https://switzerlandnorth-0.in.applicationinsights.azure.com/;LiveEndpoint=https://switzerlandnorth.livediagnostics.monitor.azure.com/;ApplicationId=d17674e4-2007-4168-a5d2-b728b3c26037"
 }
-$runtimeUiConfig | ConvertTo-Json | Set-Content -Path $uiAppSettings -Encoding UTF8
+foreach ($fileName in @("appsettings.json", "appsettings.Local.json")) {
+    $path = Join-Path $uiWwwroot $fileName
+    Write-Host "Pointing $path at the local Runtime API..." -ForegroundColor Cyan
+    $runtimeUiConfig | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8
+}
 
 Write-Host "Starting..." -ForegroundColor Cyan
 & (Join-Path $root "Start-Runtime.ps1")

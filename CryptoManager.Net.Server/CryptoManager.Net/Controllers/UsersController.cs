@@ -1,13 +1,16 @@
-﻿using CryptoExchange.Net.Objects.Errors;
+using CryptoExchange.Net.Objects.Errors;
 using CryptoManager.Net.ApiModels.Requests;
 using CryptoManager.Net.Auth;
+using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Email;
 using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
 
 namespace CryptoManager.Net.Controllers
 {
@@ -19,13 +22,17 @@ namespace CryptoManager.Net.Controllers
         private readonly IConfiguration _configuration;
         private readonly JwtService _jwtService;
         private readonly AuthService _authService;
+        private readonly IEmailSender _emailSender;
+        private readonly ITelegramNotifier _telegramNotifier;
 
-        public UsersController(ILogger<UsersController> logger, IConfiguration configuration, JwtService jwtService, AuthService authService, TrackerContext dbContext) : base(dbContext)
+        public UsersController(ILogger<UsersController> logger, IConfiguration configuration, JwtService jwtService, AuthService authService, IEmailSender emailSender, ITelegramNotifier telegramNotifier, TrackerContext dbContext) : base(dbContext)
         {
             _logger = logger;
             _authService = authService;
             _jwtService = jwtService;
             _configuration = configuration;
+            _emailSender = emailSender;
+            _telegramNotifier = telegramNotifier;
         }
 
         [HttpPost("login")]
@@ -45,6 +52,12 @@ namespace CryptoManager.Net.Controllers
             {
                 _logger.LogDebug("Login failed for {Email}, password doesn't match", request.Email);
                 return ApiResult<ApiUser>.Error(ApiErrors.LoginFailed);
+            }
+
+            if (!user.EmailConfirmed)
+            {
+                _logger.LogDebug("Login failed for {Email}, email not confirmed", request.Email);
+                return ApiResult<ApiUser>.Error(ApiErrors.EmailNotConfirmed);
             }
 
             _logger.LogDebug("Successful login for {Email}", request.Email);
@@ -142,13 +155,14 @@ namespace CryptoManager.Net.Controllers
             {
                 Id = user.Id,
                 Email = user.Email,
-                AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray()
+                AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray(),
+                TelegramChatId = user.TelegramChatId
             });
         }
 
         [HttpPost("register")]
         [AllowAnonymous]
-        public async Task<ApiResult<ApiUser>> RegisterAsync(RegisterRequest request)
+        public async Task<ApiResult<ApiUser>> RegisterAsync(RegisterRequest request, CancellationToken ct)
         {
             if (!_configuration.GetValue<bool>("RegistrationEnabled"))
                 return ApiResult<ApiUser>.Error(ApiErrors.RegistrationDisabled);
@@ -159,30 +173,62 @@ namespace CryptoManager.Net.Controllers
             if (request.Password.Length < 8)
                 return ApiResult<ApiUser>.Error(ErrorType.Unknown, null, "Password too short");
 
-            var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.Email == request.Email);
+            var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.Email == request.Email, ct);
             if (user != null)
             {
                 _logger.LogDebug("Register failed for {Email}, user already exists", request.Email);
                 return ApiResult<ApiUser>.Error(ErrorType.Unknown, null, "User with email already exists");
             }
 
-#warning there should probably be an email verification
-
             user = new User
             {
                 Email = request.Email,
                 CreateTime = DateTime.UtcNow,
-                UpdateTime = DateTime.UtcNow
+                UpdateTime = DateTime.UtcNow,
+                EmailConfirmed = false
             };
             var hasher = new PasswordHasher<User>();
             user.Password = hasher.HashPassword(user, request.Password);
             _dbContext.Users.Add(user);
-            await _dbContext.SaveChangesAsync();
+            await _dbContext.SaveChangesAsync(ct);
 
-            _logger.LogInformation("Successful user registration for {Email}", request.Email);
+            _logger.LogInformation("Successful user registration for {Email}, awaiting email confirmation", request.Email);
+
+            // Unlike forgot-password/resend-confirmation below, a failure here is surfaced to the caller
+            // rather than swallowed behind a generic response - this app's registration is only ever
+            // enabled for a small, known set of people (RegistrationEnabled), not a public signup form, so
+            // there's little extra to leak by being honest, and a stranded "created but never confirmable"
+            // account is worse than that.
+            var sent = await TrySendConfirmationEmailAsync(user, ct);
+            if (!sent)
+                return ApiResult<ApiUser>.Error(ApiErrors.ConfirmationEmailFailed);
+
+            return ApiResult<ApiUser>.Ok(new ApiUser
+            {
+                Id = user.Id,
+                Email = user.Email
+            });
+        }
+
+        [HttpPost("confirm-email")]
+        [AllowAnonymous]
+        public async Task<ApiResult<ApiUser>> ConfirmEmailAsync(ConfirmEmailRequest request, CancellationToken ct)
+        {
+            var token = await _dbContext.UserTokens.SingleOrDefaultAsync(x => x.Token == request.Token && x.Type == UserTokenType.EmailConfirmation, ct);
+            if (token == null || token.UsedTime != null || token.ExpireTime < DateTime.UtcNow)
+                return ApiResult<ApiUser>.Error(ApiErrors.InvalidOrExpiredToken);
+
+            var user = await _dbContext.Users.Include(x => x.ApiKeys).SingleAsync(x => x.Id == token.UserId, ct);
+            user.EmailConfirmed = true;
+            token.UsedTime = DateTime.UtcNow;
+            await _dbContext.SaveChangesAsync(ct);
+
+            _logger.LogInformation("Email confirmed for {Email}", user.Email);
+
+            // Log the user in immediately - same UX today's Register used to give before this feature
+            // required a confirmation step in between.
             var jwt = _jwtService.GenerateJwtToken(user);
             var refreshToken = await _authService.CreateRefreshTokenAsync(user.Id);
-
             Response.Cookies.Append("refreshToken", refreshToken.Token, new CookieOptions
             {
                 Expires = refreshToken.ExpireTime,
@@ -195,8 +241,150 @@ namespace CryptoManager.Net.Controllers
             {
                 Id = user.Id,
                 Email = user.Email,
+                AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray(),
                 Jwt = jwt
             });
+        }
+
+        [HttpPost("resend-confirmation")]
+        [AllowAnonymous]
+        public async Task<ApiResult> ResendConfirmationAsync(ResendConfirmationRequest request, CancellationToken ct)
+        {
+            // Generic response regardless of outcome - same anti-enumeration stance as forgot-password.
+            var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.Email == request.Email, ct);
+            if (user != null && !user.EmailConfirmed)
+                await TrySendConfirmationEmailAsync(user, ct);
+
+            return ApiResult.Ok();
+        }
+
+        [HttpPost("forgot-password")]
+        [AllowAnonymous]
+        public async Task<ApiResult> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct)
+        {
+            // Always the same generic response, regardless of whether the email exists or sending
+            // succeeded - this endpoint is the classic account-enumeration vector, unlike Register.
+            var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.Email == request.Email, ct);
+            if (user != null)
+            {
+                var resetLifeTime = _configuration.GetValue<int>("PasswordResetTokenLifeTimeMinutes");
+                var token = CreateUserToken(user.Id, UserTokenType.PasswordReset, resetLifeTime);
+                _dbContext.UserTokens.Add(token);
+                await _dbContext.SaveChangesAsync(ct);
+
+                var link = $"{GetFrontendBaseUrl()}/reset-password?token={Uri.EscapeDataString(token.Token)}";
+                try
+                {
+                    await _emailSender.SendAsync(user.Email, "Reset your CryptoManager.Net password",
+                        $"<p>Click the link below to reset your password. This link expires in {resetLifeTime} minutes.</p><p><a href=\"{link}\">{link}</a></p>", ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to send password reset email to {Email}", user.Email);
+                    await _telegramNotifier.NotifyAsync($"⚠️ Failed to send password reset email to {user.Email} - check Email:SendGridApiKey/logs", ct);
+                }
+
+                // Redundant extra channel, not a replacement - email above always fires (guaranteed to
+                // exist, confirmed at registration); Telegram only if the user linked their own chat id
+                // (Config page). Sent to the USER's own chat id, not the admin's - a different overload
+                // of ITelegramNotifier than the one Copytrading alerts use.
+                if (!string.IsNullOrEmpty(user.TelegramChatId))
+                    await _telegramNotifier.NotifyAsync($"Password reset requested for {user.Email}: {link}", user.TelegramChatId, ct);
+            }
+
+            return ApiResult.Ok();
+        }
+
+        [HttpPost("reset-password")]
+        [AllowAnonymous]
+        public async Task<ApiResult<ApiUser>> ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct)
+        {
+            if (request.NewPassword.Length < 8)
+                return ApiResult<ApiUser>.Error(ErrorType.Unknown, null, "Password too short");
+
+            var token = await _dbContext.UserTokens.SingleOrDefaultAsync(x => x.Token == request.Token && x.Type == UserTokenType.PasswordReset, ct);
+            if (token == null || token.UsedTime != null || token.ExpireTime < DateTime.UtcNow)
+                return ApiResult<ApiUser>.Error(ApiErrors.InvalidOrExpiredToken);
+
+            var user = await _dbContext.Users.Include(x => x.ApiKeys).SingleAsync(x => x.Id == token.UserId, ct);
+            var hasher = new PasswordHasher<User>();
+            user.Password = hasher.HashPassword(user, request.NewPassword);
+            token.UsedTime = DateTime.UtcNow;
+
+            // A reset means old sessions shouldn't silently continue - force re-login everywhere.
+            var existingRefreshTokens = await _dbContext.RefreshTokens.Where(x => x.UserId == user.Id).ToListAsync(ct);
+            _dbContext.RefreshTokens.RemoveRange(existingRefreshTokens);
+
+            await _dbContext.SaveChangesAsync(ct);
+            _logger.LogInformation("Password reset for {Email}, {Count} existing session(s) invalidated", user.Email, existingRefreshTokens.Count);
+
+            var jwt = _jwtService.GenerateJwtToken(user);
+            var refreshToken = await _authService.CreateRefreshTokenAsync(user.Id);
+            Response.Cookies.Append("refreshToken", refreshToken.Token, new CookieOptions
+            {
+                Expires = refreshToken.ExpireTime,
+                HttpOnly = true,
+                SameSite = SameSiteMode.None,
+                Secure = true
+            });
+
+            return ApiResult<ApiUser>.Ok(new ApiUser
+            {
+                Id = user.Id,
+                Email = user.Email,
+                AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray(),
+                Jwt = jwt
+            });
+        }
+
+        [HttpPut("telegram-chat-id")]
+        public async Task<ApiResult> UpdateTelegramChatIdAsync(UpdateTelegramChatIdRequest request, CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            user.TelegramChatId = string.IsNullOrWhiteSpace(request.ChatId) ? null : request.ChatId.Trim();
+            await _dbContext.SaveChangesAsync(ct);
+            return ApiResult.Ok();
+        }
+
+        private async Task<bool> TrySendConfirmationEmailAsync(User user, CancellationToken ct)
+        {
+            var lifeTime = _configuration.GetValue<int>("EmailConfirmationTokenLifeTimeMinutes");
+            var token = CreateUserToken(user.Id, UserTokenType.EmailConfirmation, lifeTime);
+            _dbContext.UserTokens.Add(token);
+            await _dbContext.SaveChangesAsync(ct);
+
+            var link = $"{GetFrontendBaseUrl()}/confirm-email?token={Uri.EscapeDataString(token.Token)}";
+            try
+            {
+                await _emailSender.SendAsync(user.Email, "Confirm your CryptoManager.Net account",
+                    $"<p>Click the link below to confirm your account:</p><p><a href=\"{link}\">{link}</a></p>", ct);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send confirmation email to {Email}", user.Email);
+                return false;
+            }
+        }
+
+        private static UserToken CreateUserToken(int userId, UserTokenType type, int lifeTimeMinutes)
+        {
+            return new UserToken
+            {
+                UserId = userId,
+                Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+                Type = type,
+                ExpireTime = DateTime.UtcNow.AddMinutes(lifeTimeMinutes)
+            };
+        }
+
+        // Reuses CorsOrigins (its first entry) as the UI's base URL rather than a dedicated config key -
+        // it's already set correctly per environment (Bicep always puts the deployed UI's own URL first
+        // for dev/prod; Development/Runtime appsettings are already single-value and correct).
+        private string GetFrontendBaseUrl()
+        {
+            var origins = _configuration["CorsOrigins"]?.Split(';', StringSplitOptions.RemoveEmptyEntries);
+            return origins != null && origins.Length > 0 ? origins[0] : string.Empty;
         }
     }
 }

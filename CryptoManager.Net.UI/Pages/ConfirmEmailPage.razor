@@ -1,0 +1,63 @@
+@page "/confirm-email"
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Services.Rest
+@inject LoginService LoginService
+@inject NavigationManager NavManager
+@attribute [AllowAnonymous]
+
+<PageTitle>Confirm email | CryptoManager.Net</PageTitle>
+
+<MudPaper Style="padding: 20px;" MaxWidth="500px">
+    @if (_state == State.Working)
+    {
+        <MudText>Confirming your email address...</MudText>
+    }
+    else if (_state == State.Failed)
+    {
+        <MudText Color="Color.Error">@Error</MudText>
+        <MudLink Href="/login">Back to login</MudLink>
+    }
+    else if (_state == State.Success)
+    {
+        <MudText>Email confirmed - redirecting...</MudText>
+    }
+</MudPaper>
+
+@code {
+    private enum State { Working, Success, Failed }
+    private State _state = State.Working;
+    public string? Error { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = string.Empty;
+        var paramSplit = NavManager.Uri.Split("?");
+        if (paramSplit.Length == 2)
+        {
+            var paramPairs = paramSplit[1].Split("&");
+            var tokenPair = paramPairs.SingleOrDefault(x => x.StartsWith("token="));
+            if (tokenPair != null)
+                token = System.Net.WebUtility.UrlDecode(tokenPair.Split("=")[1]);
+        }
+
+        if (string.IsNullOrEmpty(token))
+        {
+            Error = "This link is missing its token";
+            _state = State.Failed;
+            return;
+        }
+
+        var result = await LoginService.ConfirmEmailAsync(token);
+        if (!result.Success)
+        {
+            Error = result.Errors.First().Code == "-10023" // InvalidOrExpiredToken
+                ? "This link is invalid or has expired - register again or contact the administrator"
+                : "Confirmation failed";
+            _state = State.Failed;
+            return;
+        }
+
+        _state = State.Success;
+        NavManager.NavigateTo("/");
+    }
+}
