@@ -1,4 +1,5 @@
 using Bybit.Net.Enums;
+using Bybit.Net.Objects.Models.V5;
 using CryptoClients.Net.Interfaces;
 using CryptoClients.Net.Models;
 using CryptoExchange.Net.Objects;
@@ -73,7 +74,7 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
@@ -118,7 +119,7 @@ namespace CryptoManager.Net.Copytrading
                 var positionIdx = positionSide == null ? PositionIdx.OneWayMode : positionSide == SharedPositionSide.Long ? PositionIdx.BuyHedgeMode : PositionIdx.SellHedgeMode;
                 var nativeResult = await _client.Bybit.V5Api.Trading.PlaceOrderAsync(Category.Linear, bybitSymbol, bybitSide, NewOrderType.Market, quantity,
                     positionIdx: positionIdx, reduceOnly: reduceOnly, clientOrderId: clientOrderId,
-                    slippageToleranceType: SlippageToleranceType.Percentage, slippageTolerance: 5m, ct: ct);
+                    slippageToleranceType: SlippageToleranceType.Percentage, slippageTolerance: slippageTolerancePct ?? 5m, ct: ct);
                 return nativeResult.AsExchangeResult<string>(_account.Exchange, _tradingMode, nativeResult.Data?.OrderId!);
             }
             else
@@ -218,36 +219,69 @@ namespace CryptoManager.Net.Copytrading
             if (_tradingMode == TradingMode.Spot)
                 return [];
 
-            // Bybit linear perpetuals can be margined in USDT *or* USDC - a single "SettleAsset" exchange
-            // parameter only ever returns one of the two (confirmed: previously hardcoded to "USDT" only
-            // here, silently missing every USDC-margined position - BalancesController.ListFuturesPositionsAsync
-            // already queries both for exactly this reason). Query both for Bybit and merge; every other
-            // exchange keeps the single BuildFuturesExchangeParameters call (SettleAsset is a Bybit-specific
-            // exchange parameter, ignored/inapplicable elsewhere).
-            var settleAssets = string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase) && _tradingMode == TradingMode.PerpetualLinear
-                ? ["USDT", "USDC"]
-                : new[] { (string?)null };
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase) && _tradingMode == TradingMode.PerpetualLinear)
+                return await GetBybitPositionsAsync(ct);
 
-            var positions = new List<SharedPosition>();
-            foreach (var settleAsset in settleAssets)
+            var result = await _client.GetPositionsAsync(_account.Exchange, new GetPositionsRequest(_tradingMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
+            if (!result.Success)
             {
-                var parameters = settleAsset != null
-                    ? new ExchangeParameters(new ExchangeParameter(_account.Exchange, "SettleAsset", settleAsset))
-                    : BuildFuturesExchangeParameters(_account.Exchange);
+                _logger.LogWarning("SdkChildTradingClient: failed to fetch positions for account {AccountId} ({Exchange}, {Environment}), mode {TradingMode}: {ErrorCode} {Error}",
+                    _account.Id, _account.Exchange, _account.Environment, _tradingMode, result.Error?.ErrorCode, result.Error?.Message);
+                return [];
+            }
 
-                var result = await _client.GetPositionsAsync(_account.Exchange, new GetPositionsRequest(_tradingMode, parameters), ct);
-                if (!result.Success)
+            return result.Data;
+        }
+
+        /// <summary>
+        /// Bybit-native, bypassing the shared GetPositionsAsync entirely - confirmed via source
+        /// (Bybit.Net's own IFuturesOrderRestClient.GetPositionsAsync implementation): the shared adapter
+        /// calls the native endpoint with no `limit` and no pagination/cursor-following at all, silently
+        /// capped at Bybit's own default page size (20) for that endpoint. Reported live: 68 real positions
+        /// on the Master account, only 20 ever shown on the dashboard. Also still needs the USDT/USDC
+        /// settle-asset loop from before (a single SettleAsset exchange parameter only ever returns one of
+        /// the two margin currencies) - both loops combined here since they're both Bybit-only concerns.
+        /// </summary>
+        private async Task<IReadOnlyList<SharedPosition>> GetBybitPositionsAsync(CancellationToken ct)
+        {
+            var positions = new List<SharedPosition>();
+            foreach (var settleAsset in new[] { "USDT", "USDC" })
+            {
+                string? cursor = null;
+                do
                 {
-                    _logger.LogWarning("SdkChildTradingClient: failed to fetch positions for account {AccountId} ({Exchange}, {Environment}), mode {TradingMode}, settleAsset {SettleAsset}: {ErrorCode} {Error}",
-                        _account.Id, _account.Exchange, _account.Environment, _tradingMode, settleAsset ?? "-", result.Error?.ErrorCode, result.Error?.Message);
-                    continue;
-                }
+                    var result = await _client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, settleAsset: settleAsset, limit: 200, cursor: cursor, ct: ct);
+                    if (!result.Success)
+                    {
+                        _logger.LogWarning("SdkChildTradingClient: failed to fetch positions for account {AccountId} ({Exchange}, {Environment}), mode {TradingMode}, settleAsset {SettleAsset}: {ErrorCode} {Error}",
+                            _account.Id, _account.Exchange, _account.Environment, _tradingMode, settleAsset, result.Error?.ErrorCode, result.Error?.Message);
+                        break;
+                    }
 
-                positions.AddRange(result.Data);
+                    positions.AddRange(result.Data.List.Select(ToSharedPosition));
+                    cursor = string.IsNullOrEmpty(result.Data.NextPageCursor) ? null : result.Data.NextPageCursor;
+                } while (cursor != null);
             }
 
             return positions;
         }
+
+        // SharedSymbol left null (not the raw Symbol string, which is still set) - matches the shared
+        // adapter's own behavior, which callers already have to handle: CopySyncCalculator.
+        // SplitUsdtQuotedSymbol falls back to parsing the raw Symbol string exactly for this reason
+        // ("SharedSymbol is not reliably populated by every exchange adapter for every call shape -
+        // confirmed live for Bybit's GetPositionsAsync").
+        private static SharedPosition ToSharedPosition(BybitPosition x) => new(null!, x.Symbol, x.Quantity, x.UpdateTime)
+        {
+            UnrealizedPnl = x.UnrealizedPnl,
+            LiquidationPrice = x.LiquidationPrice,
+            AverageOpenPrice = x.AveragePrice,
+            Leverage = x.Leverage,
+            StopLossPrice = x.StopLoss,
+            TakeProfitPrice = x.TakeProfit,
+            PositionMode = x.PositionIdx == PositionIdx.OneWayMode ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode,
+            PositionSide = x.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long
+        };
 
         public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
@@ -277,6 +311,27 @@ namespace CryptoManager.Net.Copytrading
         /// </summary>
         public async Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {
+            // Bybit's shared GetPositionModeAsync (CryptoExchange.Net.SharedApis, via Bybit.Net's own
+            // adapter) queries positions with limit:1 and calls .Single() on the result - confirmed live
+            // (reflected on the exact installed Bybit.Net 6.13.0 source): it throws "Sequence contains more
+            // than one element" the moment the account already holds BOTH a Long and Short Hedge-mode
+            // position for this symbol (reported live: MASKUSDT, Child already fully synced both sides
+            // beforehand) - Bybit's API returns both rows regardless of that limit, an upstream SDK bug we
+            // can't patch. Bypass the shared wrapper (same pattern as GetPositionMarginModesAsync/
+            // PlaceMarketOrderAsync) and derive the mode ourselves: any returned row with a non-OneWay
+            // PositionIdx means Hedge mode; an empty or all-OneWay result means OneWay. This is also why
+            // GetPositionModeAsync is on the hot path for every automated copy action (ResolveOrderPositionSideAsync)
+            // - the same crash would otherwise hit there for any symbol synced on both sides, not just a
+            // manual sync.
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase) && _tradingMode != TradingMode.Spot)
+            {
+                var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+                var nativeResult = await _client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, symbol: bybitSymbol, ct: ct);
+                return nativeResult.Success && nativeResult.Data.List.Any(x => x.PositionIdx != PositionIdx.OneWayMode)
+                    ? SharedPositionMode.HedgeMode
+                    : SharedPositionMode.OneWay;
+            }
+
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var result = await _client.GetPositionModeAsync(_account.Exchange, new GetPositionModeRequest(symbol, BuildFuturesExchangeParameters(_account.Exchange)), ct);
             return result.Success ? result.Data.PositionMode : SharedPositionMode.OneWay;
@@ -315,6 +370,24 @@ namespace CryptoManager.Net.Copytrading
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var result = await _client.SetPositionModeAsync(_account.Exchange, new SetPositionModeRequest(symbol, SharedPositionMode.HedgeMode, BuildFuturesExchangeParameters(_account.Exchange)), ct);
             return result.Success;
+        }
+
+        public async Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+        {
+            // Not exposed by CryptoExchange.Net's SharedApis SymbolRules at all (only min qty/notional/step) -
+            // Bybit-native lookup, same bypass pattern as GetPositionMarginModesAsync/PlaceMarketOrderAsync.
+            if (_tradingMode == TradingMode.Spot || !string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+            var result = await _client.Bybit.V5Api.ExchangeData.GetLinearInverseSymbolsAsync(Category.Linear, symbol: bybitSymbol, ct: ct);
+            if (!result.Success || result.Data.List.Length == 0)
+                return null;
+
+            // MaxMarketOrderQuantity, not the (often larger) MaxOrderQuantity that only applies to Limit
+            // orders - Bybit gives Market orders a tighter, separate cap since they have no price protection
+            // of their own beyond the slippage tolerance.
+            return result.Data.List[0].LotSizeFilter?.MaxMarketOrderQuantity;
         }
 
         public async Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)

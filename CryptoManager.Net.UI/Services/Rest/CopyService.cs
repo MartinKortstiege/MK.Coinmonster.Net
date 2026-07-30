@@ -71,9 +71,11 @@ namespace CryptoManager.Net.UI.Services.Rest
         public async Task DeleteCopyGroupAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,
-            int id)
+            int id,
+            bool force = false)
         {
-            await DeleteAsync($"copy/groups/{id}", async () =>
+            var path = force ? $"copy/groups/{id}?force=true" : $"copy/groups/{id}";
+            await DeleteAsync(path, async () =>
             {
                 GroupsChanged?.Invoke();
                 await onSuccess();
@@ -127,9 +129,11 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,
             int groupId,
-            int linkId)
+            int linkId,
+            bool force = false)
         {
-            await DeleteAsync($"copy/groups/{groupId}/links/{linkId}", onSuccess, onError ?? (x => NotifyError("Delete Copy Link", x)), true);
+            var path = force ? $"copy/groups/{groupId}/links/{linkId}?force=true" : $"copy/groups/{groupId}/links/{linkId}";
+            await DeleteAsync(path, onSuccess, onError ?? (x => NotifyError("Delete Copy Link", x)), true);
         }
 
         public async Task GetCopyJournalAsync(
@@ -193,9 +197,37 @@ namespace CryptoManager.Net.UI.Services.Rest
             int groupId,
             string symbol,
             int childAccountId,
+            SharedPositionSide side,
+            decimal? slippageTolerancePct = null)
+        {
+            var path = $"copy/groups/{groupId}/positions/{symbol}/sync?childAccountId={childAccountId}&side={side}";
+            if (slippageTolerancePct != null)
+                path += $"&slippageTolerancePct={slippageTolerancePct.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Sync Copy Position", x)), true);
+        }
+
+        /// <summary>Records a "no" answer to the "retry with larger price tolerance?" prompt (CopytradingPositionsPage) so the decision is visible in the position's Detail history, not just the original failure.</summary>
+        public async Task LogSyncRetryDeclinedAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
             SharedPositionSide side)
         {
-            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/sync?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Sync Copy Position", x)), true);
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/sync-retry-declined?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Log Sync Retry Declined", x)), true);
+        }
+
+        public async Task GetCopyPositionHistoryAsync(
+            Func<IEnumerable<ApiCopyJournalEntry>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString(), ["side"] = side.ToString() };
+            await GetAsync($"copy/groups/{groupId}/positions/{symbol}/history", onSuccess, onError ?? (x => NotifyError("Get Copy Position History", x)), true, parameters);
         }
     }
 }

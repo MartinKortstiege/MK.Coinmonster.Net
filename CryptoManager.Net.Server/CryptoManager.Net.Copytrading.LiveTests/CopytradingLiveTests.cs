@@ -864,6 +864,6 @@ public class CopytradingLiveTests
             // registration - doesn't inherit the app's bybitOptions.Rest.AutoTimestamp = true fix, so needs
             // it set here too or this test hits the same clock-skew "10002 invalid timestamp" error the
             // main app did on a machine whose clock has drifted from Bybit's server time.
-            o.Rest.AutoTimestamp = true;
+            o.AutoTimestamp = true;
         });
 }

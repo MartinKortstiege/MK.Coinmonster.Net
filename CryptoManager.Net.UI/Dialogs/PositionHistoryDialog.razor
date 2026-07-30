@@ -1,0 +1,214 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoExchange.Net.SharedApis
+@using System.Text.Json
+@inject CopyService CopyService
+
+<MudDialog>
+    <TitleContent>
+        History - @Symbol (@Side)
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 100%; max-width: 100%; max-height: 65vh; overflow-y: auto; overflow-x: hidden;" Spacing="2">
+            @if (_loading)
+            {
+                <MudProgressLinear Indeterminate="true" />
+            }
+            else if (_entries.Count == 0)
+            {
+                <MudText Class="mud-text-secondary">No history for this position yet</MudText>
+            }
+            else
+            {
+                @foreach (var entry in _entries)
+                {
+                    <MudPaper Class="pa-2" Outlined="true" Style="width: 100%; box-sizing: border-box;">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Style="min-width:0;">
+                                <MudIcon Icon="@LevelIcon(entry.Level)" Color="@LevelColor(entry.Level)" Size="Size.Small" />
+                                <MudText Typo="Typo.body2" Style="word-break: break-word;"><b>@HeaderText(entry)</b></MudText>
+                            </MudStack>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">@entry.Timestamp.ToLocalTime().ToString("g")</MudText>
+                        </MudStack>
+                        @foreach (var (key, value) in ExtractFields(entry.MessageJson))
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="display:block; overflow-wrap: anywhere;">@key: @value</MudText>
+                        }
+                    </MudPaper>
+                }
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+    [Parameter]
+    public string Symbol { get; set; } = string.Empty;
+    [Parameter]
+    public int ChildAccountId { get; set; }
+    [Parameter]
+    public SharedPositionSide Side { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool _loading = true;
+    private List<ApiCopyJournalEntry> _entries = new();
+
+    // Fields worth surfacing first, regardless of how each event happens to order its own payload - Message/
+    // Reason/RejectReasonCode/ErrorCode are exactly what the copy status/error-message part of this popup is
+    // for (explicit requirement - these are the fields buried under a generic "Sync Copy Position | ..."
+    // snackbar today, gone the moment the toast disappears).
+    private static readonly string[] PriorityFields = ["Message", "Reason", "RejectReasonCode", "ErrorCode", "Action"];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CopyService.GetCopyPositionHistoryAsync(
+            data =>
+            {
+                _entries = data.OrderByDescending(x => x.Timestamp).ToList();
+                _loading = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _loading = false;
+                return Task.CompletedTask;
+            },
+            GroupId, Symbol, ChildAccountId, Side);
+    }
+
+    // "{Symbol}: {Aktion} / {erfolgreich|fehlgeschlagen}" - same format as the Copy/Close Snackbar
+    // notifications (CopytradingPositionsPage), so an action's outcome reads identically whether seen as a
+    // toast or later here in the history. The Symbol is fixed for the whole dialog (Side isn't included -
+    // matches the notification format exactly, and Side is already shown in the dialog's own title).
+    // Status is derived from Level only where that's unambiguous (Error = fehlgeschlagen, Info = erfolgreich)
+    // - Warning entries (e.g. a RequiresManualSync flag flip) aren't a pass/fail outcome, so no suffix.
+    private string HeaderText(ApiCopyJournalEntry entry)
+    {
+        var status = entry.Level switch
+        {
+            CopyJournalLevel.Error => " / fehlgeschlagen",
+            CopyJournalLevel.Info => " / erfolgreich",
+            _ => ""
+        };
+        return $"{Symbol}: {ActionLabel(entry)}{status}";
+    }
+
+    private static string ActionLabel(ApiCopyJournalEntry entry)
+    {
+        // The payload's own "Action" field (ManualSync/ManualClose/AutoSync - see CopyTradeExecutor/
+        // CopyController) is more specific than the generic EventType an error/rejection gets logged under
+        // (e.g. a failed manual sync is logged as EventType.Error, not something sync-specific) - prefer it
+        // when present.
+        var payloadAction = ExtractAction(entry.MessageJson);
+        return payloadAction switch
+        {
+            "ManualSync" => "Copy to Child",
+            "AutoSync" => "Auto Copy",
+            "ManualClose" => "Close",
+            _ => EventTypeLabel(entry.EventType)
+        };
+    }
+
+    private static string EventTypeLabel(CopyJournalEventType type) => type switch
+    {
+        CopyJournalEventType.ManualSync => "Copy to Child",
+        CopyJournalEventType.ManualClose => "Close",
+        CopyJournalEventType.MasterEntryFilled => "Entry filled",
+        CopyJournalEventType.MasterExitFilled => "Exit filled",
+        CopyJournalEventType.PartiallyClosed => "Partially closed",
+        CopyJournalEventType.Rejected => "Auto Copy",
+        CopyJournalEventType.Copied => "Copy",
+        CopyJournalEventType.TpSlSynced => "TP/SL sync",
+        _ => type.ToString()
+    };
+
+    private static string? ExtractAction(string messageJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(messageJson);
+            if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object
+                && after.TryGetProperty("Action", out var action) && action.ValueKind == JsonValueKind.String)
+                return action.GetString();
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
+    private static Color LevelColor(CopyJournalLevel level) => level switch
+    {
+        CopyJournalLevel.Error => Color.Error,
+        CopyJournalLevel.Warning => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string LevelIcon(CopyJournalLevel level) => level switch
+    {
+        CopyJournalLevel.Error => Icons.Material.Filled.Error,
+        CopyJournalLevel.Warning => Icons.Material.Filled.Warning,
+        _ => Icons.Material.Filled.Info
+    };
+
+    // MessageJson is always {"Before": {...}, "After": {...}} (see CopyJournal.LogAsync) - the shape of each
+    // side varies per event type (a free-form anonymous object at the call site), so this renders whatever
+    // keys are actually present generically instead of hand-formatting per event type, which would silently
+    // go stale the moment a call site's payload shape changes. Prefers After (the resulting state/error for
+    // almost every event this dialog shows) and falls back to Before only if After is absent/empty (e.g. a
+    // GroupDeleted-style entry, which shouldn't normally appear here but is handled defensively).
+    private static List<(string Key, string Value)> ExtractFields(string messageJson)
+    {
+        var fields = new List<(string Key, string Value)>();
+        try
+        {
+            using var doc = JsonDocument.Parse(messageJson);
+            JsonElement? part = null;
+            if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object && after.EnumerateObject().Any())
+                part = after;
+            else if (doc.RootElement.TryGetProperty("Before", out var before) && before.ValueKind == JsonValueKind.Object)
+                part = before;
+
+            if (part == null)
+                return fields;
+
+            foreach (var prop in part.Value.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Null)
+                    continue;
+                fields.Add((prop.Name, FormatValue(prop.Value)));
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed/unexpected payload - show nothing extra rather than breaking the whole popup.
+        }
+
+        return fields
+            .OrderBy(x =>
+            {
+                var idx = Array.IndexOf(PriorityFields, x.Key);
+                return idx >= 0 ? idx : PriorityFields.Length;
+            })
+            .ToList();
+    }
+
+    private static string FormatValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString() ?? "",
+        JsonValueKind.Number => value.GetRawText(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => value.GetRawText()
+    };
+
+    private void Close() => MudDialog!.Cancel();
+}

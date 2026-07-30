@@ -30,5 +30,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? ChildUnrealizedPnl { get; set; }
 
         public bool IsInSync { get; set; }
+
+        /// <summary>False only when the Child doesn't hold this position yet and the symbol isn't tradable on the Child exchange at all - Copy should be disabled in that case; check the Detail history for the reason.</summary>
+        public bool ChildSymbolTradable { get; set; } = true;
     }
 }

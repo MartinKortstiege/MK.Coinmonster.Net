@@ -34,8 +34,12 @@ namespace CryptoManager.Net.Copytrading
         /// this order targets) - see GetPositionModeAsync. Passing a non-null value against a OneWay
         /// account/symbol (or vice versa) is rejected by the exchange (confirmed: Bybit errors "position idx
         /// not match position mode").
+        /// slippageTolerancePct is Bybit-specific (see SdkChildTradingClient's doc comment on the native
+        /// bypass this uses) - null uses the default (5%); only ever overridden for a user-triggered manual
+        /// sync retry after an explicit "order price outside the allowed band" rejection (Bybit 30208/30209).
+        /// Ignored entirely for Spot and for any non-Bybit exchange.
         /// </summary>
-        Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct);
+        Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null);
 
         /// <summary>
         /// Places a Limit entry order (Prompt 2.4 — mirrors a still-open Master Limit entry order onto the
@@ -124,6 +128,17 @@ namespace CryptoManager.Net.Copytrading
         /// account is still whatever mode GetPositionModeAsync last reported.
         /// </summary>
         Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct);
+
+        /// <summary>
+        /// The exchange's maximum quantity for a single Market order on this symbol - null if unknown/not
+        /// enforced (e.g. non-Bybit, or the lookup itself fails; callers should then place a single order as
+        /// before, not assume no limit exists in a way that silently drops data). Reported live: a manual
+        /// sync needing 13,005 MASK (Master position * a 5x Factor) was rejected outright by Bybit
+        /// ("exceeds maximum limit allowed", error 10001) because a single Market order on that symbol is
+        /// capped well below that - SyncChildToMasterAsync uses this to split an oversized delta into
+        /// several sequential orders instead of failing the whole sync.
+        /// </summary>
+        Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

@@ -140,6 +140,23 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(await dbContext.CopyLinks.AnyAsync(x => x.Id == link.Id), Is.True);
         }
 
+        [Test]
+        public async Task DeleteLinkAsync_HasCopiedTradeWithForce_DeletesAnyway()
+        {
+            // Explicit ask: allow deleting a configuration even with open trades. force=true bypasses the
+            // guard that DeleteLinkAsync_HasCopiedTrade_ReturnsErrorAndDoesNotDelete locks in for the
+            // default (non-forced) case - the two must keep coexisting, not replace one another.
+            using var dbContext = InMemoryTrackerContextFactory.Create();
+            var link = await AddGroupWithLinkAsync(dbContext, 1);
+            await AddTradeAsync(dbContext, link.Id, CopyTradeStatus.Copied);
+            var controller = CreateController(dbContext, 1);
+
+            var result = await controller.DeleteLinkAsync(link.CopyGroupId, link.Id, force: true);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(await dbContext.CopyLinks.AnyAsync(x => x.Id == link.Id), Is.False);
+        }
+
         // --- Group delete (same underlying check, same fix) ---
 
         [Test]
@@ -168,6 +185,20 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(result.Success, Is.False);
             Assert.That(await dbContext.CopyGroups.AnyAsync(x => x.Id == link.CopyGroupId), Is.True);
+        }
+
+        [Test]
+        public async Task DeleteGroupAsync_LinkHasOpenTradeWithForce_DeletesAnyway()
+        {
+            using var dbContext = InMemoryTrackerContextFactory.Create();
+            var link = await AddGroupWithLinkAsync(dbContext, 1);
+            await AddTradeAsync(dbContext, link.Id, CopyTradeStatus.Copied);
+            var controller = CreateController(dbContext, 1);
+
+            var result = await controller.DeleteGroupAsync(link.CopyGroupId, force: true);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(await dbContext.CopyGroups.AnyAsync(x => x.Id == link.CopyGroupId), Is.False);
         }
 
         // --- Regression: CopyJournalEntry.CopyTradeId -> CopyTrade is DeleteBehavior.Restrict at the DB

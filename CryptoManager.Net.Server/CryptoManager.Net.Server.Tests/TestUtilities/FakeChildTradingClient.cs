@@ -18,6 +18,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public SharedOrderType Type { get; init; } = SharedOrderType.Market;
         public SharedOrderStatus Status { get; set; }
         public decimal? AveragePrice { get; set; }
+        public decimal? SlippageTolerancePct { get; init; }
     }
 
     /// <summary>
@@ -34,7 +35,12 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public bool AutoFill { get; set; } = true;
         /// <summary>Null by default (GetLastPriceAsync returns null, exercising the AverageOpenPrice fallback) - set to simulate a live ticker price.</summary>
         public decimal? LastPrice { get; set; }
+        /// <summary>Null by default (no limit enforced/known - a manual sync always places a single order). Set to simulate Bybit's per-symbol Market-order cap and exercise SyncChildToMasterAsync's order-splitting.</summary>
+        public decimal? MaxMarketOrderQuantity { get; set; }
         public bool NextPlaceShouldFail { get; set; }
+        /// <summary>Null by default. Set to N to fail exactly the Nth PlaceMarketOrderAsync call (1-based, cumulative across this state's lifetime) instead of NextPlaceShouldFail's "next call" - needed to test a middle chunk failing in SyncChildToMasterAsync's order-splitting, where earlier chunks must succeed first.</summary>
+        public int? FailPlaceOrderCallNumber { get; set; }
+        internal int PlaceOrderCallCount;
         public bool NextTpSlSetShouldFail { get; set; }
         /// <summary>Global for simplicity (real exchanges configure this per symbol - SharedPositionModeSelection.PerSymbol) - tests that need a Hedge-mode account set this to SharedPositionMode.HedgeMode.</summary>
         public SharedPositionMode PositionMode { get; set; } = SharedPositionMode.OneWay;
@@ -73,13 +79,16 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult<IReadOnlyList<SymbolRules>>(_state.Rules.ToList());
         }
 
-        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
+        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
+            _state.PlaceOrderCallCount++;
             if (_state.NextPlaceShouldFail)
             {
                 _state.NextPlaceShouldFail = false;
                 return Task.FromResult(Failure(ArgumentError.Invalid("Balance", "Simulated insufficient balance")));
             }
+            if (_state.FailPlaceOrderCallNumber == _state.PlaceOrderCallCount)
+                return Task.FromResult(Failure(ArgumentError.Invalid("Balance", "Simulated failure on a specific chunk")));
 
             var order = new FakeOrder
             {
@@ -91,7 +100,8 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
                 PositionSide = positionSide,
                 Quantity = quantity,
                 Status = _state.AutoFill ? SharedOrderStatus.Filled : SharedOrderStatus.Open,
-                AveragePrice = _state.AutoFill ? (referencePrice ?? 0m) : null
+                AveragePrice = _state.AutoFill ? (referencePrice ?? 0m) : null,
+                SlippageTolerancePct = slippageTolerancePct
             };
             _state.Orders.Add(order);
 
@@ -218,6 +228,9 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             _state.PositionMode = SharedPositionMode.HedgeMode; // global for simplicity - see FakeExchangeState.PositionMode
             return Task.FromResult(true);
         }
+
+        public Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
+            => Task.FromResult(_state.MaxMarketOrderQuantity);
 
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
         {

@@ -7,6 +7,7 @@ using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Controllers
 {
@@ -185,25 +186,33 @@ namespace CryptoManager.Net.Controllers
             return ApiResult.Ok();
         }
 
+        /// <summary>
+        /// force=true bypasses the open-trades check (explicit ask - the DB record of what was open, and
+        /// this app's tracking of it, is gone either way once the group/link is removed; any real exchange
+        /// position those trades represented is untouched by this and needs closing separately, on the
+        /// exchange or via the dashboard's Close button, before or after deleting). Still logged with the
+        /// open-trade count either way, so a force-delete that abandoned open trades is visible after the
+        /// fact, not just silently allowed.
+        /// </summary>
         [HttpDelete("groups/{id}")]
-        public async Task<ApiResult> DeleteGroupAsync(int id)
+        public async Task<ApiResult> DeleteGroupAsync(int id, bool force = false)
         {
             var group = await _dbContext.CopyGroups.Where(x => x.UserId == UserId && x.Id == id).Include(x => x.Links).SingleOrDefaultAsync();
             if (group == null)
                 return ApiResult.Ok();
 
             var linkIds = group.Links.Select(l => l.Id).ToList();
-            var hasOpenTrades = await _dbContext.CopyTrades
-                .Where(x => linkIds.Contains(x.CopyLinkId))
-                .AnyAsync(x => !TerminalCopyTradeStatuses.Contains(x.Status));
-            if (hasOpenTrades)
+            var openTradeCount = await _dbContext.CopyTrades
+                .Where(x => linkIds.Contains(x.CopyLinkId) && !TerminalCopyTradeStatuses.Contains(x.Status))
+                .CountAsync();
+            if (openTradeCount > 0 && !force)
                 return ApiResult.Error(ApiErrors.CopyGroupHasOpenTrades);
 
             var tradeIds = await _dbContext.CopyTrades.Where(x => linkIds.Contains(x.CopyLinkId)).Select(x => x.Id).ToListAsync();
             await DetachJournalEntriesFromTradesAsync(tradeIds);
 
             await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.GroupDeleted,
-                before: new { group.Name, group.MasterAccountId, group.Status, LinkCount = group.Links.Count },
+                before: new { group.Name, group.MasterAccountId, group.Status, LinkCount = group.Links.Count, OpenTradeCount = openTradeCount, ForcedWithOpenTrades = openTradeCount > 0 },
                 after: null);
 
             _dbContext.CopyGroups.Remove(group);
@@ -332,17 +341,18 @@ namespace CryptoManager.Net.Controllers
             return ApiResult.Ok();
         }
 
+        /// <summary>force=true bypasses the open-trades check - see DeleteGroupAsync's identical doc comment.</summary>
         [HttpDelete("groups/{id}/links/{linkId}")]
-        public async Task<ApiResult> DeleteLinkAsync(int id, int linkId)
+        public async Task<ApiResult> DeleteLinkAsync(int id, int linkId, bool force = false)
         {
             var link = await _dbContext.CopyLinks.Where(x => x.Id == linkId && x.CopyGroupId == id && x.CopyGroup.UserId == UserId).SingleOrDefaultAsync();
             if (link == null)
                 return ApiResult.Ok();
 
-            var hasOpenTrades = await _dbContext.CopyTrades
-                .Where(x => x.CopyLinkId == linkId)
-                .AnyAsync(x => !TerminalCopyTradeStatuses.Contains(x.Status));
-            if (hasOpenTrades)
+            var openTradeCount = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == linkId && !TerminalCopyTradeStatuses.Contains(x.Status))
+                .CountAsync();
+            if (openTradeCount > 0 && !force)
                 return ApiResult.Error(ApiErrors.CopyLinkHasOpenTrades);
 
             var tradeIds = await _dbContext.CopyTrades.Where(x => x.CopyLinkId == linkId).Select(x => x.Id).ToListAsync();
@@ -350,7 +360,7 @@ namespace CryptoManager.Net.Controllers
 
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkDeleted,
                 before: ToLinkSnapshot(link),
-                after: null);
+                after: new { OpenTradeCount = openTradeCount, ForcedWithOpenTrades = openTradeCount > 0 });
 
             _dbContext.CopyLinks.Remove(link);
             await _dbContext.SaveChangesAsync();
@@ -419,6 +429,17 @@ namespace CryptoManager.Net.Controllers
             // One extra Bybit-native call (not per symbol/row) - see GetPositionMarginModesAsync's doc
             // comment for why this can't come from the shared GetPositionsAsync call above.
             var masterMarginModes = await masterClient.GetPositionMarginModesAsync(ct);
+            // Only needed to check tradability for a symbol the Child doesn't hold yet (see the
+            // ChildSymbolTradable computation below) - fetched once per request either way, cheap relative
+            // to the position/margin-mode calls above.
+            var childSymbolRules = await childClient.GetAllSymbolRulesAsync(ct);
+            // Loaded once up front rather than per-row, so the not-tradable dedupe check below (which scans
+            // this list) doesn't re-query the DB for every row missing a Child position.
+            var tradelessEntries = await _dbContext.CopyJournalEntries
+                .Where(x => x.CopyGroupId == group!.Id && x.CopyTradeId == null)
+                .OrderByDescending(x => x.Timestamp)
+                .AsNoTracking()
+                .ToListAsync();
 
             var masterOpen = masterPositions.Where(x => x.PositionSize != 0).ToList();
             var childOpen = childPositions.Where(x => x.PositionSize != 0).ToList();
@@ -452,6 +473,20 @@ namespace CryptoManager.Net.Controllers
                 var signedChildQty = CopySyncCalculator.SignedQty(childQty, positionSide);
                 var hasMasterMarginMode = masterMarginModes.TryGetValue((symbol.ToUpperInvariant(), positionSide), out var masterMarginMode);
 
+                // Only meaningful (and only checked) when the Child doesn't hold this position yet - a
+                // symbol that's already open on the Child obviously trades there. Reported live: MASKUSDT
+                // - sorry, FILUSDT couldn't be manually copied because it isn't (yet) listed for trading on
+                // the Child exchange at all, which otherwise only surfaces as an opaque order-placement
+                // failure after clicking Copy.
+                var childSymbolTradable = true;
+                if (c == null && sample != null)
+                {
+                    var rule = childSymbolRules.FirstOrDefault(x => x.BaseAsset.Equals(sampleBaseAsset, StringComparison.OrdinalIgnoreCase) && x.QuoteAsset.Equals(sampleQuoteAsset, StringComparison.OrdinalIgnoreCase));
+                    childSymbolTradable = rule?.Trading == true;
+                    if (!childSymbolTradable)
+                        await LogChildSymbolNotTradableOnceAsync(group!, link!, symbol, positionSide, tradelessEntries);
+                }
+
                 result.Add(new ApiCopyPosition
                 {
                     Symbol = symbol,
@@ -473,11 +508,114 @@ namespace CryptoManager.Net.Controllers
                     ChildTpPrice = c?.TakeProfitPrice is > 0 ? c.TakeProfitPrice : null,
                     ChildSlPrice = c?.StopLossPrice is > 0 ? c.StopLossPrice : null,
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
-                    IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty)
+                    IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
+                    ChildSymbolTradable = childSymbolTradable
                 });
             }
 
             return ApiResult<IEnumerable<ApiCopyPosition>>.Ok(result);
+        }
+
+        /// <summary>
+        /// All journal entries relevant to one specific (group, child, symbol, side) position, newest first -
+        /// backs the positions dashboard's per-row "Detail" history popup. Two sources, since not every entry
+        /// carries a CopyTradeId: (1) entries tied to a CopyTrade for this exact (link, symbol, side) - covers
+        /// the bulk of the lifecycle (entry filled, TP/SL synced, partial/full close, rejections tied to a
+        /// trade); (2) trade-less entries (manual sync/close errors, the One-Way/Hedge-mode refusal, etc. -
+        /// these fire before or without ever creating a CopyTrade row) matched by inspecting their JSON
+        /// payload's Symbol/LinkId fields directly, since those aren't queryable columns. Deliberately not
+        /// paginated - a single position's full history is expected to stay small, unlike the group-wide
+        /// GetJournalAsync.
+        /// </summary>
+        [HttpGet("groups/{id}/positions/{symbol}/history")]
+        public async Task<ApiResult<IEnumerable<ApiCopyJournalEntry>>> GetPositionHistoryAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiCopyJournalEntry>>.Error(error);
+
+            var tradeSide = side == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+            var tradeIds = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.Side == tradeSide)
+                .Select(x => x.Id)
+                .ToListAsync();
+
+            var candidates = await _dbContext.CopyJournalEntries
+                .Where(x => x.UserId == UserId && x.CopyGroupId == group!.Id && ((x.CopyTradeId != null && tradeIds.Contains(x.CopyTradeId.Value)) || x.CopyTradeId == null))
+                .OrderByDescending(x => x.Timestamp)
+                .AsNoTracking()
+                .ToListAsync();
+
+            var relevant = candidates.Where(x => x.CopyTradeId != null || MatchesPosition(x.MessageJson, symbol, link!.Id));
+
+            return ApiResult<IEnumerable<ApiCopyJournalEntry>>.Ok(relevant.Select(x => new ApiCopyJournalEntry
+            {
+                Id = x.Id,
+                CopyGroupId = x.CopyGroupId,
+                CopyTradeId = x.CopyTradeId,
+                Timestamp = x.Timestamp,
+                Level = x.Level,
+                EventType = x.EventType,
+                MessageJson = x.MessageJson
+            }));
+        }
+
+        /// <summary>Checks the entry's serialized {Before, After} payload for a Symbol+LinkId pair matching this position - see GetPositionHistoryAsync's doc comment for why trade-less entries need this instead of a queryable column.</summary>
+        private static bool MatchesPosition(string messageJson, string symbol, int linkId)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(messageJson);
+                foreach (var partName in new[] { "Before", "After" })
+                {
+                    if (!doc.RootElement.TryGetProperty(partName, out var part) || part.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    var hasSymbol = part.TryGetProperty("Symbol", out var symbolProp) && symbolProp.ValueKind == JsonValueKind.String && string.Equals(symbolProp.GetString(), symbol, StringComparison.OrdinalIgnoreCase);
+                    var hasLink = part.TryGetProperty("LinkId", out var linkProp) && linkProp.ValueKind == JsonValueKind.Number && linkProp.GetInt32() == linkId;
+                    if (hasSymbol && hasLink)
+                        return true;
+                }
+            }
+            catch (JsonException)
+            {
+                // Malformed/unexpected payload shape - treat as non-matching rather than throwing.
+            }
+            return false;
+        }
+
+        /// <summary>Reads the "After.Reason" field of a journal entry's payload, if present - used to check whether the most recent entry for a position already flags the same condition, so re-checking on every page load doesn't spam a fresh entry each time.</summary>
+        private static string? GetReasonField(string messageJson)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(messageJson);
+                if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object
+                    && after.TryGetProperty("Reason", out var reasonProp) && reasonProp.ValueKind == JsonValueKind.String)
+                    return reasonProp.GetString();
+            }
+            catch (JsonException)
+            {
+                // Malformed/unexpected payload shape.
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Logs a "Symbol not tradable on Child" journal entry (visible via the positions dashboard's
+        /// Detail history popup) - but only if the most recent trade-less entry for this exact position
+        /// doesn't already say the same thing, so repeated page loads/refreshes while the condition persists
+        /// don't spam a fresh entry every time.
+        /// </summary>
+        private async Task LogChildSymbolNotTradableOnceAsync(CopyGroup group, CopyLink link, string symbol, SharedPositionSide positionSide, List<CopyJournalEntry> tradelessEntriesDesc)
+        {
+            const string reason = "ChildSymbolNotTradable";
+            var mostRecentForThisPosition = tradelessEntriesDesc.FirstOrDefault(x => MatchesPosition(x.MessageJson, symbol, link.Id));
+            if (mostRecentForThisPosition != null && GetReasonField(mostRecentForThisPosition.MessageJson) == reason)
+                return;
+
+            await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.Error,
+                before: null, after: new { Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = reason, Message = $"{symbol} is not (yet) tradable on the Child exchange - Copy is disabled until it is listed there." });
         }
 
         [HttpPost("groups/{id}/positions/{symbol}/close")]
@@ -554,7 +692,7 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpPost("groups/{id}/positions/{symbol}/sync")]
-        public async Task<ApiResult> SyncPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        public async Task<ApiResult> SyncPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side, decimal? slippageTolerancePct = null)
         {
             var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
             if (error != null)
@@ -565,13 +703,33 @@ namespace CryptoManager.Net.Controllers
             // HttpClient timeout (confirmed live: the UI's 15s timeout can be shorter than this flow now
             // legitimately takes) must not cancel a real, in-flight order operation - the browser giving up
             // on the response is not a reason to abandon money already committed to the exchange.
-            var (outcome, syncError) = await _executor.SyncChildToMasterAsync(group!.Id, link!.Id, symbol, side, isAutomatic: false, CancellationToken.None);
+            var (outcome, syncError) = await _executor.SyncChildToMasterAsync(group!.Id, link!.Id, symbol, side, isAutomatic: false, CancellationToken.None, slippageTolerancePct);
             if (outcome is SyncOutcome.MasterHasNoPosition or SyncOutcome.OrderFailed)
                 return ApiResult.Error(syncError!);
             if (outcome == SyncOutcome.AlreadyInSync)
                 return ApiResult.Error(ApiErrors.CopyPositionAlreadyInSync);
 
             _reconciliationTrigger.RequestReconciliation();
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Explicit ask: when a manual sync fails with a Bybit price-band rejection (30208/30209), the UI
+        /// asks the user whether to retry with a larger slippage tolerance - this records a "no" answer so
+        /// that decision (not just the original failure) is visible in the position's Detail history.
+        /// A "yes" answer doesn't call this - it just re-calls SyncPositionAsync above with a higher
+        /// slippageTolerancePct, which logs its own outcome (success or a fresh failure) either way.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/sync-retry-declined")]
+        public async Task<ApiResult> LogSyncRetryDeclinedAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.Rejected,
+                before: null, after: new { Action = "ManualSync", Symbol = symbol, LinkId = link!.Id, PositionSide = side, Reason = "UserDeclinedTolerantRetry" });
 
             return ApiResult.Ok();
         }

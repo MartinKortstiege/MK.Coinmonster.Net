@@ -916,7 +916,7 @@ namespace CryptoManager.Net.Copytrading
         /// lets the signed-quantity comparison below self-heal a Child that's on the wrong side entirely
         /// (only possible under OneWay, since Hedge can't misfile a position under the wrong slot).
         /// </summary>
-        public async Task<(SyncOutcome Outcome, ApiError? Error)> SyncChildToMasterAsync(int groupId, int linkId, string symbol, SharedPositionSide positionSide, bool isAutomatic, CancellationToken ct)
+        public async Task<(SyncOutcome Outcome, ApiError? Error)> SyncChildToMasterAsync(int groupId, int linkId, string symbol, SharedPositionSide positionSide, bool isAutomatic, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             var link = await _dbContext.CopyLinks.Include(x => x.CopyGroup).SingleOrDefaultAsync(x => x.Id == linkId, ct);
             if (link == null || !link.Enabled)
@@ -996,9 +996,10 @@ namespace CryptoManager.Net.Copytrading
             var orderPositionSide = childMode == SharedPositionMode.HedgeMode ? positionSide : (SharedPositionSide?)null;
 
             decimal? confirmedFillPrice = null;
+            ApiError? chunkFailureError = null;
+            var filledQty = 0m;
             if (delta != 0m)
             {
-                var clientOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync);
                 var side = delta > 0 ? SharedOrderSide.Buy : SharedOrderSide.Sell;
                 // Only safe to mark reduceOnly when this order purely shrinks the Child's existing position
                 // toward zero without crossing it - otherwise (opening from flat, enlarging further in the
@@ -1015,48 +1016,106 @@ namespace CryptoManager.Net.Copytrading
                 // as a resting order that never fills (confirmed live: NEARUSDT). Prefer an actually-fresh
                 // ticker price; only fall back to the stale cost basis if the ticker call itself fails.
                 var referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct) ?? masterPosition.AverageOpenPrice;
-                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, side, Math.Abs(delta), clientOrderId, referencePrice, reduceOnly: reduceOnly, orderPositionSide, ct);
-                if (!result.Success)
+
+                // A large Master position combined with a large Factor can need a delta bigger than the
+                // exchange allows in one Market order (confirmed live: 13,005 MASK - Master position * a 5x
+                // Factor - rejected outright, "exceeds maximum limit allowed", Bybit error 10001, since a
+                // single Market order on that symbol is capped well below that). Split into several
+                // sequential orders instead of failing the whole sync when that happens; a single normal
+                // sync (the overwhelmingly common case) still places exactly one order, unchanged.
+                var maxOrderQty = await childClient.GetMaxMarketOrderQuantityAsync(baseAsset, quoteAsset, ct);
+                var absDelta = Math.Abs(delta);
+                List<decimal> chunkQuantities;
+                if (maxOrderQty is > 0m && absDelta > maxOrderQty.Value)
                 {
-                    await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = Math.Abs(delta), ReduceOnly = reduceOnly, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message }, ct);
-                    return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed(result.Error?.Message));
+                    var chunkCount = (int)Math.Ceiling(absDelta / maxOrderQty.Value);
+                    var baseChunkQty = await _volumeCalculator.RoundToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, absDelta / chunkCount, ct);
+                    chunkQuantities = baseChunkQty > 0m
+                        ? Enumerable.Repeat(baseChunkQty, chunkCount - 1).Append(absDelta - baseChunkQty * (chunkCount - 1)).ToList()
+                        : [absDelta]; // pathological rounding fallback - shouldn't happen in practice, falls back to a single (still oversized, will be rejected) order rather than looping forever
+                }
+                else
+                {
+                    chunkQuantities = [absDelta];
                 }
 
-                // A successful *submission* (result.Success) is not the same as a successful *fill*.
-                // PlaceMarketOrderAsync passes masterPosition.AverageOpenPrice as a reference price - needed
-                // by exchanges (confirmed: Bybit) that don't have a true unconditional Market order and
-                // instead simulate one via an aggressively-priced Limit order using that reference price. For
-                // a position that's been open a while, AverageOpenPrice is a cost basis, not a current market
-                // price - if the market has since moved away from it, Bybit either rejects the order outright
-                // (confirmed live: "30208/30209 order price higher/lower than max/min buying/selling price")
-                // or - the more dangerous case, confirmed live via Trade/group 4 link 5 NEARUSDT Short -
-                // silently ACCEPTS it as a resting Limit order that never actually fills, while this method
-                // would otherwise happily mark the sync as successful and write the (never-actually-reached)
-                // desired quantity into the DB. Reusing the same fill-confirmation poll HandleEntryFilledAsync
-                // already uses for exactly this reason.
-                confirmedFillPrice = await PollForFillAsync(childClient, baseAsset, quoteAsset, result.Data!, ct);
-                if (confirmedFillPrice == null)
+                var filledNotional = 0m;
+                for (var i = 0; i < chunkQuantities.Count; i++)
                 {
-                    // Best-effort cleanup - don't leave a stray, unfilled order resting on the exchange book.
-                    await childClient.CancelOrderAsync(baseAsset, quoteAsset, result.Data!, ct);
-                    await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = Math.Abs(delta), ReduceOnly = reduceOnly, Reason = "OrderNotFilled" }, ct);
-                    return (SyncOutcome.OrderFailed, ApiErrors.OrderPlacementFailed("Order was accepted but did not fill in time and was cancelled - the reference price may have been too far from the current market."));
+                    var chunkQty = chunkQuantities[i];
+                    var chunkLabel = chunkQuantities.Count > 1 ? $" (chunk {i + 1}/{chunkQuantities.Count})" : "";
+                    var clientOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync);
+                    var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, side, chunkQty, clientOrderId, referencePrice, reduceOnly: reduceOnly, orderPositionSide, ct, slippageTolerancePct);
+                    if (!result.Success)
+                    {
+                        // SlippageTolerancePct/ReferencePrice added after a live case where a manual sync
+                        // still failed with the same 30208/30209 price-band rejection even after the "retry
+                        // with larger tolerance" dialog - without these, there was no way to confirm from the
+                        // journal alone whether the retry actually used the higher tolerance, or what
+                        // reference price the rejected order was even evaluated against.
+                        await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                            before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = chunkQty, ChunkIndex = i + 1, ChunkCount = chunkQuantities.Count, ReduceOnly = reduceOnly, ReferencePrice = referencePrice, SlippageTolerancePct = slippageTolerancePct ?? 5m, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message }, ct);
+                        // The raw exchange error code is embedded in the message text (not just the
+                        // ApiError's own Code, which is this app's internal catalog id, e.g. "-10020") so the
+                        // UI can reliably detect a Bybit 30208/30209 price-band rejection specifically and
+                        // offer a "retry with a larger tolerance" prompt instead of just showing a generic
+                        // failure.
+                        chunkFailureError = ApiErrors.OrderPlacementFailed($"[{result.Error?.ErrorCode}] {result.Error?.Message}{chunkLabel}");
+                        break;
+                    }
+
+                    // A successful *submission* (result.Success) is not the same as a successful *fill*.
+                    // PlaceMarketOrderAsync passes masterPosition.AverageOpenPrice as a reference price -
+                    // needed by exchanges (confirmed: Bybit) that don't have a true unconditional Market
+                    // order and instead simulate one via an aggressively-priced Limit order using that
+                    // reference price. For a position that's been open a while, AverageOpenPrice is a cost
+                    // basis, not a current market price - if the market has since moved away from it, Bybit
+                    // either rejects the order outright (confirmed live: "30208/30209 order price higher/
+                    // lower than max/min buying/selling price") or - the more dangerous case, confirmed live
+                    // via Trade/group 4 link 5 NEARUSDT Short - silently ACCEPTS it as a resting Limit order
+                    // that never actually fills, while this method would otherwise happily mark the sync as
+                    // successful and write the (never-actually-reached) desired quantity into the DB. Reusing
+                    // the same fill-confirmation poll HandleEntryFilledAsync already uses for exactly this
+                    // reason.
+                    var chunkFillPrice = await PollForFillAsync(childClient, baseAsset, quoteAsset, result.Data!, ct);
+                    if (chunkFillPrice == null)
+                    {
+                        // Best-effort cleanup - don't leave a stray, unfilled order resting on the exchange book.
+                        await childClient.CancelOrderAsync(baseAsset, quoteAsset, result.Data!, ct);
+                        await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                            before: null, after: new { Action = isAutomatic ? "AutoSync" : "ManualSync", Symbol = symbol, LinkId = link.Id, ClientOrderId = clientOrderId, Side = side, Qty = chunkQty, ChunkIndex = i + 1, ChunkCount = chunkQuantities.Count, ReduceOnly = reduceOnly, Reason = "OrderNotFilled" }, ct);
+                        chunkFailureError = ApiErrors.OrderPlacementFailed($"Order was accepted but did not fill in time and was cancelled{chunkLabel} - the reference price may have been too far from the current market.");
+                        break;
+                    }
+
+                    filledQty += chunkQty;
+                    filledNotional += chunkQty * chunkFillPrice.Value;
                 }
+
+                confirmedFillPrice = filledQty > 0m ? filledNotional / filledQty : null;
             }
 
-            link.RequiresManualSync = false;
+            // Reflects only what actually filled - may be less than the full desiredChildQty if a later
+            // chunk failed partway through a split sync (see above). Never assume the full target was
+            // reached just because some chunks succeeded; the DB must match the real exchange state, not the
+            // original intent, exactly like PollForFillAsync's fill-confirmation exists to guarantee for a
+            // single order.
+            var actualNewSignedChildQty = signedChildQty + (delta > 0 ? 1 : -1) * filledQty;
+            var actualNewChildQty = Math.Abs(actualNewSignedChildQty);
+
+            link.RequiresManualSync = chunkFailureError != null;
 
             // Keep the normal DB bookkeeping in sync with what just happened on the exchange - without this,
             // a synced position would stay invisible to TP/SL reconciliation and the event-driven exit path
             // (both key off CopyTrade rows), so a later Master close would never correctly close this Child
-            // position again. Uses the just-computed desiredChildQty rather than re-reading the Child's
+            // position again. Uses the just-computed actualNewChildQty rather than re-reading the Child's
             // position immediately after the order - exchange position endpoints can lag a fill by a poll
             // cycle or more (confirmed live for Bybit's TP/SL propagation elsewhere in this codebase), so a
-            // re-read here risks seeing stale "still 0" data and silently skipping the bookkeeping.
+            // re-read here risks seeing stale "still 0" data and silently skipping the bookkeeping. Runs
+            // regardless of chunkFailureError - a partial fill is still a real change to the Child's
+            // position and must be recorded, not just the fully-successful case.
             var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide, ct);
-            if (desiredChildQty <= 0m)
+            if (actualNewChildQty <= 0m)
             {
                 if (trade != null)
                 {
@@ -1076,7 +1135,7 @@ namespace CryptoManager.Net.Copytrading
                     Side = entrySide,
                     MasterQty = masterQty,
                     MasterEntryPrice = masterPosition.AverageOpenPrice ?? 0m,
-                    ChildQty = desiredChildQty,
+                    ChildQty = actualNewChildQty,
                     ChildEntryPrice = confirmedFillPrice ?? childPosition?.AverageOpenPrice ?? masterPosition.AverageOpenPrice,
                     Status = CopyTradeStatus.Copied,
                     CreatedAt = DateTime.UtcNow
@@ -1089,13 +1148,16 @@ namespace CryptoManager.Net.Copytrading
                 // comparison above.
                 trade.Side = entrySide;
                 trade.MasterQty = masterQty;
-                trade.ChildQty = desiredChildQty;
+                trade.ChildQty = actualNewChildQty;
             }
 
             await _dbContext.SaveChangesAsync(ct);
 
             await _copyJournal.LogAsync(group.UserId, group.Id, trade?.Id, CopyJournalLevel.Info, CopyJournalEventType.ManualSync,
-                before: new { MasterQty = masterQty, ChildQty = childQty }, after: new { MasterQty = masterQty, DesiredChildQty = desiredChildQty, PositionSide = masterPosition.PositionSide, LinkId = link.Id, Trigger = isAutomatic ? "Reconciliation" : "Manual" }, ct);
+                before: new { MasterQty = masterQty, ChildQty = childQty }, after: new { MasterQty = masterQty, DesiredChildQty = desiredChildQty, ActualNewChildQty = actualNewChildQty, PositionSide = masterPosition.PositionSide, LinkId = link.Id, Trigger = isAutomatic ? "Reconciliation" : "Manual" }, ct);
+
+            if (chunkFailureError != null)
+                return (SyncOutcome.OrderFailed, chunkFailureError);
 
             return (SyncOutcome.Synced, null);
         }

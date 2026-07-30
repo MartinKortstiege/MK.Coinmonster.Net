@@ -18,33 +18,45 @@
         <MudNavLink Href="/trades" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ListAlt">Trades</MudNavLink>
     </MudNavGroup>
     <MudNavGroup Title="Copytrading" Icon="@Icons.Material.Filled.ContentCopy" Expanded="true">
-        @foreach (var group in _activeGroups)
+        @foreach (var group in _groups)
         {
-            <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">@group.Name</MudNavLink>
+            <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText>@group.Name</MudText>
+                    <MudTooltip Text="@(group.Status == CopyGroupStatus.Active ? "Läuft" : "Pausiert")">
+                        <MudIcon Icon="@(group.Status == CopyGroupStatus.Active ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Cancel)"
+                                  Color="@(group.Status == CopyGroupStatus.Active ? Color.Success : Color.Error)" Size="Size.Small" />
+                    </MudTooltip>
+                </MudStack>
+            </MudNavLink>
         }
         <MudNavLink Href="/copytrading" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Settings">Configuration</MudNavLink>
     </MudNavGroup>
 </MudNavMenu>
 
 @code{
-    private List<ApiCopyGroup> _activeGroups = new();
+    // All groups now, not just Active - a Paused config previously vanished from the menu entirely with no
+    // other indication (reported live: after a server restart landed the user back on a paused group's
+    // positions page via a deep link/refresh, with no visible clue in the UI that it was paused at all
+    // except the missing menu entry). Status is now shown explicitly per group instead.
+    private List<ApiCopyGroup> _groups = new();
 
     protected override async Task OnInitializedAsync()
     {
         AuthProvider.AuthenticationStateChanged += OnAuthStateChange;
         CopyService.GroupsChanged += OnGroupsChanged;
         await AuthProvider.GetAuthenticationStateAsync();
-        await LoadActiveGroupsAsync();
+        await LoadGroupsAsync();
     }
 
-    private async Task LoadActiveGroupsAsync()
+    private async Task LoadGroupsAsync()
     {
         if (AuthProvider.User == null)
             return;
 
         await CopyService.GetCopyGroupsAsync(async page =>
         {
-            _activeGroups = page.Items.Where(x => x.Status == CopyGroupStatus.Active).ToList();
+            _groups = page.Items.ToList();
             await InvokeAsync(StateHasChanged);
         }, x => Task.CompletedTask, pageSize: 100);
     }
@@ -52,13 +64,13 @@
     private async void OnAuthStateChange(Task<AuthenticationState> authState)
     {
         await authState;
-        await LoadActiveGroupsAsync();
+        await LoadGroupsAsync();
         await InvokeAsync(StateHasChanged);
     }
 
     private async void OnGroupsChanged()
     {
-        await LoadActiveGroupsAsync();
+        await LoadGroupsAsync();
         await InvokeAsync(StateHasChanged);
     }
 

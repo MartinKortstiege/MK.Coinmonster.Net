@@ -111,6 +111,51 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task GetPositionsAsync_ChildDoesNotHoldSymbolAndItIsNotTradableThere_MarksChildSymbolTradableFalseAndLogsOnce()
+        {
+            // Explicit ask: FILUSDT couldn't be manually copied because it wasn't (yet) listed for trading
+            // on the Child exchange at all - the Copy button should be disabled proactively instead of only
+            // failing opaquely after the click, and the reason should be visible in the Detail history.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            // No SymbolRules entry for FILUSDT at all - not listed on the Child exchange.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("FIL", "USDT", 100m, 5m));
+
+            var result = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+            Assert.That(result.Success, Is.True);
+            var row = result.Data!.Single();
+            Assert.That(row.Symbol, Is.EqualTo("FILUSDT"));
+            Assert.That(row.ChildSymbolTradable, Is.False);
+
+            var entriesAfterFirstLoad = await db.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).CountAsync();
+            Assert.That(entriesAfterFirstLoad, Is.EqualTo(1)); // one warning logged
+
+            // Reloading the page again while the condition persists must not spam a second entry.
+            await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+            var entriesAfterSecondLoad = await db.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).CountAsync();
+            Assert.That(entriesAfterSecondLoad, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task GetPositionsAsync_ChildAlreadyHoldsSymbol_ChildSymbolTradableStaysTrueRegardlessOfListing()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            // No SymbolRules entry either, but the Child already holds the position - obviously tradable there.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("FIL", "USDT", 100m, 5m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("FIL", "USDT", 100m, 5m));
+
+            var result = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(result.Data!.Single().ChildSymbolTradable, Is.True);
+        }
+
+        [Test]
         public async Task ClosePositionAsync_BothSidesOpen_ClosesBothIndependently()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
@@ -380,6 +425,164 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(result.Success, Is.True);
             var order = fixture.ExchangeState.Orders.Single();
             Assert.That(order.AveragePrice, Is.EqualTo(55000m)); // used the fresh ticker price, not the stale 40000 entry price
+        }
+
+        [Test]
+        public async Task GetPositionHistoryAsync_ReturnsTradeLinkedAndTradelessEntriesForThisPositionOnly_NewestFirst()
+        {
+            // Backs the positions dashboard's "Detail" history popup - must combine entries tied to a
+            // CopyTrade for this exact (link, symbol, side) with trade-less entries (manual sync/close
+            // errors etc., which fire before or without ever creating a CopyTrade row) matched via their
+            // JSON payload's Symbol/LinkId instead - and must not leak entries for an unrelated symbol on
+            // the same link.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            var fixture = new Fixture(db, userId: 1);
+
+            var trade = new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "m1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1m,
+                MasterEntryPrice = 50000m,
+                ChildQty = 1m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            };
+            db.CopyTrades.Add(trade);
+            await db.SaveChangesAsync();
+
+            var journal = new CopyJournal(db);
+            await journal.LogAsync(1, groupId, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Copied, before: null, after: new { ChildQty = 1m }); // trade-linked, oldest
+            await journal.LogAsync(1, groupId, null, CopyJournalLevel.Error, CopyJournalEventType.Error, before: null, after: new { Symbol = "BTCUSDT", LinkId = linkId, Message = "Order placement failed: boom" }); // trade-less, matches this position, newest
+            await journal.LogAsync(1, groupId, null, CopyJournalLevel.Error, CopyJournalEventType.Error, before: null, after: new { Symbol = "ETHUSDT", LinkId = linkId, Message = "unrelated symbol on the same link" }); // must not appear
+
+            var result = await fixture.Controller.GetPositionHistoryAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            var entries = result.Data!.ToList();
+            Assert.That(entries, Has.Count.EqualTo(2));
+            Assert.That(entries[0].EventType, Is.EqualTo(CopyJournalEventType.Error)); // newest first
+            Assert.That(entries[0].MessageJson, Does.Contain("Order placement failed"));
+            Assert.That(entries[1].EventType, Is.EqualTo(CopyJournalEventType.Copied));
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_OrderPlacementFails_ErrorMessageWrapsRawErrorCodeInBrackets()
+        {
+            // The UI detects a Bybit 30208/30209 price-band rejection specifically (to offer a "retry with
+            // larger tolerance" prompt) by looking for the raw exchange error code embedded in the message
+            // - this locks in that the code is always wrapped in brackets right after "Order placement
+            // failed: ", regardless of what the code actually is.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.NextPlaceShouldFail = true;
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.False);
+            var message = result.Errors.First().Message!;
+            Assert.That(message, Does.Contain("Simulated insufficient balance"));
+            Assert.That(message, Does.Match(@"^Order placement failed: \[.*\]"));
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_WithCustomSlippageTolerance_PassesItThroughToTheOrder()
+        {
+            // Backs the "retry with larger price tolerance" dialog - a second manual sync attempt after a
+            // price-band rejection must actually use the higher tolerance, not silently fall back to the
+            // default 5%.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, slippageTolerancePct: 10m);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(fixture.ExchangeState.Orders.Single().SlippageTolerancePct, Is.EqualTo(10m));
+        }
+
+        [Test]
+        public async Task LogSyncRetryDeclinedAsync_WritesAJournalEntryVisibleInPositionHistory()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            var fixture = new Fixture(db, userId: 1);
+
+            var result = await fixture.Controller.LogSyncRetryDeclinedAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+            Assert.That(result.Success, Is.True);
+
+            var history = await fixture.Controller.GetPositionHistoryAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+            Assert.That(history.Success, Is.True);
+            var entry = history.Data!.Single();
+            Assert.That(entry.MessageJson, Does.Contain("UserDeclinedTolerantRetry"));
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_DeltaExceedsMaxOrderQuantity_SplitsIntoMultipleOrdersSummingToTarget()
+        {
+            // Reported live: a manual sync needing 13,005 MASK (Master position * a 5x Factor) was rejected
+            // outright by Bybit ("exceeds maximum limit allowed", error 10001) because a single Market order
+            // on that symbol is capped well below that. Must split into several sequential orders that
+            // together reach the full desired quantity, instead of failing the whole sync.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1, factor: 1.0m);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.MaxMarketOrderQuantity = 0.4m;
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            // Child starts fully flat - desired = 1.0, which needs ceil(1.0 / 0.4) = 3 orders.
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(3));
+            Assert.That(fixture.ExchangeState.Orders.All(x => x.Quantity <= 0.4m), Is.True, "every chunk must respect the exchange's max order quantity");
+            Assert.That(fixture.ExchangeState.Orders.Sum(x => x.Quantity), Is.EqualTo(1.0m), "the chunks must sum to exactly the desired total, not leave a rounding remainder unsynced");
+        }
+
+        [Test]
+        public async Task SyncPositionAsync_MiddleChunkFails_RecordsOnlyTheActuallyFilledQtyAndStaysFlaggedOutOfSync()
+        {
+            // The DB must reflect the real exchange state, not the original intent: if a split sync's later
+            // chunk fails after earlier ones already filled, the Child really did just grow by those earlier
+            // chunks - bookkeeping the full original target here would silently claim a sync that only
+            // partially happened, the same class of bug the fill-confirmation poll exists to prevent for a
+            // single order.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1, factor: 1.0m);
+            var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+            seededLink.RequiresManualSync = true;
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.MaxMarketOrderQuantity = 0.4m;
+            fixture.ExchangeState.FailPlaceOrderCallNumber = 2; // chunk 2 of 3 fails - chunk 1 (0.3333) already succeeded
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+
+            var result = await fixture.Controller.SyncPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.False);
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1), "only the one successful chunk should have been placed");
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.ChildQty, Is.EqualTo(fixture.ExchangeState.Orders.Single().Quantity), "ChildQty must reflect only what actually filled, not the full 1.0 target");
+            Assert.That(trade.ChildQty, Is.LessThan(1.0m));
+
+            var updatedLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(updatedLink.RequiresManualSync, Is.True, "still out of sync - the full target wasn't reached");
         }
 
         [Test]

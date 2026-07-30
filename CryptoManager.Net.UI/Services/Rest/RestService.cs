@@ -567,7 +567,13 @@ namespace CryptoManager.Net.UI.Services.Rest
         }
 
 
-        protected Task NotifyError(string topic, ApiError error)
+        /// <summary>
+        /// Public (not just protected) so a page holding a service by composition - not inheriting from
+        /// RestService - can still show the exact same "default" error snackbar for the cases it wants to
+        /// handle specially otherwise (see CopytradingPositionsPage.SyncAsync's price-tolerance-retry
+        /// prompt), without duplicating this formatting logic.
+        /// </summary>
+        public Task NotifyError(string topic, ApiError error)
         {
             if (IsIgnorableException(error))
                 return Task.CompletedTask;

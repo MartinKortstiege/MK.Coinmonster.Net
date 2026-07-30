@@ -25,8 +25,15 @@ builder.Services.AddScoped(sp => new HttpClient(new CookieHandler()) {
     // fill-confirmation poll (CopyTradeExecutor.PollForFillAsync) - 15s was cutting it close enough that a
     // genuinely successful sync could still show as a client-side timeout (server has since been decoupled
     // from this timeout for the actual order-placement work, but a needlessly tight timeout here still
-    // produces a confusing false-failure toast for the user).
-    Timeout = TimeSpan.FromSeconds(45)
+    // produces a confusing false-failure toast for the user). 45s still wasn't enough: reported live as
+    // "started several Copy syncs right after each other, all showed as timeouts" - confirmed via the DB
+    // journal that both underlying syncs actually completed successfully (CopyTrade rows landed at
+    // Status=Copied with ChildQty matching the target) a few seconds after the UI had already given up.
+    // Firing several manual syncs back-to-back means their sequential exchange calls (position mode lookup,
+    // max-qty lookup, order placement, fill-confirmation poll - possibly repeated per chunk for a
+    // split order) queue up against the same account's REST connection/rate limit instead of running in
+    // isolation, so worst-case latency grows with how many are in flight, not just a single request's own cost.
+    Timeout = TimeSpan.FromSeconds(90)
 });
 
 builder.Services.AddScoped<SymbolService>();

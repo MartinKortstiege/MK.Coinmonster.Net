@@ -5,11 +5,13 @@
 @inject CopyService CopyService
 @inject StreamService StreamService
 @inject ISnackbar Snackbar
+@inject IDialogService DialogService
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.Models.Response
 @using CryptoManager.Net.UI.Services.Rest
 @using CryptoManager.Net.UI.Services.Stream
+@using CryptoManager.Net.UI.Dialogs
 @using CryptoExchange.Net.SharedApis
 
 <PageTitle>@(_group?.Name ?? "Copytrading") | CryptoManager.Net</PageTitle>
@@ -26,6 +28,7 @@
         <MudToolBar>
             <MudText Typo="Typo.h6">@_group.Name</MudText>
             <MudSpacer />
+            <MudTextField T="string" Value="_symbolFilter" ValueChanged="@((string v) => _symbolFilter = v)" Placeholder="Filter Symbol" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="min-width:180px;" />
             <MudSelect T="int?" Value="_selectedChildAccountId" ValueChanged="OnChildChangedAsync" Placeholder="Child" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0" Style="min-width:260px;">
                 @foreach (var link in _group.Links)
                 {
@@ -35,14 +38,59 @@
             <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
         </MudToolBar>
 
-        <MudTable T="PositionRow" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true">
+        @if (_group.Status == CopyGroupStatus.Paused)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Square="true" Icon="@Icons.Material.Filled.WarningAmber" Class="pa-4">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Typo="Typo.h6"><b>Synchronisation ist pausiert</b> - Master-Trades werden aktuell nicht auf den Child übertragen</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Disabled="_resuming" OnClick="ResumeGroupAsync">Neu starten</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+
+        <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true">
             <HeaderContent>
-                <MudTh Style="width:1%"></MudTh>
-                <MudTh>Symbol</MudTh>
+                <MudTh Style="width:1%">
+                    <MudTooltip Text="@(_copyFirst ? "Showing Copy-needed rows first - click to disable" : "Click to show Copy-needed rows first")">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.PublishedWithChanges" Color="@(_copyFirst ? Color.Warning : Color.Default)" OnClick="@(() => _copyFirst = !_copyFirst)" />
+                    </MudTooltip>
+                </MudTh>
+                <MudTh>
+                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Symbol))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                        Symbol
+                        @if (_sortField == SortField.Symbol)
+                        {
+                            <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                        }
+                    </MudLink>
+                </MudTh>
                 <MudTh>Quantity</MudTh>
-                <MudTh>Value</MudTh>
+                <MudTh>
+                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Value))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                        Value
+                        @if (_sortField == SortField.Value)
+                        {
+                            <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                        }
+                    </MudLink>
+                </MudTh>
                 <MudTh>TP/SL</MudTh>
-                <MudTh>PnL</MudTh>
+                <MudTh>
+                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                        <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Pnl))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                            PnL
+                            @if (_sortField == SortField.Pnl)
+                            {
+                                <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                            }
+                        </MudLink>
+                        <MudTooltip Text="@(_pnlUsePercent ? "Sorting by % - click for absolute" : "Sorting by absolute - click for %")">
+                            <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => _pnlUsePercent = !_pnlUsePercent)" Style="cursor:pointer;">
+                                <MudText Typo="Typo.caption">(@(_pnlUsePercent ? "%" : "€"))</MudText>
+                            </MudLink>
+                        </MudTooltip>
+                    </MudStack>
+                </MudTh>
                 <MudTh>Child qty</MudTh>
                 <MudTh>Child value</MudTh>
                 <MudTh>Child TP/SL</MudTh>
@@ -98,9 +146,23 @@
                     </MudStack>
                 </MudTd>
                 <MudTd Style="text-align:right">
-                    <MudStack Row="true" Justify="Justify.FlexEnd">
+                    <MudStack Row="true" Justify="Justify.FlexEnd" AlignItems="AlignItems.Center">
                         <MudButton Size="Size.Small" Disabled="@(context.Data.MasterQty == 0 && context.Data.ChildQty == 0)" OnClick="@(() => CloseAsync(context))">Close</MudButton>
-                        <MudButton Size="Size.Small" Color="Color.Warning" Disabled="@(context.Data.IsInSync || context.Data.MasterQty == 0)" OnClick="@(() => SyncAsync(context))">Copy</MudButton>
+                        <MudTooltip Text="@(!context.Data.ChildSymbolTradable ? $"{context.Data.Symbol} is not tradable on the Child exchange - see Detail history" : "")" Disabled="@context.Data.ChildSymbolTradable">
+                            <MudButton Size="Size.Small" Color="Color.Warning" Disabled="@(!CanCopy(context))" OnClick="@(() => SyncAsync(context))">
+                                @if (context.IsSyncing)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                }
+                                else
+                                {
+                                    @:Copy
+                                }
+                            </MudButton>
+                        </MudTooltip>
+                        <MudTooltip Text="History">
+                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => ShowHistoryAsync(context))" />
+                        </MudTooltip>
                     </MudStack>
                 </MudTd>
             </RowTemplate>
@@ -132,6 +194,14 @@ else if (_connectionIssues)
         // arrives lets the PnL getters below fall back to the server-reported live PnL immediately.
         public decimal? LivePrice { get; set; }
 
+        // True from the moment Copy is clicked until the request resolves - disables the button and shows
+        // a spinner immediately so a click always gives visible feedback, instead of the button appearing
+        // to do nothing until the REST round-trip completes. Lives on the row instance (not a page-level
+        // set) because SyncAsync's own reference to `row` is the only thing that needs to see it change; a
+        // successful sync replaces this row entirely via LoadPositionsAsync, so the field never needs
+        // resetting on success - only on failure, where the same row instance is kept and re-enabled.
+        public bool IsSyncing { get; set; }
+
         private static int SideSign(string side) => side == "Short" ? -1 : 1;
 
         private decimal? DisplayPrice => LivePrice ?? Data.MasterEntryPrice ?? Data.ChildEntryPrice;
@@ -156,6 +226,89 @@ else if (_connectionIssues)
     // on each tick, not just whichever row happened to be set last for this symbolId.
     private readonly Dictionary<string, List<PositionRow>> _rowsBySymbolId = new();
     private List<BreadcrumbItem> _breadcrumbs = new();
+
+    private enum SortField { Symbol, Value, Pnl }
+
+    private string _symbolFilter = "";
+    private SortField _sortField = SortField.Symbol;
+    private bool _sortDescending;
+    // Only relevant while _sortField == Pnl - whether the sort key is the absolute PnL or the percentage
+    // one, independent of which of the two is currently displayed (both are always shown side by side).
+    private bool _pnlUsePercent;
+    // Additive to whichever of Symbol/Value/Pnl is active, not an alternative to it (explicit requirement):
+    // rows needing a Copy are grouped to the top first, then ordered by the selected field within each group.
+    private bool _copyFirst;
+
+    // Mirrors the Copy button's own Disabled condition exactly (RowTemplate below) - kept as one shared
+    // predicate so "needs Copy" always means the same thing for both the button and the Copy-first sort.
+    private static bool CanCopy(PositionRow row) => !row.Data.IsInSync && row.Data.MasterQty != 0 && row.Data.ChildSymbolTradable && !row.IsSyncing;
+
+    private void SetSort(SortField field)
+    {
+        if (_sortField == field)
+            _sortDescending = !_sortDescending;
+        else
+        {
+            _sortField = field;
+            _sortDescending = false;
+        }
+    }
+
+    private IEnumerable<PositionRow> DisplayedRows
+    {
+        get
+        {
+            IEnumerable<PositionRow> query = _rows;
+            if (!string.IsNullOrWhiteSpace(_symbolFilter))
+                query = query.Where(x => x.Data.Symbol.Contains(_symbolFilter, StringComparison.OrdinalIgnoreCase));
+
+            var ordered = _copyFirst ? query.OrderByDescending(CanCopy) : query.OrderBy(x => 0);
+
+            // Symbol sort always keeps Long before Short within the same symbol (explicit requirement),
+            // regardless of ascending/descending direction on the symbol itself.
+            ordered = _sortField switch
+            {
+                SortField.Symbol => _sortDescending
+                    ? ordered.ThenByDescending(x => x.Data.Symbol).ThenBy(SideSortKey)
+                    : ordered.ThenBy(x => x.Data.Symbol).ThenBy(SideSortKey),
+                SortField.Value => _sortDescending
+                    ? ordered.ThenByDescending(x => x.MasterValue)
+                    : ordered.ThenBy(x => x.MasterValue),
+                SortField.Pnl => _sortDescending
+                    ? ordered.ThenByDescending(PnlSortKey)
+                    : ordered.ThenBy(PnlSortKey),
+                _ => ordered
+            };
+
+            return ordered;
+        }
+    }
+
+    private static int SideSortKey(PositionRow row) => row.Data.PositionSide == SharedPositionSide.Long ? 0 : 1;
+    private decimal PnlSortKey(PositionRow row) => _pnlUsePercent ? (row.MasterPnlPct ?? 0m) : (row.MasterPnl ?? 0m);
+
+    // With up to ~68 real positions each holding their own live ticker subscription, calling
+    // StateHasChanged() on every single tick (as before) meant a full MudTable re-render on every price
+    // update across every symbol - dozens per second under normal market activity. Blazor WASM is
+    // single-threaded, so that pinned the UI thread continuously and starved everything else (clicks,
+    // resize/layout) for as long as the page was open - reported live as a 2-minute-unresponsive freeze.
+    // OnTicker now only flips this flag (cheap); a fixed-cadence timer is the sole thing calling
+    // StateHasChanged, decoupling render frequency from tick frequency regardless of how volatile the
+    // market gets.
+    private bool _renderPending;
+    private System.Threading.Timer? _renderTimer;
+
+    protected override void OnInitialized()
+    {
+        _renderTimer = new System.Threading.Timer(async _ =>
+        {
+            if (!_renderPending)
+                return;
+
+            _renderPending = false;
+            await InvokeAsync(StateHasChanged);
+        }, null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -200,6 +353,32 @@ else if (_connectionIssues)
                 return Task.CompletedTask;
             },
             GroupId);
+    }
+
+    private bool _resuming;
+
+    private async Task ResumeGroupAsync()
+    {
+        _resuming = true;
+        StateHasChanged();
+
+        await CopyService.ResumeCopyGroupAsync(
+            async () =>
+            {
+                Snackbar.Add($"{_group!.Name}: Synchronisation gestartet", Severity.Success);
+                // Refreshes _group.Status so the warning banner disappears, and CopyService.GroupsChanged
+                // (fired by ResumeCopyGroupAsync itself) updates the NavMenu's status icon to match.
+                await LoadGroupAsync();
+            },
+            error =>
+            {
+                Snackbar.Add($"{_group!.Name}: Synchronisation starten / fehlgeschlagen", Severity.Warning);
+                return Task.CompletedTask;
+            },
+            GroupId);
+
+        _resuming = false;
+        StateHasChanged();
     }
 
     private async Task OnChildChangedAsync(int? childAccountId)
@@ -267,7 +446,7 @@ else if (_connectionIssues)
 
         foreach (var row in rowsForSymbol)
             row.LivePrice = ticker.LastPrice;
-        _ = InvokeAsync(StateHasChanged);
+        _renderPending = true;
     }
 
     private async Task CloseAsync(PositionRow row)
@@ -278,32 +457,110 @@ else if (_connectionIssues)
         await CopyService.CloseCopyPositionAsync(
             async () =>
             {
-                Snackbar.Add($"Close requested for {row.Data.Symbol} ({row.Data.PositionSide})", Severity.Success);
+                NotifyAction(row.Data.Symbol, "Close", true);
                 await LoadPositionsAsync();
             },
-            null,
+            error =>
+            {
+                NotifyAction(row.Data.Symbol, "Close", false);
+                return Task.CompletedTask;
+            },
             GroupId,
             row.Data.Symbol,
             _selectedChildAccountId.Value,
             row.Data.PositionSide);
     }
 
-    private async Task SyncAsync(PositionRow row)
+    // Bybit's price-band rejection for a Market order (30208 buy-side / 30209 sell-side - "order price
+    // higher/lower than the maximum/minimum buying/selling price") - the raw code is embedded in the
+    // ApiError message as "[30208]"/"[30209]" (CopyTradeExecutor.SyncChildToMasterAsync) specifically so
+    // this can be detected reliably instead of matching on the human-readable text, which could change.
+    private static bool IsPriceToleranceError(ApiError error) => error.Message != null && (error.Message.Contains("[30208]") || error.Message.Contains("[30209]"));
+
+    // "{Symbol}: {Aktion} / {erfolgreich|fehlgeschlagen}" - uniform action-outcome header for both Copy and
+    // Close toasts (mirrored in PositionHistoryDialog.HeaderText for the same entries' Detail history).
+    // Deliberately no error detail appended here anymore - that's what the Detail-history popup is for now;
+    // keeps the toast itself short and consistent regardless of failure reason.
+    private void NotifyAction(string symbol, string action, bool success)
+        => Snackbar.Add($"{symbol}: {action} / {(success ? "erfolgreich" : "fehlgeschlagen")}", success ? Severity.Success : Severity.Warning);
+
+    // Bybit's max allowed slippageTolerance is 10% - the default (used on every first attempt) is 5%, see
+    // SdkChildTradingClient.PlaceMarketOrderAsync.
+    private const decimal RetrySlippageTolerancePct = 10m;
+
+    private async Task SyncAsync(PositionRow row, decimal? slippageTolerancePct = null)
     {
         if (_selectedChildAccountId == null)
             return;
 
+        // Only the initial click (slippageTolerancePct == null) needs to flip this on - a retry re-enters
+        // this method with the same row instance, already mid-flight.
+        if (slippageTolerancePct == null)
+        {
+            row.IsSyncing = true;
+            StateHasChanged();
+        }
+
         await CopyService.SyncCopyPositionAsync(
             async () =>
             {
-                Snackbar.Add($"Synced {row.Data.Symbol} ({row.Data.PositionSide})", Severity.Success);
+                NotifyAction(row.Data.Symbol, "Copy to Child", true);
+                // Leaves row.IsSyncing = true deliberately - LoadPositionsAsync replaces _rows with fresh
+                // PositionRow instances below, so this row (and its flag) is discarded, not reused. Keeping
+                // the button disabled/spinner-hidden across that gap is exactly the "stays disabled on
+                // success" behavior asked for.
                 await LoadPositionsAsync();
             },
-            null,
+            async error =>
+            {
+                // Only offer the retry prompt on the *first* attempt - a retry that fails again for the
+                // same reason gets the normal error snackbar instead of looping the dialog.
+                if (slippageTolerancePct == null && IsPriceToleranceError(error))
+                {
+                    var dialog = await DialogService.ShowAsync<MessageDialog>("Preisfehler beim Kopieren", parameters: new DialogParameters<MessageDialog>
+                    {
+                        { x => x.Title, "Preisfehler beim Kopieren" },
+                        { x => x.Message, $"{row.Data.Symbol} ({row.Data.PositionSide}): {error.Message}\n\nErneut versuchen mit größerer Preistoleranz ({RetrySlippageTolerancePct:0}%)?" },
+                        { x => x.ShowCancel, true }
+                    });
+                    var result = await dialog.Result;
+                    if ((bool?)result?.Data == true)
+                    {
+                        await SyncAsync(row, RetrySlippageTolerancePct);
+                    }
+                    else
+                    {
+                        await CopyService.LogSyncRetryDeclinedAsync(() => Task.CompletedTask, null, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+                        row.IsSyncing = false;
+                        StateHasChanged();
+                        NotifyAction(row.Data.Symbol, "Copy to Child", false);
+                    }
+                    return;
+                }
+
+                row.IsSyncing = false;
+                StateHasChanged();
+                NotifyAction(row.Data.Symbol, "Copy to Child", false);
+            },
             GroupId,
             row.Data.Symbol,
             _selectedChildAccountId.Value,
-            row.Data.PositionSide);
+            row.Data.PositionSide,
+            slippageTolerancePct);
+    }
+
+    private async Task ShowHistoryAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        await DialogService.ShowAsync<PositionHistoryDialog>($"History - {row.Data.Symbol}", parameters: new DialogParameters<PositionHistoryDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, _selectedChildAccountId.Value },
+            { x => x.Side, row.Data.PositionSide }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
     }
 
     private static string FormatMoney(decimal? value) => value == null ? "-" : value.Value.ToString("0.##");
@@ -313,6 +570,8 @@ else if (_connectionIssues)
 
     public async ValueTask DisposeAsync()
     {
+        _renderTimer?.Dispose();
+
         foreach (var symbolId in _subscribedSymbolIds)
         {
             try { await StreamService.UnsubscribeToTickerAsync(symbolId); }

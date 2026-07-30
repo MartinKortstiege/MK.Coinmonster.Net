@@ -1,3 +1,389 @@
+## 🟢 UX: paused groups were invisible in the UI - now clearly flagged in two places
+
+Direct follow-up to the DailyLinkTradeLimit incident below: after that pause, the user landed back on the
+paused group's positions page via a refresh/deep link and had **no way to tell it was paused** except that
+its entry had silently vanished from the side menu.
+
+- **`NavMenu.razor`**: was filtering to `Status == Active` only. Now lists every group, each with a status
+  icon - green check (Active) / red X (Paused), tooltip "Läuft"/"Pausiert" - instead of Paused groups
+  disappearing without explanation.
+- **`CopytradingPositionsPage.razor`**: a filled, full-width error `MudAlert` now appears above the table
+  whenever `_group.Status == Paused` - "Synchronisation ist pausiert - Master-Trades werden aktuell nicht
+  auf den Child übertragen" - with a "Neu starten" button that calls the existing `ResumeCopyGroupAsync`
+  (disabled while the request is in flight, same immediate-feedback pattern as the Copy button). On success
+  this reloads the group (clearing the banner) and - since `ResumeCopyGroupAsync` already fires
+  `CopyService.GroupsChanged` - the NavMenu's icon flips back to green in the same moment, no separate wiring
+  needed.
+
+Verified via UI build only.
+
+## 🟡 Incident: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
+
+Reported live: Master closed MASKUSDT at 11:15:32 (real, profitable) but nothing happened on the Child.
+Root-caused via journal + log, not a bug: `CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync` tripped at
+11:14:24 for link 7 (CT02-Demo) - 75 `CopyTrade` rows in the last 24h vs. the default
+`Copytrading:DailyLinkTradeLimit` of 50 (mostly from today's heavy manual Copy-button testing, which creates
+a row per click/retry same as automatic entries). The brake doesn't just reject the one triggering trade -
+it sets `group.Status = CopyGroupStatus.Paused` for the **whole group**, which `MasterTrackerService`'s
+config-watch loop picks up within seconds and fully stops Master-event tracking for that group
+(`Stopped master tracking session for group 6` at 11:14:51) - confirmed still stopped at the time of
+reporting, no `GroupResumed` since. Every Master trade from that point on (confirmed: the MASKUSDT close,
+and anything after) was never even observed by the app, let alone mirrored.
+
+**Concrete fallout found**: `CopyTrades` row 204 (MASKUSDT Long, `ChildQty=1573.5`) is still `Status=Copied`
+with no `ClosedAt` - the Child's real position was very likely never closed to match Master's exit. Not a
+real-money risk here specifically (this group's Child account is Bybit Demo Trading, virtual funds), but
+needs a manual Copy-button sync once the group is active again (`GetPositionsAsync` reads live exchange
+state, so the dashboard will correctly show the now-flat Master vs. the still-open Child and let a normal
+Copy click close it out - no special-casing needed).
+
+**Action taken**: raised `Copytrading:DailyLinkTradeLimit` to `10000` in `appsettings.Development.json`
+(explicit user request, aimed at "practically disabled" for a dev/testing account) - server restart required
+to take effect. **Not done automatically and still needs the user to do manually**: resume the group itself
+(Pause/Resume are deliberately never auto-reversed) and re-check/re-sync the positions dashboard for anything
+that drifted out of sync during the pause window - raising the limit only prevents this from re-tripping
+going forward, it doesn't retroactively fix the group's current `Paused` status or the stale MASKUSDT
+CopyTrade row.
+
+## 🟢 UX: Positions page polish - dialog widths, blank line, filter/sort, unified notification format
+
+Five explicit asks in one pass, all on the positions dashboard / its dialogs:
+
+1. **Detail-history dialog too narrow, forced a horizontal scrollbar.** The inner content had a hardcoded
+   `width: 600px`, and long unbroken values (`RawJson`, `ClientOrderId`, etc.) had no wrap CSS, so they
+   forced overflow regardless of dialog width. Fixed: content is now `width: 100%` inside the dialog
+   (`PositionHistoryDialog.razor`), the caller passes `DialogOptions { MaxWidth = Medium, FullWidth = true }`
+   (`CopytradingPositionsPage.ShowHistoryAsync`), and both the header and every field value get
+   `overflow-wrap: anywhere` / `word-break: break-word` so nothing can force horizontal scroll again.
+2. **Price-tolerance-retry dialog had no visible blank line between the error and the question**, even
+   though the message string already had `\n\n` in it - plain HTML collapses newlines. Fixed:
+   `MessageDialog.razor`'s content now renders with `white-space: pre-line`, so existing `\n` sequences in
+   any caller's message (not just this one) actually produce line breaks.
+3. **Filter + sort on the positions table**, for faster triage with many open positions (68 in the reported
+   case). Added: a Symbol text filter (toolbar textbox, live substring match); click-to-sort headers for
+   Symbol, Value, and PnL (one active at a time, arrow indicator, click again to reverse direction) plus a
+   small "€/%" toggle next to PnL controlling which value is used to sort (both are always displayed
+   regardless); and a "Copy needed" toggle on the status-icon column that groups rows still needing a Copy
+   to the top *in addition to* whichever of Symbol/Value/PnL is active, not as an alternative to it (explicit
+   requirement - e.g. "all Copy-needed first, then Symbol ascending" within that group). Symbol sort always
+   keeps Long before Short within the same symbol regardless of direction. The Copy button's own `Disabled`
+   condition and the "Copy needed" grouping now share one `CanCopy` predicate so they can't drift apart.
+4. **Notification format unified**: Copy/Close Snackbar toasts (success and failure) now read
+   `"{Symbol}: {Aktion} / erfolgreich|fehlgeschlagen"` (e.g. `"BTCUSDT: Copy to Child / fehlgeschlagen"`)
+   instead of the old free-form text and the generic app-wide `NotifyError` formatting - built as a small
+   `NotifyAction` helper local to this page rather than changing `RestService.NotifyError` itself, since that
+   helper is shared app-wide and this format was only requested for Copy/Close here. Error detail that used
+   to ride along in the toast text is gone from the toast itself - it's still fully available in the
+   Detail-history popup (point 5), which was already the intended home for it per that dialog's own comment.
+5. **Detail-history entries reformatted to match point 4**: each entry's header is now
+   `"{Symbol}: {Aktion} / erfolgreich|fehlgeschlagen"` too (`PositionHistoryDialog.HeaderText`), instead of
+   the raw `EventType` enum name. Aktion prefers the payload's own `Action` field when present (ManualSync →
+   "Copy to Child", ManualClose → "Close", AutoSync → "Auto Copy" - more specific than the EventType a
+   failure gets logged under, e.g. a failed manual sync is logged as `EventType.Error`) and falls back to a
+   friendly label per `EventType` otherwise. Status suffix comes from `Level` (Error → fehlgeschlagen, Info →
+   erfolgreich, Warning → no suffix, since e.g. a `RequiresManualSync` flag flip isn't a pass/fail outcome).
+
+Verified via UI build only (no Razor-component test harness in this codebase) - needs a manual check on the
+real 68-position group for the sort/filter interactions and dialog widths.
+
+## 🔴 Bug — resolved: Positions page froze the whole UI under real ticker load
+
+Reported live: "Die Copytrading Positionsseite mit den 68 Positionen ist viel zu langsam... Browserfenster
+vergrössert und das Layout war nach 2 min immer noch nicht angepasst. Ich kann in dieser Zeit kein Copy
+anklicken." Root cause: `CopytradingPositionsPage.OnTicker` called `StateHasChanged()` on *every single*
+incoming price tick. `PositionRow` is a plain object, not its own Blazor component, so each call re-rendered
+the *entire* `MudTable` (all ~30-40 concurrently subscribed symbols across 68 positions). Blazor WASM is
+single-threaded - with real Bybit Demo Trading market activity producing multiple ticks/second across that
+many symbols, this meant dozens of full-table re-renders per second, permanently pinning the UI thread and
+starving everything else (clicks, resize/layout) for as long as the page stayed open.
+
+Two contributing factors, also fixed:
+- `EnabledExchanges` was unset app-wide, so `TickerPublishService` subscribed to *every* supported exchange
+  (including OKX) regardless of what the user actually trades (all 10 `UserApiKeys` are Bybit) - visible in
+  the logs as constant "OKX Ping timeout, reconnecting" noise adding extra background instability. Set to
+  `"Bybit"` in `appsettings.Development.json` (server restart required to take effect - config is read once
+  at startup by each singleton service's constructor).
+- The scrolling symbol-price header (`SymbolScollerComponent`) ran unconditionally on every page, adding its
+  own 30s poll + re-render on top. Now hidden on all `/copytrading` routes (`MainLayout.razor`).
+
+**Fixed (main fix)**: `OnTicker` no longer calls `StateHasChanged()` directly - it just updates
+`row.LivePrice` and sets a `_renderPending` flag. A single `System.Threading.Timer` (started once in
+`OnInitialized`, 500ms interval) is now the only thing that calls `StateHasChanged()`, and only when there's
+actually a pending update. This decouples render frequency from tick frequency entirely: render rate is
+capped at 2/s regardless of how volatile the market or how many symbols are subscribed, while all rows still
+update live (just batched) since the underlying `LivePrice` writes are untouched. Verified via build; not
+unit-testable (pure Blazor rendering-cadence behavior, no `CopyControllerPositionsTests`-style harness
+exists for Razor components in this codebase) - needs a manual re-check on the real 68-position group to
+confirm the freeze is gone.
+
+## 🔴 Bug — resolved: reconnect storms flooded the Snackbar queue and froze the UI
+
+Reported live: "Zwischendurch war die UI eingefroren. Notifications bleiben sichtbar und ich kann sie nicht
+wegklicken." Root cause found in `UserSubscriptionService.ProcessConnectedChange`
+(`CryptoManager.Net.Server/CryptoManager.Net.Subscriptions.User`): each user-data tracker (Balance, Order,
+Trade) reports its own connect/disconnect independently via `OnConnectedChange`, and every single one of
+those fired its own "Websocket auth subscription restored/interrupted" Snackbar in `MainLayout.razor` -
+with no `type` even included in the `SubscriptionEvent` sent to the client, so the 3 near-simultaneous
+toasts weren't even distinguishable, just noise. Confirmed live in the log: the browser's own websocket to
+this app's backend reconnects periodically (`UserSubscriptionService: Connecting user subscriptions for
+user 1`, seen roughly every few minutes) - each reconnect tears down and rebuilds every tracker from
+scratch (`UnsubscribeAsync` fully closes the socket once the last browser tab disconnects), so every
+reconnect produced a fresh burst of "Restored" toasts. With `MaxDisplayedSnackbars = 5` and no dedupe, a
+burst like this queues up and drains slowly (each visible toast waiting out its own auto-dismiss timer)
+faster than the next burst arrives with more - explaining both symptoms: the notifications that seemingly
+"wouldn't go away" (new ones kept queuing behind them) and, very plausibly, the perceived UI freeze (the
+render thread working through a backlog of toast animations).
+
+**Fixed**: `ProcessConnectedChange` now tracks, per `(userId, exchange)`, how many of that exchange's
+tracker types are currently disconnected, and only forwards a status event on the aggregate 0→1
+(Interrupted) or 1→0 (Restored) transition - collapsing what used to be up to 3 near-duplicate toasts per
+blip down to exactly 1. Verified via build + full existing suite (201 tests still passing) - no dedicated
+regression test added since this is a low-level connection-plumbing aggregation, not business logic, and
+`UserSubscriptionService` has no existing test harness to extend cheaply.
+
+## 🔴 Bug — resolved: Copy syncs fired back-to-back all showed as "timeout" even though they succeeded
+
+Reported live: "mehrere Copy direkt nacheinander gestartet. Diese haben alle Timeouts." Checked the DB
+journal for the affected link (group 6 / link 7, CT02-Demo): both underlying manual syncs (CRVUSDT,
+APEUSDT) actually completed successfully - their `CopyTrade` rows show `Status=Copied` with `ChildQty`
+exactly matching the target, timestamped only ~1s apart - a few seconds after the UI had already reported a
+timeout for both. Root cause: `SyncPositionAsync` deliberately runs with `CancellationToken.None` (a
+client-side disconnect must never abort a real, in-flight exchange order - see the comment already on that
+line), so the *server* keeps working past the UI's HttpClient timeout, but the *browser* still shows a
+false-failure toast the moment its own timeout fires. 45s (already raised once before, from an original
+15s) still wasn't enough headroom for a burst of several manual syncs fired close together, since their
+sequential exchange calls (position-mode lookup, max-qty lookup, order placement, fill-confirmation poll -
+possibly repeated per chunk for a split order, see the max-order-quantity fix above) queue up against the
+same child account's REST connection instead of running in isolation, so worst-case latency scales with how
+many are in flight, not just one request's own cost.
+
+**Fixed (partial, pragmatic)**: raised the UI's HttpClient timeout from 45s to 90s
+(`CryptoManager.Net.UI/Program.cs`) - enough headroom for the observed case. Combined with the Copy-button
+spinner above (which stops the *same* row from being fired twice), this should cover normal usage. Not a
+complete fix for an unbounded burst of manual clicks across many rows - a proper server-side per-account
+queue would be the robust long-term answer if this keeps recurring, but wasn't warranted yet given the
+concrete evidence only showed a two-request burst.
+
+## 🟢 UX: Copy button gives immediate feedback while a manual sync is in flight
+
+Explicit ask: clicking Copy gave no visible feedback until the REST round-trip finished, so a slow/failed
+sync looked identical to "nothing happened" at the moment of the click. `CopytradingPositionsPage`'s
+`PositionRow` gained an `IsSyncing` flag, set the instant `SyncAsync` is invoked (before the awaited call) -
+the button disables immediately and swaps its label for a `MudProgressCircular` spinner. On success the flag
+is deliberately never reset: `LoadPositionsAsync` replaces `_rows` with fresh `PositionRow` instances anyway,
+so the button naturally lands in its normal disabled-because-in-sync state without a visible re-enable
+flicker in between. On failure (including a declined price-tolerance retry) the flag is reset and the button
+re-enabled so the user can immediately retry.
+
+## 🔴 Bug — resolved: positions dashboard only ever showed 20 of 68 real Master positions on Bybit
+
+Reported live: "Bybit CT02" Master account holds 68 open positions, group "CT02-Demo" only ever showed 20.
+Root cause confirmed by cloning `Bybit.Net` at the exact installed tag (6.13.0) and reading its shared-API
+adapter source directly: `CryptoExchange.Net.SharedApis.GetPositionsRequest` has no limit/pagination
+parameter at all, and Bybit.Net's own shared `IFuturesOrderRestClient.GetPositionsAsync` implementation
+calls the native endpoint with no `limit` and no cursor-following - silently capped at Bybit's own default
+page size (20) for that endpoint, with no way to reach the rest through the shared layer.
+
+**Fixed**: `SdkChildTradingClient.GetPositionsAsync` bypasses the shared wrapper for Bybit + PerpetualLinear
+(same bypass pattern as the other Bybit-only lookups in this file), calling the native
+`Bybit.V5Api.Trading.GetPositionsAsync` directly with `limit: 200` and following `NextPageCursor` in a loop
+until exhausted, for both the USDT and USDC settle assets (a single `SettleAsset` exchange parameter only
+ever returns one of the two margin currencies - the same limitation `GetPositionMarginModesAsync` already
+had to work around). Not unit-testable through `FakeChildTradingClient` (the fake doesn't simulate Bybit's
+artificial page cap or cursor pagination) - verified by build + full existing suite (201 tests still
+passing) plus manual confirmation against the real Master account.
+
+## 🔴 Bug — resolved (severe): manual sync failed outright when the required delta exceeded Bybit's max Market order size
+
+Reported live: MASKUSDT Long in group "CT02-Demo" (Master on Bybit Live, Child freshly linked to Bybit
+**Demo Trading** - the earlier price-tolerance investigation's recommended fix) couldn't be synced, while
+every other symbol in the same group succeeded. Journal showed a *different* error from the earlier
+30208/30209 price-band cases: Bybit `10001 "The number of contracts exceeds maximum limit allowed: too
+large, order_qty:1300550000000 > max_qty:1200000000000"`. Root cause: the link runs Factor 5x, and the
+Master's MASK position was large enough that the resulting Child delta (13,005.5 MASK) exceeded Bybit's cap
+on a single Market order for that symbol (~12,000 MASK) - nothing to do with price/slippage, a completely
+separate exchange-side limit this app never checked before placing an order.
+
+**Fixed**: new `IChildTradingClient.GetMaxMarketOrderQuantityAsync` (Bybit-native, `LotSizeFilter.
+MaxMarketOrderQuantity` - not exposed by `SymbolRules`/SharedApis at all, same bypass pattern as the other
+Bybit-only lookups in this file). `SyncChildToMasterAsync` now splits a delta larger than that limit into
+several sequential Market orders (each rounded to the symbol's quantity step, the last chunk absorbing any
+rounding remainder so the total still lands exactly on the desired quantity) instead of sending one
+oversized order and failing outright. A normal sync - the overwhelming majority - still places exactly one
+order, unchanged.
+
+**Partial-fill safety**: if a later chunk fails (placement rejected, or accepted but never filled) after
+earlier chunks already succeeded, the DB bookkeeping now records only what *actually* filled - not the
+original full target - and the link stays flagged `RequiresManualSync`. This mirrors the same
+"DB must match reality, not intent" principle the single-order fill-confirmation poll already enforces;
+without it, a partially-split sync could silently under-report what's really on the Child account. New
+tests: `SyncPositionAsync_DeltaExceedsMaxOrderQuantity_SplitsIntoMultipleOrdersSummingToTarget`,
+`SyncPositionAsync_MiddleChunkFails_RecordsOnlyTheActuallyFilledQtyAndStaysFlaggedOutOfSync` (the latter
+needed a new `FakeExchangeState.FailPlaceOrderCallNumber` - fails a specific call by number rather than
+just "the next one", since a middle-chunk-fails scenario needs earlier chunks to succeed first). 201 tests
+passing.
+
+## 🟢 Feature: allow deleting a group/link even with open trades (explicit override)
+
+Explicit ask, arising from Coin02's Master/Child environment mismatch (Master on Bybit Live, Child on
+Testnet - see the price-tolerance investigation above) making its trades effectively un-syncable and the
+configuration worth just removing. `DeleteGroupAsync`/`DeleteLinkAsync` gained an optional `force` parameter
+(default `false` - existing behavior unchanged) that bypasses the open-trades guard. Deliberately still a
+two-step flow, not a silent bypass: the normal delete confirmation runs first; only if the server actually
+rejects it for open trades does a second, explicit dialog appear ("still has open copy trades... any real
+position on the exchange stays open and needs closing separately - delete anyway?"), and only on confirming
+that does the client retry with `force: true`. Force-deletes are still journaled with the open-trade count
+(`ForcedWithOpenTrades`/`OpenTradeCount`) so an abandoned-with-open-trades deletion is visible after the
+fact, not just silently allowed. New tests: `DeleteLinkAsync_HasCopiedTradeWithForce_DeletesAnyway`,
+`DeleteGroupAsync_LinkHasOpenTradeWithForce_DeletesAnyway` (alongside the existing non-forced tests, which
+still pass unchanged - the default behavior is untouched). 199 tests passing.
+
+**Not touched by this**: deleting never affects the actual exchange position - only this app's DB
+tracking/awareness of it. Any real open position from a force-deleted config needs closing separately
+(Close button before deleting, or manually on the exchange).
+
+## 🟢 Feature: proactive "not tradable on Child" check + a price-tolerance retry prompt for manual sync
+
+Two explicit asks, both from real live friction on the positions dashboard.
+
+**1. FILUSDT couldn't be manually copied - it isn't listed on the Child exchange at all.** Clicking Copy for
+a symbol the Child doesn't trade only ever surfaced as an opaque order-placement failure after the click.
+`CopyController.GetPositionsAsync` now checks, for every row where the Child doesn't hold the position yet,
+whether the symbol is even tradable there (`IChildTradingClient.GetAllSymbolRulesAsync`'s existing
+`SymbolRules.Trading` flag - already used for order sizing, just never checked here). New
+`ApiCopyPosition.ChildSymbolTradable` - when false, the Copy button is disabled (with a tooltip) and a
+journal entry is written so the reason is visible in the row's Detail history, instead of only failing
+silently after a click. The check is deduped against the most recent trade-less journal entry for that
+exact position, so repeated page loads/refreshes while the condition persists don't spam a fresh entry every
+time. New tests: `GetPositionsAsync_ChildDoesNotHoldSymbolAndItIsNotTradableThere_MarksChildSymbolTradableFalseAndLogsOnce`
+(including the dedupe check) and `GetPositionsAsync_ChildAlreadyHoldsSymbol_ChildSymbolTradableStaysTrueRegardlessOfListing`.
+
+**2. Repeated Bybit price-band rejections (1INCHUSDT Short, again after the earlier LINK/NEAR fixes)** -
+instead of just failing, the manual sync flow now offers a one-click escalation. `PlaceMarketOrderAsync`'s
+Bybit-native slippage tolerance (previously hardcoded 5%, see the improvement above) is now an optional
+parameter threaded all the way from `CopyController.SyncPositionAsync` down to the native Bybit call - a
+manual sync can request a larger tolerance explicitly. The raw Bybit error code is now embedded in the
+returned error message (`"[30208] ..."`) so the UI can reliably detect this specific rejection class rather
+than pattern-matching human-readable text. On that specific failure, `CopytradingPositionsPage` shows a
+dialog with the error and asks whether to retry with a larger tolerance (10%, Bybit's documented max) - "No"
+logs the decision via a new `POST .../sync-retry-declined` endpoint (visible in Detail history alongside the
+original failure), "Yes" retries once with the higher tolerance. `RestService.NotifyError` widened from
+`protected` to `public` so the page (holding `CopyService` by composition, not inheritance) can still show
+the exact same default error snackbar for every other failure without duplicating its formatting. New tests:
+`SyncPositionAsync_OrderPlacementFails_ErrorMessageWrapsRawErrorCodeInBrackets`,
+`SyncPositionAsync_WithCustomSlippageTolerance_PassesItThroughToTheOrder`,
+`LogSyncRetryDeclinedAsync_WritesAJournalEntryVisibleInPositionHistory`.
+
+197 tests passing. Both server and UI build clean.
+
+## 🔴 Bug — resolved (severe, upstream SDK bug worked around): GetPositionModeAsync crashed for any symbol already synced on both Hedge sides
+
+Reported live: manually syncing MASKUSDT in group "Coin02" failed with
+`Unknown | Sync Copy Position | Sequence contains more than one element` - visible in the UI for the first
+time thanks to the exception-handling fix above, which is exactly what let this get diagnosed instead of
+just showing "Internal server error".
+
+Confirmed via direct DB query: the Child already held **both** a Long and a Short MASKUSDT `CopyTrade`
+(`Status = Copied`) on that link - i.e. a symbol already fully Hedge-synced on both sides. Traced the crash
+to Bybit.Net's own `SharedApis` adapter (cloned the exact installed `Bybit.Net 6.13.0` tagged source from
+GitHub to confirm, not guessed): `IPositionModeRestClient.GetPositionModeAsync` calls
+`Trading.GetPositionsAsync(category, symbol, limit: 1, ...)` and then `result.Data.List.Single()`, assuming
+`limit: 1` guarantees at most one row back - but Bybit's API returns **both** position rows for a symbol
+already holding Hedge-mode Long+Short regardless of that limit, so `.Single()` throws exactly this generic
+LINQ exception. This is an upstream SDK bug, not something in this app's own code - and it sits on the hot
+path of both `SyncChildToMasterAsync` (manual sync) *and* the automated copy path
+(`ResolveOrderPositionSideAsync`, called from every entry/exit/TP-SL handler), so it would have silently
+broken **automated** copying too for any symbol that reaches this fully-both-sides-synced state, not just
+manual syncs - MASK just happened to be the one manually retried while already in that state.
+
+**Fixed**: `SdkChildTradingClient.GetPositionModeAsync` bypasses the shared wrapper for Bybit (same
+established pattern as the slippage-tolerance and margin-mode workarounds above) - calls
+`_client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, symbol: ..., ct: ct)` without a limit and
+derives the mode itself (any row with `PositionIdx != OneWayMode` → Hedge, otherwise OneWay) instead of
+relying on there being exactly one row. Documented in the new `Api-Exceptions.md` (section 1.2) alongside
+the other Bybit-specific bypasses, explicitly flagged as an upstream bug rather than a SharedApi gap.
+
+**Not unit-testable** for the same reason as the other native-Bybit-client bypasses - `FakeChildTradingClient`
+exercises the app's own abstraction, not the real SDK. 192 tests passing (unchanged - this fix only touches
+the real-SDK code path).
+
+## 🟢 Feature: per-position history popup on the positions dashboard
+
+Explicit ask: a "Detail" button (sheet icon) in the positions table's last column, opening a popup showing
+every action for that specific position - entry, TP/SL changes, enlargements, manual sync/close attempts,
+errors - newest first, with the copy status/error message visible directly (not just in a snackbar that
+disappears).
+
+The underlying journal infrastructure (`CopyJournalEntry`, `ICopyJournal.LogAsync`, the paginated
+`GET copy/journal` endpoint) already existed from an earlier phase, logging a `{Before, After}` JSON blob
+per event - but nothing in the UI ever consumed it, and it has no way to filter down to one specific
+position (only groupId/eventType/date range).
+
+**New**: `GET copy/groups/{id}/positions/{symbol}/history?childAccountId&side`
+(`CopyController.GetPositionHistoryAsync`) - not paginated (a single position's history is expected to stay
+small, unlike the group-wide journal). Combines two sources: entries tied to a `CopyTrade` for this exact
+(link, symbol, side) - covers the bulk of the lifecycle - plus trade-less entries (manual sync/close errors,
+the One-Way/Hedge-mode refusal, etc., which fire before or without ever creating a `CopyTrade` row) matched
+by inspecting their JSON payload's `Symbol`/`LinkId` fields directly, since those aren't queryable columns.
+New `PositionHistoryDialog.razor`, opened from a new icon button in the existing "Actions" column, renders
+each entry generically from its raw JSON (Level icon, EventType, timestamp, then every non-null field from
+the payload with `Message`/`Reason`/`RejectReasonCode`/`ErrorCode` surfaced first) rather than hand-formatting
+per event type - robust to future payload shape changes without needing this dialog touched again.
+
+**Bug fixed along the way**: the UI's `CopyJournalEventType` enum (`ApiCopyJournalEntry.cs`) was missing
+12 values that exist server-side (`ManualSync`, `ManualClose`, `PartiallyClosed`, `DailyLimitExceeded`, all
+8 granular Master TP/SL/entry/exit event types) - `JsonStringEnumConverter` throws on an unrecognized name
+rather than defaulting, so the (previously unused) journal endpoint would have thrown and broken the whole
+response the moment a group's history included any of these - which, for this exact feature, is immediately
+and often (`ManualSync`/`ManualClose` are core to what this popup shows).
+
+New test: `CopyControllerPositionsTests.GetPositionHistoryAsync_ReturnsTradeLinkedAndTradelessEntriesForThisPositionOnly_NewestFirst`.
+192 tests passing.
+
+## 🟢 Verified (no change needed): the positions dashboard's Copy button already reflects live exchange state, never the DB
+
+Asked explicitly: after a server restart, a position that's actually in sync (by volume) must not have an
+active Copy button - checked against the real exchange state, not the DB.
+
+Traced end to end: `CopytradingPositionsPage.razor`'s Copy button (`Disabled="@(context.Data.IsInSync || ...)"`)
+uses `ApiCopyPosition.IsInSync`, which `CopyController.GetPositionsAsync` computes fresh on every page
+load/refresh from `masterClient.GetPositionsAsync(ct)`/`childClient.GetPositionsAsync(ct)` - live REST calls
+to the exchange, via `CopySyncCalculator.IsInSync`. It never reads `CopyLink.RequiresManualSync` (the DB
+flag) at all - that flag only gates whether the *automated* entry-copy path
+(`CopyTradeExecutor.HandleEntryFilledAsync`) may open/enlarge a Child position; the dashboard button doesn't
+need or use it. `PositionReconciliationService.ReconcileSyncStatusAsync` (which sets/clears that DB flag) is
+independently also live-based, for the same reason. No DB-derived staleness path exists here today - already
+satisfies the requirement, nothing changed. If this is still observed live, it's most likely stale
+client-side Blazor state from a page that was already open *before* the restart (this app has no periodic
+position polling - only an explicit page load or the Refresh button re-fetches) rather than a fresh load
+after restart; a hard refresh (F5) after the restart should already show correct state.
+
+## 🟢 Improvement: unhandled exceptions reached the UI as an opaque "Internal server error" instead of the real message
+
+Reported live: LINK and LTC manual syncs kept failing (LTC specifically as a bare "internal server error"),
+but there was no way to see *why* from the UI - and the underlying cause needed a real error message to
+diagnose further, not another guess.
+
+Root cause: `RestService.ParseError` (`CryptoManager.Net.UI/Services/Rest/RestService.cs`) special-cased
+HTTP 500 with a hardcoded `"Internal server error"` message, discarding whatever the response body actually
+contained - and every `GetAsync`/`PostAsync`/`PutAsync`/`DeleteAsync` variant only ever read the response
+body when `IsSuccessStatusCode` was true, so a 500's body was never even parsed in the first place. On the
+server side there was no global exception handler either - an unhandled exception (a bug, not a normal
+`ApiResult.Error(...)` business failure) fell through to a bare, bodyless 500 with nothing useful to read
+even if the client had tried.
+
+**Fixed**: new `ExceptionHandlingMiddleware` (`CryptoManager.Net.Server/CryptoManager.Net/ExceptionHandlingMiddleware.cs`),
+registered first in the pipeline (right after CORS, so the error response still carries CORS headers) -
+catches any exception that escapes a controller action and returns the same `ApiResult` JSON shape the UI
+already parses everywhere else (`Success: false`, the real `ex.Message`), instead of an empty 500.
+`RestService`: the body is now read for a 500 response too (all 15 call sites), and `ParseError` uses the
+parsed error when available, only falling back to the generic message if the body genuinely couldn't be
+parsed (e.g. a failure that somehow occurs outside the new middleware).
+
+**Not a fix for LINK/LTC itself** - this only makes the *next* attempt's real error visible in the UI
+instead of guessing from server logs. Needed a full rebuild+restart of *both* the server and the Blazor UI
+(client-side fix, not just server) before retrying.
+
 ## 🔴 Bug — resolved (severe, corrects an earlier misdiagnosis): Bybit Market orders were rejected by Bybit's own slippage protection, unrelated to the reference-price fix below
 
 Reported live, persisting *after* the "stale reference price" fix below had already been deployed: LINKUSDT

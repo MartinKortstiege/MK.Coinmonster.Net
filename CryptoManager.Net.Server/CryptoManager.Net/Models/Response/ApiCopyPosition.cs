@@ -40,5 +40,14 @@ namespace CryptoManager.Net.Models.Response
         public decimal? ChildUnrealizedPnl { get; set; }
 
         public bool IsInSync { get; set; }
+
+        /// <summary>
+        /// False only when the Child doesn't hold this position yet AND the symbol isn't (or isn't
+        /// currently) tradable on the Child exchange at all - reported live: FILUSDT couldn't be manually
+        /// copied because it wasn't listed there, which otherwise only surfaced as an opaque order-placement
+        /// failure after clicking Copy. Always true once the Child already holds the position (a symbol
+        /// with an open position obviously trades there).
+        /// </summary>
+        public bool ChildSymbolTradable { get; set; } = true;
     }
 }

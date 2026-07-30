@@ -1,0 +1,23 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Native Bybit.Net client throughout, deliberately not CryptoExchange.Net.SharedApis - this session
+         found multiple Bybit-specific SharedApi gaps/bugs (slippage tolerance, GetPositionModeAsync's
+         .Single() crash - see doc/Feature Copytrading/Api-Exceptions.md) that the native client sidesteps
+         entirely. This tool only ever talks to Bybit, so there's no exchange-agnostic abstraction to gain. -->
+    <PackageReference Include="Bybit.Net" Version="6.13.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CryptoManager.Net.Database\CryptoManager.Net.Database.csproj" />
+  </ItemGroup>
+
+</Project>

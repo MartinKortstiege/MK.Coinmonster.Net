@@ -62,9 +62,12 @@
                    Style="@("padding-top: 30px;transition:margin-top 0.2s;" + (_breakpointProvider!.Breakpoint != Breakpoint.Xs ? "margin-top:30px;" : "margin-top: 50px;"))">
             <NavMenu />
         </MudDrawer>
-        <MudContainer Gutters="false" MaxWidth="MaxWidth.ExtraExtraLarge" Style="@("background: #161a1c; transition:margin-left 0.3s;margin-top: 48px; position: fixed; z-index: 10")" >
-            <SymbolScollerComponent  />
-        </MudContainer>
+        @if (!IsCopytradingPage())
+        {
+            <MudContainer Gutters="false" MaxWidth="MaxWidth.ExtraExtraLarge" Style="@("background: #161a1c; transition:margin-left 0.3s;margin-top: 48px; position: fixed; z-index: 10")" >
+                <SymbolScollerComponent  />
+            </MudContainer>
+        }
         <MudContainer
             MaxWidth="@(FullWidth() ? MaxWidth.ExtraExtraLarge : MaxWidth.Large)"
                       Style="@("transition:margin-left 0.3s;margin-top: 100px; margin-bottom: 60px;" + (_breakpointProvider.Breakpoint != Breakpoint.Xs ? (_drawerOpen ? "margin-left: 240px; width: calc(100% - 240px);" : "margin-left: 0px;") : ""))">
@@ -223,6 +226,15 @@
     {
         var path = new Uri(NavigationManager.Uri).AbsolutePath;
         return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/";
+    }
+
+    // The scrolling symbol-price ticker is irrelevant on the Copytrading pages and, more importantly, adds
+    // an unconditional REST poll + re-render every 30s on top of the Positions page's own already-heavy
+    // ticker-driven re-render load (see CopytradingPositionsPage) - not the main cost, but free to cut.
+    bool IsCopytradingPage()
+    {
+        var path = new Uri(NavigationManager.Uri).AbsolutePath;
+        return path.StartsWith("/copytrading", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

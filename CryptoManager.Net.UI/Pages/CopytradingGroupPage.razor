@@ -158,6 +158,12 @@ else if (_connectionIssues)
         await CopyService.UpdateCopyGroupAsync(LoadAsync, null, GroupId, request);
     }
 
+    // Backend catalog codes for ApiErrors.CopyGroupHasOpenTrades/CopyLinkHasOpenTrades - detected here so a
+    // blocked delete can offer the "delete anyway" escalation instead of just showing the error and
+    // stopping (explicit ask: allow deleting a configuration even with open trades).
+    private const string CopyGroupHasOpenTradesCode = "-10015";
+    private const string CopyLinkHasOpenTradesCode = "-10016";
+
     private async Task DeleteGroup()
     {
         if (_group == null)
@@ -180,7 +186,34 @@ else if (_connectionIssues)
                 NavigationManager.NavigateTo("/copytrading");
                 return Task.CompletedTask;
             },
-            null,
+            async error =>
+            {
+                if (error.Code != CopyGroupHasOpenTradesCode)
+                {
+                    await CopyService.NotifyError("Delete Copy Group", error);
+                    return;
+                }
+
+                var forceDialog = await DialogService.ShowAsync<MessageDialog>("Delete anyway?", parameters: new DialogParameters<MessageDialog>
+                {
+                    { x => x.Title, "Delete anyway?" },
+                    { x => x.Message, $"'{_group.Name}' still has open copy trades. Deleting it stops this app from tracking them - any real position on the exchange stays open and needs closing separately. Delete anyway?" },
+                    { x => x.ShowCancel, true }
+                });
+                var forceResult = await forceDialog.Result;
+                if ((bool?)forceResult?.Data != true)
+                    return;
+
+                await CopyService.DeleteCopyGroupAsync(
+                    () =>
+                    {
+                        NavigationManager.NavigateTo("/copytrading");
+                        return Task.CompletedTask;
+                    },
+                    null,
+                    GroupId,
+                    force: true);
+            },
             GroupId);
     }
 
@@ -232,6 +265,25 @@ else if (_connectionIssues)
         if ((bool?)result?.Data != true)
             return;
 
-        await CopyService.DeleteCopyLinkAsync(LoadAsync, null, GroupId, link.Id);
+        await CopyService.DeleteCopyLinkAsync(LoadAsync, async error =>
+        {
+            if (error.Code != CopyLinkHasOpenTradesCode)
+            {
+                await CopyService.NotifyError("Delete Copy Link", error);
+                return;
+            }
+
+            var forceDialog = await DialogService.ShowAsync<MessageDialog>("Delete anyway?", parameters: new DialogParameters<MessageDialog>
+            {
+                { x => x.Title, "Delete anyway?" },
+                { x => x.Message, $"The link to '{link.ChildAccountLabel}' still has open copy trades. Deleting it stops this app from tracking them - any real position on the exchange stays open and needs closing separately. Delete anyway?" },
+                { x => x.ShowCancel, true }
+            });
+            var forceResult = await forceDialog.Result;
+            if ((bool?)forceResult?.Data != true)
+                return;
+
+            await CopyService.DeleteCopyLinkAsync(LoadAsync, null, GroupId, link.Id, force: true);
+        }, GroupId, link.Id);
     }
 }
