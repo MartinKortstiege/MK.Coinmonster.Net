@@ -13,7 +13,12 @@ namespace CryptoManager.Net.Copytrading
         /// and not idempotency/resume-tracked like the event-driven tags above, since they're a direct,
         /// synchronous, one-shot user action rather than a background retry loop. See BuildManual.</summary>
         ManualClose,
-        ManualSync
+        ManualSync,
+
+        /// <summary>EquityGuardService's automated force-close of every open Child position for a link once
+        /// its loss threshold is breached - same one-shot BuildManual shape as ManualClose, distinct tag so
+        /// it's identifiable as an automated safety action, not a user click, from the order id alone.</summary>
+        EquityGuardClose
     }
 
     /// <summary>
@@ -97,6 +102,7 @@ namespace CryptoManager.Net.Copytrading
             CopyOrderTag.Exit => "X",
             CopyOrderTag.ManualClose => "MC",
             CopyOrderTag.ManualSync => "MS",
+            CopyOrderTag.EquityGuardClose => "EG",
             _ => throw new ArgumentOutOfRangeException(nameof(tag))
         };
 

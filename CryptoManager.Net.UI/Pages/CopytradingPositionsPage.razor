@@ -61,6 +61,16 @@
             </MudAlert>
         }
 
+        @if (SelectedLink?.CopyingStopped == true)
+        {
+            <MudAlert Severity="Severity.Warning" Variant="Variant.Filled" Square="true" Icon="@Icons.Material.Filled.PauseCircle" Class="pa-4">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Typo="Typo.h6"><b>Copying gestoppt</b> - für diesen Child werden keine neuen Positionen mehr eröffnet (Equityguard oder manuell gestoppt)</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Disabled="_reactivatingLink" OnClick="ReactivateLinkAsync">Reaktivieren</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+
         <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
                   FixedHeader="true" Height="calc(100vh - 320px)">
             <HeaderContent>
@@ -289,6 +299,8 @@ else if (_connectionIssues)
     private CopyLinkRecoveryMode SelectedLinkRecoveryMode =>
         _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.OutOfSyncRecoveryMode ?? CopyLinkRecoveryMode.Manual;
 
+    private ApiCopyLink? SelectedLink => _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId);
+
     private Color StatusColor(bool isInSync) => isInSync
         ? Color.Success
         : SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
@@ -444,6 +456,35 @@ else if (_connectionIssues)
             GroupId);
 
         _resuming = false;
+        StateHasChanged();
+    }
+
+    private bool _reactivatingLink;
+
+    private async Task ReactivateLinkAsync()
+    {
+        var link = SelectedLink;
+        if (link == null)
+            return;
+
+        _reactivatingLink = true;
+        StateHasChanged();
+
+        await CopyService.ReactivateCopyLinkAsync(
+            async () =>
+            {
+                Snackbar.Add($"{link.ChildAccountLabel}: Copying reaktiviert", Severity.Success);
+                await LoadGroupAsync();
+            },
+            error =>
+            {
+                Snackbar.Add($"{link.ChildAccountLabel}: Reaktivieren fehlgeschlagen", Severity.Warning);
+                return Task.CompletedTask;
+            },
+            GroupId,
+            link.Id);
+
+        _reactivatingLink = false;
         StateHasChanged();
     }
 

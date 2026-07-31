@@ -316,6 +316,10 @@ namespace CryptoManager.Net.Controllers
             if (ruleError != null)
                 return ApiResult<int>.Error(ruleError);
 
+            var equityGuardError = CopyLinkRuleValidator.ValidateEquityGuard(request.EquityGuardMaxLossPct, request.EquityGuardMaxLossAbs);
+            if (equityGuardError != null)
+                return ApiResult<int>.Error(equityGuardError);
+
             var child = await _accountResolver.ResolveAsync(UserId, request.ChildAccountId);
             if (child == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -335,7 +339,10 @@ namespace CryptoManager.Net.Controllers
                 MaxSlPct = request.MaxSlPct,
                 TrailingSlPct = request.TrailingSlPct,
                 Enabled = request.Enabled,
-                OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode
+                OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode,
+                EquityGuardEnabled = request.EquityGuardEnabled,
+                EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs
             };
             _dbContext.CopyLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -362,6 +369,10 @@ namespace CryptoManager.Net.Controllers
             if (ruleError != null)
                 return ApiResult.Error(ruleError);
 
+            var equityGuardError = CopyLinkRuleValidator.ValidateEquityGuard(request.EquityGuardMaxLossPct, request.EquityGuardMaxLossAbs);
+            if (equityGuardError != null)
+                return ApiResult.Error(equityGuardError);
+
             var before = ToLinkSnapshot(link);
             link.Factor = request.Factor;
             link.MinProfitRatePct = request.MinProfitRatePct;
@@ -370,6 +381,37 @@ namespace CryptoManager.Net.Controllers
             link.TrailingSlPct = request.TrailingSlPct;
             link.Enabled = request.Enabled;
             link.OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode;
+            link.EquityGuardEnabled = request.EquityGuardEnabled;
+            link.EquityGuardMaxLossPct = request.EquityGuardMaxLossPct;
+            link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkUpdated,
+                before,
+                after: ToLinkSnapshot(link));
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Manual, explicit "un-stick" for CopyLink.CopyingStopped - the only way it's ever cleared once set
+        /// (by EquityGuardService or the Phase 4 stop-copying toggle), matching the plan's explicit "kein
+        /// Auto-Resume" requirement. Does not touch EquityGuardLastWarnedTier (already null by the time
+        /// CopyingStopped was set - see EquityGuardService.TriggerAsync) or re-enable EquityGuardEnabled
+        /// itself, since a re-triggered breach right after reactivating would otherwise be silent/unexpected.
+        /// </summary>
+        [HttpPost("groups/{id}/links/{linkId}/reactivate")]
+        public async Task<ApiResult> ReactivateLinkAsync(int id, int linkId)
+        {
+            var link = await _dbContext.CopyLinks.Where(x => x.Id == linkId && x.CopyGroupId == id && x.CopyGroup.UserId == UserId).SingleOrDefaultAsync();
+            if (link == null)
+                return ApiResult.Error(ApiErrors.CopyLinkNotFound);
+
+            if (!link.CopyingStopped)
+                return ApiResult.Ok();
+
+            var before = ToLinkSnapshot(link);
+            link.CopyingStopped = false;
             await _dbContext.SaveChangesAsync();
 
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkUpdated,
@@ -1110,7 +1152,11 @@ namespace CryptoManager.Net.Controllers
             TrailingSlPct = link.TrailingSlPct,
             Enabled = link.Enabled,
             RequiresManualSync = link.RequiresManualSync,
-            OutOfSyncRecoveryMode = link.OutOfSyncRecoveryMode
+            OutOfSyncRecoveryMode = link.OutOfSyncRecoveryMode,
+            CopyingStopped = link.CopyingStopped,
+            EquityGuardEnabled = link.EquityGuardEnabled,
+            EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
+            EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new
@@ -1122,7 +1168,11 @@ namespace CryptoManager.Net.Controllers
             link.MaxSlPct,
             link.TrailingSlPct,
             link.Enabled,
-            link.OutOfSyncRecoveryMode
+            link.OutOfSyncRecoveryMode,
+            link.EquityGuardEnabled,
+            link.EquityGuardMaxLossPct,
+            link.EquityGuardMaxLossAbs,
+            link.CopyingStopped
         };
     }
 }

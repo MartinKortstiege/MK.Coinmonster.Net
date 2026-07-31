@@ -2,6 +2,7 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @inject ApiKeyService ApiKeyService
+@inject CopyService CopyService
 
 <MudDialog>
     <TitleContent>
@@ -33,6 +34,19 @@
                 <MudSelectItem Value="CopyLinkRecoveryMode.Manual">Manual</MudSelectItem>
                 <MudSelectItem Value="CopyLinkRecoveryMode.Automatic">Automatic</MudSelectItem>
             </MudSelect>
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Equityguard</MudText>
+            <MudText Typo="Typo.caption">Closes all open positions on this child and permanently stops copying (no auto-resume) once the unrealized loss reaches either threshold below.</MudText>
+            <MudSwitch T="bool" @bind-Value="EquityGuardEnabled" Label="Enabled" Color="Color.Primary" />
+            <MudNumericField T="decimal?" Label="Max. loss % of equity" HelperText="Triggers once the unrealized loss reaches this % of the child account's total equity" @bind-Value="EquityGuardMaxLossPct" Min="0.0001m" Disabled="@(!EquityGuardEnabled)" />
+            <MudNumericField T="decimal?" Label="Max. loss (USDT)" HelperText="Triggers once the unrealized loss reaches this absolute amount" @bind-Value="EquityGuardMaxLossAbs" Min="0.00000001m" Disabled="@(!EquityGuardEnabled)" />
+            @if (IsEditMode && ExistingLink?.CopyingStopped == true)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mt-2">
+                    Copying is stopped for this link (Equityguard or manual stop). Reactivating clears the "Copying stopped" flag but does not touch the settings above.
+                    <MudButton Variant="Variant.Filled" Color="Color.Warning" Size="Size.Small" Class="mt-2" OnClick="Reactivate">Reactivate copying</MudButton>
+                </MudAlert>
+            }
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -52,6 +66,9 @@
     public decimal? TrailingSlPct { get; set; }
     public bool Enabled { get; set; } = true;
     public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
+    public bool EquityGuardEnabled { get; set; }
+    public decimal? EquityGuardMaxLossPct { get; set; }
+    public decimal? EquityGuardMaxLossAbs { get; set; }
 
     [Parameter]
     public int? MasterAccountId { get; set; }
@@ -84,6 +101,9 @@
             TrailingSlPct = ExistingLink.TrailingSlPct;
             Enabled = ExistingLink.Enabled;
             OutOfSyncRecoveryMode = ExistingLink.OutOfSyncRecoveryMode;
+            EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
+            EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
+            EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
         }
     }
 
@@ -101,7 +121,10 @@
                 MaxSlPct = MaxSlPct,
                 TrailingSlPct = TrailingSlPct,
                 Enabled = Enabled,
-                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
             }));
         }
         else
@@ -115,9 +138,28 @@
                 MaxSlPct = MaxSlPct,
                 TrailingSlPct = TrailingSlPct,
                 Enabled = Enabled,
-                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
             }));
         }
+    }
+
+    private async Task Reactivate()
+    {
+        if (ExistingLink == null)
+            return;
+
+        await CopyService.ReactivateCopyLinkAsync(
+            () =>
+            {
+                ExistingLink.CopyingStopped = false;
+                return Task.CompletedTask;
+            },
+            null,
+            ExistingLink.CopyGroupId,
+            ExistingLink.Id);
     }
 
     private void Cancel() => MudDialog!.Cancel();

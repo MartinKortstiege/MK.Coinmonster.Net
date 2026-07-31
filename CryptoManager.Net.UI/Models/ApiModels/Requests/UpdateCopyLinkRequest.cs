@@ -11,5 +11,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Requests
         public decimal? TrailingSlPct { get; set; }
         public bool Enabled { get; set; } = true;
         public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
+        public bool EquityGuardEnabled { get; set; }
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        public decimal? EquityGuardMaxLossAbs { get; set; }
     }
 }

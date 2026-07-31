@@ -139,6 +139,13 @@ namespace CryptoManager.Net.Copytrading
         /// several sequential orders instead of failing the whole sync.
         /// </summary>
         Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct);
+
+        /// <summary>
+        /// Total account equity in USD (Bybit: Unified Trading Account wallet balance) - null if unknown
+        /// (non-Bybit account, or the call failed). Used by EquityGuardService for its percentage-of-equity
+        /// loss threshold; nowhere else reads this today.
+        /// </summary>
+        Task<decimal?> GetTotalEquityAsync(CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

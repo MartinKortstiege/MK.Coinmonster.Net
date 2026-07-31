@@ -81,6 +81,11 @@ namespace CryptoManager.Net.Database.Models
         ManualSync,
 
         /// <summary>PositionReconciliationService flipped CopyLink.RequiresManualSync - true means a divergence was detected (Warning level), false means a subsequent sweep found it back in sync (Info level). Not tied to a CopyTradeId since it's link-wide, not trade-specific.</summary>
-        RequiresManualSyncChanged
+        RequiresManualSyncChanged,
+
+        /// <summary>EquityGuardService force-closed every open Child position for a link and set CopyLink.CopyingStopped = true (Error level - always needs the user's attention, never auto-resumes). Not tied to a CopyTradeId since it can affect several trades at once.</summary>
+        EquityGuardTriggered,
+        /// <summary>EquityGuardService's loss ratio is approaching (within 10%/5% of) a link's configured threshold but hasn't breached it yet (Warning level) - see CopyLink.EquityGuardLastWarnedTier.</summary>
+        EquityGuardWarning
     }
 }

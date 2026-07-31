@@ -24,5 +24,9 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public bool Enabled { get; set; }
         public bool RequiresManualSync { get; set; }
         public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; }
+        public bool CopyingStopped { get; set; }
+        public bool EquityGuardEnabled { get; set; }
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        public decimal? EquityGuardMaxLossAbs { get; set; }
     }
 }

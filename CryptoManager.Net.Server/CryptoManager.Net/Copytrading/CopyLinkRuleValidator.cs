@@ -16,5 +16,13 @@ namespace CryptoManager.Net.Copytrading
 
             return null;
         }
+
+        public static ApiError? ValidateEquityGuard(decimal? maxLossPct, decimal? maxLossAbs)
+        {
+            if (maxLossPct <= 0 || maxLossAbs <= 0)
+                return ApiErrors.InvalidRuleValue;
+
+            return null;
+        }
     }
 }

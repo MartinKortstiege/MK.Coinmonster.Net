@@ -99,6 +99,7 @@ builder.Services.AddAsSingletonAndBackgroundService<PositionReconciliationServic
 builder.Services.AddSingleton<IReconciliationTrigger>(x => x.GetRequiredService<PositionReconciliationService>());
 builder.Services.AddAsSingletonAndBackgroundService<MasterTrackerService>();
 builder.Services.AddAsSingletonAndBackgroundService<CopyEngineService>();
+builder.Services.AddAsSingletonAndBackgroundService<EquityGuardService>();
 builder.Services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();
 builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<CopyTradeExecutor>();

@@ -48,6 +48,11 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public int SetPositionTpSlCallCount;
         public int CancelPositionTpSlCallCount;
 
+        /// <summary>Simulated total account equity, keyed by account id like PositionsByAccountId - null by
+        /// default (GetTotalEquityAsync returns null, exercising the "can't evaluate" path). Set per account
+        /// for EquityGuardService tests.</summary>
+        public Dictionary<int, decimal?> EquityByAccountId { get; } = new();
+
         private int _nextOrderId = 1;
         public string NextOrderId() => (_nextOrderId++).ToString();
 
@@ -215,6 +220,9 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.LastPrice);
+
+        public Task<decimal?> GetTotalEquityAsync(CancellationToken ct)
+            => Task.FromResult(_state.EquityByAccountId.TryGetValue(_accountId, out var equity) ? equity : null);
 
         public Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {

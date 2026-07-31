@@ -144,8 +144,25 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<int>("CopyGroupId")
                         .HasColumnType("int");
 
+                    b.Property<bool>("CopyingStopped")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("bit");
+
+                    b.Property<bool>("EquityGuardEnabled")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("EquityGuardLastWarnedTier")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("EquityGuardMaxLossAbs")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("EquityGuardMaxLossPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
 
                     b.Property<decimal>("Factor")
                         .HasPrecision(18, 8)

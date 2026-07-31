@@ -362,6 +362,27 @@ namespace CryptoManager.Net.Copytrading
             return modes;
         }
 
+        /// <summary>
+        /// Bybit-native call to the Unified Trading Account wallet-balance endpoint (same acceptable-bypass
+        /// reasoning as GetPositionMarginModesAsync - this project is Bybit-only in practice). Used by
+        /// EquityGuardService's percentage-of-equity loss threshold. Returns null for a non-Bybit account or
+        /// if the call fails - callers must treat null as "can't evaluate the % trigger right now", not zero.
+        /// </summary>
+        public async Task<decimal?> GetTotalEquityAsync(CancellationToken ct)
+        {
+            if (!string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var result = await _client.Bybit.V5Api.Account.GetBalancesAsync(AccountType.Unified, null, ct);
+            if (!result.Success)
+            {
+                _logger.LogWarning("Failed to get total equity for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                return null;
+            }
+
+            return result.Data.List.FirstOrDefault()?.TotalEquity;
+        }
+
         public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {
             if (_tradingMode == TradingMode.Spot)

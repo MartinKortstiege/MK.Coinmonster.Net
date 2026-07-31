@@ -58,6 +58,14 @@ namespace CryptoManager.Net.Copytrading
             if (link == null || !link.Enabled)
                 return;
 
+            // Unlike Enabled=false (checked above), CopyingStopped only blocks new/enlarging entries - it
+            // deliberately does NOT gate HandleExitFilledAsync/HandleTpSlEventAsync (separate methods, not
+            // touched by this flag at all), so an already-open position still winds down naturally via the
+            // Master's own future exits instead of being left unmanaged. Set by EquityGuardService (never
+            // auto-cleared) or manually via the "stop copying" toggle.
+            if (link.CopyingStopped)
+                return;
+
             var group = link.CopyGroup;
 
             var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.MasterOrderId == evt.ExchangeOrderId, ct);

@@ -166,6 +166,16 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PutAsync($"copy/groups/{groupId}/links/{linkId}", onSuccess, onError ?? (x => NotifyError("Update Copy Link", x)), true, request);
         }
 
+        /// <summary>Clears CopyLink.CopyingStopped - the only way it's ever cleared once EquityGuardService (or the Phase 4 stop-copying toggle) sets it. Does not re-enable Equityguard/the stop-copying settings themselves.</summary>
+        public async Task ReactivateCopyLinkAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int linkId)
+        {
+            await PostAsync($"copy/groups/{groupId}/links/{linkId}/reactivate", onSuccess, onError ?? (x => NotifyError("Reactivate Copy Link", x)), true);
+        }
+
         public async Task DeleteCopyLinkAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,

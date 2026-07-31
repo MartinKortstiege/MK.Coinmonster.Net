@@ -48,6 +48,31 @@ namespace CryptoManager.Net.Database.Models
         // comments. Defaults to Manual so every existing link keeps today's behavior unchanged.
         public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
 
+        /// <summary>
+        /// Blocks new/enlarging entries only (checked in CopyTradeExecutor.HandleEntryFilledAsync next to
+        /// Enabled) - unlike Enabled=false, exits and TP/SL keep running normally, so already-open positions
+        /// wind down naturally via the Master's own future exits instead of being stuck unmanaged. Set
+        /// automatically by EquityGuardService when its loss threshold is breached (never auto-cleared - the
+        /// explicit ask is no auto-resume), or manually via the "stop copying" toggle (a distinct, later
+        /// feature reusing this same flag).
+        /// </summary>
+        public bool CopyingStopped { get; set; }
+
+        public bool EquityGuardEnabled { get; set; }
+        /// <summary>Loss threshold as a percentage of the Child account's total equity - whichever of this
+        /// or EquityGuardMaxLossAbs is set AND breached first triggers the guard. Null = this trigger unused.</summary>
+        [Precision(9, 4)]
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        /// <summary>Loss threshold as an absolute USDT amount, summed across all of the Child's open
+        /// positions for this link. Null = this trigger unused.</summary>
+        [Precision(28, 8)]
+        public decimal? EquityGuardMaxLossAbs { get; set; }
+        /// <summary>The last warning tier (10 or 5, meaning "within 10%/5% of the threshold") already sent
+        /// for the CURRENT drawdown episode - prevents re-sending the same warning every poll cycle. Reset
+        /// to null once the loss ratio recovers back away from the threshold, so a future approach warns
+        /// again.</summary>
+        public int? EquityGuardLastWarnedTier { get; set; }
+
         public virtual List<CopyTrade> Trades { get; set; } = new List<CopyTrade>();
     }
 }
