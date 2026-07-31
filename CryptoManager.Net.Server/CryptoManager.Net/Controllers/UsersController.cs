@@ -156,7 +156,13 @@ namespace CryptoManager.Net.Controllers
                 Id = user.Id,
                 Email = user.Email,
                 AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray(),
-                TelegramChatId = user.TelegramChatId
+                TelegramChatId = user.TelegramChatId,
+                Username = user.Username,
+                AvatarUrl = user.AvatarUrl,
+                NotifyInfoEmail = user.NotifyInfoEmail,
+                NotifyInfoTelegram = user.NotifyInfoTelegram,
+                NotifyAlertEmail = user.NotifyAlertEmail,
+                NotifyAlertTelegram = user.NotifyAlertTelegram
             });
         }
 
@@ -369,6 +375,28 @@ namespace CryptoManager.Net.Controllers
         {
             var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
             user.TelegramChatId = string.IsNullOrWhiteSpace(request.ChatId) ? null : request.ChatId.Trim();
+            await _dbContext.SaveChangesAsync(ct);
+            return ApiResult.Ok();
+        }
+
+        [HttpPut("profile")]
+        public async Task<ApiResult> UpdateProfileAsync(UpdateProfileRequest request, CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            user.Username = string.IsNullOrWhiteSpace(request.Username) ? null : request.Username.Trim();
+            user.AvatarUrl = string.IsNullOrWhiteSpace(request.AvatarUrl) ? null : request.AvatarUrl.Trim();
+            await _dbContext.SaveChangesAsync(ct);
+            return ApiResult.Ok();
+        }
+
+        [HttpPut("notification-preferences")]
+        public async Task<ApiResult> UpdateNotificationPreferencesAsync(UpdateNotificationPreferencesRequest request, CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            user.NotifyInfoEmail = request.NotifyInfoEmail;
+            user.NotifyInfoTelegram = request.NotifyInfoTelegram;
+            user.NotifyAlertEmail = request.NotifyAlertEmail;
+            user.NotifyAlertTelegram = request.NotifyAlertTelegram;
             await _dbContext.SaveChangesAsync(ct);
             return ApiResult.Ok();
         }

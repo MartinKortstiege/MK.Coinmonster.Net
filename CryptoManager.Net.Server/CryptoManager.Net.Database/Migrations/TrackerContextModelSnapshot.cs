@@ -602,6 +602,9 @@ namespace CryptoManager.Net.Database.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("AvatarUrl")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("CreateTime")
                         .HasColumnType("datetime2");
 
@@ -615,6 +618,18 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("NotifyAlertEmail")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotifyAlertTelegram")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotifyInfoEmail")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotifyInfoTelegram")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Password")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -624,6 +639,9 @@ namespace CryptoManager.Net.Database.Migrations
 
                     b.Property<DateTime>("UpdateTime")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("Username")
+                        .HasColumnType("nvarchar(max)");
 
                     b.HasKey("Id");
 

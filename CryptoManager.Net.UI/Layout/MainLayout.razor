@@ -40,15 +40,25 @@
                 FullWidth="true"
                 AriaLabel="Open user menu">
                     <ActivatorContent>
-                        <MudStack Row="true">
-                            <MudText Style="line-height: 40px;">@UserState.User.Email</MudText>
-                            <MudIconButton Variant="Variant.Filled" Icon="@Icons.Material.Filled.AccountCircle" />
+                        <MudStack Row="true" AlignItems="AlignItems.Center">
+                            <MudText Style="line-height: 40px;">@(string.IsNullOrWhiteSpace(UserState.User.Username) ? UserState.User.Email : UserState.User.Username)</MudText>
+                            @if (!string.IsNullOrWhiteSpace(UserState.User.AvatarUrl))
+                            {
+                                <MudAvatar Size="Size.Medium">
+                                    <img src="@UserState.User.AvatarUrl" style="width:100%; height:100%; object-fit:cover;" />
+                                </MudAvatar>
+                            }
+                            else
+                            {
+                                <MudIconButton Variant="Variant.Filled" Icon="@Icons.Material.Filled.AccountCircle" />
+                            }
                         </MudStack>
                     </ActivatorContent>
                     <ChildContent>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Balances"))">Balances</MudMenuItem>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Orders/Open"))">Open Orders</MudMenuItem>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Orders/Closed"))">Closed Orders</MudMenuItem>
+                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Profile"))">Profile</MudMenuItem>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Config"))">Configuration</MudMenuItem>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Logout"))">Logout</MudMenuItem>
                     </ChildContent>

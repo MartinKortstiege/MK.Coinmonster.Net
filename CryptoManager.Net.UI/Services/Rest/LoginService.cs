@@ -166,6 +166,60 @@ namespace CryptoManager.Net.UI.Services.Rest
             }
         }
 
+        public async Task<ApiResult> UpdateProfileAsync(string? username, string? avatarUrl)
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Put, "users/profile")
+                {
+                    Content = JsonContent.Create(new UpdateProfileRequest { Username = username, AvatarUrl = avatarUrl })
+                };
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult> UpdateNotificationPreferencesAsync(bool notifyInfoEmail, bool notifyInfoTelegram, bool notifyAlertEmail, bool notifyAlertTelegram)
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Put, "users/notification-preferences")
+                {
+                    Content = JsonContent.Create(new UpdateNotificationPreferencesRequest
+                    {
+                        NotifyInfoEmail = notifyInfoEmail,
+                        NotifyInfoTelegram = notifyInfoTelegram,
+                        NotifyAlertEmail = notifyAlertEmail,
+                        NotifyAlertTelegram = notifyAlertTelegram
+                    })
+                };
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
         public async Task<ApiResult> RefreshUserAsync()
         {
             try
