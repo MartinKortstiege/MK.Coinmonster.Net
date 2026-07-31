@@ -177,6 +177,19 @@ namespace CryptoManager.Net.Copytrading
                     return;
 
                 enabledLinkIds = group.Links.Where(x => x.Enabled).Select(x => x.Id).ToList();
+
+                // Group-level (not per-link) Master trade bookkeeping for the performance dashboard - reuses
+                // this same context/group fetch, runs regardless of link count (unlike the fan-out below),
+                // and is why EntryFilled/ExitFilled are handled here rather than only inside
+                // CopyTradeExecutor, which never runs at all when enabledLinkIds is empty.
+                if (evt.Type == MasterEventType.EntryFilled || evt.Type == MasterEventType.ExitFilled)
+                {
+                    var masterTradeTracker = new MasterTradeTracker(db);
+                    if (evt.Type == MasterEventType.EntryFilled)
+                        await masterTradeTracker.HandleEntryFilledAsync(group, evt, ct);
+                    else
+                        await masterTradeTracker.HandleExitFilledAsync(group, evt, ct);
+                }
             }
 
             var isFollowupBuildout = false;

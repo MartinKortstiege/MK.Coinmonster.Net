@@ -72,6 +72,23 @@ namespace CryptoManager.Net.Database.Models
         public string? RejectReasonCode { get; set; }
         public string? RejectDetailJson { get; set; }
 
+        /// <summary>
+        /// Realized PnL for this trade's total lifetime-to-date closes (updated on every partial close, final
+        /// value once Status = Closed) - (exitPrice - ChildEntryPrice) * closedQty, sign-corrected for Side
+        /// (a Short profits when price falls). Null until the first exit fill; computed in
+        /// CopyTradeExecutor.HandleExitFilledAsync alongside the same value already logged to the journal.
+        /// </summary>
+        [Precision(28, 8)]
+        public decimal? RealizedPnl { get; set; }
+
+        /// <summary>
+        /// When RealizedPnl was last updated (every close, partial or final) - separate from ClosedAt, which
+        /// only ever gets set on the FINAL close and stays null for a still-open trade with an earlier
+        /// partial realization. Needed so "performance today" can find today's partial-close contributions
+        /// on trades that are still open.
+        /// </summary>
+        public DateTime? LastRealizedAt { get; set; }
+
         public DateTime CreatedAt { get; set; }
         public DateTime? ClosedAt { get; set; }
 

@@ -18,7 +18,17 @@
         <MudNavLink Href="/futurebalances" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalance">Balances</MudNavLink>
         <MudNavLink Href="/trades" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ListAlt">Trades</MudNavLink>
     </MudNavGroup>
-    <MudNavGroup Title="Copytrading" Icon="@Icons.Material.Filled.ContentCopy" Expanded="true">
+    @* MudNavGroup has no Href - its whole header is only ever an expand/collapse toggle, with no way to
+       also make it a link. The dashboard now lives at the group's own root ("/copytrading"), so the header
+       needs to navigate there directly (explicit ask) while still expanding/collapsing the per-group list -
+       built as a MudNavLink + a separate expand icon button instead of MudNavGroup, matching its header
+       row visually but splitting the two click targets apart (nesting a button inside the NavLink's own
+       anchor would be invalid HTML and unreliable to stop-propagate). *@
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="px-2" Style="gap:0;">
+        <MudNavLink Href="/copytrading" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.ContentCopy" Style="flex:1; min-width:0;">Copytrading</MudNavLink>
+        <MudIconButton Icon="@(_copytradingExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" OnClick="@(() => _copytradingExpanded = !_copytradingExpanded)" />
+    </MudStack>
+    <MudCollapse Expanded="_copytradingExpanded">
         @foreach (var group in _groups)
         {
             <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
@@ -30,8 +40,7 @@
                 </MudStack>
             </MudNavLink>
         }
-        <MudNavLink Href="/copytrading" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Settings">Configuration</MudNavLink>
-    </MudNavGroup>
+    </MudCollapse>
 </MudNavMenu>
 
 @code{
@@ -40,6 +49,7 @@
     // positions page via a deep link/refresh, with no visible clue in the UI that it was paused at all
     // except the missing menu entry). Status is now shown explicitly per group instead.
     private List<ApiCopyGroup> _groups = new();
+    private bool _copytradingExpanded = true;
 
     // Icon/color/tooltip switch expressions now live in CopySyncStatusDisplay (Models/) so
     // CopyGroupStatsCard's tiles render the exact same 5-state scheme instead of a second copy - see

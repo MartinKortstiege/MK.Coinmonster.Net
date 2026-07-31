@@ -25,8 +25,15 @@
 
 @if (_group != null)
 {
-    <MudGrid Spacing="3">
-    <MudItem xs="12" md="8">
+    @* Flex, not MudGrid's percentage columns - explicit ask: as the window narrows, the table should shrink
+       (its own HorizontalScrollbar handles overflow) while the stats card keeps a constant width instead of
+       shrinking proportionally too. min-width:0 is required for a flex child to actually shrink below its
+       content's natural width; overflow-x:auto is then needed too, since the toolbar row (search field +
+       child selector, both with their own min-width) still doesn't fit at narrow widths - without it, that
+       content doesn't get clipped/scrolled, it visually spills out past the shrunk container into the
+       stats card next to it. *@
+    <div style="display:flex; gap:24px; align-items:flex-start;">
+    <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
     <MudPaper>
         <MudToolBar>
             <MudText Typo="Typo.h6">@_group.Name</MudText>
@@ -38,6 +45,9 @@
                     <MudSelectItem Value="@((int?)link.ChildAccountId)" T="int?">@link.ChildAccountLabel</MudSelectItem>
                 }
             </MudSelect>
+            <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
+                <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
+            </MudTooltip>
             <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
         </MudToolBar>
 
@@ -51,7 +61,8 @@
             </MudAlert>
         }
 
-        <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true">
+        <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+                  FixedHeader="true" Height="calc(100vh - 320px)">
             <HeaderContent>
                 <MudTh Style="width:1%">
                     <MudTooltip Text="@(_copyFirst ? "Showing Copy-needed rows first - click to disable" : "Click to show Copy-needed rows first")">
@@ -174,11 +185,14 @@
             </NoRecordsContent>
         </MudTable>
     </MudPaper>
-    </MudItem>
-    <MudItem xs="12" md="4">
-        <CopyGroupStatsCard Group="_group" />
-    </MudItem>
-    </MudGrid>
+    </div>
+    @if (_showStats)
+    {
+        <div style="flex:0 0 360px;">
+            <CopyGroupStatsCard Group="_group" />
+        </div>
+    }
+    </div>
 }
 else if (_connectionIssues)
 {
@@ -188,6 +202,8 @@ else if (_connectionIssues)
 @code {
     [Parameter]
     public int GroupId { get; set; }
+
+    private bool _showStats = true;
 
     private class PositionRow
     {

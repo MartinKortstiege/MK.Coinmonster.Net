@@ -461,14 +461,22 @@ namespace CryptoManager.Net.Copytrading
 
                 var exitPrice = await PollForFillAsync(childClient, evt.BaseAsset, evt.QuoteAsset, orderId, ct);
 
+                // Sign-corrected for direction: trade.Side is the ENTRY side (Buy=Long, Sell=Short - same
+                // convention exitSide above already relies on). A Short profits when price falls, so a plain
+                // (exitPrice - entryPrice) without this flip previously came out inverted for every Short
+                // close - a real bug (never surfaced because RealizedPnl was only ever journaled as JSON,
+                // never asserted on by a test, until this became a user-facing aggregated dashboard number).
+                var direction = trade.Side == SharedOrderSide.Buy ? 1m : -1m;
                 decimal? realizedPnl = exitPrice != null && trade.ChildEntryPrice != null
-                    ? (exitPrice.Value - trade.ChildEntryPrice.Value) * childQtyForTrade
+                    ? (exitPrice.Value - trade.ChildEntryPrice.Value) * childQtyForTrade * direction
                     : null;
 
                 if (isFullyClosingThisTrade)
                 {
                     trade.Status = CopyTradeStatus.Closed;
                     trade.ClosedAt = DateTime.UtcNow;
+                    trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + (realizedPnl ?? 0m);
+                    trade.LastRealizedAt = trade.ClosedAt;
 
                     await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Closed,
                         before: null, after: new { ExitPrice = exitPrice, RealizedPnl = realizedPnl }, ct);
@@ -477,6 +485,8 @@ namespace CryptoManager.Net.Copytrading
                 {
                     trade.MasterQty -= masterQtyForTrade;
                     trade.ChildQty -= childQtyForTrade;
+                    trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + (realizedPnl ?? 0m);
+                    trade.LastRealizedAt = DateTime.UtcNow;
 
                     await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.PartiallyClosed,
                         before: null, after: new { ExitPrice = exitPrice, RealizedPnl = realizedPnl, ClosedQty = childQtyForTrade, RemainingMasterQty = trade.MasterQty, RemainingChildQty = trade.ChildQty }, ct);

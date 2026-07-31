@@ -1,5 +1,5 @@
 ﻿
-<span class="@GetClass()">@GetPrefix()@Value@Suffix</span>
+<span class="@GetClass()">@GetPrefix()@FormattedValue@Suffix</span>
 
 @code {
 
@@ -8,6 +8,14 @@
 
     [Parameter]
     public string Suffix { get; set; } = string.Empty;
+
+    /// <summary>Optional - when set, rounds the displayed value to this many decimal places (e.g. large
+    /// aggregated sums that would otherwise show full decimal-arithmetic precision, like "+933.08657200").
+    /// Null (default) preserves the previous unrounded behavior for existing callers.</summary>
+    [Parameter]
+    public int? DecimalPlaces { get; set; }
+
+    private string FormattedValue => DecimalPlaces == null ? Value.ToString() : Math.Round(Value, DecimalPlaces.Value).ToString("F" + DecimalPlaces.Value);
 
     public string GetPrefix() => Value > 0 ? "+" : "";
 

@@ -1,0 +1,96 @@
+using CryptoExchange.Net.SharedApis;
+using CryptoManager.Net.Database;
+using CryptoManager.Net.Database.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace CryptoManager.Net.Copytrading
+{
+    /// <summary>
+    /// Records the Master's own trade lifecycle (MasterTrade rows) independent of any CopyLink/Child -
+    /// hooked into CopyEngineService.ProcessEventAsync right after the event-type filter, before the
+    /// per-link fan-out to CopyTradeExecutor, since EntryFilled/ExitFilled events reach that point
+    /// regardless of whether the group has any enabled (or any) child links at all (MasterTrackerService
+    /// starts a Master session from CopyGroupStatus.Active alone - see MasterTrackerService.
+    /// ReconcileSessionsAsync). Mirrors CopyTradeExecutor's HandleEntryFilledAsync/HandleExitFilledAsync
+    /// shape (FIFO matching on open rows for (CopyGroupId, Symbol, PositionSide), oldest first) but
+    /// simplified: there's no Child order to place - the Master's own fill already happened on the
+    /// exchange, this only records it for the performance dashboard.
+    /// </summary>
+    public class MasterTradeTracker
+    {
+        private readonly TrackerContext _dbContext;
+
+        public MasterTradeTracker(TrackerContext dbContext)
+        {
+            _dbContext = dbContext;
+        }
+
+        public async Task HandleEntryFilledAsync(CopyGroup group, MasterEvent evt, CancellationToken ct)
+        {
+            var existing = await _dbContext.MasterTrades
+                .SingleOrDefaultAsync(x => x.CopyGroupId == group.Id && x.ExchangeOrderId == evt.ExchangeOrderId, ct);
+            if (existing != null)
+                return; // duplicate/redelivered event - same dedup shape as CopyTradeExecutor.HandleEntryFilledAsync's own guard
+
+            _dbContext.MasterTrades.Add(new MasterTrade
+            {
+                CopyGroupId = group.Id,
+                ExchangeOrderId = evt.ExchangeOrderId,
+                Symbol = evt.Symbol,
+                BaseAsset = evt.BaseAsset,
+                QuoteAsset = evt.QuoteAsset,
+                Side = evt.PositionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy,
+                PositionSide = evt.PositionSide,
+                Qty = evt.Qty,
+                EntryPrice = evt.Price,
+                Status = MasterTradeStatus.Open,
+                CreatedAt = evt.Timestamp
+            });
+            await _dbContext.SaveChangesAsync(ct);
+        }
+
+        public async Task HandleExitFilledAsync(CopyGroup group, MasterEvent evt, CancellationToken ct)
+        {
+            var openTrades = await _dbContext.MasterTrades
+                .Where(x => x.CopyGroupId == group.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide && x.Status == MasterTradeStatus.Open)
+                .OrderBy(x => x.CreatedAt)
+                .ToListAsync(ct);
+            if (openTrades.Count == 0)
+                return; // normal no-op - nothing tracked yet (e.g. group activated after this position was already open)
+
+            var remainingQtyToClose = evt.Qty;
+            foreach (var trade in openTrades)
+            {
+                if (remainingQtyToClose <= 0m)
+                    break;
+
+                var qtyForTrade = Math.Min(trade.Qty, remainingQtyToClose);
+                if (qtyForTrade <= 0m)
+                    continue;
+
+                remainingQtyToClose -= qtyForTrade;
+                var isFullyClosing = qtyForTrade >= trade.Qty;
+
+                // Sign-corrected for direction - same convention/reasoning as CopyTradeExecutor's Child-side
+                // fix: a Short (opened via Sell) profits when price falls.
+                var direction = trade.Side == SharedOrderSide.Buy ? 1m : -1m;
+                var realizedPnlForClose = (evt.Price - trade.EntryPrice) * qtyForTrade * direction;
+                trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + realizedPnlForClose;
+                trade.ExitPrice = evt.Price;
+                trade.LastRealizedAt = evt.Timestamp;
+
+                if (isFullyClosing)
+                {
+                    trade.Status = MasterTradeStatus.Closed;
+                    trade.ClosedAt = evt.Timestamp;
+                }
+                else
+                {
+                    trade.Qty -= qtyForTrade;
+                }
+            }
+
+            await _dbContext.SaveChangesAsync(ct);
+        }
+    }
+}

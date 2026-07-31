@@ -59,6 +59,31 @@ namespace CryptoManager.Net.UI.Services.Rest
             await GetAsync($"copy/groups/{id}/pnl", onSuccess, onError ?? (x => NotifyError("Get Copy Group Pnl", x)), true);
         }
 
+        public async Task GetGroupPerformanceAsync(
+            Func<ApiCopyGroupPerformance, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await GetAsync($"copy/groups/{id}/performance", onSuccess, onError ?? (x => NotifyError("Get Copy Group Performance", x)), true);
+        }
+
+        public async Task GetGroupPerformanceChartAsync(
+            Func<ApiCopyGroupPerformanceChart, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            string period,
+            int? year = null,
+            int? month = null)
+        {
+            var parameters = new Dictionary<string, string> { ["period"] = period };
+            if (year != null)
+                parameters["year"] = year.Value.ToString();
+            if (month != null)
+                parameters["month"] = month.Value.ToString();
+
+            await GetAsync($"copy/groups/{id}/performance-chart", onSuccess, onError ?? (x => NotifyError("Get Copy Group Performance Chart", x)), true, parameters);
+        }
+
         public async Task AddCopyGroupAsync(
             Func<int, Task> onSuccess,
             Func<ApiError, Task>? onError,

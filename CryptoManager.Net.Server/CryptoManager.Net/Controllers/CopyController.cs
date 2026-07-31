@@ -1,3 +1,4 @@
+using CryptoExchange.Net.Objects.Errors;
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
@@ -928,6 +929,139 @@ namespace CryptoManager.Net.Controllers
                 MasterUnrealizedPnl = masterPnl,
                 ChildUnrealizedPnl = childPnl,
                 PartialFailure = partialFailure
+            });
+        }
+
+        [HttpGet("groups/{id}/performance")]
+        public async Task<ApiResult<ApiCopyGroupPerformance>> GetPerformanceAsync(int id)
+        {
+            var group = await ResolveGroupAsync(id);
+            if (group == null)
+                return ApiResult<ApiCopyGroupPerformance>.Error(ApiErrors.CopyGroupNotFound);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            var groupAgeDays = Math.Max(1, (todayUtc - group.CreatedAt.Date).Days);
+
+            var childClosed = await _dbContext.CopyTrades
+                .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId && x.RealizedPnl != null)
+                .Select(x => new { x.RealizedPnl, x.ChildEntryPrice, x.ChildQty, x.LastRealizedAt })
+                .ToListAsync();
+            var (childSinceStartAbs, childSinceStartPct, childTodayAbs, childTodayPct) = SummarizePerformance(
+                childClosed.Select(x => (x.RealizedPnl!.Value, (x.ChildEntryPrice ?? 0m) * x.ChildQty, x.LastRealizedAt)), todayUtc);
+
+            var masterClosed = await _dbContext.MasterTrades
+                .Where(x => x.CopyGroupId == id && x.RealizedPnl != null)
+                .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.LastRealizedAt })
+                .ToListAsync();
+            var (masterSinceStartAbs, masterSinceStartPct, masterTodayAbs, masterTodayPct) = SummarizePerformance(
+                masterClosed.Select(x => (x.RealizedPnl!.Value, x.EntryPrice * x.Qty, x.LastRealizedAt)), todayUtc);
+
+            return ApiResult<ApiCopyGroupPerformance>.Ok(new ApiCopyGroupPerformance
+            {
+                GroupId = id,
+                MasterSinceStartAbs = masterSinceStartAbs,
+                MasterSinceStartPct = masterSinceStartPct,
+                MasterTodayAbs = masterTodayAbs,
+                MasterTodayPct = masterTodayPct,
+                MasterAvgDailyProfit = masterSinceStartAbs / groupAgeDays,
+                ChildSinceStartAbs = childSinceStartAbs,
+                ChildSinceStartPct = childSinceStartPct,
+                ChildTodayAbs = childTodayAbs,
+                ChildTodayPct = childTodayPct,
+                ChildAvgDailyProfit = childSinceStartAbs / groupAgeDays
+            });
+        }
+
+        /// <summary>Shared since-start/today abs+pct rollup for either side of GetPerformanceAsync - Pct is
+        /// return-on-notional (RealizedPnl / Σ notional), null when notional was zero rather than a
+        /// misleading "0%".</summary>
+        private static (decimal SinceStartAbs, decimal? SinceStartPct, decimal TodayAbs, decimal? TodayPct) SummarizePerformance(
+            IEnumerable<(decimal RealizedPnl, decimal Notional, DateTime? LastRealizedAt)> closedTrades, DateTime todayUtc)
+        {
+            var all = closedTrades.ToList();
+            var sinceStartAbs = all.Sum(x => x.RealizedPnl);
+            var sinceStartNotional = all.Sum(x => x.Notional);
+            var sinceStartPct = sinceStartNotional > 0 ? sinceStartAbs / sinceStartNotional * 100m : (decimal?)null;
+
+            var today = all.Where(x => x.LastRealizedAt != null && x.LastRealizedAt.Value >= todayUtc).ToList();
+            var todayAbs = today.Sum(x => x.RealizedPnl);
+            var todayNotional = today.Sum(x => x.Notional);
+            var todayPct = todayNotional > 0 ? todayAbs / todayNotional * 100m : (decimal?)null;
+
+            return (sinceStartAbs, sinceStartPct, todayAbs, todayPct);
+        }
+
+        [HttpGet("groups/{id}/performance-chart")]
+        public async Task<ApiResult<ApiCopyGroupPerformanceChart>> GetPerformanceChartAsync(int id, string period = "30d", int? year = null, int? month = null)
+        {
+            var group = await ResolveGroupAsync(id);
+            if (group == null)
+                return ApiResult<ApiCopyGroupPerformanceChart>.Error(ApiErrors.CopyGroupNotFound);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            DateTime startDate, endDate;
+            switch (period)
+            {
+                case "7d":
+                    startDate = todayUtc.AddDays(-6);
+                    endDate = todayUtc;
+                    break;
+                case "month":
+                    if (year == null || month == null)
+                        return ApiResult<ApiCopyGroupPerformanceChart>.Error(ErrorType.InvalidParameter, null, "year and month are required for period=month");
+                    startDate = new DateTime(year.Value, month.Value, 1, 0, 0, 0, DateTimeKind.Utc);
+                    endDate = startDate.AddMonths(1).AddDays(-1);
+                    break;
+                case "all":
+                    startDate = group.CreatedAt.Date;
+                    endDate = todayUtc;
+                    break;
+                case "30d":
+                default:
+                    startDate = todayUtc.AddDays(-29);
+                    endDate = todayUtc;
+                    break;
+            }
+
+            var childDaily = await _dbContext.CopyTrades
+                .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId
+                    && x.RealizedPnl != null && x.LastRealizedAt != null
+                    && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl!.Value) })
+                .ToListAsync();
+
+            var masterDaily = await _dbContext.MasterTrades
+                .Where(x => x.CopyGroupId == id
+                    && x.RealizedPnl != null && x.LastRealizedAt != null
+                    && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl!.Value) })
+                .ToListAsync();
+
+            var childByDate = childDaily.ToDictionary(x => x.Date, x => x.Total);
+            var masterByDate = masterDaily.ToDictionary(x => x.Date, x => x.Total);
+
+            var dates = new List<DateTime>();
+            var masterCumulative = new List<decimal>();
+            var childCumulative = new List<decimal>();
+            var masterRunning = 0m;
+            var childRunning = 0m;
+            for (var day = startDate; day <= endDate; day = day.AddDays(1))
+            {
+                masterRunning += masterByDate.GetValueOrDefault(day, 0m);
+                childRunning += childByDate.GetValueOrDefault(day, 0m);
+                dates.Add(day);
+                masterCumulative.Add(masterRunning);
+                childCumulative.Add(childRunning);
+            }
+
+            return ApiResult<ApiCopyGroupPerformanceChart>.Ok(new ApiCopyGroupPerformanceChart
+            {
+                GroupId = id,
+                Dates = dates.ToArray(),
+                MasterCumulativeAbs = masterCumulative.ToArray(),
+                ChildCumulativeAbs = childCumulative.ToArray()
             });
         }
 

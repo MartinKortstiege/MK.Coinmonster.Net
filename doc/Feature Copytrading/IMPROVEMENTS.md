@@ -1,3 +1,58 @@
+## 🟢 Feature: Copytrading dashboard realized performance + chart (Phase 2)
+
+Explicit ask: "den Rest vom Dashboard" - the pieces Phase 1 deferred (performance since sync start/today,
+the "vs. average daily profit" risk ratio chips, and the performance chart popup from the approved mockup).
+
+**Real bug found and fixed first**: `CopyTradeExecutor.HandleExitFilledAsync`'s RealizedPnl calculation
+(`(exitPrice - ChildEntryPrice) * childQtyForTrade`, previously only ever journaled as JSON, zero test
+coverage) had no sign correction for Short trades - a Short profits when price falls, so every Short close
+came out with an inverted sign. Fixed by multiplying by `trade.Side == Buy ? 1 : -1` (same direction
+`exitSide` already used); covered by 3 new tests (`RealizedPnlTests.cs`) including the exact regression
+(profitable Short close must be positive) and partial-close accumulation.
+
+**Design decision, confirmed with the user**: "Performance" = realized PnL only, not a full equity curve.
+This avoided the daily-snapshot-job/new-background-service infrastructure a full equity curve would have
+needed - everything is derivable from trade-level records once `RealizedPnl` is actually persisted (it
+previously wasn't, at all - only logged to `CopyJournalEntry.MessageJson` as unstructured JSON). Trade-off:
+"Performance today" doesn't reflect intraday floating swings on still-open positions (Phase 1's "Unrealized"
+row covers that separately). Percentage figures are return-on-notional (`RealizedPnl / Σ(EntryPrice × Qty)`
+for the trades in the period), null when notional is zero rather than a misleading "0%" - chosen over "% of
+wallet balance" since a leveraged futures account's idle balance shouldn't dilute the return metric, and
+notional is already sitting right there in the trade records.
+
+- **`CopyTrade.RealizedPnl`** (new nullable column) accumulates across every close (partial or final) on a
+  trade, alongside a new **`LastRealizedAt`** timestamp - deliberately separate from `ClosedAt` (which stays
+  null until the FINAL close), needed so a partial-close's contribution can still be found by a "today" date
+  filter on a trade that's still open overall.
+- **New `MasterTrade` table + `MasterTradeTracker`** (`Copytrading/MasterTradeTracker.cs`) - the Master side
+  never had ANY structured trade-lifecycle tracking before this (only unstructured JSON per event), so
+  Master performance needed a Child-`CopyTrade`-equivalent built from scratch: same FIFO-matching/partial-
+  close shape, entry/exit/RealizedPnl, but group-level (no `CopyLink`) since a Master position exists
+  regardless of whether anyone currently copies it. Hooked into `CopyEngineService.ProcessEventAsync`
+  directly (not `CopyTradeExecutor`) because that's the one place `EntryFilled`/`ExitFilled` events reach
+  regardless of link count - `CopyTradeExecutor`'s own per-link fan-out never runs at all for a 0-link group.
+- **One-time migration backfill**: existing closed `CopyTrade` rows had their `RealizedPnl` reconstructed
+  from historical `CopyJournalEntry` JSON (`JSON_VALUE` on `MessageJson`, summed per trade across however
+  many partial-close journal rows it had, with the same sign fix applied) - so "since sync start" shows real
+  history instead of starting at zero for existing users. Master cannot be backfilled the same way (no
+  historical structure existed at all before this shipped) - Master performance genuinely starts from
+  deploy date, an accepted, unavoidable gap.
+- New `GET copy/groups/{id}/performance` and `GET copy/groups/{id}/performance-chart` endpoints
+  (`ApiCopyGroupPerformance`/`ApiCopyGroupPerformanceChart`) - the chart endpoint returns a daily cumulative
+  series (gap-filled: a day with no closes repeats the prior value, so a paused stretch reads as a flat
+  line, not a gap) for `7d`/`30d`/`month`/`all`.
+- UI: `CopyGroupStatsCard.razor` gained Since-start/Today rows and the two ratio chips (green `<1x`, amber
+  `1-3x`, red `>3x`, computed client-side from the already-fetched `/performance` + Phase 1's `/pnl`). New
+  `CopyGroupPerformanceChartDialog.razor` renders the chart as plain SVG built directly in the component's
+  `@code` block (no chart library in this codebase, confirmed via `ChartComponent.razor` being a
+  TradingView-widget wrapper, not reusable) - hit one Razor quirk: SVG's own `<text>` element collides with
+  Razor's reserved `<text>` transition tag (`RZ1023: cannot contain attributes`), worked around by rendering
+  axis labels as absolutely-positioned HTML `<div>`s over the SVG instead.
+- 15 new tests: `RealizedPnlTests.cs` (the Short sign regression + partial-close accumulation on the Child
+  side), `MasterTradeTrackerTests.cs` (entry dedup, FIFO exit matching, Short sign fix, partial vs. full
+  close), `CopyGroupPerformanceTests.cs` (since-start/today aggregation, null-%-on-zero-notional, gap-filled
+  cumulative chart series).
+
 ## 🟢 Feature: Copytrading dashboard tiles + live stats (Phase 1)
 
 Explicit ask: turn `/copytrading` into a tile/dashboard layout (one card per Copy Group instead of a plain

@@ -225,7 +225,8 @@
     bool FullWidth()
     {
         var path = new Uri(NavigationManager.Uri).AbsolutePath;
-        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/";
+        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/"
+            || path.EndsWith("/positions", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/copytrading/", StringComparison.OrdinalIgnoreCase);
     }
 
     // The scrolling symbol-price ticker is irrelevant on the Copytrading pages and, more importantly, adds

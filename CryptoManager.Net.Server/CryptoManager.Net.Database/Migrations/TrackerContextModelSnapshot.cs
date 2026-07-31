@@ -227,6 +227,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<int>("ExitAttemptCount")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("LastRealizedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<decimal>("MasterEntryPrice")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
@@ -246,6 +249,10 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<string>("QuoteAsset")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("RealizedPnl")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
 
                     b.Property<string>("RejectDetailJson")
                         .HasColumnType("nvarchar(max)");
@@ -467,6 +474,75 @@ namespace CryptoManager.Net.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("FiatPrices");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.MasterTrade", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("CopyGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("EntryPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("ExchangeOrderId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal?>("ExitPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<DateTime?>("LastRealizedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Qty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("QuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("RealizedPnl")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyGroupId", "ExchangeOrderId")
+                        .IsUnique();
+
+                    b.ToTable("MasterTrades");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedMasterEvent", b =>
@@ -1022,6 +1098,17 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyLink");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.MasterTrade", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyGroup", "CopyGroup")
+                        .WithMany()
+                        .HasForeignKey("CopyGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CopyGroup");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedMasterEvent", b =>
