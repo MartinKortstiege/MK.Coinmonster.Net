@@ -88,9 +88,15 @@ else
             // e.g. "-10024" ConfirmationEmailFailed still has a useful message worth showing directly
             Error = result.Errors.FirstOrDefault()?.Message ?? "Registration failed";
         }
+        else if (!string.IsNullOrEmpty(result.Data?.Jwt))
+        {
+            // RequireEmailConfirmation is off server-side (SendGrid not ready yet) - Register logged the
+            // user in directly, same as before email confirmation existed as a feature.
+            NavManager.NavigateTo("/");
+        }
         else
         {
-            // No Jwt anymore - the account still needs email confirmation before it can log in.
+            // Email confirmation required - no Jwt, the account still needs that link before it can log in.
             Registered = true;
         }
     }

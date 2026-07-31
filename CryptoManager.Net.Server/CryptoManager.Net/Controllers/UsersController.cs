@@ -180,17 +180,44 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<ApiUser>.Error(ErrorType.Unknown, null, "User with email already exists");
             }
 
+            // Toggle, not a removal: flip RequireEmailConfirmation back to true once email sending
+            // (SendGrid) is actually working to re-enable the confirm-before-login flow - everything it
+            // needs (UserTokens, confirm-email/resend-confirmation endpoints, the UI pages) stays in place
+            // either way, this only changes what Register does at account-creation time.
+            var requireEmailConfirmation = _configuration.GetValue<bool>("RequireEmailConfirmation");
+
             user = new User
             {
                 Email = request.Email,
                 CreateTime = DateTime.UtcNow,
                 UpdateTime = DateTime.UtcNow,
-                EmailConfirmed = false
+                EmailConfirmed = !requireEmailConfirmation
             };
             var hasher = new PasswordHasher<User>();
             user.Password = hasher.HashPassword(user, request.Password);
             _dbContext.Users.Add(user);
             await _dbContext.SaveChangesAsync(ct);
+
+            if (!requireEmailConfirmation)
+            {
+                _logger.LogInformation("Successful user registration for {Email} (email confirmation disabled)", request.Email);
+                var directJwt = _jwtService.GenerateJwtToken(user);
+                var directRefreshToken = await _authService.CreateRefreshTokenAsync(user.Id);
+                Response.Cookies.Append("refreshToken", directRefreshToken.Token, new CookieOptions
+                {
+                    Expires = directRefreshToken.ExpireTime,
+                    HttpOnly = true,
+                    SameSite = SameSiteMode.None,
+                    Secure = true
+                });
+
+                return ApiResult<ApiUser>.Ok(new ApiUser
+                {
+                    Id = user.Id,
+                    Email = user.Email,
+                    Jwt = directJwt
+                });
+            }
 
             _logger.LogInformation("Successful user registration for {Email}, awaiting email confirmation", request.Email);
 

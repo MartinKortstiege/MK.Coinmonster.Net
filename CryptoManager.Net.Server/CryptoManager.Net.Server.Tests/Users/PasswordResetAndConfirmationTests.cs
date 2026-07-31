@@ -51,7 +51,7 @@ namespace CryptoManager.Net.Server.Tests.Users
             }
         }
 
-        private static (UsersController Controller, FakeEmailSender EmailSender, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext)
+        private static (UsersController Controller, FakeEmailSender EmailSender, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext, bool requireEmailConfirmation = true)
         {
             var configValues = new Dictionary<string, string?>
             {
@@ -61,7 +61,8 @@ namespace CryptoManager.Net.Server.Tests.Users
                 ["JwtSecret"] = "test-secret-test-secret-test-secret-1234",
                 ["CorsOrigins"] = "https://localhost:1234",
                 ["PasswordResetTokenLifeTimeMinutes"] = "60",
-                ["EmailConfirmationTokenLifeTimeMinutes"] = "1440"
+                ["EmailConfirmationTokenLifeTimeMinutes"] = "1440",
+                ["RequireEmailConfirmation"] = requireEmailConfirmation ? "true" : "false"
             };
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(configValues).Build();
             var jwtService = new JwtService(configuration);
@@ -113,6 +114,23 @@ namespace CryptoManager.Net.Server.Tests.Users
 
             // User row stays so resend-confirmation can recover it - not rolled back.
             Assert.That(await db.Users.SingleOrDefaultAsync(x => x.Email == "new@test.com"), Is.Not.Null);
+        }
+
+        [Test]
+        public async Task Register_RequireEmailConfirmationDisabled_LogsInImmediatelyNoEmailSent()
+        {
+            using var db = CreateDbContext();
+            var (controller, emailSender, _) = CreateController(db, requireEmailConfirmation: false);
+
+            var result = await controller.RegisterAsync(new RegisterRequest { Email = "direct@test.com", Password = "password1" }, CancellationToken.None);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(result.Data!.Jwt, Is.Not.Null.And.Not.Empty);
+            Assert.That(emailSender.Sent, Is.Empty);
+
+            var user = await db.Users.SingleAsync(x => x.Email == "direct@test.com");
+            Assert.That(user.EmailConfirmed, Is.True);
+            Assert.That(await db.UserTokens.CountAsync(x => x.UserId == user.Id), Is.EqualTo(0));
         }
 
         [Test]

@@ -1,5 +1,21 @@
 # Email confirmation on registration + password reset (Email / Telegram)
 
+## Status: email confirmation is currently OFF (`RequireEmailConfirmation: false`)
+
+The SendGrid account was still under manual review at rollout time (see "Sender identity requirement"
+below) - with confirmation required but no way to deliver the confirmation email, nobody could actually
+finish registering. `RequireEmailConfirmation` (base `appsettings.json`) is a toggle, not a removal:
+`UsersController.RegisterAsync` branches on it at account-creation time only -
+- `true` (the full feature): new user created with `EmailConfirmed = false`, confirmation email sent, no
+  auto-login until the link is opened.
+- `false` (current state): new user created with `EmailConfirmed = true` directly, logged in immediately -
+  the exact pre-feature behavior.
+
+Everything else (the `UserTokens` table, `confirm-email`/`resend-confirmation`/`forgot-password`/
+`reset-password` endpoints, the UI pages, Telegram delivery) stays fully in place either way - flipping
+the flag back to `true` once SendGrid is confirmed working is the only change needed to re-enable it.
+Password reset is unaffected by this flag either way - it's a separate flow from registration.
+
 ## What changed
 
 - **Registration** no longer logs the caller in immediately. A new account is created with
