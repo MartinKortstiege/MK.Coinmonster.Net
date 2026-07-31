@@ -21,5 +21,7 @@ namespace CryptoManager.Net.Models.Response
         public bool EquityGuardEnabled { get; set; }
         public decimal? EquityGuardMaxLossPct { get; set; }
         public decimal? EquityGuardMaxLossAbs { get; set; }
+        public decimal? DefaultTpPct { get; set; }
+        public decimal? DefaultSlPct { get; set; }
     }
 }

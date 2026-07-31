@@ -47,6 +47,11 @@
                     <MudButton Variant="Variant.Filled" Color="Color.Warning" Size="Size.Small" Class="mt-2" OnClick="Reactivate">Reactivate copying</MudButton>
                 </MudAlert>
             }
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Default TP/SL (optional)</MudText>
+            <MudText Typo="Typo.caption">Applied immediately to the child's own entry price as soon as its position opens, protecting it before/unless the master sets its own TP/SL - a later master TP/SL always overrides this.</MudText>
+            <MudNumericField T="decimal?" Label="Default TP %" HelperText="Take profit distance from the child's entry price" @bind-Value="DefaultTpPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Default SL %" HelperText="Stop loss distance from the child's entry price" @bind-Value="DefaultSlPct" Min="0.0001m" />
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -69,6 +74,8 @@
     public bool EquityGuardEnabled { get; set; }
     public decimal? EquityGuardMaxLossPct { get; set; }
     public decimal? EquityGuardMaxLossAbs { get; set; }
+    public decimal? DefaultTpPct { get; set; }
+    public decimal? DefaultSlPct { get; set; }
 
     [Parameter]
     public int? MasterAccountId { get; set; }
@@ -104,6 +111,8 @@
             EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
             EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
             EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
+            DefaultTpPct = ExistingLink.DefaultTpPct;
+            DefaultSlPct = ExistingLink.DefaultSlPct;
         }
     }
 
@@ -124,7 +133,9 @@
                 OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
                 EquityGuardEnabled = EquityGuardEnabled,
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
-                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                DefaultTpPct = DefaultTpPct,
+                DefaultSlPct = DefaultSlPct
             }));
         }
         else
@@ -141,7 +152,9 @@
                 OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
                 EquityGuardEnabled = EquityGuardEnabled,
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
-                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                DefaultTpPct = DefaultTpPct,
+                DefaultSlPct = DefaultSlPct
             }));
         }
     }

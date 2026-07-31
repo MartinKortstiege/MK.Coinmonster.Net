@@ -147,6 +147,14 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<bool>("CopyingStopped")
                         .HasColumnType("bit");
 
+                    b.Property<decimal?>("DefaultSlPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<decimal?>("DefaultTpPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("bit");
 

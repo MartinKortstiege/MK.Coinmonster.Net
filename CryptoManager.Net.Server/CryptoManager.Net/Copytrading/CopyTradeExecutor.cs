@@ -301,6 +301,12 @@ namespace CryptoManager.Net.Copytrading
                 var slippagePct = trade.MasterEntryPrice == 0 ? 0m : (fillPrice.Value - trade.MasterEntryPrice) / trade.MasterEntryPrice * 100m;
                 await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Copied,
                     before: null, after: new { trade.ChildQty, ChildEntryPrice = fillPrice, SlippagePct = slippagePct, IsFollowupBuildout = isFollowupBuildout }, ct);
+
+                // Only for a brand-new position (not a followup buildout adding to one already opened - and
+                // therefore already protected - moments earlier in the same aggregation window) - see
+                // ApplyDefaultTpSlFallbackAsync's own doc comment for why Master's later TP/SL always wins.
+                if (!isFollowupBuildout)
+                    await ApplyDefaultTpSlFallbackAsync(group, link, trade, evt, childClient, orderPositionSide, fillPrice.Value, ct);
             }
             else
             {
@@ -312,6 +318,62 @@ namespace CryptoManager.Net.Copytrading
             }
 
             await _dbContext.SaveChangesAsync(ct);
+        }
+
+        /// <summary>
+        /// Sets an immediate TP/SL on the Child's just-filled position from CopyLink.DefaultTpPct/DefaultSlPct
+        /// (a percentage of the Child's own entry price, not the Master's) - the position is protected from
+        /// the first moment instead of only once/if the Master itself later sets its own TP/SL (HandleTpSlEventAsync,
+        /// which unconditionally overwrites trade.TpPrice/SlPrice and the exchange-side value when it fires, so
+        /// Master always wins regardless of run order - this is purely a gap-filler for "no Master TP/SL yet").
+        /// Skipped for Spot (no position TP/SL concept - see HandleTpSlEventAsync's identical guard) and when
+        /// neither link field is configured. Best-effort: a failure here is logged but never fails the entry
+        /// itself, matching HandleTpSlEventAsync's own failure handling.
+        /// </summary>
+        private async Task ApplyDefaultTpSlFallbackAsync(CopyGroup group, CopyLink link, CopyTrade trade, MasterEvent evt, IChildTradingClient childClient, SharedPositionSide? orderPositionSide, decimal childEntryPrice, CancellationToken ct)
+        {
+            if (group.MasterTradingMode == TradingMode.Spot)
+                return;
+            if (link.DefaultTpPct == null && link.DefaultSlPct == null)
+                return;
+
+            var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
+            // Long: TP above entry, SL below. Short: TP below entry, SL above.
+            var isLong = evt.PositionSide != SharedPositionSide.Short;
+
+            if (link.DefaultTpPct != null)
+            {
+                var tpPrice = childEntryPrice * (1 + (isLong ? 1 : -1) * link.DefaultTpPct.Value / 100m);
+                var result = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: true, tpPrice, positionMode, evt.PositionSide, ct);
+                if (result.Success)
+                {
+                    trade.TpPrice = tpPrice;
+                    trade.ChildTpOrderId = result.Data;
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.TpSlSynced,
+                        before: null, after: new { Side = "TP", Source = "DefaultFallback", ChildEntryPrice = childEntryPrice, ChildPrice = tpPrice, link.DefaultTpPct }, ct);
+                }
+                else
+                {
+                    _logger.LogWarning("CopyTradeExecutor: failed to set default TP fallback for link {LinkId} symbol {Symbol}: {Error}", link.Id, evt.Symbol, result.Error?.Message);
+                }
+            }
+
+            if (link.DefaultSlPct != null)
+            {
+                var slPrice = childEntryPrice * (1 - (isLong ? 1 : -1) * link.DefaultSlPct.Value / 100m);
+                var result = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: false, slPrice, positionMode, evt.PositionSide, ct);
+                if (result.Success)
+                {
+                    trade.SlPrice = slPrice;
+                    trade.ChildSlOrderId = result.Data;
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.TpSlSynced,
+                        before: null, after: new { Side = "SL", Source = "DefaultFallback", ChildEntryPrice = childEntryPrice, ChildPrice = slPrice, link.DefaultSlPct }, ct);
+                }
+                else
+                {
+                    _logger.LogWarning("CopyTradeExecutor: failed to set default SL fallback for link {LinkId} symbol {Symbol}: {Error}", link.Id, evt.Symbol, result.Error?.Message);
+                }
+            }
         }
 
         /// <summary>

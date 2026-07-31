@@ -320,6 +320,10 @@ namespace CryptoManager.Net.Controllers
             if (equityGuardError != null)
                 return ApiResult<int>.Error(equityGuardError);
 
+            var defaultTpSlError = CopyLinkRuleValidator.ValidateDefaultTpSl(request.DefaultTpPct, request.DefaultSlPct);
+            if (defaultTpSlError != null)
+                return ApiResult<int>.Error(defaultTpSlError);
+
             var child = await _accountResolver.ResolveAsync(UserId, request.ChildAccountId);
             if (child == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -342,7 +346,9 @@ namespace CryptoManager.Net.Controllers
                 OutOfSyncRecoveryMode = request.OutOfSyncRecoveryMode,
                 EquityGuardEnabled = request.EquityGuardEnabled,
                 EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
-                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs
+                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs,
+                DefaultTpPct = request.DefaultTpPct,
+                DefaultSlPct = request.DefaultSlPct
             };
             _dbContext.CopyLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -373,6 +379,10 @@ namespace CryptoManager.Net.Controllers
             if (equityGuardError != null)
                 return ApiResult.Error(equityGuardError);
 
+            var defaultTpSlError = CopyLinkRuleValidator.ValidateDefaultTpSl(request.DefaultTpPct, request.DefaultSlPct);
+            if (defaultTpSlError != null)
+                return ApiResult.Error(defaultTpSlError);
+
             var before = ToLinkSnapshot(link);
             link.Factor = request.Factor;
             link.MinProfitRatePct = request.MinProfitRatePct;
@@ -384,6 +394,8 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardEnabled = request.EquityGuardEnabled;
             link.EquityGuardMaxLossPct = request.EquityGuardMaxLossPct;
             link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
+            link.DefaultTpPct = request.DefaultTpPct;
+            link.DefaultSlPct = request.DefaultSlPct;
             await _dbContext.SaveChangesAsync();
 
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkUpdated,
@@ -1156,7 +1168,9 @@ namespace CryptoManager.Net.Controllers
             CopyingStopped = link.CopyingStopped,
             EquityGuardEnabled = link.EquityGuardEnabled,
             EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
-            EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs
+            EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
+            DefaultTpPct = link.DefaultTpPct,
+            DefaultSlPct = link.DefaultSlPct
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new
@@ -1172,7 +1186,9 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardEnabled,
             link.EquityGuardMaxLossPct,
             link.EquityGuardMaxLossAbs,
-            link.CopyingStopped
+            link.CopyingStopped,
+            link.DefaultTpPct,
+            link.DefaultSlPct
         };
     }
 }

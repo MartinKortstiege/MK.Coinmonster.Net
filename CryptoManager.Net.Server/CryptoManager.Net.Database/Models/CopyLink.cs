@@ -73,6 +73,16 @@ namespace CryptoManager.Net.Database.Models
         /// again.</summary>
         public int? EquityGuardLastWarnedTier { get; set; }
 
+        /// <summary>Immediate TP/SL applied to the Child's own entry price the moment its first fill on a
+        /// brand-new position confirms (CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync) - a percentage of
+        /// the Child's entry, not the Master's. Purely a gap-filler for "no Master TP/SL yet": if the Master
+        /// later sets its own TP/SL, HandleTpSlEventAsync unconditionally overwrites this, Master always wins.
+        /// Null = no fallback (today's behavior - position stays unprotected until/unless the Master sets one).</summary>
+        [Precision(9, 4)]
+        public decimal? DefaultTpPct { get; set; }
+        [Precision(9, 4)]
+        public decimal? DefaultSlPct { get; set; }
+
         public virtual List<CopyTrade> Trades { get; set; } = new List<CopyTrade>();
     }
 }

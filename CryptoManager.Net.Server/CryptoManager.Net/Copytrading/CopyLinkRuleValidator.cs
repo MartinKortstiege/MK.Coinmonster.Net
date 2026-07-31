@@ -24,5 +24,13 @@ namespace CryptoManager.Net.Copytrading
 
             return null;
         }
+
+        public static ApiError? ValidateDefaultTpSl(decimal? defaultTpPct, decimal? defaultSlPct)
+        {
+            if (defaultTpPct <= 0 || defaultSlPct <= 0)
+                return ApiErrors.InvalidRuleValue;
+
+            return null;
+        }
     }
 }
