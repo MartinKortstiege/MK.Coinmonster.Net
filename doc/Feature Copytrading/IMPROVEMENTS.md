@@ -1,3 +1,20 @@
+## 🟢 UX: menu status icon vertical alignment + positions table shows the same checkmark
+
+Two follow-ups to the 5-state sync status icon, both visually verified live (Runtime instance, via
+Playwright/Edge - `getBoundingClientRect`/`getComputedStyle` on the actual rendered DOM, not guessed):
+
+- **Menu icon was ~4px off-center from the group name text.** Root cause: the icon renders as an SVG with
+  `display:inline-block`, which defaults to `vertical-align:baseline` - it was aligning to the surrounding
+  text's baseline, not centering against it. `align-items:center` on the containing flex row didn't fix
+  this because the actual misalignment was *inside* `MudTooltip`'s own root element (which turned out to
+  be `display:block`, not flex, so `align-items` on it was a no-op regardless of whether it was set via
+  `Class` or `Style`). Fixed at the source: `vertical-align:middle` directly on the `MudIcon`. Residual gap
+  after the fix: ~1px (down from ~4px) - visually imperceptible, confirmed via screenshot.
+- **Positions table status dot never showed a checkmark**, even when the selected link had Automatic
+  recovery mode - always a plain `Circle`, unlike the menu. `CopytradingPositionsPage`'s `StatusIcon` now
+  follows the same shape-signals-mode split as the menu (`CheckCircle` when `SelectedLinkRecoveryMode ==
+  Automatic`, plain `Circle` otherwise), independent of `StatusColor` which still signals in/out-of-sync.
+
 ## 🟢 Feature: 5-state sync status icon in the Copytrading menu
 
 Explicit ask: for a user with several Copy groups, the NavMenu previously only showed Active (green

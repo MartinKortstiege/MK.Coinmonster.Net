@@ -22,9 +22,9 @@
         {
             <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
                 <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
-                    <MudText>@group.Name</MudText>
+                    <MudText Class="ma-0">@group.Name</MudText>
                     <MudTooltip Text="@SyncStatusTooltip(group.SyncStatus)">
-                        <MudIcon Icon="@SyncStatusIcon(group.SyncStatus)" Color="@SyncStatusColor(group.SyncStatus)" Size="Size.Small" />
+                        <MudIcon Icon="@SyncStatusIcon(group.SyncStatus)" Color="@SyncStatusColor(group.SyncStatus)" Size="Size.Small" Style="vertical-align:middle;" />
                     </MudTooltip>
                 </MudStack>
             </MudNavLink>

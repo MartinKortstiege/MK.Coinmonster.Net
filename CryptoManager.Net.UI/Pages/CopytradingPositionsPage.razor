@@ -100,7 +100,7 @@
             <RowTemplate>
                 <MudTd DataLabel="Status">
                     <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
-                        <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
+                        <MudIcon Icon="@StatusIcon" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
                     </MudTooltip>
                 </MudTd>
                 <MudTd DataLabel="Symbol">
@@ -268,6 +268,13 @@ else if (_connectionIssues)
     private Color StatusColor(bool isInSync) => isInSync
         ? Color.Success
         : SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
+
+    // Shape signals mode (checkmark = Automatic recovery is on, plain dot = Manual), color signals current
+    // state (in/out of sync) - same split as the NavMenu's 5-state group icon, kept consistent across both
+    // places rather than only showing the checkmark for one specific combination.
+    private string StatusIcon => SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+        ? Icons.Material.Filled.CheckCircle
+        : Icons.Material.Filled.Circle;
 
     private string StatusTooltip(bool isInSync)
     {
