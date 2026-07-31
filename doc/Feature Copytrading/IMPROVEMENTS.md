@@ -1,3 +1,23 @@
+## 🟢 Feature: 5-state sync status icon in the Copytrading menu
+
+Explicit ask: for a user with several Copy groups, the NavMenu previously only showed Active (green
+check)/Paused (red X) per group - no indication of whether a group actually needed attention right now.
+Extended to 5 states, reusing 3 icon shapes x 3 colors: `Cancel`+Error (Paused, always wins regardless of
+link state), `Circle`+Warning (out of sync, Manual mode - needs a human), `CheckCircle`+Warning (out of
+sync, Automatic mode - being handled), `Circle`+Success (in sync, Manual mode), `CheckCircle`+Success (in
+sync, Automatic mode). The checkmark's meaning changed from "is Active" to "is Automatic recovery mode" -
+a deliberate change, since Active/Paused is now carried entirely by icon shape (`Cancel` vs. not) instead.
+
+New `ApiCopyGroup.SyncStatus` (`CopyGroupSyncStatus` enum), computed server-side in
+`CopyController.ListGroupsAsync` from data that already exists - `CopyLink.RequiresManualSync` (maintained
+by `PositionReconciliationService`, no live exchange call needed for this) and `CopyLink.OutOfSyncRecoveryMode`
+across the group's `Enabled` links. Priority: a Paused group is always `Paused`. Otherwise: any out-of-sync
+link → `OutOfSync{Manual,Automatic}` (Automatic only if *all* the out-of-sync links are Automatic - a mixed
+group doesn't get a false "fully handled" checkmark); no out-of-sync links → `InSync{Manual,Automatic}` on
+the same "all Automatic" rule (a group with zero enabled links defaults to `InSyncManual`, not a vacuous
+checkmark). 8 new tests (`CopyGroupSyncStatusTests.cs`) covering the priority order and the mixed/disabled-
+link edge cases.
+
 ## 🟢 Bug: duplicate "Copied" CopyTrade rows crashed every Copy-sync for the affected symbol
 
 Live on the Runtime instance: "alle Copy-Versuche schlagen fehl" - every sync attempt threw an unhandled

@@ -16,6 +16,17 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         DeliveryInverse
     }
 
+    // Mirrors the server's CryptoManager.Net.Models.Response.CopyGroupSyncStatus - menu-level summary of a
+    // group's Copytrading health, see NavMenu.razor for the icon rendering.
+    public enum CopyGroupSyncStatus
+    {
+        Paused,
+        OutOfSyncManual,
+        OutOfSyncAutomatic,
+        InSyncManual,
+        InSyncAutomatic
+    }
+
     public record ApiCopyGroup
     {
         public int Id { get; set; }
@@ -25,6 +36,7 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public string MasterAccountLabel { get; set; } = string.Empty;
         public TradingMode MasterTradingMode { get; set; }
         public int ChildCount { get; set; }
+        public CopyGroupSyncStatus SyncStatus { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
     }

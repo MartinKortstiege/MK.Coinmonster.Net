@@ -23,9 +23,8 @@
             <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
                 <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
                     <MudText>@group.Name</MudText>
-                    <MudTooltip Text="@(group.Status == CopyGroupStatus.Active ? "Läuft" : "Pausiert")">
-                        <MudIcon Icon="@(group.Status == CopyGroupStatus.Active ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Cancel)"
-                                  Color="@(group.Status == CopyGroupStatus.Active ? Color.Success : Color.Error)" Size="Size.Small" />
+                    <MudTooltip Text="@SyncStatusTooltip(group.SyncStatus)">
+                        <MudIcon Icon="@SyncStatusIcon(group.SyncStatus)" Color="@SyncStatusColor(group.SyncStatus)" Size="Size.Small" />
                     </MudTooltip>
                 </MudStack>
             </MudNavLink>
@@ -40,6 +39,34 @@
     // positions page via a deep link/refresh, with no visible clue in the UI that it was paused at all
     // except the missing menu entry). Status is now shown explicitly per group instead.
     private List<ApiCopyGroup> _groups = new();
+
+    // Three icon shapes x three colors cover all five states: the checkmark now means "Automatic
+    // recovery" specifically (not just "Active" like before this feature), plain circle means "Manual",
+    // Cancel (X) always means Paused regardless of link state - see ApiCopyGroup.CopyGroupSyncStatus's doc
+    // comment (server-side) for the full priority/aggregation rules across a group's links.
+    private static string SyncStatusIcon(CopyGroupSyncStatus status) => status switch
+    {
+        CopyGroupSyncStatus.Paused => Icons.Material.Filled.Cancel,
+        CopyGroupSyncStatus.OutOfSyncAutomatic or CopyGroupSyncStatus.InSyncAutomatic => Icons.Material.Filled.CheckCircle,
+        _ => Icons.Material.Filled.Circle
+    };
+
+    private static Color SyncStatusColor(CopyGroupSyncStatus status) => status switch
+    {
+        CopyGroupSyncStatus.Paused => Color.Error,
+        CopyGroupSyncStatus.OutOfSyncManual or CopyGroupSyncStatus.OutOfSyncAutomatic => Color.Warning,
+        _ => Color.Success
+    };
+
+    private static string SyncStatusTooltip(CopyGroupSyncStatus status) => status switch
+    {
+        CopyGroupSyncStatus.Paused => "Pausiert",
+        CopyGroupSyncStatus.OutOfSyncManual => "Out of sync - manuelles Copy nötig",
+        CopyGroupSyncStatus.OutOfSyncAutomatic => "Out of sync - wird automatisch synchronisiert",
+        CopyGroupSyncStatus.InSyncManual => "In sync",
+        CopyGroupSyncStatus.InSyncAutomatic => "In sync - automatischer Re-Sync aktiv",
+        _ => string.Empty
+    };
 
     protected override async Task OnInitializedAsync()
     {

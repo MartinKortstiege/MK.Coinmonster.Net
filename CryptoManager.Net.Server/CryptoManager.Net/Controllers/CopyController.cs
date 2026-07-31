@@ -68,7 +68,18 @@ namespace CryptoManager.Net.Controllers
             var groups = await query
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .Select(x => new { x.Id, x.Name, x.Status, x.MasterAccountId, x.MasterTradingMode, x.CreatedAt, x.UpdatedAt, ChildCount = x.Links.Count })
+                .Select(x => new
+                {
+                    x.Id,
+                    x.Name,
+                    x.Status,
+                    x.MasterAccountId,
+                    x.MasterTradingMode,
+                    x.CreatedAt,
+                    x.UpdatedAt,
+                    ChildCount = x.Links.Count,
+                    EnabledLinks = x.Links.Where(l => l.Enabled).Select(l => new { l.RequiresManualSync, l.OutOfSyncRecoveryMode }).ToList()
+                })
                 .AsNoTracking()
                 .ToListAsync();
 
@@ -82,9 +93,26 @@ namespace CryptoManager.Net.Controllers
                 MasterAccountLabel = labels.GetValueOrDefault(x.MasterAccountId, string.Empty),
                 MasterTradingMode = x.MasterTradingMode,
                 ChildCount = x.ChildCount,
+                SyncStatus = ComputeSyncStatus(x.Status, x.EnabledLinks.Select(l => (l.RequiresManualSync, l.OutOfSyncRecoveryMode))),
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt
             }));
+        }
+
+        private static CopyGroupSyncStatus ComputeSyncStatus(CopyGroupStatus groupStatus, IEnumerable<(bool RequiresManualSync, CopyLinkRecoveryMode Mode)> enabledLinks)
+        {
+            if (groupStatus != CopyGroupStatus.Active)
+                return CopyGroupSyncStatus.Paused;
+
+            var links = enabledLinks.ToList();
+            if (links.Count == 0)
+                return CopyGroupSyncStatus.InSyncManual;
+
+            var outOfSync = links.Where(x => x.RequiresManualSync).ToList();
+            if (outOfSync.Count > 0)
+                return outOfSync.All(x => x.Mode == CopyLinkRecoveryMode.Automatic) ? CopyGroupSyncStatus.OutOfSyncAutomatic : CopyGroupSyncStatus.OutOfSyncManual;
+
+            return links.All(x => x.Mode == CopyLinkRecoveryMode.Automatic) ? CopyGroupSyncStatus.InSyncAutomatic : CopyGroupSyncStatus.InSyncManual;
         }
 
         [HttpPost("groups")]
