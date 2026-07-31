@@ -5,6 +5,7 @@
 @inject IDialogService DialogService
 @inject NavigationManager NavigationManager
 @using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Copytrading
 @using CryptoManager.Net.UI.Models
 @using CryptoManager.Net.UI.Models.ApiModels.Requests
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -19,60 +20,62 @@
     </MudItem>
 </MudGrid>
 
-<MudTable T="ApiCopyGroup" ServerData="ServerReload" @ref="table" OnRowClick="RowClickEvent">
-    <ToolBarContent>
-        <MudText Typo="Typo.h6">Copy groups</MudText>
-        <MudSpacer />
-        <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="Add" />
-    </ToolBarContent>
-    <HeaderContent>
-        <MudTh>Name</MudTh>
-        <MudTh>Master</MudTh>
-        <MudTh Style="text-align:center">Children</MudTh>
-        <MudTh>Status</MudTh>
-        <MudTh Style="text-align:right">Actions</MudTh>
-    </HeaderContent>
-    <RowTemplate>
-        <MudTd Style="cursor: pointer" DataLabel="Name">@context.Name</MudTd>
-        <MudTd Style="cursor: pointer" DataLabel="Master">@context.MasterAccountLabel</MudTd>
-        <MudTd Style="text-align:center;cursor: pointer" DataLabel="Children">@context.ChildCount</MudTd>
-        <MudTd DataLabel="Status">
-            <MudChip T="string" Color="@(context.Status == CopyGroupStatus.Active ? Color.Success : Color.Warning)" Size="Size.Small">@context.Status</MudChip>
-        </MudTd>
-        <MudTd Style="text-align:right">
-            <MudStack Row="true" Justify="Justify.FlexEnd">
-                @if (context.Status == CopyGroupStatus.Active)
-                {
-                    <MudButton OnClick="@(() => Pause(context))">Pause</MudButton>
-                }
-                else
-                {
-                    <MudButton OnClick="@(() => Resume(context))">Resume</MudButton>
-                }
-                <MudButton OnClick="@(() => Delete(context))">Delete</MudButton>
-            </MudStack>
-        </MudTd>
-    </RowTemplate>
-    <NoRecordsContent>
-        @if (_connectionIssues)
+<MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h6">Copy groups</MudText>
+    <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="Add" />
+</MudStack>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve copy groups</MudText>
+}
+else if (_groups.Count == 0)
+{
+    <MudText>No copy groups configured</MudText>
+}
+else
+{
+    <MudGrid Spacing="3">
+        @foreach (var group in _groups)
         {
-            <MudText>Failed to retrieve copy groups</MudText>
+            <MudItem xs="12" sm="6" md="4" @key="group.Id">
+                <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenGroup(group))">
+                    <CopyGroupStatsCard Group="group" />
+                </MudPaper>
+                <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1">
+                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.SyncAlt" OnClick="@(() => OpenPositions(group))">Positions</MudButton>
+                    <MudStack Row="true" Spacing="0">
+                        @if (group.Status == CopyGroupStatus.Active)
+                        {
+                            <MudButton Size="Size.Small" OnClick="@(() => Pause(group))">Pause</MudButton>
+                        }
+                        else
+                        {
+                            <MudButton Size="Size.Small" OnClick="@(() => Resume(group))">Resume</MudButton>
+                        }
+                        <MudButton Size="Size.Small" OnClick="@(() => Delete(group))">Delete</MudButton>
+                    </MudStack>
+                </MudStack>
+            </MudItem>
         }
-        else
-        {
-            <MudText>No copy groups configured</MudText>
-        }
-    </NoRecordsContent>
-    <LoadingContent>
-        <LoaderComponent />
-    </LoadingContent>
-    <PagerContent>
-        <MudTablePager HideRowsPerPage="true" />
-    </PagerContent>
-</MudTable>
+        <MudItem xs="12" sm="6" md="4">
+            <MudPaper Class="pa-3 d-flex align-center justify-center" Style="height:100%; min-height:168px; cursor:pointer; border-style:dashed;" Outlined="true" @onclick="Add">
+                <MudStack AlignItems="AlignItems.Center" Spacing="1">
+                    <MudIcon Icon="@Icons.Material.Filled.Add" />
+                    <MudText Typo="Typo.body2">New copy group</MudText>
+                </MudStack>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+}
 
 @code {
-    private MudTable<ApiCopyGroup>? table;
+    private List<ApiCopyGroup> _groups = new();
+    private bool _loading = true;
     private bool _connectionIssues;
 
     private List<BreadcrumbItem> breadcrumbs = new List<BreadcrumbItem>
@@ -80,36 +83,40 @@
         new BreadcrumbItem("Copytrading", href: "/Copytrading"),
     };
 
-    private async Task<TableData<ApiCopyGroup>> ServerReload(TableState state, CancellationToken token)
+    protected override async Task OnInitializedAsync()
     {
-        Page<ApiCopyGroup>? groups = null;
-        await CopyService.GetCopyGroupsAsync(
-            data =>
-            {
-                groups = data;
-                _connectionIssues = false;
-                return Task.CompletedTask;
-            },
-            error =>
-            {
-                _connectionIssues = true;
-                return Task.CompletedTask;
-            },
-            page: state.Page + 1,
-            pageSize: state.PageSize);
-
-        if (groups == null)
-            return new TableData<ApiCopyGroup>() { Items = Array.Empty<ApiCopyGroup>(), TotalItems = 0 };
-
-        return new TableData<ApiCopyGroup>() { Items = groups.Items, TotalItems = groups.TotalResults };
+        await LoadGroupsAsync();
     }
 
-    private void RowClickEvent(TableRowClickEventArgs<ApiCopyGroup> args)
+    private async Task LoadGroupsAsync()
     {
-        if (args.Item == null)
-            return;
+        _loading = true;
+        await CopyService.GetCopyGroupsAsync(
+            async data =>
+            {
+                _groups = data.Items.ToList();
+                _connectionIssues = false;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            async error =>
+            {
+                _connectionIssues = true;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            page: 1,
+            pageSize: 100);
+    }
 
-        NavigationManager.NavigateTo($"copytrading/{args.Item.Id}");
+    private void OpenGroup(ApiCopyGroup group)
+    {
+        NavigationManager.NavigateTo($"copytrading/{group.Id}");
+    }
+
+    private void OpenPositions(ApiCopyGroup group)
+    {
+        NavigationManager.NavigateTo($"copytrading/{group.Id}/positions");
     }
 
     private async Task Add()
@@ -121,7 +128,7 @@
 
         var request = (AddCopyGroupRequest)data.Data!;
         await CopyService.AddCopyGroupAsync(
-            async id => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            async id => await LoadGroupsAsync(),
             null,
             request);
     }
@@ -129,7 +136,7 @@
     private async Task Pause(ApiCopyGroup group)
     {
         await CopyService.PauseCopyGroupAsync(
-            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            async () => await LoadGroupsAsync(),
             null,
             group.Id);
     }
@@ -137,7 +144,7 @@
     private async Task Resume(ApiCopyGroup group)
     {
         await CopyService.ResumeCopyGroupAsync(
-            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            async () => await LoadGroupsAsync(),
             null,
             group.Id);
     }
@@ -156,7 +163,7 @@
             return;
 
         await CopyService.DeleteCopyGroupAsync(
-            async () => await (table?.ReloadServerData() ?? Task.CompletedTask),
+            async () => await LoadGroupsAsync(),
             null,
             group.Id);
     }

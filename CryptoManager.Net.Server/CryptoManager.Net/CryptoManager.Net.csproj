@@ -8,8 +8,8 @@
     <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
          bumped by hand whenever this component (the API server) changes, shown on the About page via
          GET /system/version. -->
-    <Version>2026.7.31.0744</Version>
-    <AssemblyVersion>2026.7.31.0744</AssemblyVersion>
+    <Version>2026.7.31.1547</Version>
+    <AssemblyVersion>2026.7.31.1547</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>

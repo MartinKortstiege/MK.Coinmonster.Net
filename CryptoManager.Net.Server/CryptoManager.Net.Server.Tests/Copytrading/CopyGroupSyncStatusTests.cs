@@ -39,11 +39,15 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
         private static async Task<CopyGroup> AddGroupAsync(CryptoManager.Net.Database.TrackerContext dbContext, int userId, CopyGroupStatus status, params (bool RequiresManualSync, CopyLinkRecoveryMode Mode, bool Enabled)[] links)
         {
+            var master = new CryptoManager.Net.Database.Models.UserApiKey { UserId = userId, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
+            dbContext.UserApiKeys.Add(master);
+            await dbContext.SaveChangesAsync();
+
             var group = new CopyGroup
             {
                 UserId = userId,
                 Name = "Test Group",
-                MasterAccountId = 1,
+                MasterAccountId = master.Id,
                 Status = status,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow

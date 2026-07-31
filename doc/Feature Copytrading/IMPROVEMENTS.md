@@ -1,3 +1,46 @@
+## 🟢 Feature: Copytrading dashboard tiles + live stats (Phase 1)
+
+Explicit ask: turn `/copytrading` into a tile/dashboard layout (one card per Copy Group instead of a plain
+table), and show the same stats to the right of the positions table for the currently open group. Backed by
+an approved Artifact mockup showing a much larger stat set (performance since sync start, performance today,
+"vs. average daily profit" risk ratios, a historical performance chart) - investigating the real codebase
+found none of that has a data source today: Master fills are only ever logged as unstructured JSON in
+`CopyJournalEntry.MessageJson` (no persisted entry/exit price column), Child `RealizedPnl` is computed at
+close time in `CopyTradeExecutor.cs` but also only logged to JSON, and there is no per-account daily
+balance/performance history anywhere (`UserValuation`/`UserPortfolioSnapshotService` is hourly and
+per-*User*, summing across *all* of a user's exchange keys, not separable into Master vs. Child). Shipped as
+Phase 1 instead: everything honestly derivable from real, already-persisted or live data. Performance-since-
+start, the avg-daily-profit ratios, and the chart are deferred to a future project (needs a persisted
+`RealizedPnl` column, structured Master fill tracking, and a new daily snapshot job).
+
+- `ApiCopyGroup`/`ApiCopyGroupDetails` gained `MasterAccountExchange` and `OutOfSyncLinksCount` (both cheap -
+  no live calls, `ComputeSyncStatus`'s own already-fetched `EnabledLinks` list). New
+  `ICopyGroupSummary` interface (UI only) lets one shared component work from either DTO.
+- New `GET copy/groups/{id}/trades-today` (`ApiCopyGroupTradesToday`): Child counts come straight from
+  `CopyTrade.CreatedAt`/`Side` (pure DB read, always reliable); Master counts come from today's
+  `CopyJournalEntry` rows with `EventType.MasterEntryFilled`, deserializing `MessageJson` back into
+  `MasterEvent` for the Long/Short split, skipping any row that fails to parse instead of failing the
+  request. Gotcha hit while building this: `CopyJournal.LogAsync` wraps every payload as `{ Before, After }`
+  and serializes enums as strings via `JsonStringEnumConverter` - deserializing the raw JSON straight into
+  `MasterEvent` with default options "succeeds" (no exception) but silently leaves every property at its
+  default (`PositionSide` always read back as `Long`) instead of throwing. Fixed by deserializing into a
+  small `{ After }` wrapper record with the matching `JsonStringEnumConverter` registered.
+- New `GET copy/groups/{id}/pnl` (`ApiCopyGroupPnl`): live unrealized PnL, Master fetched once (not
+  re-fetched per child - a naive per-child loop reusing the existing single-child `GetPositionsAsync` would
+  redundantly re-fetch Master's full position set N times for N children), Child summed across `Enabled`
+  links only. Each child fetch is independently try/caught; one broken API key sets `PartialFailure = true`
+  and is skipped rather than blanking out the whole group's number.
+- New `CopyGroupStatsCard.razor` (`Components/Copytrading/`) renders sync badge/status chip/trades-today/PnL
+  from the two new endpoints, self-loaded (mirrors `BalanceWidget.razor`'s pattern), reused by both
+  `CopytradingGroupsPage.razor` (now a `MudGrid` of tiles instead of a `MudTable`) and
+  `CopytradingPositionsPage.razor` (new `MudItem xs="12" md="4"` beside the positions table, independent of
+  the child-account filter dropdown - always the whole group's aggregate). The 5-state sync icon/color/
+  tooltip switch expressions, previously private to `NavMenu.razor`, moved to a shared
+  `CopySyncStatusDisplay` static class so both places render the exact same scheme.
+- 4 new tests (`CopyGroupStatsTests.cs`) covering the today-only date filter, the JSON-parsing Long/Short
+  split (including the malformed-row-skip path), Master-once/Child-summed-across-enabled-links aggregation,
+  and the partial-failure path via an intentionally unresolvable child account.
+
 ## 🟢 UX: menu status icon vertical alignment + positions table shows the same checkmark
 
 Two follow-ups to the 5-state sync status icon, both visually verified live (Runtime instance, via

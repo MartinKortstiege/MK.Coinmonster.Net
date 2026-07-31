@@ -8,6 +8,7 @@ using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CryptoManager.Net.Controllers
 {
@@ -74,6 +75,7 @@ namespace CryptoManager.Net.Controllers
                     x.Name,
                     x.Status,
                     x.MasterAccountId,
+                    MasterAccountExchange = x.MasterAccount.Exchange,
                     x.MasterTradingMode,
                     x.CreatedAt,
                     x.UpdatedAt,
@@ -91,9 +93,11 @@ namespace CryptoManager.Net.Controllers
                 Status = x.Status,
                 MasterAccountId = x.MasterAccountId,
                 MasterAccountLabel = labels.GetValueOrDefault(x.MasterAccountId, string.Empty),
+                MasterAccountExchange = x.MasterAccountExchange,
                 MasterTradingMode = x.MasterTradingMode,
                 ChildCount = x.ChildCount,
                 SyncStatus = ComputeSyncStatus(x.Status, x.EnabledLinks.Select(l => (l.RequiresManualSync, l.OutOfSyncRecoveryMode))),
+                OutOfSyncLinksCount = x.EnabledLinks.Count(l => l.RequiresManualSync),
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt
             }));
@@ -172,6 +176,9 @@ namespace CryptoManager.Net.Controllers
                 MasterAccountLabel = labels.GetValueOrDefault(group.MasterAccountId, string.Empty),
                 MasterAccountExchange = group.MasterAccount.Exchange,
                 MasterTradingMode = group.MasterTradingMode,
+                ChildCount = group.Links.Count,
+                SyncStatus = ComputeSyncStatus(group.Status, group.Links.Where(l => l.Enabled).Select(l => (l.RequiresManualSync, l.OutOfSyncRecoveryMode))),
+                OutOfSyncLinksCount = group.Links.Count(l => l.Enabled && l.RequiresManualSync),
                 CreatedAt = group.CreatedAt,
                 UpdatedAt = group.UpdatedAt,
                 Links = group.Links.Select(x => ToApiCopyLink(x, labels)).ToList()
@@ -785,6 +792,143 @@ namespace CryptoManager.Net.Controllers
                 return (null, null, ApiErrors.NoApiKeyConfigured);
 
             return (_clientFactory.Create(masterAccount, group.MasterTradingMode), _clientFactory.Create(childAccount, group.MasterTradingMode), null);
+        }
+
+        private async Task<CopyGroup?> ResolveGroupAsync(int groupId)
+        {
+            return await _dbContext.CopyGroups.Where(x => x.UserId == UserId && x.Id == groupId)
+                .Include(x => x.Links)
+                .AsNoTracking()
+                .SingleOrDefaultAsync();
+        }
+
+        // Matches CopyJournal.LogAsync's on-disk shape exactly: it wraps every logged payload as
+        // { Before, After } (see CopyJournal.cs) and serializes enums as strings via JsonStringEnumConverter
+        // - deserializing straight into MasterEvent (skipping the Before/After wrapper, without the enum
+        // converter) would silently succeed but leave every property at its default (PositionSide always
+        // reading back as the default Long) instead of throwing, which is worse than a parse failure.
+        private record JournalMessagePayload(MasterEvent? After);
+
+        private static readonly JsonSerializerOptions MasterEventJsonOptions = new() { PropertyNameCaseInsensitive = true, Converters = { new JsonStringEnumConverter() } };
+
+        [HttpGet("groups/{id}/trades-today")]
+        public async Task<ApiResult<ApiCopyGroupTradesToday>> GetTradesTodayAsync(int id)
+        {
+            var group = await ResolveGroupAsync(id);
+            if (group == null)
+                return ApiResult<ApiCopyGroupTradesToday>.Error(ApiErrors.CopyGroupNotFound);
+
+            var todayUtc = DateTime.UtcNow.Date;
+
+            var childSides = await _dbContext.CopyTrades
+                .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId && x.CreatedAt >= todayUtc)
+                .Select(x => x.Side)
+                .ToListAsync();
+            var childLong = childSides.Count(x => x == SharedOrderSide.Buy);
+            var childShort = childSides.Count(x => x == SharedOrderSide.Sell);
+
+            var masterFillMessages = await _dbContext.CopyJournalEntries
+                .Where(x => x.CopyGroupId == id && x.UserId == UserId && x.EventType == CopyJournalEventType.MasterEntryFilled && x.Timestamp >= todayUtc)
+                .Select(x => x.MessageJson)
+                .ToListAsync();
+
+            var masterLong = 0;
+            var masterShort = 0;
+            foreach (var json in masterFillMessages)
+            {
+                MasterEvent? evt;
+                try
+                {
+                    evt = JsonSerializer.Deserialize<JournalMessagePayload>(json, MasterEventJsonOptions)?.After;
+                }
+                catch (JsonException)
+                {
+                    // Skip a row we can't parse rather than fail the whole request - see the doc comment on
+                    // ApiCopyGroupTradesToday for why Master fills are only ever journaled as JSON.
+                    continue;
+                }
+                if (evt == null)
+                    continue;
+
+                if (evt.PositionSide == SharedPositionSide.Short)
+                    masterShort++;
+                else
+                    masterLong++;
+            }
+
+            return ApiResult<ApiCopyGroupTradesToday>.Ok(new ApiCopyGroupTradesToday
+            {
+                GroupId = id,
+                MasterTotal = masterLong + masterShort,
+                MasterLong = masterLong,
+                MasterShort = masterShort,
+                ChildTotal = childLong + childShort,
+                ChildLong = childLong,
+                ChildShort = childShort
+            });
+        }
+
+        [HttpGet("groups/{id}/pnl")]
+        public async Task<ApiResult<ApiCopyGroupPnl>> GetPnlAsync(int id)
+        {
+            var group = await ResolveGroupAsync(id);
+            if (group == null)
+                return ApiResult<ApiCopyGroupPnl>.Error(ApiErrors.CopyGroupNotFound);
+
+            var ct = HttpContext.RequestAborted;
+            var partialFailure = false;
+
+            decimal? masterPnl = null;
+            var masterAccount = await _accountResolver.ResolveAsync(UserId, group.MasterAccountId);
+            if (masterAccount != null)
+            {
+                try
+                {
+                    var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
+                    var masterPositions = await masterClient.GetPositionsAsync(ct);
+                    masterPnl = masterPositions.Where(x => x.PositionSize != 0).Sum(x => x.UnrealizedPnl ?? 0m);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to fetch Master unrealized PnL for group {GroupId}", id);
+                    partialFailure = true;
+                }
+            }
+            else
+            {
+                partialFailure = true;
+            }
+
+            decimal? childPnl = null;
+            foreach (var link in group.Links.Where(x => x.Enabled))
+            {
+                var childAccount = await _accountResolver.ResolveAsync(UserId, link.ChildAccountId);
+                if (childAccount == null)
+                {
+                    partialFailure = true;
+                    continue;
+                }
+
+                try
+                {
+                    var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+                    var childPositions = await childClient.GetPositionsAsync(ct);
+                    childPnl = (childPnl ?? 0m) + childPositions.Where(x => x.PositionSize != 0).Sum(x => x.UnrealizedPnl ?? 0m);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to fetch Child unrealized PnL for group {GroupId}, childAccountId {ChildAccountId}", id, link.ChildAccountId);
+                    partialFailure = true;
+                }
+            }
+
+            return ApiResult<ApiCopyGroupPnl>.Ok(new ApiCopyGroupPnl
+            {
+                GroupId = id,
+                MasterUnrealizedPnl = masterPnl,
+                ChildUnrealizedPnl = childPnl,
+                PartialFailure = partialFailure
+            });
         }
 
         [HttpGet("journal")]

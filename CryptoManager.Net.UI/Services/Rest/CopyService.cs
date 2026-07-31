@@ -43,6 +43,22 @@ namespace CryptoManager.Net.UI.Services.Rest
             await GetAsync($"copy/groups/{id}", onSuccess, onError ?? (x => NotifyError("Get Copy Group", x)), true);
         }
 
+        public async Task GetGroupTradesTodayAsync(
+            Func<ApiCopyGroupTradesToday, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await GetAsync($"copy/groups/{id}/trades-today", onSuccess, onError ?? (x => NotifyError("Get Copy Group Trades Today", x)), true);
+        }
+
+        public async Task GetGroupPnlAsync(
+            Func<ApiCopyGroupPnl, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id)
+        {
+            await GetAsync($"copy/groups/{id}/pnl", onSuccess, onError ?? (x => NotifyError("Get Copy Group Pnl", x)), true);
+        }
+
         public async Task AddCopyGroupAsync(
             Func<int, Task> onSuccess,
             Func<ApiError, Task>? onError,
