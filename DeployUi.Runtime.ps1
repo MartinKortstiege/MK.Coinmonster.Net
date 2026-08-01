@@ -34,20 +34,29 @@ dotnet publish $hostProj -c Release -o $hostPublishDir
 #
 # Patches BOTH appsettings.json and appsettings.Local.json: wwwroot/index.html picks the config file
 # purely by `window.location.hostname.includes("localhost")` (no port check) - since the Runtime UI is
-# *also* served from "localhost" (just a different port), the browser always loads appsettings.Local.json,
-# never appsettings.json. Left at its committed content (hardcoded to the Debug ports 7098/7088), this
-# silently pointed the Runtime UI at the Debug API - found live as a CORS error in the browser console
-# ("blocked by CORS policy" against localhost:7098 from origin localhost:7301) that looked like a login
-# failure but wasn't reaching the server at all. See doc/Local-Runtime.md.
+# *also* served from "localhost" (just a different port), a browser on THIS machine loads
+# appsettings.Local.json, but a browser reaching it via a LAN hostname/IP from another device loads plain
+# appsettings.json instead (that hostname doesn't contain "localhost") - so both need patching, and both need
+# the same value. Left at its committed content (hardcoded to the Debug ports 7098/7088), this silently
+# pointed the Runtime UI at the Debug API - found live as a CORS error in the browser console ("blocked by
+# CORS policy" against localhost:7098 from origin localhost:7301) that looked like a login failure but wasn't
+# reaching the server at all. See doc/Local-Runtime.md.
+#
+# ApiAddress/WSAddress are the SAME_HOST sentinel, not a fixed "https://localhost:7300/" - Program.cs resolves
+# that at page-load time to the scheme+hostname the browser actually used, still on port 7300. A fixed
+# "localhost" value only ever works when the browser and the Runtime are the same machine; reached from
+# another device on the LAN (e.g. https://laptopmk:7301), "localhost:7300" means that OTHER device's own
+# loopback - nothing is listening there, so every API call silently fails and the UI loads with an empty
+# Dashboard/server version and no visible error (confirmed live).
 $uiWwwroot = Join-Path $uiPublishDir "wwwroot"
 $runtimeUiConfig = @{
-    ApiAddress  = "https://localhost:7300/"
-    WSAddress   = "wss://localhost:7300"
+    ApiAddress  = "SAME_HOST"
+    WSAddress   = "SAME_HOST"
     AppInsights = "InstrumentationKey=f9d7062d-8058-421d-a96e-5a629499d449;IngestionEndpoint=https://switzerlandnorth-0.in.applicationinsights.azure.com/;LiveEndpoint=https://switzerlandnorth.livediagnostics.monitor.azure.com/;ApplicationId=d17674e4-2007-4168-a5d2-b728b3c26037"
 }
 foreach ($fileName in @("appsettings.json", "appsettings.Local.json")) {
     $path = Join-Path $uiWwwroot $fileName
-    Write-Host "Pointing $path at the local Runtime API..." -ForegroundColor Cyan
+    Write-Host "Pointing $path at the local Runtime API (resolved dynamically per-browser)..." -ForegroundColor Cyan
     $runtimeUiConfig | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8
 }
 
