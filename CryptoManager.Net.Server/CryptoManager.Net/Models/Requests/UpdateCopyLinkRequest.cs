@@ -16,5 +16,10 @@ namespace CryptoManager.Net.Models.Requests
         public decimal? EquityGuardMaxLossAbs { get; set; }
         public decimal? DefaultTpPct { get; set; }
         public decimal? DefaultSlPct { get; set; }
+        /// <summary>Manual "stop copying" toggle for the whole link - the same CopyLink.CopyingStopped flag
+        /// EquityGuardService sets automatically, now also settable/clearable directly here. Unlike the
+        /// dedicated reactivate endpoint (which only ever clears it), this can set OR clear it in one request
+        /// alongside every other link setting, matching how every other field on this link already saves.</summary>
+        public bool CopyingStopped { get; set; }
     }
 }

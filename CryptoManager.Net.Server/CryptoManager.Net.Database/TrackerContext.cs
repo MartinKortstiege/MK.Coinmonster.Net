@@ -25,6 +25,7 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyLink> CopyLinks { get; set; }
         public DbSet<CopyTrade> CopyTrades { get; set; }
         public DbSet<MasterTrade> MasterTrades { get; set; }
+        public DbSet<CopyLinkSymbolBlock> CopyLinkSymbolBlocks { get; set; }
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
         public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
 
@@ -78,6 +79,12 @@ namespace CryptoManager.Net.Database
                 .HasOne(x => x.CopyGroup)
                 .WithMany()
                 .HasForeignKey(x => x.CopyGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<CopyLinkSymbolBlock>()
+                .HasOne(x => x.CopyLink)
+                .WithMany()
+                .HasForeignKey(x => x.CopyLinkId)
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<CopyJournalEntry>()

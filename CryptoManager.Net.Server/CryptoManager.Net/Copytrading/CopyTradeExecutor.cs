@@ -107,6 +107,21 @@ namespace CryptoManager.Net.Copytrading
                 }
             }
 
+            // Per-position equivalent of link.CopyingStopped ("stop copying just this coin") - a row's mere
+            // existence for this exact (link, symbol, side) blocks new/enlarging entries, same posture as
+            // CopyingStopped (exits/TP-SL untouched, already-open positions wind down naturally). Checked
+            // before RequiresManualSync since both are independent reasons to reject and this one is cheaper
+            // (no automatic-recovery evaluation needed).
+            var isSymbolBlocked = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide, ct);
+            if (isSymbolBlocked)
+            {
+                trade.Status = CopyTradeStatus.Rejected;
+                trade.RejectReasonCode = "SymbolCopyingStopped";
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                return;
+            }
+
             if (link.RequiresManualSync)
             {
                 // Only new/enlarging entries are blocked while this link is flagged out of sync -

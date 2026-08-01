@@ -396,6 +396,7 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
             link.DefaultTpPct = request.DefaultTpPct;
             link.DefaultSlPct = request.DefaultSlPct;
+            link.CopyingStopped = request.CopyingStopped;
             await _dbContext.SaveChangesAsync();
 
             await _copyJournal.LogAsync(UserId, id, null, CopyJournalLevel.Info, CopyJournalEventType.LinkUpdated,
@@ -532,6 +533,11 @@ namespace CryptoManager.Net.Controllers
                 .OrderByDescending(x => x.Timestamp)
                 .AsNoTracking()
                 .ToListAsync();
+            var blockedSymbols = await _dbContext.CopyLinkSymbolBlocks
+                .Where(x => x.CopyLinkId == link!.Id)
+                .Select(x => new { x.Symbol, x.PositionSide })
+                .AsNoTracking()
+                .ToListAsync();
 
             var masterOpen = masterPositions.Where(x => x.PositionSize != 0).ToList();
             var childOpen = childPositions.Where(x => x.PositionSize != 0).ToList();
@@ -601,7 +607,8 @@ namespace CryptoManager.Net.Controllers
                     ChildSlPrice = c?.StopLossPrice is > 0 ? c.StopLossPrice : null,
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
                     IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
-                    ChildSymbolTradable = childSymbolTradable
+                    ChildSymbolTradable = childSymbolTradable,
+                    IsCopyingStopped = blockedSymbols.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)
                 });
             }
 
@@ -822,6 +829,54 @@ namespace CryptoManager.Net.Controllers
 
             await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.Rejected,
                 before: null, after: new { Action = "ManualSync", Symbol = symbol, LinkId = link!.Id, PositionSide = side, Reason = "UserDeclinedTolerantRetry" });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Per-position equivalent of the link-wide "Copying stopped" toggle - blocks only new/enlarging
+        /// entries for this exact (link, symbol, side) via a CopyLinkSymbolBlock row (see
+        /// CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped" check); an already-open position
+        /// still winds down naturally via the Master's own future exits, same posture as CopyLink.CopyingStopped.
+        /// Idempotent - calling this twice for the same (link, symbol, side) is a no-op the second time.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/stop-copying")]
+        public async Task<ApiResult> StopCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var exists = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (exists)
+                return ApiResult.Ok();
+
+            _dbContext.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, CreatedAt = DateTime.UtcNow });
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link.Id });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>Removes the CopyLinkSymbolBlock row set by StopCopyingPositionAsync, resuming new/enlarging entries for this (link, symbol, side). Idempotent - a no-op if no block exists.</summary>
+        [HttpPost("groups/{id}/positions/{symbol}/resume-copying")]
+        public async Task<ApiResult> ResumeCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (block == null)
+                return ApiResult.Ok();
+
+            _dbContext.CopyLinkSymbolBlocks.Remove(block);
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingResumed,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id });
 
             return ApiResult.Ok();
         }

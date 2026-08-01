@@ -257,6 +257,28 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Sync Copy Position", x)), true);
         }
 
+        public async Task StopCopyingPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/stop-copying?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Stop Copying Position", x)), true);
+        }
+
+        public async Task ResumeCopyingPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/resume-copying?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Resume Copying Position", x)), true);
+        }
+
         /// <summary>Records a "no" answer to the "retry with larger price tolerance?" prompt (CopytradingPositionsPage) so the decision is visible in the position's Detail history, not just the original failure.</summary>
         public async Task LogSyncRetryDeclinedAsync(
             Func<Task> onSuccess,

@@ -16,5 +16,6 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Requests
         public decimal? EquityGuardMaxLossAbs { get; set; }
         public decimal? DefaultTpPct { get; set; }
         public decimal? DefaultSlPct { get; set; }
+        public bool CopyingStopped { get; set; }
     }
 }

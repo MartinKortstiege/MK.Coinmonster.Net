@@ -2,7 +2,6 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @inject ApiKeyService ApiKeyService
-@inject CopyService CopyService
 
 <MudDialog>
     <TitleContent>
@@ -35,17 +34,21 @@
                 <MudSelectItem Value="CopyLinkRecoveryMode.Automatic">Automatic</MudSelectItem>
             </MudSelect>
 
+            @if (IsEditMode)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-4">Stop copying</MudText>
+                <MudText Typo="Typo.caption">No new/enlarging positions are opened on this child while stopped - already-open positions still wind down naturally via the master's own future exits.</MudText>
+                <MudSwitch T="bool" @bind-Value="CopyingStopped" Label="Copying stopped" Color="Color.Warning" />
+            }
+
             <MudText Typo="Typo.subtitle2" Class="mt-4">Equityguard</MudText>
             <MudText Typo="Typo.caption">Closes all open positions on this child and permanently stops copying (no auto-resume) once the unrealized loss reaches either threshold below.</MudText>
             <MudSwitch T="bool" @bind-Value="EquityGuardEnabled" Label="Enabled" Color="Color.Primary" />
             <MudNumericField T="decimal?" Label="Max. loss % of equity" HelperText="Triggers once the unrealized loss reaches this % of the child account's total equity" @bind-Value="EquityGuardMaxLossPct" Min="0.0001m" Disabled="@(!EquityGuardEnabled)" />
             <MudNumericField T="decimal?" Label="Max. loss (USDT)" HelperText="Triggers once the unrealized loss reaches this absolute amount" @bind-Value="EquityGuardMaxLossAbs" Min="0.00000001m" Disabled="@(!EquityGuardEnabled)" />
-            @if (IsEditMode && ExistingLink?.CopyingStopped == true)
+            @if (IsEditMode && ExistingLink?.CopyingStopped == true && !CopyingStopped)
             {
-                <MudAlert Severity="Severity.Warning" Class="mt-2">
-                    Copying is stopped for this link (Equityguard or manual stop). Reactivating clears the "Copying stopped" flag but does not touch the settings above.
-                    <MudButton Variant="Variant.Filled" Color="Color.Warning" Size="Size.Small" Class="mt-2" OnClick="Reactivate">Reactivate copying</MudButton>
-                </MudAlert>
+                <MudAlert Severity="Severity.Info" Class="mt-2">Turning "Copying stopped" off above and saving reactivates this link - the same as the Reactivate button on the positions page.</MudAlert>
             }
 
             <MudText Typo="Typo.subtitle2" Class="mt-4">Default TP/SL (optional)</MudText>
@@ -76,6 +79,7 @@
     public decimal? EquityGuardMaxLossAbs { get; set; }
     public decimal? DefaultTpPct { get; set; }
     public decimal? DefaultSlPct { get; set; }
+    public bool CopyingStopped { get; set; }
 
     [Parameter]
     public int? MasterAccountId { get; set; }
@@ -113,6 +117,7 @@
             EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
             DefaultTpPct = ExistingLink.DefaultTpPct;
             DefaultSlPct = ExistingLink.DefaultSlPct;
+            CopyingStopped = ExistingLink.CopyingStopped;
         }
     }
 
@@ -135,7 +140,8 @@
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
                 EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
                 DefaultTpPct = DefaultTpPct,
-                DefaultSlPct = DefaultSlPct
+                DefaultSlPct = DefaultSlPct,
+                CopyingStopped = CopyingStopped
             }));
         }
         else
@@ -157,22 +163,6 @@
                 DefaultSlPct = DefaultSlPct
             }));
         }
-    }
-
-    private async Task Reactivate()
-    {
-        if (ExistingLink == null)
-            return;
-
-        await CopyService.ReactivateCopyLinkAsync(
-            () =>
-            {
-                ExistingLink.CopyingStopped = false;
-                return Task.CompletedTask;
-            },
-            null,
-            ExistingLink.CopyGroupId,
-            ExistingLink.Id);
     }
 
     private void Cancel() => MudDialog!.Cancel();

@@ -187,6 +187,10 @@
                         <MudTooltip Text="History">
                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => ShowHistoryAsync(context))" />
                         </MudTooltip>
+                        <MudTooltip Text="@(context.Data.IsCopyingStopped ? "Resume copying this coin" : "Stop copying this coin")">
+                            <MudIconButton Size="Size.Small" Icon="@(context.Data.IsCopyingStopped ? Icons.Material.Filled.PlayCircle : Icons.Material.Filled.PauseCircle)"
+                                           Color="@(context.Data.IsCopyingStopped ? Color.Warning : Color.Default)" OnClick="@(() => ToggleSymbolStoppedAsync(context))" />
+                        </MudTooltip>
                     </MudStack>
                 </MudTd>
             </RowTemplate>
@@ -674,6 +678,29 @@ else if (_connectionIssues)
             _selectedChildAccountId.Value,
             row.Data.PositionSide,
             slippageTolerancePct);
+    }
+
+    private async Task ToggleSymbolStoppedAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        var wasStopped = row.Data.IsCopyingStopped;
+        Func<Task> onSuccess = async () =>
+        {
+            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", true);
+            await LoadPositionsAsync();
+        };
+        Func<ApiError, Task> onError = error =>
+        {
+            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", false);
+            return Task.CompletedTask;
+        };
+
+        if (wasStopped)
+            await CopyService.ResumeCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+        else
+            await CopyService.StopCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
     }
 
     private async Task ShowHistoryAsync(PositionRow row)

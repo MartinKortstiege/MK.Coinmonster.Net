@@ -208,6 +208,35 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("CopyLinks");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyLinkSymbolBlock", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("CopyLinkId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyLinkId", "Symbol", "PositionSide")
+                        .IsUnique();
+
+                    b.ToTable("CopyLinkSymbolBlocks");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
                 {
                     b.Property<int>("Id")
@@ -1130,6 +1159,17 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Navigation("ChildAccount");
 
                     b.Navigation("CopyGroup");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyLinkSymbolBlock", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.CopyLink", "CopyLink")
+                        .WithMany()
+                        .HasForeignKey("CopyLinkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CopyLink");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>

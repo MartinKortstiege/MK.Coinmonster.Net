@@ -49,5 +49,10 @@ namespace CryptoManager.Net.Models.Response
         /// with an open position obviously trades there).
         /// </summary>
         public bool ChildSymbolTradable { get; set; } = true;
+
+        /// <summary>True when a CopyLinkSymbolBlock row exists for this exact (link, symbol, side) - new/
+        /// enlarging entries are blocked (see CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped"
+        /// check), independent of CopyLink.CopyingStopped which does the same link-wide.</summary>
+        public bool IsCopyingStopped { get; set; }
     }
 }

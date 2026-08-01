@@ -33,5 +33,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
 
         /// <summary>False only when the Child doesn't hold this position yet and the symbol isn't tradable on the Child exchange at all - Copy should be disabled in that case; check the Detail history for the reason.</summary>
         public bool ChildSymbolTradable { get; set; } = true;
+
+        /// <summary>True when copying is stopped just for this (symbol, side) - toggled via the "Stop copying" row button, independent of the whole link's Enabled/CopyingStopped state.</summary>
+        public bool IsCopyingStopped { get; set; }
     }
 }

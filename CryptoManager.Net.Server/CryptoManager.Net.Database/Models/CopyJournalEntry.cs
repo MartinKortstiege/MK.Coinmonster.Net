@@ -86,6 +86,11 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>EquityGuardService force-closed every open Child position for a link and set CopyLink.CopyingStopped = true (Error level - always needs the user's attention, never auto-resumes). Not tied to a CopyTradeId since it can affect several trades at once.</summary>
         EquityGuardTriggered,
         /// <summary>EquityGuardService's loss ratio is approaching (within 10%/5% of) a link's configured threshold but hasn't breached it yet (Warning level) - see CopyLink.EquityGuardLastWarnedTier.</summary>
-        EquityGuardWarning
+        EquityGuardWarning,
+
+        /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added for this (link, symbol, side). Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
+        SymbolCopyingStopped,
+        /// <summary>User-triggered "resume copying this coin" (CopyController.ResumeCopyingPositionAsync) - the matching CopyLinkSymbolBlock row was removed.</summary>
+        SymbolCopyingResumed
     }
 }
