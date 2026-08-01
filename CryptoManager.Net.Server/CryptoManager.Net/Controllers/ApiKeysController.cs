@@ -226,7 +226,20 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(ApiErrors.ApiKeyInUse(blockingGroupName));
 
             _dbContext.UserApiKeys.Remove(existingKey);
-            await _dbContext.SaveChangesAsync();
+            try
+            {
+                await _dbContext.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex)
+            {
+                // Confirmed live (E2E suite): any key that's ever had a balance snapshot recorded - which
+                // happens for essentially every connected account via the routine background balance polling,
+                // completely independent of Copytrading - trips FK_UserBalances_UserApiKeys_ApiKeyId and would
+                // otherwise surface as an unhandled 500 with a raw EF/SqlException message. Graceful, typed
+                // error instead, mirroring the ApiKeyInUse check just above for the Copytrading case.
+                _logger.LogWarning(ex, "ApiKeysController: delete blocked for key {Id} by a database reference (likely recorded balance/trade history)", id);
+                return ApiResult.Error(ApiErrors.ApiKeyHasHistory);
+            }
 
             return ApiResult.Ok();
         }

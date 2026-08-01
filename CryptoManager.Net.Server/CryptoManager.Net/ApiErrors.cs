@@ -31,6 +31,7 @@ namespace CryptoManager.Net
         public static ApiError EmailNotConfirmed { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 22).ToString(), "Email address not confirmed yet");
         public static ApiError InvalidOrExpiredToken { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 23).ToString(), "Invalid or expired link");
         public static ApiError ConfirmationEmailFailed { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 24).ToString(), "Account created, but the confirmation email could not be sent - contact the administrator");
+        public static ApiError ApiKeyHasHistory { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 25).ToString(), "Key has recorded history (e.g. balances) and cannot be deleted");
     }
 
 }
