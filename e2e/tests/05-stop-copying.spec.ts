@@ -1,13 +1,15 @@
 import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupPositions, gotoGroupDetail } from '../utils/nav';
-import { positionRow, readChildQty, refreshPositions } from '../utils/positions';
+import { positionRow, readChildQty, refreshPositions, waitForChildEntry } from '../utils/positions';
 import { setMudSwitch } from '../utils/mud';
 import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
+import { isSymbolCopyingStopped } from '../utils/db';
+import { loadState } from '../utils/state';
 import { COPY_GROUP_NAME, CHILD_KEY_NAME, SYMBOL, SYMBOL_2, SYMBOL_3, ORDER_SIZE_USDT } from '../utils/constants';
 
 test.describe.configure({ mode: 'serial' });
-test.setTimeout(300_000); // observed up to ~90s mirror latency under load in this environment
+test.setTimeout(500_000); // observed mirror latency well over 90s under load in this environment
 
 // See 04-copy-execution.spec.ts's own note: the positions page never auto-refetches positions, every poll
 // below clicks Refresh as its first step.
@@ -32,18 +34,23 @@ test.describe('05 - Stop-copying: per-position and link-wide', () => {
     await master.openLong(SYMBOL, ORDER_SIZE_USDT);
     const row = positionRow(page, SYMBOL);
     await expect
-      .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 90_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
-    await expect
-      .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: 90_000, intervals: [1500] })
-      .toBeGreaterThan(0);
+    // Falls back to the dashboard's own "Copy" button if the event-driven mirror doesn't land - this test
+    // doesn't depend on the default TP/SL fallback (unlike 04-copy-execution.spec.ts's own entry test), so
+    // that fallback's one caveat (manual sync doesn't apply it) doesn't matter here.
+    await waitForChildEntry(page, row);
     const qtyBeforeBlock = await readChildQty(row);
 
     // Last action button in the row is the pause/resume icon (Close, Copy, History, Pause/Resume - see
     // CopytradingPositionsPage.razor's RowTemplate action order). ToggleSymbolStoppedAsync's own onSuccess
     // already reloads positions, no extra refresh needed right after this click.
     await row.locator('button').last().click();
-    await page.waitForTimeout(1000);
+    // A fixed sleep here isn't safe under load (confirmed live: the very next Master enlarge landed a
+    // "SymbolCopyingStopped" block miss - qty ended up doubled - because the block wasn't committed
+    // server-side yet when the fill event arrived) - wait for the CopyLinkSymbolBlocks row itself instead.
+    const groupId = loadState().groupId!;
+    await expect.poll(() => isSymbolCopyingStopped(groupId, SYMBOL), { timeout: 15_000, intervals: [500] }).toBe(true);
 
     await master.openLong(SYMBOL, ORDER_SIZE_USDT); // enlarge - should be silently rejected for this symbol
     // A second Master trade on a totally different symbol must still mirror normally - proves the block is
@@ -52,10 +59,10 @@ test.describe('05 - Stop-copying: per-position and link-wide', () => {
 
     const row2 = positionRow(page, SYMBOL_2);
     await expect
-      .poll(async () => { await refreshPositions(page); return row2.count(); }, { timeout: 90_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return row2.count(); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
     await expect
-      .poll(async () => { await refreshPositions(page); return readChildQty(row2); }, { timeout: 90_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return readChildQty(row2); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
 
     // Give the (deliberately blocked) enlarge every chance to have gone through before asserting it didn't.

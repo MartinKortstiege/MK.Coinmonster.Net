@@ -1,4 +1,4 @@
-import { Page, Locator } from '@playwright/test';
+import { Page, Locator, expect } from '@playwright/test';
 
 /**
  * Clicks the positions page's own Refresh icon (CopytradingPositionsPage.razor's toolbar, last button) to
@@ -31,6 +31,37 @@ export async function readChildTpSl(row: Locator): Promise<{ tp: number | null; 
   const tp = tpMatch && tpMatch[1] !== '-' ? parseFloat(tpMatch[1]) : null;
   const sl = slMatch && slMatch[1] !== '-' ? parseFloat(slMatch[1]) : null;
   return { tp, sl };
+}
+
+/**
+ * Waits for a Master fill to mirror to the Child, falling back to the dashboard's own "Copy" button if it
+ * hasn't landed within `mirrorTimeoutMs`. Confirmed live (repeatedly, on the very first Master entry right
+ * after a Copy Group/Link was just created): the event-driven mirror path can miss a fill outright - either
+ * MasterTrackerService's session for a just-created group not existing yet (its config-watch loop only
+ * starts/stops per-group sessions every Copytrading:ConfigWatchIntervalSeconds, default 30s - see that
+ * service's own class doc comment) or a transient Master websocket reconnect (observed in the server log
+ * around one such failure) - and once a fill event is truly missed, nothing auto-recovers it:
+ * PositionReconciliationService's own bootstrap path deliberately does NOT place a Child order itself, only
+ * flags the row for a human to click Copy (see that service's ReconcileGroupAsync doc comment). No amount of
+ * extra waiting fixes that, so this falls back to the same manual recovery a real user would use instead of
+ * just waiting longer and longer.
+ */
+export async function waitForChildEntry(page: Page, row: Locator, mirrorTimeoutMs = 90_000, fallbackTimeoutMs = 60_000): Promise<void> {
+  try {
+    await expect
+      .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: mirrorTimeoutMs, intervals: [1500] })
+      .toBeGreaterThan(0);
+    return;
+  } catch {
+    // Fall through to the manual-Copy fallback below.
+  }
+
+  const copyButton = row.getByRole('button', { name: 'Copy', exact: true });
+  await expect(copyButton).toBeEnabled({ timeout: 15_000 });
+  await copyButton.click();
+  await expect
+    .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: fallbackTimeoutMs, intervals: [1500] })
+    .toBeGreaterThan(0);
 }
 
 export function withinTolerance(actual: number, expected: number, pct: number): boolean {

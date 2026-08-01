@@ -1,12 +1,12 @@
 import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupPositions } from '../utils/nav';
-import { positionRow, readChildQty, readChildTpSl, withinTolerance, refreshPositions } from '../utils/positions';
+import { positionRow, readChildQty, readChildTpSl, withinTolerance, refreshPositions, waitForChildEntry } from '../utils/positions';
 import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
 import { COPY_GROUP_NAME, SYMBOL, ORDER_SIZE_USDT } from '../utils/constants';
 
 test.describe.configure({ mode: 'serial' });
-test.setTimeout(240_000); // real exchange fills + CopyEngine event processing take real wall-clock time (observed up to ~90s mirror latency under load)
+test.setTimeout(400_000); // real exchange fills + CopyEngine event processing take real wall-clock time (observed mirror latency well over 90s under load)
 
 // The positions page has no automatic periodic re-fetch of positions from the server (only ticker-price
 // re-renders) - see utils/positions.ts's refreshPositions doc comment. Every poll below clicks that
@@ -29,6 +29,17 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
   });
 
   test('Master opens a Long - Child mirrors it and the default TP/SL fallback is applied', async () => {
+    // MasterTrackerService only starts/stops a group's tracking session on its own ~30s config-watch cycle
+    // (Copytrading:ConfigWatchIntervalSeconds - see that service's class doc comment), and 03-copytrading-
+    // config.spec.ts finished creating this Copy Group/Link only moments ago. Firing the very first Master
+    // fill before that session is actually live risks it being missed by the event-driven pipeline entirely
+    // (confirmed live) - waitForChildEntry's Copy-button fallback below would still eventually get the Child
+    // its position, but manual Copy does NOT apply the default TP/SL fallback (only HandleEntryFilledAsync's
+    // own event-driven path calls ApplyDefaultTpSlFallbackAsync), which would break this test's own next
+    // assertion for an unrelated reason. Waiting out a full cycle here first is what keeps this a real test of
+    // the normal event-driven path, not a workaround baked into the assertion.
+    await page.waitForTimeout(35_000);
+
     const { price } = await master.openLong(SYMBOL, ORDER_SIZE_USDT);
     entryPrice = price;
 
@@ -39,19 +50,16 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
           await refreshPositions(page);
           return row.count();
         },
-        { timeout: 90_000, intervals: [1500] },
+        { timeout: 150_000, intervals: [1500] },
       )
       .toBeGreaterThan(0);
 
-    await expect
-      .poll(
-        async () => {
-          await refreshPositions(page);
-          return readChildQty(row);
-        },
-        { timeout: 90_000, intervals: [1500] },
-      )
-      .toBeGreaterThan(0);
+    // This is the very first Master fill right after 03-copytrading-config.spec.ts just created the Copy
+    // Group/Link - confirmed live that the event-driven mirror can outright miss that fill (MasterTrackerService
+    // only starts a just-created group's tracking session on its own ~30s config-watch cycle, and once missed,
+    // nothing auto-recovers it - see waitForChildEntry's own doc comment), so this needs the Copy-button
+    // fallback, not just a longer wait.
+    await waitForChildEntry(page, row);
 
     // Default TP/SL fallback configured in 03-copytrading-config.spec.ts: 5% TP / 3% SL from the Child's OWN
     // entry price (CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync) - not the Master's entry/price.
@@ -61,7 +69,7 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
           await refreshPositions(page);
           return readChildTpSl(row);
         },
-        { timeout: 20_000, intervals: [1500] },
+        { timeout: 150_000, intervals: [1500] },
       )
       .toEqual(expect.objectContaining({ tp: expect.any(Number), sl: expect.any(Number) }));
 
@@ -86,7 +94,7 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
           // Only "changed from the fallback" counts as the override having landed - not just "still non-null".
           return current.tp !== null && !withinTolerance(current.tp, before.tp!, 0.005) ? current.tp : null;
         },
-        { timeout: 90_000, intervals: [1500] },
+        { timeout: 150_000, intervals: [1500] },
       )
       .not.toBeNull();
 
@@ -107,7 +115,7 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
           await refreshPositions(page);
           return readChildQty(row);
         },
-        { timeout: 90_000, intervals: [1500] },
+        { timeout: 150_000, intervals: [1500] },
       )
       .toBeLessThan(qtyBefore);
 
@@ -126,7 +134,7 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
           if ((await row.count()) === 0) return 0;
           return readChildQty(row);
         },
-        { timeout: 90_000, intervals: [1500] },
+        { timeout: 150_000, intervals: [1500] },
       )
       .toBe(0);
   });

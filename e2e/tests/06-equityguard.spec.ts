@@ -13,15 +13,18 @@ import { COPY_GROUP_NAME, CHILD_KEY_NAME, SYMBOL } from '../utils/constants';
 // Bybit Demo Trading's DOGEUSDT feed can go 5+ minutes without ever producing so much as a 0.009 USDT dip on
 // a 40 USDT position; EquityGuardService only ever reacts to the Child position's real UnrealizedPnl (not a
 // synthetic value this suite controls - see CheckLinkAsync's own doc comment), so the only lever available
-// here is position size. At 3000 USDT notional, the trivial 0.01 USDT threshold below is crossed by a mere
-// ~0.0003% adverse price tick - well within ordinary feed noise - making a breach effectively certain within
-// the first sweep or two, without needing a synthetic/direct Child-side PnL read.
-const EQUITYGUARD_ORDER_SIZE_USDT = parseFloat(process.env.E2E_EQUITYGUARD_ORDER_SIZE_USDT ?? '3000');
+// here is position size and how long the poll below is willing to wait. Even 3000 and 20000 USDT notional
+// were confirmed live to still occasionally not trigger within a 400s/~13-sweep window - this account's Test
+// group is one of several this Runtime instance's background services sweep every cycle, and a slow REST
+// round-trip against an unrelated group can push a given sweep's timing around too, on top of the price
+// itself. Sized up further and given a much longer window; this test is meant to be run deliberately, not on
+// every commit, and is allowed to take a while.
+const EQUITYGUARD_ORDER_SIZE_USDT = parseFloat(process.env.E2E_EQUITYGUARD_ORDER_SIZE_USDT ?? '100000');
 
 test.describe.configure({ mode: 'serial' });
 // EquityGuardService's default poll interval is 30s (Copytrading:EquityGuardIntervalSeconds) - this suite
 // deliberately does not touch server config to speed that up, so this spec needs real headroom.
-test.setTimeout(750_000);
+test.setTimeout(1_000_000);
 
 test.describe('06 - Equityguard: trigger and reactivate', () => {
   let browser: Browser;
@@ -62,10 +65,10 @@ test.describe('06 - Equityguard: trigger and reactivate', () => {
 
     const row = positionRow(page, SYMBOL);
     await expect
-      .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 90_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
     await expect
-      .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: 90_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
 
     // Poll across many of EquityGuardService's own 30s sweep cycles - CopyingStopped/the banner are only
@@ -92,7 +95,7 @@ test.describe('06 - Equityguard: trigger and reactivate', () => {
           await page.getByPlaceholder('Filter Symbol').waitFor({ state: 'visible', timeout: 15_000 });
           return page.getByText('Copying gestoppt').isVisible();
         },
-        { timeout: 400_000, intervals: [15_000] },
+        { timeout: 600_000, intervals: [15_000] },
       )
       .toBe(true);
 

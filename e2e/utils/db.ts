@@ -55,6 +55,17 @@ export function isLinkRequiresManualSync(groupId: number): boolean {
   return runSqlScalar(query) === '1';
 }
 
+/** True once the per-position "stop copying this coin" block (CopyController.StopCopyingPositionAsync -> a
+ * CopyLinkSymbolBlocks row) is actually committed for this group's (single) link + symbol, for either
+ * position side. The dashboard's pause-icon click resolves before this test can safely assume the block is
+ * live server-side - ToggleSymbolStoppedAsync's own onSuccess reloading the positions table only proves the
+ * click's own request round-tripped, not that a Master fill racing right behind it will see the row. Polling
+ * this directly (instead of a fixed sleep after the click) is what makes that ordering deterministic. */
+export function isSymbolCopyingStopped(groupId: number, symbol: string): boolean {
+  const query = `SET NOCOUNT ON; SELECT COUNT(*) FROM CopyLinkSymbolBlocks b JOIN CopyLinks l ON l.Id = b.CopyLinkId WHERE l.CopyGroupId = ${groupId} AND b.Symbol = '${escapeSqlLiteral(symbol)}'`;
+  return parseInt(runSqlScalar(query), 10) > 0;
+}
+
 export function getLatestPasswordResetToken(email: string): string {
   const query = `SET NOCOUNT ON; SELECT TOP 1 t.Token FROM UserTokens t JOIN Users u ON u.Id = t.UserId WHERE u.Email = '${escapeSqlLiteral(email)}' AND t.Type = ${USER_TOKEN_TYPE_PASSWORD_RESET} AND t.UsedTime IS NULL ORDER BY t.Id DESC`;
   const token = runSqlScalar(query);
