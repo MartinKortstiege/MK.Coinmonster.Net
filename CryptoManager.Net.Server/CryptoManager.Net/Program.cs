@@ -147,7 +147,25 @@ builder.Services.AddCors(x =>
 {
     x.AddPolicy("Default", x =>
     {
-        x.WithOrigins(builder.Configuration.GetValue<string>("CorsOrigins")!.Split(';', StringSplitOptions.RemoveEmptyEntries));
+        var corsOrigins = builder.Configuration.GetValue<string>("CorsOrigins")!;
+        if (corsOrigins == "SAME_HOST_ANY")
+        {
+            // Runtime deployment only (appsettings.Runtime.json) - the UI can be reached via localhost, a LAN
+            // hostname, or a LAN IP, all resolved dynamically by CryptoManager.Net.UI/Program.cs's own
+            // SAME_HOST sentinel - a fixed origin list can't cover "any device on the LAN", and
+            // AllowAnyOrigin() is incompatible with AllowCredentials() (this app uses cookie/bearer auth with
+            // credentialed fetches). SetIsOriginAllowed makes ASP.NET Core echo back the specific validated
+            // origin instead of a wildcard, which browsers do permit alongside credentials. Confirmed live: a
+            // fixed "https://localhost:7301" origin here silently CORS-blocked every API call from any other
+            // origin (127.0.0.1, a LAN hostname, a LAN IP) with an empty Dashboard/server version and no
+            // obvious error outside the browser console - this is what the earlier SAME_HOST UI fix alone
+            // didn't cover. Scoped to port 7301 (the Runtime UI's own fixed port), not literally any origin.
+            x.SetIsOriginAllowed(origin => Uri.TryCreate(origin, UriKind.Absolute, out var originUri) && originUri.Port == 7301);
+        }
+        else
+        {
+            x.WithOrigins(corsOrigins.Split(';', StringSplitOptions.RemoveEmptyEntries));
+        }
         x.AllowAnyMethod();
         x.AllowAnyHeader();
         x.AllowCredentials();
