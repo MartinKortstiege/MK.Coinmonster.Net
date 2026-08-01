@@ -51,10 +51,14 @@ if (-not (Test-Path (Join-Path $uiHostDir "CryptoManager.Net.UI.LocalHost.dll"))
 
 Start-RuntimeProcess -Name "Server" -FilePath "dotnet" -ArgumentList @("CryptoManager.Net.dll") -WorkingDirectory $serverDir `
     -PidFile (Join-Path $serverDir "server.pid") `
-    -EnvironmentVariables @{ ASPNETCORE_ENVIRONMENT = "Runtime"; ASPNETCORE_URLS = "https://localhost:7300;http://localhost:5300" }
+    -EnvironmentVariables @{ ASPNETCORE_ENVIRONMENT = "Runtime"; ASPNETCORE_URLS = "https://0.0.0.0:7300;http://0.0.0.0:5300" }
 
 Start-RuntimeProcess -Name "UI" -FilePath "dotnet" -WorkingDirectory $uiHostDir `
-    -ArgumentList @("CryptoManager.Net.UI.LocalHost.dll", "--urls", "https://localhost:7301;http://localhost:5301", "--WebRoot", (Join-Path $runtimeRoot "ui\wwwroot")) `
+    -ArgumentList @("CryptoManager.Net.UI.LocalHost.dll", "--urls", "https://0.0.0.0:7301;http://0.0.0.0:5301", "--WebRoot", (Join-Path $runtimeRoot "ui\wwwroot")) `
     -PidFile (Join-Path $uiHostDir "ui-host.pid")
 
-Write-Host "API: https://localhost:7300   UI: https://localhost:7301" -ForegroundColor Green
+# 0.0.0.0 (not localhost) so this is also reachable from other devices on the LAN, e.g.
+# https://192.168.178.24:7301 - the dev HTTPS cert is still only valid for localhost/127.0.0.1, so a browser on
+# another machine will show a cert warning to click through; this doesn't affect the Playwright e2e suite
+# (already uses ignoreHTTPSErrors) or same-machine access via localhost.
+Write-Host "API: https://localhost:7300 (also reachable via your LAN IP)   UI: https://localhost:7301 (also reachable via your LAN IP)" -ForegroundColor Green
