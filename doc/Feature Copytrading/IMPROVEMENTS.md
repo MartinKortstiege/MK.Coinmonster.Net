@@ -1,3 +1,96 @@
+## 🟡 Open — improvement idea: portfolio-wide actions when Copytrading config changes on an already-open book
+
+Motivated by a live investigation of a real Copytrading link (CoinTech03 → Copy03, real-money accounts on
+both sides) where the user's actual next question was exactly this: "if I raise/lower Factor as capital
+scales up/down, does the whole book follow?" Today the answer is no, for **every** link/group config field,
+not just Factor - every change only ever takes effect at the margins (the next Master event, the next
+reconciliation sweep, an explicit per-position dashboard click), never as one deliberate "apply this to my
+whole current portfolio" action. Fine for a handful of positions, tedious and risky (manual per-position
+clicking, easy to miss one) for a real book with dozens of open symbols - confirmed live: the investigated
+link had 24 open position-sides, spread across 12 symbols in Hedge mode.
+
+None of the below is designed or implemented yet - listed here as candidate follow-ups, roughly in the order
+they came up investigating the live case:
+
+- **Factor rescale (grow *and* shrink) as one bulk action.** Raising Factor only ever grows opportunistically
+  today (subject to the same price-favorability gate as any other Automatic-recovery grow, plus the stuck-ID
+  bug below); lowering Factor doesn't shrink anything at all -
+  `PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync` explicitly skips an oversized Child
+  ("left for the exit-divergence pass/manual review, unchanged" per its own comment) - confirmed by reading
+  that method directly, not assumed. A "Rescale to new Factor" action that runs the existing
+  `SyncChildToMasterAsync` across every open position on the link, in whichever direction each one needs,
+  would let a Factor change actually take effect across a whole book in one action instead of N manual Copy
+  clicks. Needs batching/rate-limiting so a large book doesn't fire a burst of Market orders against the same
+  child account's REST connection all at once (same concern already documented in the "Copy syncs fired
+  back-to-back all showed as timeout" incident above).
+- **Preview before a bulk resize: aggregate projected realized PnL across every affected position**, not
+  just a per-position dialog buried inside a loop of individual clicks. Extends the existing single-position
+  "Confirmation dialog before a Copy-sync realizes a loss" (above) to portfolio scope - show the combined
+  gain/loss across everything that would shrink before committing to a Factor decrease.
+- **EquityGuard threshold: show current combined unrealized PnL for the link right next to the input, and
+  warn if the new value is already breached (or within its own warning tier) at save time.** Directly
+  motivated by this project's own `live-verification-real-money-risk` incident (a real threshold was saved
+  without checking current PnL state first, and the guard fired within seconds) - `EquityGuardService`
+  re-reads link config on its own ~30s sweep with no restart needed, so a newly-lowered threshold can trigger
+  almost immediately after saving. A live preview at the moment of editing would make that risk visible
+  before the click, not after.
+- **Retroactively re-apply `DefaultTpPct`/`DefaultSlPct` to already-open positions still on the fallback.**
+  `CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync` only ever runs once, at entry time, for a position with
+  no Master-set TP/SL yet. Changing the link's default percentages afterward has zero effect on positions
+  that already got the *old* fallback values - only brand-new entries from that point see the new default.
+  An explicit "re-apply current defaults to every open position still on the fallback" action (must not
+  touch a position whose TP/SL was later explicitly set by the Master) would close that gap.
+- **Catch-up sync when re-enabling a stopped link or symbol.** Both `CopyLink.CopyingStopped` (link-wide) and
+  the per-symbol pause (`CopyLinkSymbolBlocks`) have no backfill by design - turning either back off only
+  affects entries from that point forward, never the one(s) silently rejected while paused (confirmed
+  repeatedly this session, including live on CoinTech03/Copy03). Re-enabling could offer a one-click "sync
+  anything now out of sync as a direct result of having been paused" pass instead of relying on the user to
+  notice and manually Copy each affected symbol.
+- **Switching a link to Automatic recovery mode should sweep existing divergences immediately**, not wait for
+  the next trigger. Today, flipping `OutOfSyncRecoveryMode` to Automatic only changes how *future*
+  divergences get handled - anything already flagged `RequiresManualSync` at the moment of the switch just
+  sits there until the next Master event or reconciliation-opportunistic check happens to fire for that
+  exact symbol. An immediate one-time sweep on save would match what a user turning this on would expect.
+- ~~Real bug: `TryOpportunisticAutomaticRecoveryAsync`'s synthetic recovery event permanently stuck once
+  found unfavorable once.~~ **Fixed - see the entry directly below.**
+- **Leverage is never inspected or managed at all** - not copied from Master, not settable per-link, not
+  part of any sync-status/divergence check. Whatever leverage the Child already has configured per-symbol is
+  silently whatever any Copy order uses; a Factor change changes capital-at-risk with no leverage-aware
+  sizing check alongside it. Worth at least surfacing (e.g. a warning badge if Child leverage differs from
+  Master's for a symbol) before considering actively managing it.
+
+## 🟢 Bug — resolved: Automatic recovery could get permanently stuck on the first unfavorable price, even once conditions later turned favorable
+
+Found live while investigating a stalled real-money link (CoinTech03 → Copy03, see the portfolio-management
+ideas entry directly above - this bug was pulled out of that list and fixed on explicit request). Root cause,
+confirmed via the DB journal, not assumed: `PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync`
+republishes a synthetic `EntryFilled` `MasterEvent` every ~15-30s reconciliation sweep for as long as an
+out-of-sync (symbol, side) needs to grow - by design, its `ExchangeOrderId` is stable per (symbol, side,
+Master's *current* position size), specifically so a later sweep can pick up a still-undecided evaluation
+once the price becomes favorable. But `CopyTradeExecutor.HandleEntryFilledAsync`'s generic duplicate-fill
+guard (`trade.Status != Pending` → treat as an already-finished, redelivered event) doesn't distinguish *why*
+a trade is no longer `Pending` - a `Rejected` row with `RejectReasonCode = "AutoRecoveryWaitingForBetterPrice"`
+(the "still waiting" outcome) looks identical to a genuinely finished one. The very first unfavorable
+evaluation therefore permanently claimed that `MasterOrderId`, and every later republish of the same event -
+however favorable the price had since become - was silently swallowed as `"DuplicateEvent"`. Confirmed live:
+2,240+ such self-rejected retries over 6 hours on one stuck link, directly contradicting
+`TryOpportunisticAutomaticRecoveryAsync`'s own doc comment ("every sweep gets a free re-check").
+
+**Fixed**: `HandleEntryFilledAsync`'s duplicate check now excludes exactly that one reject reason -
+`Status == Rejected && RejectReasonCode == "AutoRecoveryWaitingForBetterPrice"` falls through instead of
+returning early, reusing the same `CopyTrade` row for a genuinely fresh re-evaluation (it never got past the
+`RequiresManualSync` gate before, so `ChildEntryOrderId` is still null - the ordinary "fresh entry" code path,
+not the resume-after-crash one). Every other terminal outcome (`AutoRecoverySynced`, `ManualSyncRequired`,
+`SymbolCopyingStopped`, an actual placed/filled order, ...) is untouched and still short-circuits as a
+duplicate, exactly as before.
+
+New tests in `AutomaticRecoveryTests.cs`:
+`AutoRecoveryWaitingForBetterPrice_ReEvaluatedOnceMasterAveragePriceTurnsFavorable_NotTreatedAsDuplicate`
+(fires the same event twice, Master's live average price moves favorably in between - asserts the second
+call actually places an order instead of being swallowed) and
+`AutoRecoverySynced_SameEventFiredAgain_StillTreatedAsDuplicate` (the other direction - a genuinely finished
+outcome must still short-circuit on a repeat publish). 293 tests passing (291 + 2 new).
+
 ## 🟢 Feature: Copytrading dashboard realized performance + chart (Phase 2)
 
 Explicit ask: "den Rest vom Dashboard" - the pieces Phase 1 deferred (performance since sync start/today,

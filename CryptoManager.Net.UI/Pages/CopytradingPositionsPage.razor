@@ -71,8 +71,10 @@
             </MudAlert>
         }
 
+        <MudTabs @bind-ActivePanelIndex="_activeTabIndex" Rounded="true" ApplyEffectsToContainer="true">
+            <MudTabPanel Text="@($"Positionen ({_rows.Count})")">
         <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
-                  FixedHeader="true" Height="calc(100vh - 320px)">
+                  FixedHeader="true" Height="calc(100vh - 380px)">
             <HeaderContent>
                 <MudTh Style="width:1%">
                     <MudTooltip Text="@(_copyFirst ? "Showing Copy-needed rows first - click to disable" : "Click to show Copy-needed rows first")">
@@ -198,6 +200,20 @@
                 <MudText>No open positions</MudText>
             </NoRecordsContent>
         </MudTable>
+            </MudTabPanel>
+            <MudTabPanel Text="P&amp;L">
+                @if (_selectedChildAccountId != null)
+                {
+                    <CopyGroupPnlHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 1)" />
+                }
+            </MudTabPanel>
+            <MudTabPanel Text="Orderhistory">
+                @if (_selectedChildAccountId != null)
+                {
+                    <CopyGroupOrderHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 2)" />
+                }
+            </MudTabPanel>
+        </MudTabs>
     </MudPaper>
     </div>
     @if (_showStats)
@@ -218,6 +234,7 @@ else if (_connectionIssues)
     public int GroupId { get; set; }
 
     private bool _showStats = true;
+    private int _activeTabIndex;
 
     private class PositionRow
     {

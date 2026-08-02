@@ -256,6 +256,13 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
 
+                    b.Property<string>("ChildExitOrderId")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("ChildExitPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
                     b.Property<decimal>("ChildQty")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
@@ -558,6 +565,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<string>("ExchangeOrderId")
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ExitOrderId")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<decimal?>("ExitPrice")
                         .HasPrecision(28, 8)

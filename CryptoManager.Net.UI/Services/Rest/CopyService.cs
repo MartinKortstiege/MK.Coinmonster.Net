@@ -231,6 +231,30 @@ namespace CryptoManager.Net.UI.Services.Rest
             await GetAsync($"copy/groups/{groupId}/positions", onSuccess, onError ?? (x => NotifyError("Get Copy Positions", x)), true, parameters);
         }
 
+        public async Task GetCopyPnlHistoryAsync(
+            Func<ApiCopyReconciliationPage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childAccountId,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString(), ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync($"copy/groups/{groupId}/pnl-history", onSuccess, onError ?? (x => NotifyError("Get Copy PnL History", x)), true, parameters);
+        }
+
+        public async Task GetCopyOrderHistoryAsync(
+            Func<ApiCopyReconciliationPage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childAccountId,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString(), ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync($"copy/groups/{groupId}/order-history", onSuccess, onError ?? (x => NotifyError("Get Copy Order History", x)), true, parameters);
+        }
+
         public async Task CloseCopyPositionAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,

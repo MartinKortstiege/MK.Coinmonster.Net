@@ -147,6 +147,65 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task AutoRecoveryWaitingForBetterPrice_ReEvaluatedOnceMasterAveragePriceTurnsFavorable_NotTreatedAsDuplicate()
+        {
+            // Regression guard for the live-found bug: PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync
+            // republishes a synthetic EntryFilled event with the SAME ExchangeOrderId every sweep for as long
+            // as Master's position size doesn't change. Before the fix, the first unfavorable evaluation
+            // permanently "used up" that id via the generic duplicate-guard - no later sweep, however
+            // favorable Master's average price later became, could ever get back in. Simulates that exact
+            // scenario: same evt fired twice, Master's live average price moves favorably in between.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 51000m); // worse than 50000 -> unfavorable
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+            var afterFirstAttempt = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(afterFirstAttempt.RejectReasonCode, Is.EqualTo("AutoRecoveryWaitingForBetterPrice"));
+
+            // Master's own average moved (further trading, unrelated to this stale event's own fixed price) -
+            // the SAME 51000 fill is now favorable relative to Master's NEW 52000 average.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Clear();
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 52000m));
+
+            // Same ExchangeOrderId as before - exactly what a real re-publish of the same synthetic event looks like.
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1), "the re-evaluation should have placed a real order instead of being silently swallowed as a duplicate");
+
+            var afterSecondAttempt = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(afterSecondAttempt.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+        }
+
+        [Test]
+        public async Task AutoRecoverySynced_SameEventFiredAgain_StillTreatedAsDuplicate()
+        {
+            // Regression guard the other way: a genuinely finished outcome (the recovery already succeeded)
+            // must still be treated as a duplicate on a repeat publish - only "AutoRecoveryWaitingForBetterPrice"
+            // gets the special re-evaluation treatment above.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 49000m); // favorable -> synced immediately
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1));
+
+            // Republish of the exact same (already-handled) event - e.g. a duplicate delivery.
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1), "a genuinely finished recovery must not place a second order on a repeat publish");
+        }
+
+        [Test]
         public async Task ManualMode_StillRejectsOutrightRegardlessOfPrice()
         {
             // Regression guard: Manual (the default) must keep today's behavior unchanged - never calls

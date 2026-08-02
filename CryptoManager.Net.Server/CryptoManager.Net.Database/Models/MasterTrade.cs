@@ -34,6 +34,20 @@ namespace CryptoManager.Net.Database.Models
         public decimal EntryPrice { get; set; }
         [Precision(28, 8)]
         public decimal? ExitPrice { get; set; }
+
+        /// <summary>
+        /// The Master's own close order id from its most recent close, when known - overwritten on every
+        /// close event, same convention as ExitPrice. Only ever a REAL exchange order id when the exit was
+        /// detected via an actual order-fill event (MasterOrderClassifier.ClassifyFuturesFill); an exit
+        /// detected via the poll-based position-diff path (MasterOrderClassifier.ClassifyPositionDiff, no
+        /// real order-fill observed - e.g. after downtime) has no real order id at all, and
+        /// MasterEvent.ExchangeOrderId is a synthetic "{Symbol}|{PositionSide}|{UpdateTime}" key in that case
+        /// - stored here as-is regardless (this field alone can't distinguish the two), the reconciliation fee
+        /// lookup treats a value not found in a live trade-history fetch as "synthetic, use the approximate
+        /// fallback" rather than trying to detect the synthetic shape itself.
+        /// </summary>
+        public string? ExitOrderId { get; set; }
+
         [Precision(28, 8)]
         public decimal? RealizedPnl { get; set; }
 

@@ -77,6 +77,13 @@ namespace CryptoManager.Net.Copytrading
                 var realizedPnlForClose = (evt.Price - trade.EntryPrice) * qtyForTrade * direction;
                 trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + realizedPnlForClose;
                 trade.ExitPrice = evt.Price;
+                // May be a synthetic "{Symbol}|{PositionSide}|{UpdateTime}" key rather than a real exchange
+                // order id when this exit was detected via the poll-based position-diff path instead of a
+                // real order-fill event - see this field's own doc comment on MasterTrade. Stored as-is
+                // either way; a live fee lookup against this value simply won't find a match for the
+                // synthetic case, which the reconciliation feature treats as "approximate fee" rather than
+                // trying to detect the synthetic shape itself here.
+                trade.ExitOrderId = evt.ExchangeOrderId;
                 trade.LastRealizedAt = evt.Timestamp;
 
                 if (isFullyClosing)

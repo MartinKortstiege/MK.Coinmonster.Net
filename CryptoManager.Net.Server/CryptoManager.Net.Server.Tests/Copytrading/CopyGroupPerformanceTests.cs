@@ -30,6 +30,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 accountResolver,
                 copyJournal,
                 clientFactory,
+                new FakeCopyFeeHistoryClient(),
                 volumeCalculator,
                 new FakeReconciliationTrigger(),
                 executor)
