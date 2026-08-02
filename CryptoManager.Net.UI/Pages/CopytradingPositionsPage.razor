@@ -32,7 +32,10 @@
        child selector, both with their own min-width) still doesn't fit at narrow widths - without it, that
        content doesn't get clipped/scrolled, it visually spills out past the shrunk container into the
        stats card next to it. *@
+    <MudBreakpointProvider @ref="_breakpointProvider">
     <div style="display:flex; gap:24px; align-items:flex-start;">
+    @if (!IsMobile || _mobileView == MobileView.Positions)
+    {
     <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
     <MudPaper>
         <MudToolBar>
@@ -45,9 +48,18 @@
                     <MudSelectItem Value="@((int?)link.ChildAccountId)" T="int?">@link.ChildAccountLabel</MudSelectItem>
                 }
             </MudSelect>
-            <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
-                <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
-            </MudTooltip>
+            @if (IsMobile)
+            {
+                <MudTooltip Text="Dashboard anzeigen">
+                    <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Dashboard" OnClick="@(() => _mobileView = MobileView.Dashboard)" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
+                    <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
+                </MudTooltip>
+            }
             <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
         </MudToolBar>
 
@@ -182,7 +194,7 @@
                                 }
                                 else
                                 {
-                                    @:Copy
+                                    @:Sync
                                 }
                             </MudButton>
                         </MudTooltip>
@@ -216,13 +228,21 @@
         </MudTabs>
     </MudPaper>
     </div>
-    @if (_showStats)
+    }
+    @if (IsMobile ? _mobileView == MobileView.Dashboard : _showStats)
     {
-        <div style="flex:0 0 360px;">
-            <CopyGroupStatsCard Group="_group" />
+        <div style="@(IsMobile ? "flex:1 1 100%;" : "flex:0 0 360px;")">
+            @if (IsMobile)
+            {
+                <MudStack Row="true" Justify="Justify.FlexEnd" Class="mb-2">
+                    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.List" OnClick="@(() => _mobileView = MobileView.Positions)">Positionen anzeigen</MudButton>
+                </MudStack>
+            }
+            <CopyChildDashboard GroupId="GroupId" ChildAccountId="_selectedChildAccountId" />
         </div>
     }
     </div>
+    </MudBreakpointProvider>
 }
 else if (_connectionIssues)
 {
@@ -235,6 +255,14 @@ else if (_connectionIssues)
 
     private bool _showStats = true;
     private int _activeTabIndex;
+
+    private MudBreakpointProvider? _breakpointProvider;
+    private bool IsMobile => _breakpointProvider?.Breakpoint == Breakpoint.Xs;
+
+    private enum MobileView { Positions, Dashboard }
+    // Explicit ask: on a phone/very narrow window, the Dashboard is what shows by default, not the
+    // positions table - a button lets the user switch to the table.
+    private MobileView _mobileView = MobileView.Dashboard;
 
     private class PositionRow
     {

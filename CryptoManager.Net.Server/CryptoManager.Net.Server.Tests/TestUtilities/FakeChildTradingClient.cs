@@ -53,6 +53,11 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         /// for EquityGuardService tests.</summary>
         public Dictionary<int, decimal?> EquityByAccountId { get; } = new();
 
+        /// <summary>Simulated full account-balance summary, keyed by account id - null/absent by default
+        /// (GetAccountBalanceSummaryAsync returns null, exercising the "call failed" path). Set per account
+        /// for the Copytrading child dashboard tests.</summary>
+        public Dictionary<int, ChildAccountBalanceSummary?> BalanceSummaryByAccountId { get; } = new();
+
         private int _nextOrderId = 1;
         public string NextOrderId() => (_nextOrderId++).ToString();
 
@@ -223,6 +228,9 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<decimal?> GetTotalEquityAsync(CancellationToken ct)
             => Task.FromResult(_state.EquityByAccountId.TryGetValue(_accountId, out var equity) ? equity : null);
+
+        public Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct)
+            => Task.FromResult(_state.BalanceSummaryByAccountId.TryGetValue(_accountId, out var summary) ? summary : null);
 
         public Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {

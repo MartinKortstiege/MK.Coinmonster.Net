@@ -369,6 +369,15 @@ namespace CryptoManager.Net.Copytrading
         /// if the call fails - callers must treat null as "can't evaluate the % trigger right now", not zero.
         /// </summary>
         public async Task<decimal?> GetTotalEquityAsync(CancellationToken ct)
+            => (await GetAccountBalanceSummaryAsync(ct))?.Equity;
+
+        /// <summary>
+        /// Same Bybit-native Unified Trading Account wallet-balance call as GetTotalEquityAsync, exposing the
+        /// rest of that single response's account-level totals (used by the Copytrading child dashboard) -
+        /// deliberately one shared implementation rather than two separate REST calls for overlapping data.
+        /// Null for a non-Bybit account or if the call fails, same "can't evaluate right now" contract.
+        /// </summary>
+        public async Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct)
         {
             if (!string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
                 return null;
@@ -376,11 +385,15 @@ namespace CryptoManager.Net.Copytrading
             var result = await _client.Bybit.V5Api.Account.GetBalancesAsync(AccountType.Unified, null, ct);
             if (!result.Success)
             {
-                _logger.LogWarning("Failed to get total equity for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
                 return null;
             }
 
-            return result.Data.List.FirstOrDefault()?.TotalEquity;
+            var balance = result.Data.List.FirstOrDefault();
+            if (balance == null)
+                return null;
+
+            return new ChildAccountBalanceSummary(balance.TotalEquity, balance.TotalWalletBalance, balance.TotalAvailableBalance, balance.TotalPerpUnrealizedPnl);
         }
 
         public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)

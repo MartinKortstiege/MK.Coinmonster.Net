@@ -1045,17 +1045,29 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpGet("groups/{id}/performance")]
-        public async Task<ApiResult<ApiCopyGroupPerformance>> GetPerformanceAsync(int id)
+        public async Task<ApiResult<ApiCopyGroupPerformance>> GetPerformanceAsync(int id, int? childAccountId = null)
         {
             var group = await ResolveGroupAsync(id);
             if (group == null)
                 return ApiResult<ApiCopyGroupPerformance>.Error(ApiErrors.CopyGroupNotFound);
 
+            int? linkId = null;
+            if (childAccountId != null)
+            {
+                var link = group.Links.SingleOrDefault(x => x.ChildAccountId == childAccountId);
+                if (link == null)
+                    return ApiResult<ApiCopyGroupPerformance>.Error(ApiErrors.CopyLinkNotFound);
+                linkId = link.Id;
+            }
+
             var todayUtc = DateTime.UtcNow.Date;
             var groupAgeDays = Math.Max(1, (todayUtc - group.CreatedAt.Date).Days);
 
-            var childClosed = await _dbContext.CopyTrades
-                .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId && x.RealizedPnl != null)
+            var childClosedQuery = _dbContext.CopyTrades
+                .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId && x.RealizedPnl != null);
+            if (linkId != null)
+                childClosedQuery = childClosedQuery.Where(x => x.CopyLinkId == linkId.Value);
+            var childClosed = await childClosedQuery
                 .Select(x => new { x.RealizedPnl, x.ChildEntryPrice, x.ChildQty, x.LastRealizedAt })
                 .ToListAsync();
             var (childSinceStartAbs, childSinceStartPct, childTodayAbs, childTodayPct) = SummarizePerformance(
@@ -1104,11 +1116,20 @@ namespace CryptoManager.Net.Controllers
         }
 
         [HttpGet("groups/{id}/performance-chart")]
-        public async Task<ApiResult<ApiCopyGroupPerformanceChart>> GetPerformanceChartAsync(int id, string period = "30d", int? year = null, int? month = null)
+        public async Task<ApiResult<ApiCopyGroupPerformanceChart>> GetPerformanceChartAsync(int id, string period = "30d", int? year = null, int? month = null, int? childAccountId = null)
         {
             var group = await ResolveGroupAsync(id);
             if (group == null)
                 return ApiResult<ApiCopyGroupPerformanceChart>.Error(ApiErrors.CopyGroupNotFound);
+
+            int? linkId = null;
+            if (childAccountId != null)
+            {
+                var link = group.Links.SingleOrDefault(x => x.ChildAccountId == childAccountId);
+                if (link == null)
+                    return ApiResult<ApiCopyGroupPerformanceChart>.Error(ApiErrors.CopyLinkNotFound);
+                linkId = link.Id;
+            }
 
             var todayUtc = DateTime.UtcNow.Date;
             DateTime startDate, endDate;
@@ -1116,6 +1137,10 @@ namespace CryptoManager.Net.Controllers
             {
                 case "7d":
                     startDate = todayUtc.AddDays(-6);
+                    endDate = todayUtc;
+                    break;
+                case "90d":
+                    startDate = todayUtc.AddDays(-89);
                     endDate = todayUtc;
                     break;
                 case "month":
@@ -1135,10 +1160,13 @@ namespace CryptoManager.Net.Controllers
                     break;
             }
 
-            var childDaily = await _dbContext.CopyTrades
+            var childDailyQuery = _dbContext.CopyTrades
                 .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId
                     && x.RealizedPnl != null && x.LastRealizedAt != null
-                    && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
+                    && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate);
+            if (linkId != null)
+                childDailyQuery = childDailyQuery.Where(x => x.CopyLinkId == linkId.Value);
+            var childDaily = await childDailyQuery
                 .GroupBy(x => x.LastRealizedAt!.Value.Date)
                 .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl!.Value) })
                 .ToListAsync();
@@ -1175,6 +1203,105 @@ namespace CryptoManager.Net.Controllers
                 MasterCumulativeAbs = masterCumulative.ToArray(),
                 ChildCumulativeAbs = childCumulative.ToArray()
             });
+        }
+
+        /// <summary>Live account-level balance snapshot for the Child dashboard - Equity/Wallet
+        /// Balance/Available Margin/Unrealized P&amp;L come from one Bybit-native call
+        /// (IChildTradingClient.GetAccountBalanceSummaryAsync), Activated Coins is the distinct count of
+        /// currently open position symbols from the already-existing GetPositionsAsync. Not persisted - a
+        /// failed exchange call returns Available = false rather than a partial/misleading result.</summary>
+        [HttpGet("groups/{id}/child-balance")]
+        public async Task<ApiResult<ApiChildAccountBalance>> GetChildBalanceAsync(int id, int childAccountId)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<ApiChildAccountBalance>.Error(error);
+
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            if (childAccount == null)
+                return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false });
+
+            var ct = HttpContext.RequestAborted;
+            var childClient = _clientFactory.Create(childAccount, group!.MasterTradingMode);
+
+            try
+            {
+                var summary = await childClient.GetAccountBalanceSummaryAsync(ct);
+                var positions = await childClient.GetPositionsAsync(ct);
+                var activatedCoins = positions.Where(x => x.PositionSize != 0).Select(x => x.Symbol).Distinct().Count();
+
+                if (summary == null)
+                    return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false, ActivatedCoins = activatedCoins });
+
+                return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance
+                {
+                    Available = true,
+                    Equity = summary.Equity,
+                    WalletBalance = summary.WalletBalance,
+                    AvailableMargin = summary.AvailableMargin,
+                    UnrealizedPnl = summary.UnrealizedPnl,
+                    ActivatedCoins = activatedCoins
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to fetch Child account balance for group {GroupId}, childAccountId {ChildAccountId}", id, childAccountId);
+                return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false });
+            }
+        }
+
+        /// <summary>Non-cumulative per-day realized PnL for a single Child link within one calendar month -
+        /// the Trading Calendar. Same daily-grouping query shape as GetPerformanceChartAsync, just scoped to
+        /// a month grid instead of a rolling window and returned per-day rather than as a running total.
+        /// Only days with at least one close are included - a missing date means no data, not zero.</summary>
+        [HttpGet("groups/{id}/child-calendar")]
+        public async Task<ApiResult<IEnumerable<ApiCopyChildCalendarDay>>> GetChildCalendarAsync(int id, int childAccountId, int year, int month)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiCopyChildCalendarDay>>.Error(error);
+
+            var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+            var endDate = startDate.AddMonths(1).AddDays(-1);
+
+            var days = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.RealizedPnl != null && x.LastRealizedAt != null
+                    && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .Select(g => new ApiCopyChildCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl!.Value) })
+                .ToListAsync();
+
+            return ApiResult<IEnumerable<ApiCopyChildCalendarDay>>.Ok(days);
+        }
+
+        /// <summary>Realized PnL summed per symbol for a single Child link, within the requested period - the
+        /// P&amp;L-per-coin bar list.</summary>
+        [HttpGet("groups/{id}/child-pnl-by-symbol")]
+        public async Task<ApiResult<IEnumerable<ApiCopyChildSymbolPnl>>> GetChildPnlBySymbolAsync(int id, int childAccountId, string period = "7d")
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiCopyChildSymbolPnl>>.Error(error);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            DateTime? startDate = period switch
+            {
+                "1d" => todayUtc,
+                "7d" => todayUtc.AddDays(-6),
+                "30d" => todayUtc.AddDays(-29),
+                _ => null // "all"
+            };
+
+            var query = _dbContext.CopyTrades.Where(x => x.CopyLinkId == link!.Id && x.RealizedPnl != null && x.LastRealizedAt != null);
+            if (startDate != null)
+                query = query.Where(x => x.LastRealizedAt!.Value.Date >= startDate.Value);
+
+            var bySymbol = await query
+                .GroupBy(x => x.Symbol)
+                .Select(g => new ApiCopyChildSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl!.Value) })
+                .ToListAsync();
+
+            return ApiResult<IEnumerable<ApiCopyChildSymbolPnl>>.Ok(bySymbol.OrderByDescending(x => Math.Abs(x.RealizedPnl)));
         }
 
         /// <summary>Closed-trade reconciliation rows only - Master vs. Child, for auditing whether

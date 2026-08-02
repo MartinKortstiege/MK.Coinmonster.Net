@@ -62,9 +62,14 @@ namespace CryptoManager.Net.UI.Services.Rest
         public async Task GetGroupPerformanceAsync(
             Func<ApiCopyGroupPerformance, Task> onSuccess,
             Func<ApiError, Task>? onError,
-            int id)
+            int id,
+            int? childAccountId = null)
         {
-            await GetAsync($"copy/groups/{id}/performance", onSuccess, onError ?? (x => NotifyError("Get Copy Group Performance", x)), true);
+            var parameters = new Dictionary<string, string>();
+            if (childAccountId != null)
+                parameters["childAccountId"] = childAccountId.Value.ToString();
+
+            await GetAsync($"copy/groups/{id}/performance", onSuccess, onError ?? (x => NotifyError("Get Copy Group Performance", x)), true, parameters);
         }
 
         public async Task GetGroupPerformanceChartAsync(
@@ -73,15 +78,56 @@ namespace CryptoManager.Net.UI.Services.Rest
             int id,
             string period,
             int? year = null,
-            int? month = null)
+            int? month = null,
+            int? childAccountId = null)
         {
             var parameters = new Dictionary<string, string> { ["period"] = period };
             if (year != null)
                 parameters["year"] = year.Value.ToString();
             if (month != null)
                 parameters["month"] = month.Value.ToString();
+            if (childAccountId != null)
+                parameters["childAccountId"] = childAccountId.Value.ToString();
 
             await GetAsync($"copy/groups/{id}/performance-chart", onSuccess, onError ?? (x => NotifyError("Get Copy Group Performance Chart", x)), true, parameters);
+        }
+
+        public async Task GetChildBalanceAsync(
+            Func<ApiChildAccountBalance, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            int childAccountId)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString() };
+            await GetAsync($"copy/groups/{id}/child-balance", onSuccess, onError ?? (x => NotifyError("Get Child Balance", x)), true, parameters);
+        }
+
+        public async Task GetChildCalendarAsync(
+            Func<IEnumerable<ApiCopyChildCalendarDay>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            int childAccountId,
+            int year,
+            int month)
+        {
+            var parameters = new Dictionary<string, string>
+            {
+                ["childAccountId"] = childAccountId.ToString(),
+                ["year"] = year.ToString(),
+                ["month"] = month.ToString()
+            };
+            await GetAsync($"copy/groups/{id}/child-calendar", onSuccess, onError ?? (x => NotifyError("Get Child Calendar", x)), true, parameters);
+        }
+
+        public async Task GetChildPnlBySymbolAsync(
+            Func<IEnumerable<ApiCopyChildSymbolPnl>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int id,
+            int childAccountId,
+            string period = "7d")
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString(), ["period"] = period };
+            await GetAsync($"copy/groups/{id}/child-pnl-by-symbol", onSuccess, onError ?? (x => NotifyError("Get Child Pnl By Symbol", x)), true, parameters);
         }
 
         public async Task AddCopyGroupAsync(

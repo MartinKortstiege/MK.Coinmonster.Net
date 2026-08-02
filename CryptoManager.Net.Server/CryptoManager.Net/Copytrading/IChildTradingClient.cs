@@ -7,6 +7,10 @@ namespace CryptoManager.Net.Copytrading
 {
     public record SymbolRules(string BaseAsset, string QuoteAsset, bool Trading, decimal? MinTradeQuantity, decimal? MinNotionalValue, decimal? QuantityStep, int? QuantityDecimals);
 
+    /// <summary>Account-level totals from a single Unified Trading Account wallet-balance call - see
+    /// GetAccountBalanceSummaryAsync. All USD-denominated, per Bybit's own account-overview semantics.</summary>
+    public record ChildAccountBalanceSummary(decimal? Equity, decimal? WalletBalance, decimal? AvailableMargin, decimal? UnrealizedPnl);
+
     /// <summary>Price/Quantity are the order's original target values (not the filled amount — see QuantityFilled/AveragePrice for that); SharedSymbol is populated so callers can recover BaseAsset/QuoteAsset without already knowing the symbol (needed by PositionReconciliationService's open-order safety net, which discovers orders via GetAllOpenOrdersAsync rather than a known symbol).</summary>
     public record ChildOrderSnapshot(string OrderId, string? ClientOrderId, SharedOrderStatus Status, decimal? AveragePrice, decimal? QuantityFilled, SharedOrderType Type, decimal? Price, decimal Quantity, SharedSymbol? SharedSymbol);
 
@@ -146,6 +150,14 @@ namespace CryptoManager.Net.Copytrading
         /// loss threshold; nowhere else reads this today.
         /// </summary>
         Task<decimal?> GetTotalEquityAsync(CancellationToken ct);
+
+        /// <summary>
+        /// Same underlying Bybit call as GetTotalEquityAsync, exposing the rest of that response's
+        /// account-level totals (Wallet Balance, Available Margin, account-wide Unrealized P&amp;L) - used by
+        /// the Copytrading child dashboard. Null for a non-Bybit account or if the call fails, same
+        /// "can't evaluate right now" contract as GetTotalEquityAsync.
+        /// </summary>
+        Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

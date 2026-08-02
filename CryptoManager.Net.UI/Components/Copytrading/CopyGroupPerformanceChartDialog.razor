@@ -58,6 +58,7 @@
                         <circle cx="@x" cy="@_geometry.YAt(_geometry.MasterValues[_hoverIndex.Value])" r="3.5" fill="var(--mud-palette-text-secondary)" stroke="var(--mud-palette-surface)" stroke-width="2" />
                         <circle cx="@x" cy="@_geometry.YAt(_geometry.ChildValues[_hoverIndex.Value])" r="4" fill="var(--mud-palette-primary)" stroke="var(--mud-palette-surface)" stroke-width="2" />
                     }
+
                     <rect x="@_geometry.PadLProp" y="@_geometry.PadTProp" width="@_geometry.PlotW" height="@_geometry.PlotH" fill="transparent" @onmousemove="OnChartMouseMove" style="cursor:crosshair;" />
                 </svg>
                 @* SVG's own <text> element collides with Razor's reserved <text> transition tag (RZ1023:
@@ -132,7 +133,7 @@
     private int _selectedMonthIndex;
     private bool _loading;
     private int? _hoverIndex;
-    private ChartGeometry? _geometry;
+    private CopyPerformanceChartGeometry? _geometry;
 
     protected override async Task OnInitializedAsync()
     {
@@ -173,7 +174,7 @@
 
         await CopyService.GetGroupPerformanceChartAsync(async data =>
         {
-            _geometry = ChartGeometry.Build(data);
+            _geometry = CopyPerformanceChartGeometry.Build(data.Dates, data.ChildCumulativeAbs, data.MasterCumulativeAbs);
             _loading = false;
             await InvokeAsync(StateHasChanged);
         }, async error =>
@@ -199,129 +200,4 @@
     private static string FormatAbs(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("N2") + " USDT";
 
     private void Close() => MudDialog?.Close(DialogResult.Ok(true));
-
-    /// <summary>Everything needed to render the SVG, computed once per data load (not per render/hover) -
-    /// mirrors the approved Artifact mockup's SVG-path-generation math, ported to C#.</summary>
-    private sealed class ChartGeometry
-    {
-        private const int W = 640, H = 230, PadL = 40, PadR = 16, PadT = 16, PadB = 26;
-
-        // Instance wrappers so Razor markup (which binds via an instance reference, e.g. "_geometry.PadL")
-        // doesn't trip CS0176 ("member cannot be accessed with an instance reference") on the consts above.
-        public int WProp => W;
-        public int HProp => H;
-        public int PadLProp => PadL;
-        public int PadRProp => PadR;
-        public int PadTProp => PadT;
-        public int PlotW { get; } = W - PadL - PadR;
-        public int PlotH { get; } = H - PadT - PadB;
-
-        public DateTime[] Dates { get; private init; } = Array.Empty<DateTime>();
-        public decimal[] MasterValues { get; private init; } = Array.Empty<decimal>();
-        public decimal[] ChildValues { get; private init; } = Array.Empty<decimal>();
-        public string MasterPathD { get; private init; } = string.Empty;
-        public string ChildPathD { get; private init; } = string.Empty;
-        public string AreaPathD { get; private init; } = string.Empty;
-        public List<(double Y, string Label)> GridLines { get; private init; } = new();
-        public double? ZeroY { get; private init; }
-        public List<(double X, string Label)> XTicks { get; private init; } = new();
-        public double EndMasterX { get; private init; }
-        public double EndMasterY { get; private init; }
-        public double EndChildX { get; private init; }
-        public double EndChildY { get; private init; }
-        public decimal ChildBestDay { get; private init; }
-        public decimal ChildWorstDay { get; private init; }
-
-        private decimal _yMin, _yMax;
-
-        public double XAt(int i) => Dates.Length <= 1 ? PadL : PadL + (double)i / (Dates.Length - 1) * PlotW;
-        public double YAt(decimal v) => PadT + (1 - (double)((v - _yMin) / (_yMax - _yMin))) * PlotH;
-
-        public static ChartGeometry Build(ApiCopyGroupPerformanceChart data)
-        {
-            var dates = data.Dates;
-            var master = data.MasterCumulativeAbs;
-            var child = data.ChildCumulativeAbs;
-            if (dates.Length == 0)
-                return new ChartGeometry { Dates = dates, MasterValues = master, ChildValues = child };
-
-            var all = master.Concat(child).ToList();
-            var yMin = all.Min();
-            var yMax = all.Max();
-            if (yMin == yMax) { yMin -= 1; yMax += 1; }
-            var pad = (yMax - yMin) * 0.12m;
-            if (pad == 0) pad = 1;
-            yMin -= pad;
-            yMax += pad;
-
-            var plotW = PlotWConst;
-            var plotH = PlotHConst;
-
-            double XAtLocal(int i) => dates.Length <= 1 ? PadL : PadL + (double)i / (dates.Length - 1) * plotW;
-            double YAtLocal(decimal v) => PadT + (1 - (double)((v - yMin) / (yMax - yMin))) * plotH;
-            static string F(double v) => v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-
-            string PathFor(decimal[] values)
-            {
-                var sb = new System.Text.StringBuilder();
-                for (var i = 0; i < values.Length; i++)
-                {
-                    sb.Append(i == 0 ? 'M' : 'L').Append(F(XAtLocal(i))).Append(',').Append(F(YAtLocal(values[i]))).Append(' ');
-                }
-                return sb.ToString();
-            }
-
-            var childPath = PathFor(child);
-            var masterPath = PathFor(master);
-            var baseline = PadT + plotH;
-            var areaPath = childPath + $" L{F(XAtLocal(dates.Length - 1))},{baseline} L{F(XAtLocal(0))},{baseline} Z";
-
-            var gridLines = new List<(double, string)>();
-            const int steps = 4;
-            for (var s = 0; s <= steps; s++)
-            {
-                var v = yMin + (yMax - yMin) * s / steps;
-                gridLines.Add((YAtLocal(v), v.ToString("0.0") + " USDT"));
-            }
-
-            double? zeroY = yMin < 0 && yMax > 0 ? YAtLocal(0) : null;
-
-            var tickCount = Math.Min(5, dates.Length);
-            var xTicks = new List<(double, string)>();
-            for (var t = 0; t < tickCount; t++)
-            {
-                var idx = tickCount <= 1 ? 0 : (int)Math.Round((double)t / (tickCount - 1) * (dates.Length - 1));
-                xTicks.Add((XAtLocal(idx), dates[idx].ToString("dd.MM")));
-            }
-
-            var childDeltas = new List<decimal>();
-            for (var i = 1; i < child.Length; i++)
-                childDeltas.Add(child[i] - child[i - 1]);
-
-            var result = new ChartGeometry
-            {
-                Dates = dates,
-                MasterValues = master,
-                ChildValues = child,
-                MasterPathD = masterPath,
-                ChildPathD = childPath,
-                AreaPathD = areaPath,
-                GridLines = gridLines,
-                ZeroY = zeroY,
-                XTicks = xTicks,
-                EndMasterX = XAtLocal(dates.Length - 1),
-                EndMasterY = YAtLocal(master[^1]),
-                EndChildX = XAtLocal(dates.Length - 1),
-                EndChildY = YAtLocal(child[^1]),
-                ChildBestDay = childDeltas.Count > 0 ? childDeltas.Max() : 0m,
-                ChildWorstDay = childDeltas.Count > 0 ? childDeltas.Min() : 0m
-            };
-            result._yMin = yMin;
-            result._yMax = yMax;
-            return result;
-        }
-
-        private const int PlotWConst = W - PadL - PadR;
-        private const int PlotHConst = H - PadT - PadB;
-    }
 }

@@ -15,7 +15,9 @@
     [Parameter]
     public int? DecimalPlaces { get; set; }
 
-    private string FormattedValue => DecimalPlaces == null ? Value.ToString() : Math.Round(Value, DecimalPlaces.Value).ToString("F" + DecimalPlaces.Value);
+    // "N" (not "F") so the value picks up the current culture's thousands-separator/decimal-separator
+    // convention (e.g. de-DE: "1.234,56") instead of always using "." for both roles.
+    private string FormattedValue => DecimalPlaces == null ? Value.ToString() : Value.ToString("N" + DecimalPlaces.Value);
 
     public string GetPrefix() => Value > 0 ? "+" : "";
 
