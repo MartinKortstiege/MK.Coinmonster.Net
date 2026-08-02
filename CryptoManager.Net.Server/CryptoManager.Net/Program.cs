@@ -101,6 +101,7 @@ builder.Services.AddAsSingletonAndBackgroundService<MasterTrackerService>();
 builder.Services.AddAsSingletonAndBackgroundService<CopyEngineService>();
 builder.Services.AddAsSingletonAndBackgroundService<EquityGuardService>();
 builder.Services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();
+builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddSingleton<TickerSubscriptionService>();

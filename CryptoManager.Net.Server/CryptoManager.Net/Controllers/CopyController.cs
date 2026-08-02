@@ -38,6 +38,7 @@ namespace CryptoManager.Net.Controllers
         private readonly IAccountResolver _accountResolver;
         private readonly ICopyJournal _copyJournal;
         private readonly IChildTradingClientFactory _clientFactory;
+        private readonly ICopyFeeHistoryClient _feeHistoryClient;
         private readonly VolumeCalculator _volumeCalculator;
         private readonly IReconciliationTrigger _reconciliationTrigger;
         private readonly CopyTradeExecutor _executor;
@@ -48,6 +49,7 @@ namespace CryptoManager.Net.Controllers
             IAccountResolver accountResolver,
             ICopyJournal copyJournal,
             IChildTradingClientFactory clientFactory,
+            ICopyFeeHistoryClient feeHistoryClient,
             VolumeCalculator volumeCalculator,
             IReconciliationTrigger reconciliationTrigger,
             CopyTradeExecutor executor) : base(dbContext)
@@ -56,6 +58,7 @@ namespace CryptoManager.Net.Controllers
             _accountResolver = accountResolver;
             _copyJournal = copyJournal;
             _clientFactory = clientFactory;
+            _feeHistoryClient = feeHistoryClient;
             _volumeCalculator = volumeCalculator;
             _reconciliationTrigger = reconciliationTrigger;
             _executor = executor;
@@ -1172,6 +1175,231 @@ namespace CryptoManager.Net.Controllers
                 MasterCumulativeAbs = masterCumulative.ToArray(),
                 ChildCumulativeAbs = childCumulative.ToArray()
             });
+        }
+
+        /// <summary>Closed-trade reconciliation rows only - Master vs. Child, for auditing whether
+        /// Copytrading actually executed correctly. See GetOrderHistoryAsync for the same join including
+        /// still-open trades.</summary>
+        [HttpGet("groups/{id}/pnl-history")]
+        public async Task<ApiResult<ApiCopyReconciliationPage>> GetPnlHistoryAsync(int id, int childAccountId, int page = 1, int pageSize = 50)
+            => await GetReconciliationPageAsync(id, childAccountId, includeOpen: false, page, pageSize);
+
+        /// <summary>Same Master/Child reconciliation join as GetPnlHistoryAsync, but including still-open
+        /// trades (Status = Pending on those rows) - not literal individual-fill granularity, one row per
+        /// MasterTrade/CopyTrade lifecycle same as the P&amp;L tab.</summary>
+        [HttpGet("groups/{id}/order-history")]
+        public async Task<ApiResult<ApiCopyReconciliationPage>> GetOrderHistoryAsync(int id, int childAccountId, int page = 1, int pageSize = 50)
+            => await GetReconciliationPageAsync(id, childAccountId, includeOpen: true, page, pageSize);
+
+        /// <summary>
+        /// Shared implementation behind GetPnlHistoryAsync/GetOrderHistoryAsync. Joins MasterTrades and
+        /// CopyTrades by MasterTrade.ExchangeOrderId == CopyTrade.MasterOrderId (exact, already-unique key -
+        /// no time-window/heuristic matching needed), sorts the merged rows descending by whichever side's
+        /// close time (or, for a still-open row, creation time) is more recent, pages the result, and only
+        /// then fetches live fee data for the rows actually being returned - batched per distinct symbol so
+        /// a page with many rows on the same few symbols doesn't make one exchange call per row.
+        /// </summary>
+        private async Task<ApiResult<ApiCopyReconciliationPage>> GetReconciliationPageAsync(int id, int childAccountId, bool includeOpen, int page, int pageSize)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<ApiCopyReconciliationPage>.Error(error);
+
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 100);
+            var ct = HttpContext.RequestAborted;
+
+            // Grows with page - cheap, local, indexed reads (no exchange calls yet); fine for v1, see the
+            // plan's own note on a possible future keyset-pagination optimization if a group's history ever
+            // gets large enough for this to matter. +1 beyond the exact page window so HasMore can actually
+            // be computed - fetching exactly windowStart+pageSize from each side would make "is there more"
+            // unanswerable (the merge could only ever produce at most that many rows, never more, so a naive
+            // Count > windowStart+pageSize check would always be false regardless of how much real history
+            // exists beyond it).
+            var fetchCount = page * pageSize + 1;
+
+            var masterQuery = _dbContext.MasterTrades.Where(x => x.CopyGroupId == id);
+            if (!includeOpen)
+                masterQuery = masterQuery.Where(x => x.Status == MasterTradeStatus.Closed);
+            var masterRows = await masterQuery
+                .OrderByDescending(x => x.ClosedAt ?? x.CreatedAt)
+                .Take(fetchCount)
+                .AsNoTracking()
+                .ToListAsync(ct);
+
+            var childQuery = _dbContext.CopyTrades.Where(x => x.CopyLinkId == link!.Id);
+            if (!includeOpen)
+                childQuery = childQuery.Where(x => x.Status == CopyTradeStatus.Closed);
+
+            // PositionReconciliationService marks a CopyTrade Closed in two pure-bookkeeping paths - a
+            // "both sides already flat, nothing to reconcile" stale-trade cleanup, and a bootstrapped
+            // position (predates tracking) that the Master exits before ever actually getting mirrored -
+            // neither ever records a real fill, so ChildQty stays 0 and RealizedPnl stays null forever.
+            // These carry zero audit value and can vastly outnumber genuine trades (observed live: 1698 of
+            // 1777 closed rows on one link), so they're excluded here rather than in the UI. A row that DID
+            // have a real ChildQty but still has no RealizedPnl (closed outside the copy engine's own
+            // exit-handling, e.g. manually on the exchange) is kept - "we know it closed, PnL unknown" is
+            // still a meaningful audit signal.
+            childQuery = childQuery.Where(x => !(x.Status == CopyTradeStatus.Closed && x.ChildQty == 0 && x.RealizedPnl == null));
+
+            var childRows = await childQuery
+                .OrderByDescending(x => x.ClosedAt ?? x.CreatedAt)
+                .Take(fetchCount)
+                .AsNoTracking()
+                .ToListAsync(ct);
+
+            var merged = MergeAndSort(masterRows, childRows);
+
+            var windowStart = (page - 1) * pageSize;
+            var pageRows = merged.Skip(windowStart).Take(pageSize).ToList();
+            var hasMore = merged.Count > windowStart + pageSize;
+
+            // Live fee fetch, ONLY for the rows on this page, batched per distinct symbol - separately for
+            // Master (its own account) and Child (a different account).
+            var masterAccount = await _accountResolver.ResolveAsync(UserId, group!.MasterAccountId);
+            var masterFeesBySymbol = new Dictionary<string, IReadOnlyDictionary<string, decimal>>(StringComparer.OrdinalIgnoreCase);
+            if (masterAccount != null)
+            {
+                foreach (var symbolGroup in pageRows.Where(x => x.Master != null).GroupBy(x => x.Master!.Symbol))
+                {
+                    var sample = symbolGroup.First().Master!;
+                    masterFeesBySymbol[symbolGroup.Key] = await _feeHistoryClient.GetFeesByOrderIdAsync(masterAccount, group.MasterTradingMode, sample.BaseAsset, sample.QuoteAsset, limit: 100, ct);
+                }
+            }
+
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            var childFeesBySymbol = new Dictionary<string, IReadOnlyDictionary<string, decimal>>(StringComparer.OrdinalIgnoreCase);
+            if (childAccount != null)
+            {
+                foreach (var symbolGroup in pageRows.Where(x => x.Child != null).GroupBy(x => x.Child!.Symbol))
+                {
+                    var sample = symbolGroup.First().Child!;
+                    childFeesBySymbol[symbolGroup.Key] = await _feeHistoryClient.GetFeesByOrderIdAsync(childAccount, group.MasterTradingMode, sample.BaseAsset, sample.QuoteAsset, limit: 100, ct);
+                }
+            }
+
+            var items = pageRows.Select(x => BuildReconciliationRow(x.Master, x.Child, masterFeesBySymbol, childFeesBySymbol, link!.Factor)).ToList();
+
+            return ApiResult<ApiCopyReconciliationPage>.Ok(new ApiCopyReconciliationPage { Items = items, HasMore = hasMore });
+        }
+
+        /// <summary>Outer join by MasterTrade.ExchangeOrderId == CopyTrade.MasterOrderId (1:1 in practice -
+        /// already enforced by CopyTrade's own unique index on (CopyLinkId, MasterOrderId)), then sorted
+        /// descending by whichever side's ClosedAt (or CreatedAt while still open) is more recent - a
+        /// Master-only or Child-only row uses its own single available time, interleaved among the matched
+        /// rows on that same axis rather than being appended separately.</summary>
+        private static List<(MasterTrade? Master, CopyTrade? Child)> MergeAndSort(List<MasterTrade> masterRows, List<CopyTrade> childRows)
+        {
+            var childByMasterOrderId = childRows.ToLookup(x => x.MasterOrderId);
+            var matchedChildIds = new HashSet<int>();
+            var merged = new List<(MasterTrade? Master, CopyTrade? Child)>();
+            foreach (var m in masterRows)
+            {
+                var c = childByMasterOrderId[m.ExchangeOrderId].FirstOrDefault();
+                if (c != null)
+                    matchedChildIds.Add(c.Id);
+                merged.Add((m, c));
+            }
+            foreach (var c in childRows.Where(x => !matchedChildIds.Contains(x.Id)))
+                merged.Add((null, c));
+
+            return merged
+                .OrderByDescending(x =>
+                {
+                    var masterTime = x.Master?.ClosedAt ?? x.Master?.CreatedAt;
+                    var childTime = x.Child?.ClosedAt ?? x.Child?.CreatedAt;
+                    if (masterTime == null) return childTime ?? DateTime.MinValue;
+                    if (childTime == null) return masterTime.Value;
+                    return masterTime.Value > childTime.Value ? masterTime.Value : childTime.Value;
+                })
+                .ToList();
+        }
+
+        private static ApiCopyReconciliationRow BuildReconciliationRow(MasterTrade? master, CopyTrade? child,
+            Dictionary<string, IReadOnlyDictionary<string, decimal>> masterFeesBySymbol, Dictionary<string, IReadOnlyDictionary<string, decimal>> childFeesBySymbol, decimal factor)
+        {
+            decimal? masterValue = master?.ExitPrice != null ? master.Qty * master.ExitPrice.Value : null;
+            var masterNotional = master != null ? master.EntryPrice * master.Qty : 0m;
+            decimal? masterProfitPct = master?.RealizedPnl != null && masterNotional != 0
+                ? master.RealizedPnl.Value / masterNotional * 100m
+                : null;
+
+            decimal? masterFees = null;
+            var masterFeesApproximate = false;
+            if (master != null && masterFeesBySymbol.TryGetValue(master.Symbol, out var masterFeeDict))
+                (masterFees, masterFeesApproximate) = LookupMasterFee(master, masterFeeDict);
+
+            decimal? childValue = child?.ChildExitPrice != null ? child.ChildQty * child.ChildExitPrice.Value : null;
+            var childNotional = child?.ChildEntryPrice != null ? child.ChildEntryPrice.Value * child.ChildQty : 0m;
+            decimal? childProfitPct = child?.RealizedPnl != null && childNotional != 0
+                ? child.RealizedPnl.Value / childNotional * 100m
+                : null;
+
+            decimal? childFees = null;
+            if (child != null && childFeesBySymbol.TryGetValue(child.Symbol, out var childFeeDict))
+                childFees = SumKnownFees(childFeeDict, child.ChildEntryOrderId, child.ChildExitOrderId);
+
+            var status = CopyReconciliationCalculator.ComputeStatus(master != null, child != null, master?.Status, child?.Status, master?.RealizedPnl, child?.RealizedPnl, factor);
+
+            return new ApiCopyReconciliationRow
+            {
+                Symbol = master?.Symbol ?? child!.Symbol,
+                PositionSide = master?.PositionSide ?? (child!.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long),
+
+                HasMasterTrade = master != null,
+                MasterStatus = master?.Status.ToString(),
+                MasterQty = master?.Qty,
+                MasterValue = masterValue,
+                MasterProfitAbs = master?.RealizedPnl,
+                MasterProfitPct = masterProfitPct,
+                MasterFeesUsdt = masterFees,
+                MasterFeesApproximate = masterFeesApproximate,
+                MasterClosedAt = master?.ClosedAt,
+                MasterCreatedAt = master?.CreatedAt ?? default,
+
+                HasChildTrade = child != null,
+                ChildStatus = child?.Status.ToString(),
+                ChildQty = child?.ChildQty,
+                ChildValue = childValue,
+                ChildProfitAbs = child?.RealizedPnl,
+                ChildProfitPct = childProfitPct,
+                ChildFeesUsdt = childFees,
+                ChildClosedAt = child?.ClosedAt,
+                ChildCreatedAt = child?.CreatedAt ?? default,
+
+                Status = status
+            };
+        }
+
+        /// <summary>Sums entry + exit fee for the Master's close, when both are known. The exit portion is
+        /// only ever findable when the exit was detected via a real order-fill event (a real order id) - an
+        /// exit detected via the poll-based position-diff path has no real order id at all (see
+        /// MasterTrade.ExitOrderId's own doc comment), so this simply reports the entry fee alone in that
+        /// case (rather than guessing) and flags the result as approximate.</summary>
+        private static (decimal? Fee, bool Approximate) LookupMasterFee(MasterTrade master, IReadOnlyDictionary<string, decimal> feeDict)
+        {
+            decimal entryFee = 0m, exitFee = 0m;
+            var hasEntry = feeDict.TryGetValue(master.ExchangeOrderId, out entryFee);
+            var hasExit = master.ExitOrderId != null && master.ExitOrderId != master.ExchangeOrderId && feeDict.TryGetValue(master.ExitOrderId, out exitFee);
+
+            if (!hasEntry && !hasExit)
+                return (null, true);
+
+            return (entryFee + exitFee, !hasExit);
+        }
+
+        /// <summary>Sums whichever of the given order ids are actually present in the fetched fee dict - null
+        /// (not zero) only when NEITHER is found at all, so a genuinely-zero fee is never confused with
+        /// "unknown".</summary>
+        private static decimal? SumKnownFees(IReadOnlyDictionary<string, decimal> feeDict, string? entryOrderId, string? exitOrderId)
+        {
+            decimal entryFee = 0m, exitFee = 0m;
+            var hasEntry = entryOrderId != null && feeDict.TryGetValue(entryOrderId, out entryFee);
+            var hasExit = exitOrderId != null && exitOrderId != entryOrderId && feeDict.TryGetValue(exitOrderId, out exitFee);
+            if (!hasEntry && !hasExit)
+                return null;
+
+            return entryFee + exitFee;
         }
 
         [HttpGet("journal")]

@@ -38,6 +38,21 @@ namespace CryptoManager.Net.Database.Models
         public string? ChildTpOrderId { get; set; }
         public string? ChildSlOrderId { get; set; }
 
+        /// <summary>
+        /// The Child's own fill price on its most recent close (partial or final) - overwritten on every
+        /// close event, same "always reflects the latest close" convention MasterTrade.ExitPrice already
+        /// uses. Null for a trade that's never had any exit yet. Needed (alongside ChildExitOrderId) for the
+        /// Copytrading reconciliation tabs' "Child Value"/fee-lookup - previously nothing on the Child side
+        /// persisted an exit price at all, only ChildEntryPrice.
+        /// </summary>
+        [Precision(28, 8)]
+        public decimal? ChildExitPrice { get; set; }
+
+        /// <summary>The Child's own close order id from its most recent close - always a real exchange order
+        /// id (PlaceMarketOrderAsync never returns a synthetic one, unlike some Master-side exit detection
+        /// paths - see MasterTrade.ExitOrderId's own doc comment). Used to look up this close's real fee.</summary>
+        public string? ChildExitOrderId { get; set; }
+
         [Precision(28, 8)]
         public decimal? TpPrice { get; set; }
         [Precision(28, 8)]

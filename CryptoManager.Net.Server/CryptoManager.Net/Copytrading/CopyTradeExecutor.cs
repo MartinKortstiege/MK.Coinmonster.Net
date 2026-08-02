@@ -571,6 +571,16 @@ namespace CryptoManager.Net.Copytrading
                     ? (exitPrice.Value - trade.ChildEntryPrice.Value) * childQtyForTrade * direction
                     : null;
 
+                // Overwritten on every close (partial or final), same "always reflects the latest close"
+                // convention MasterTrade.ExitPrice/ExitOrderId already use - only when the fill is actually
+                // confirmed, matching realizedPnl's own null-guard just above (an unconfirmed close shouldn't
+                // clobber a previously-known price/order-id with a guess).
+                if (exitPrice != null)
+                {
+                    trade.ChildExitPrice = exitPrice.Value;
+                    trade.ChildExitOrderId = orderId;
+                }
+
                 if (isFullyClosingThisTrade)
                 {
                     trade.Status = CopyTradeStatus.Closed;
