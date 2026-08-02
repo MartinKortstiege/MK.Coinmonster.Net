@@ -69,7 +69,22 @@ namespace CryptoManager.Net.Copytrading
             var group = link.CopyGroup;
 
             var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.MasterOrderId == evt.ExchangeOrderId, ct);
-            if (trade != null && trade.Status != CopyTradeStatus.Pending)
+            // "AutoRecoveryWaitingForBetterPrice" is deliberately NOT treated as finished, unlike every other
+            // terminal status/reason below - it means "the price wasn't favorable that one time", not "this
+            // was mirrored (or genuinely rejected) and is done". PositionReconciliationService's own opportunistic
+            // recovery (TryOpportunisticAutomaticRecoveryAsync) republishes a synthetic EntryFilled event with
+            // the SAME ExchangeOrderId every sweep for as long as Master's position size doesn't change (by
+            // design - see that method's own doc comment on why the id is stable), specifically so a later
+            // sweep gets a fresh look once the price does turn favorable. Without this exclusion, the FIRST
+            // unfavorable evaluation would permanently "use up" that id via the generic duplicate-guard below,
+            // and no later sweep - however favorable the price - could ever get back in: confirmed live as
+            // 2,240+ silently self-rejected "DuplicateEvent" retries over 6h on a link stuck exactly this way,
+            // even though the price had since turned favorable. Falling through here re-runs the normal
+            // RequiresManualSync/EvaluateAutomaticRecoveryAsync check further down against a fresh live price,
+            // reusing this same row (it never got past that gate before, so ChildEntryOrderId is still null -
+            // a completely ordinary "fresh entry" path, not a resume-after-crash one).
+            var isStillWaitingForBetterPrice = trade?.Status == CopyTradeStatus.Rejected && trade.RejectReasonCode == "AutoRecoveryWaitingForBetterPrice";
+            if (trade != null && trade.Status != CopyTradeStatus.Pending && !isStillWaitingForBetterPrice)
             {
                 // Already-finished trade for this exact master order — a redelivered/duplicate event.
                 await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { Reason = "DuplicateEvent" }, ct);
