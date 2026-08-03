@@ -1,0 +1,126 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject FuturesService FuturesService
+
+<MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+    <MudText Typo="Typo.subtitle2">Trading Calendar</MudText>
+    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+        <MudSwitch T="bool" Value="_profitOnly" ValueChanged="@((bool v) => _profitOnly = v)" Color="Color.Primary" Size="Size.Small" Label="Profit Only" LabelPlacement="Placement.Start" />
+    </MudStack>
+</MudStack>
+
+<MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ChevronLeft" OnClick="PrevMonthAsync" />
+    <MudText Typo="Typo.body2" Style="font-weight:600;">@(new DateTime(_year, _month, 1).ToString("MMMM yyyy"))</MudText>
+    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ChevronRight" OnClick="NextMonthAsync" />
+</MudStack>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else
+{
+    <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;">
+        @foreach (var label in _dayLabels)
+        {
+            <div class="mud-text-secondary" style="text-align:center; font-size:0.7rem;">@label</div>
+        }
+        @for (var i = 0; i < _leadingBlanks; i++)
+        {
+            <div></div>
+        }
+        @for (var day = 1; day <= _daysInMonth; day++)
+        {
+            var date = new DateTime(_year, _month, day);
+            var pnl = _pnlByDay.TryGetValue(date, out var v) ? v : (decimal?)null;
+            var isToday = date == DateTime.UtcNow.Date;
+            var hide = _profitOnly && pnl is <= 0m;
+            <div style="@CellStyle(isToday)">
+                <div style="font-size:0.7rem;" class="mud-text-secondary">@day</div>
+                @if (pnl != null && !hide)
+                {
+                    <div style="font-size:0.68rem; font-weight:600;" class="@(pnl >= 0 ? "val-pos" : "val-neg")">@FormatPnl(pnl.Value)</div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int? ApiKeyId { get; set; }
+    [Parameter] public bool Active { get; set; }
+
+    private readonly string[] _dayLabels = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+
+    private int _year = DateTime.UtcNow.Year;
+    private int _month = DateTime.UtcNow.Month;
+    private bool _profitOnly;
+    private bool _loading;
+    private Dictionary<DateTime, decimal> _pnlByDay = new();
+    private int? _loadedForApiKeyId;
+    private int _loadedYear;
+    private int _loadedMonth;
+
+    private int _daysInMonth => DateTime.DaysInMonth(_year, _month);
+    private int _leadingBlanks => (int)new DateTime(_year, _month, 1).DayOfWeek;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Active || ApiKeyId == null)
+            return;
+
+        if (ApiKeyId != _loadedForApiKeyId || _year != _loadedYear || _month != _loadedMonth)
+        {
+            _loadedForApiKeyId = ApiKeyId;
+            _loadedYear = _year;
+            _loadedMonth = _month;
+            await LoadAsync();
+        }
+    }
+
+    private async Task PrevMonthAsync()
+    {
+        var d = new DateTime(_year, _month, 1).AddMonths(-1);
+        _year = d.Year;
+        _month = d.Month;
+        await LoadAsync();
+    }
+
+    private async Task NextMonthAsync()
+    {
+        var d = new DateTime(_year, _month, 1).AddMonths(1);
+        _year = d.Year;
+        _month = d.Month;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loading = true;
+        _loadedYear = _year;
+        _loadedMonth = _month;
+        StateHasChanged();
+
+        await FuturesService.GetCalendarAsync(
+            data =>
+            {
+                _pnlByDay = data.ToDictionary(x => x.Date, x => x.RealizedPnl);
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask,
+            ApiKeyId.Value, _year, _month);
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private static string CellStyle(bool isToday) =>
+        "min-height:44px; border-radius:4px; padding:2px; text-align:center;" +
+        (isToday ? " border:1px solid var(--mud-palette-primary);" : " border:1px solid transparent;");
+
+    private static string FormatPnl(decimal v) => (v >= 0 ? "+" : "") + v.ToString("N2");
+}

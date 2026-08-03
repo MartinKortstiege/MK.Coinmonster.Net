@@ -396,6 +396,37 @@ namespace CryptoManager.Net.Copytrading
             return new ChildAccountBalanceSummary(balance.TotalEquity, balance.TotalWalletBalance, balance.TotalAvailableBalance, balance.TotalPerpUnrealizedPnl);
         }
 
+        public async Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct)
+        {
+            if (!string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+                return (null, null);
+
+            var result = await _client.Bybit.V5Api.Trading.GetClosedProfitLossAsync(Category.Linear, null, startTime, endTime, 100, cursor, ct);
+            if (!result.Success)
+            {
+                _logger.LogWarning("Failed to get closed PnL for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                return (null, null);
+            }
+
+            _logger.LogInformation("GetClosedPnlAsync account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
+                _account.Id, startTime, endTime, cursor, result.Data.List.Count(), result.Data.NextPageCursor);
+
+            var items = result.Data.List.Select(x => new ClosedPnlEntry(
+                x.OrderId,
+                x.Symbol,
+                x.Side == OrderSide.Buy ? SharedOrderSide.Buy : SharedOrderSide.Sell,
+                x.ClosedSize,
+                x.AverageEntryPrice,
+                x.AverageExitPrice,
+                x.ClosedPnl,
+                x.OpenFee,
+                x.CloseFee,
+                x.CreateTime,
+                x.UpdateTime)).ToList();
+
+            return (items, result.Data.NextPageCursor);
+        }
+
         public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {
             if (_tradingMode == TradingMode.Spot)

@@ -1,0 +1,117 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@using CryptoExchange.Net.SharedApis
+@inject FuturesService FuturesService
+
+<MudTable T="ApiFuturesTradeRow" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+          FixedHeader="true" Height="calc(100vh - 380px)">
+    <HeaderContent>
+        <MudTh Style="width:1%"></MudTh>
+        <MudTh>Symbol</MudTh>
+        <MudTh>Quantity</MudTh>
+        <MudTh>Value</MudTh>
+        <MudTh>Gewinn</MudTh>
+        <MudTh>Fees</MudTh>
+        <MudTh>Open time</MudTh>
+        <MudTh>Close time</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Status">
+            <MudTooltip Text="@(context.Status == ApiFuturesTradeStatus.Open ? "Noch offen" : "Geschlossen")">
+                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@(context.Status == ApiFuturesTradeStatus.Open ? Color.Warning : Color.Success)" Size="Size.Small" />
+            </MudTooltip>
+        </MudTd>
+        <MudTd DataLabel="Symbol">
+            <MudStack Spacing="0">
+                <MudText Typo="Typo.body2">@context.Symbol</MudText>
+                <MudText Typo="Typo.caption" Color="@(context.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.PositionSide</MudText>
+            </MudStack>
+        </MudTd>
+        <MudTd DataLabel="Quantity">@context.Qty.ToString("0.########")</MudTd>
+        <MudTd DataLabel="Value">@CopyReconciliationDisplay.FormatMoney(context.Value)</MudTd>
+        <MudTd DataLabel="Gewinn">
+            <MudStack Spacing="0">
+                <MudText Typo="Typo.body2" Color="@CopyReconciliationDisplay.PnlColor(context.ProfitAbs)">@CopyReconciliationDisplay.FormatMoney(context.ProfitAbs)</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">@CopyReconciliationDisplay.FormatPct(context.ProfitPct)</MudText>
+            </MudStack>
+        </MudTd>
+        <MudTd DataLabel="Fees">@CopyReconciliationDisplay.FormatMoney((context.OpenFee ?? 0m) + (context.CloseFee ?? 0m))</MudTd>
+        <MudTd DataLabel="Open time">@CopyReconciliationDisplay.FormatTime(context.OpenTime)</MudTd>
+        <MudTd DataLabel="Close time">@CopyReconciliationDisplay.FormatTime(context.CloseTime)</MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>Keine Trades</MudText>
+    </NoRecordsContent>
+</MudTable>
+
+@if (_hasMore)
+{
+    <MudStack Row="true" Justify="Justify.Center" Class="pa-2">
+        <MudButton Variant="Variant.Text" Disabled="_loading" OnClick="LoadMoreAsync">Load more</MudButton>
+    </MudStack>
+}
+
+@code {
+    [Parameter] public int? ApiKeyId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public bool IncludeOpen { get; set; }
+
+    private const int PageSize = 50;
+
+    private List<ApiFuturesTradeRow> _rows = new();
+    private bool _loading;
+    private bool _hasMore;
+    private int _page = 1;
+    private int? _loadedForApiKeyId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Active && ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        {
+            _loadedForApiKeyId = ApiKeyId;
+            _page = 1;
+            _rows = new();
+            await LoadAsync(replace: true);
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        _page++;
+        await LoadAsync(replace: false);
+    }
+
+    private async Task LoadAsync(bool replace)
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loading = true;
+        StateHasChanged();
+
+        if (IncludeOpen)
+        {
+            await FuturesService.GetOrderHistoryAsync(
+                data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyId.Value, _page, PageSize);
+        }
+        else
+        {
+            await FuturesService.GetPnlHistoryAsync(
+                data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyId.Value, _page, PageSize);
+        }
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private void ApplyPage(ApiFuturesTradePage data, bool replace)
+    {
+        _rows = replace ? data.Items.ToList() : _rows.Concat(data.Items).ToList();
+        _hasMore = data.HasMore;
+    }
+}

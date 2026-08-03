@@ -1,0 +1,338 @@
+using CryptoClients.Net.Models;
+using CryptoExchange.Net.Objects.Errors;
+using CryptoExchange.Net.SharedApis;
+using CryptoManager.Net.Copytrading;
+using CryptoManager.Net.Database;
+using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Database.Services;
+using CryptoManager.Net.Futures;
+using CryptoManager.Net.Models.Response;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace CryptoManager.Net.Controllers
+{
+    /// <summary>
+    /// Dashboard for a plain (non-Copytrading) Futures account - one tile per configured UserApiKey, and a
+    /// detail page with the same kind of tiles/chart/calendar/per-coin breakdown Copytrading's Child
+    /// dashboard has, backed by FuturesTrade rows that FuturesTradeSyncService syncs on-demand (called at
+    /// the top of every endpoint here that needs trade history) rather than a live background tracker.
+    /// </summary>
+    [ApiController]
+    [Route("[controller]")]
+    public class FuturesController : ApiController
+    {
+        // UserApiKey has no persisted TradingMode - same "Bybit Linear Futures in practice" simplification
+        // already established throughout Copytrading (see CopyGroup.MasterTradingMode's own doc comments).
+        private const TradingMode Mode = TradingMode.PerpetualLinear;
+
+        private readonly IAccountResolver _accountResolver;
+        private readonly IChildTradingClientFactory _clientFactory;
+        private readonly FuturesTradeSyncService _syncService;
+
+        public FuturesController(TrackerContext dbContext, IAccountResolver accountResolver, IChildTradingClientFactory clientFactory, FuturesTradeSyncService syncService) : base(dbContext)
+        {
+            _accountResolver = accountResolver;
+            _clientFactory = clientFactory;
+            _syncService = syncService;
+        }
+
+        private async Task<(UserApiKey? Account, ApiError? Error)> ResolveAccountAsync(int apiKeyId)
+        {
+            var account = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Id == apiKeyId).AsNoTracking().SingleOrDefaultAsync();
+            if (account == null)
+                return (null, ApiErrors.NoApiKeyConfigured);
+
+            return (account, null);
+        }
+
+        [HttpGet("apikeys")]
+        public async Task<ApiResult<IEnumerable<ApiFuturesAccountSummary>>> ListAccountsAsync()
+        {
+            var accounts = await _dbContext.UserApiKeys
+                .Where(x => x.UserId == UserId && !x.Invalid)
+                .OrderBy(x => x.Exchange).ThenBy(x => x.Name)
+                .AsNoTracking()
+                .ToListAsync();
+
+            return ApiResult<IEnumerable<ApiFuturesAccountSummary>>.Ok(accounts.Select(x => new ApiFuturesAccountSummary
+            {
+                ApiKeyId = x.Id,
+                Name = x.Name,
+                Exchange = x.Exchange,
+                Environment = x.Environment ?? string.Empty
+            }));
+        }
+
+        [HttpGet("apikeys/{id}/balance")]
+        public async Task<ApiResult<ApiChildAccountBalance>> GetBalanceAsync(int id)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<ApiChildAccountBalance>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            var client = _clientFactory.Create(account!, Mode);
+
+            try
+            {
+                var summary = await client.GetAccountBalanceSummaryAsync(ct);
+                var positions = await client.GetPositionsAsync(ct);
+                var activatedCoins = positions.Where(x => x.PositionSize != 0).Select(x => x.Symbol).Distinct().Count();
+
+                if (summary == null)
+                    return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false, ActivatedCoins = activatedCoins });
+
+                return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance
+                {
+                    Available = true,
+                    Equity = summary.Equity,
+                    WalletBalance = summary.WalletBalance,
+                    AvailableMargin = summary.AvailableMargin,
+                    UnrealizedPnl = summary.UnrealizedPnl,
+                    ActivatedCoins = activatedCoins
+                });
+            }
+            catch (Exception)
+            {
+                return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false });
+            }
+        }
+
+        [HttpGet("apikeys/{id}/performance")]
+        public async Task<ApiResult<ApiFuturesPerformance>> GetPerformanceAsync(int id)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<ApiFuturesPerformance>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            await _syncService.SyncAsync(account!, Mode, ct);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            var firstTrade = await _dbContext.FuturesTrades.Where(x => x.UserApiKeyId == id).OrderBy(x => x.CloseTime).Select(x => (DateTime?)x.CloseTime).FirstOrDefaultAsync(ct);
+            var ageDays = Math.Max(1, (todayUtc - (firstTrade ?? todayUtc).Date).Days);
+
+            var closed = await _dbContext.FuturesTrades
+                .Where(x => x.UserApiKeyId == id)
+                .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.CloseTime })
+                .ToListAsync(ct);
+
+            var sinceStartAbs = closed.Sum(x => x.RealizedPnl);
+            var sinceStartNotional = closed.Sum(x => x.EntryPrice * x.Qty);
+            var sinceStartPct = sinceStartNotional > 0 ? sinceStartAbs / sinceStartNotional * 100m : (decimal?)null;
+
+            var today = closed.Where(x => x.CloseTime >= todayUtc).ToList();
+            var todayAbs = today.Sum(x => x.RealizedPnl);
+            var todayNotional = today.Sum(x => x.EntryPrice * x.Qty);
+            var todayPct = todayNotional > 0 ? todayAbs / todayNotional * 100m : (decimal?)null;
+
+            return ApiResult<ApiFuturesPerformance>.Ok(new ApiFuturesPerformance
+            {
+                ApiKeyId = id,
+                SinceStartAbs = sinceStartAbs,
+                SinceStartPct = sinceStartPct,
+                TodayAbs = todayAbs,
+                TodayPct = todayPct,
+                AvgDailyProfit = sinceStartAbs / ageDays
+            });
+        }
+
+        [HttpGet("apikeys/{id}/performance-chart")]
+        public async Task<ApiResult<ApiFuturesPerformanceChart>> GetPerformanceChartAsync(int id, string period = "30d", int? year = null, int? month = null)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<ApiFuturesPerformanceChart>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            await _syncService.SyncAsync(account!, Mode, ct);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            DateTime startDate, endDate;
+            switch (period)
+            {
+                case "7d":
+                    startDate = todayUtc.AddDays(-6);
+                    endDate = todayUtc;
+                    break;
+                case "90d":
+                    startDate = todayUtc.AddDays(-89);
+                    endDate = todayUtc;
+                    break;
+                case "month":
+                    if (year == null || month == null)
+                        return ApiResult<ApiFuturesPerformanceChart>.Error(ErrorType.InvalidParameter, null, "year and month are required for period=month");
+                    startDate = new DateTime(year.Value, month.Value, 1, 0, 0, 0, DateTimeKind.Utc);
+                    endDate = startDate.AddMonths(1).AddDays(-1);
+                    break;
+                case "all":
+                    var firstTrade = await _dbContext.FuturesTrades.Where(x => x.UserApiKeyId == id).OrderBy(x => x.CloseTime).Select(x => (DateTime?)x.CloseTime).FirstOrDefaultAsync(ct);
+                    startDate = (firstTrade ?? todayUtc).Date;
+                    endDate = todayUtc;
+                    break;
+                case "30d":
+                default:
+                    startDate = todayUtc.AddDays(-29);
+                    endDate = todayUtc;
+                    break;
+            }
+
+            var daily = await _dbContext.FuturesTrades
+                .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
+                .GroupBy(x => x.CloseTime.Date)
+                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
+                .ToListAsync(ct);
+            var byDate = daily.ToDictionary(x => x.Date, x => x.Total);
+
+            var dates = new List<DateTime>();
+            var cumulative = new List<decimal>();
+            var running = 0m;
+            for (var day = startDate; day <= endDate; day = day.AddDays(1))
+            {
+                running += byDate.GetValueOrDefault(day, 0m);
+                dates.Add(day);
+                cumulative.Add(running);
+            }
+
+            return ApiResult<ApiFuturesPerformanceChart>.Ok(new ApiFuturesPerformanceChart
+            {
+                ApiKeyId = id,
+                Dates = dates.ToArray(),
+                CumulativeAbs = cumulative.ToArray()
+            });
+        }
+
+        [HttpGet("apikeys/{id}/calendar")]
+        public async Task<ApiResult<IEnumerable<ApiFuturesCalendarDay>>> GetCalendarAsync(int id, int year, int month)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            await _syncService.SyncAsync(account!, Mode, ct);
+
+            var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+            var endDate = startDate.AddMonths(1).AddDays(-1);
+
+            var days = await _dbContext.FuturesTrades
+                .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
+                .GroupBy(x => x.CloseTime.Date)
+                .Select(g => new ApiFuturesCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
+                .ToListAsync(ct);
+
+            return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(days);
+        }
+
+        [HttpGet("apikeys/{id}/pnl-by-symbol")]
+        public async Task<ApiResult<IEnumerable<ApiFuturesSymbolPnl>>> GetPnlBySymbolAsync(int id, string period = "7d")
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiFuturesSymbolPnl>>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            await _syncService.SyncAsync(account!, Mode, ct);
+
+            var todayUtc = DateTime.UtcNow.Date;
+            DateTime? startDate = period switch
+            {
+                "1d" => todayUtc,
+                "7d" => todayUtc.AddDays(-6),
+                "30d" => todayUtc.AddDays(-29),
+                _ => null // "all"
+            };
+
+            var query = _dbContext.FuturesTrades.Where(x => x.UserApiKeyId == id);
+            if (startDate != null)
+                query = query.Where(x => x.CloseTime.Date >= startDate.Value);
+
+            var bySymbol = await query
+                .GroupBy(x => x.Symbol)
+                .Select(g => new ApiFuturesSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
+                .ToListAsync(ct);
+
+            return ApiResult<IEnumerable<ApiFuturesSymbolPnl>>.Ok(bySymbol.OrderByDescending(x => Math.Abs(x.RealizedPnl)));
+        }
+
+        /// <summary>Closed trades only - the P&amp;L tab.</summary>
+        [HttpGet("apikeys/{id}/pnl-history")]
+        public async Task<ApiResult<ApiFuturesTradePage>> GetPnlHistoryAsync(int id, int page = 1, int pageSize = 50)
+            => await GetTradePageAsync(id, includeOpen: false, page, pageSize);
+
+        /// <summary>Closed trades plus this account's currently-open positions (Status = Open) - the
+        /// Orderhistory tab.</summary>
+        [HttpGet("apikeys/{id}/order-history")]
+        public async Task<ApiResult<ApiFuturesTradePage>> GetOrderHistoryAsync(int id, int page = 1, int pageSize = 50)
+            => await GetTradePageAsync(id, includeOpen: true, page, pageSize);
+
+        private async Task<ApiResult<ApiFuturesTradePage>> GetTradePageAsync(int id, bool includeOpen, int page, int pageSize)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<ApiFuturesTradePage>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            await _syncService.SyncAsync(account!, Mode, ct);
+
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 100);
+
+            var closedQuery = _dbContext.FuturesTrades.Where(x => x.UserApiKeyId == id);
+            var totalClosed = await closedQuery.CountAsync(ct);
+            var windowStart = (page - 1) * pageSize;
+
+            var closedRows = await closedQuery
+                .OrderByDescending(x => x.CloseTime)
+                .Skip(windowStart)
+                .Take(pageSize)
+                .AsNoTracking()
+                .ToListAsync(ct);
+
+            var items = closedRows.Select(x => new ApiFuturesTradeRow
+            {
+                Symbol = x.Symbol,
+                PositionSide = x.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long,
+                Qty = x.Qty,
+                Value = x.Qty * x.ExitPrice,
+                ProfitAbs = x.RealizedPnl,
+                ProfitPct = x.EntryPrice * x.Qty > 0 ? x.RealizedPnl / (x.EntryPrice * x.Qty) * 100m : null,
+                OpenFee = x.OpenFee,
+                CloseFee = x.CloseFee,
+                OpenTime = x.OpenTime,
+                CloseTime = x.CloseTime,
+                Status = ApiFuturesTradeStatus.Closed
+            }).ToList();
+
+            var hasMore = totalClosed > windowStart + pageSize;
+
+            // Open positions are only shown on page 1 of the Orderhistory tab - they're "right now" state,
+            // not part of the closed-history pagination window.
+            if (includeOpen && page == 1)
+            {
+                try
+                {
+                    var client = _clientFactory.Create(account!, Mode);
+                    var positions = await client.GetPositionsAsync(ct);
+                    var openRows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturesTradeRow
+                    {
+                        Symbol = x.Symbol,
+                        PositionSide = x.PositionSide,
+                        Qty = Math.Abs(x.PositionSize),
+                        Value = x.AverageOpenPrice != null ? Math.Abs(x.PositionSize) * x.AverageOpenPrice.Value : null,
+                        ProfitAbs = x.UnrealizedPnl,
+                        Status = ApiFuturesTradeStatus.Open
+                    });
+                    items = openRows.Concat(items).ToList();
+                }
+                catch (Exception)
+                {
+                    // Best-effort - closed history still renders even if the live positions call fails.
+                }
+            }
+
+            return ApiResult<ApiFuturesTradePage>.Ok(new ApiFuturesTradePage { Items = items, HasMore = hasMore });
+        }
+    }
+}

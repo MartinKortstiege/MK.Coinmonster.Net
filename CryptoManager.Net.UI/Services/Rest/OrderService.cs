@@ -149,25 +149,5 @@ namespace CryptoManager.Net.UI.Services.Rest
 
             await GetPageAsync("trades", onSuccess, onError ?? (x => NotifyError("Get User Trades", x)), true, parameters);
         }
-
-        public async Task GetTradeHistoryAsync(
-            Func<IEnumerable<ApiTradeHistoryItem>, Task> onSuccess,
-            Func<ApiError, Task>? onError,
-            int apiKeyId,
-            string? symbol = null,
-            int? limit = null)
-        {
-            var parameters = new Dictionary<string, string>
-            {
-                { "apiKeyId", apiKeyId.ToString() }
-            };
-
-            if (!string.IsNullOrWhiteSpace(symbol))
-                parameters.Add("symbol", symbol);
-            if (limit.HasValue)
-                parameters.Add("limit", limit.Value.ToString());
-
-            await GetAsync("trades/history", onSuccess, onError ?? (x => NotifyError("Get Trade History", x)), true, parameters);
-        }
     }
 }

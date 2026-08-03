@@ -1,0 +1,77 @@
+@page "/futures/dashboard"
+@attribute [Authorize]
+
+@inject FuturesService FuturesService
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Futures
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Futures Dashboard | CryptoManager.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudText Typo="Typo.h6" Class="mb-4">Futures Dashboard</MudText>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve API keys</MudText>
+}
+else if (_accounts.Count == 0)
+{
+    <MudText>No API keys configured</MudText>
+}
+else
+{
+    <MudTabs Rounded="true" ApplyEffectsToContainer="true">
+        <MudTabPanel Text="@($"Live Accounts ({LiveAccounts.Count})")">
+            <FuturesAccountGrid Accounts="LiveAccounts" EmptyText="No Live accounts configured" />
+        </MudTabPanel>
+        <MudTabPanel Text="@($"Demo Accounts ({DemoAccounts.Count})")">
+            <FuturesAccountGrid Accounts="DemoAccounts" EmptyText="No Demo accounts configured" />
+        </MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    private List<ApiFuturesAccountSummary> _accounts = new();
+    private bool _loading = true;
+    private bool _connectionIssues;
+
+    private List<BreadcrumbItem> _breadcrumbs = new()
+    {
+        new BreadcrumbItem("Futures", href: "/futures/dashboard"),
+    };
+
+    // "live" is the exact Environment value the ApiKey dialog stores for a real-money Bybit account (vs
+    // "demo"/"testnet") - everything not live is grouped under Demo, per the explicit ask ("Alle anderen
+    // Accounts"). MudTabs' first panel (Live) is active by default, matching the ask.
+    private List<ApiFuturesAccountSummary> LiveAccounts => _accounts.Where(x => string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase)).ToList();
+    private List<ApiFuturesAccountSummary> DemoAccounts => _accounts.Where(x => !string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await FuturesService.GetAccountsAsync(
+            async data =>
+            {
+                _accounts = data.ToList();
+                _connectionIssues = false;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            async error =>
+            {
+                _connectionIssues = true;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            });
+    }
+}

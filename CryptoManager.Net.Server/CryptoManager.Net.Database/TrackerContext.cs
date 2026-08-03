@@ -28,6 +28,7 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyLinkSymbolBlock> CopyLinkSymbolBlocks { get; set; }
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
         public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
+        public DbSet<FuturesTrade> FuturesTrades { get; set; }
 
         protected TrackerContext()
         {

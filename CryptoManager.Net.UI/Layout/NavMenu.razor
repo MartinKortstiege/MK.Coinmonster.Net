@@ -15,8 +15,7 @@
         <MudNavLink Href="/Exchanges" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Web">Exchanges</MudNavLink>
     </MudNavGroup>
     <MudNavGroup Title="Futures" Icon="@Icons.Material.Filled.ShowChart" Expanded="true">
-        <MudNavLink Href="/futurebalances" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalance">Balances</MudNavLink>
-        <MudNavLink Href="/trades" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ListAlt">Trades</MudNavLink>
+        <MudNavLink Href="/futures/dashboard" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
     </MudNavGroup>
     @* MudNavGroup has no Href - its whole header is only ever an expand/collapse toggle, with no way to
        also make it a link. The dashboard now lives at the group's own root ("/copytrading"), so the header

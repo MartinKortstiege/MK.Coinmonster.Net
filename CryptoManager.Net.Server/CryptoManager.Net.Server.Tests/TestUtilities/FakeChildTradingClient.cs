@@ -58,6 +58,17 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         /// for the Copytrading child dashboard tests.</summary>
         public Dictionary<int, ChildAccountBalanceSummary?> BalanceSummaryByAccountId { get; } = new();
 
+        /// <summary>Simulated Bybit Closed PnL history, keyed by account id - GetClosedPnlAsync returns all
+        /// entries whose CloseTime is &gt;= the requested startTime, in one page (no cursor pagination
+        /// simulated - tests seed however many rows they need). Absent key means "call failed" (null Items),
+        /// same convention as BalanceSummaryByAccountId's absent-key handling elsewhere.</summary>
+        public Dictionary<int, List<ClosedPnlEntry>> ClosedPnlByAccountId { get; } = new();
+
+        /// <summary>Every GetClosedPnlAsync call's requested startTime, in order - lets
+        /// FuturesTradeSyncService tests assert the watermark actually advances between sync calls instead
+        /// of always requesting from the same (or an unbounded) point.</summary>
+        public List<DateTime?> ClosedPnlStartTimeCallLog { get; } = new();
+
         private int _nextOrderId = 1;
         public string NextOrderId() => (_nextOrderId++).ToString();
 
@@ -231,6 +242,17 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct)
             => Task.FromResult(_state.BalanceSummaryByAccountId.TryGetValue(_accountId, out var summary) ? summary : null);
+
+        public Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct)
+        {
+            _state.ClosedPnlStartTimeCallLog.Add(startTime);
+
+            if (!_state.ClosedPnlByAccountId.TryGetValue(_accountId, out var entries))
+                return Task.FromResult<(IReadOnlyList<ClosedPnlEntry>?, string?)>((null, null));
+
+            IReadOnlyList<ClosedPnlEntry> filtered = entries.Where(x => x.CloseTime >= startTime && x.CloseTime <= endTime).ToList();
+            return Task.FromResult<(IReadOnlyList<ClosedPnlEntry>?, string?)>((filtered, null));
+        }
 
         public Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {

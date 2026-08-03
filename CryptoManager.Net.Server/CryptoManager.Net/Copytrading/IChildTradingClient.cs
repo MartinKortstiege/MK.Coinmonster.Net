@@ -11,6 +11,11 @@ namespace CryptoManager.Net.Copytrading
     /// GetAccountBalanceSummaryAsync. All USD-denominated, per Bybit's own account-overview semantics.</summary>
     public record ChildAccountBalanceSummary(decimal? Equity, decimal? WalletBalance, decimal? AvailableMargin, decimal? UnrealizedPnl);
 
+    /// <summary>One closed position from Bybit's own Closed PnL history - see GetClosedPnlAsync. Already
+    /// fully aggregated by the exchange (avg entry/exit price, total realized PnL) - no FIFO fill-matching
+    /// needed, unlike MasterTradeTracker's event-driven approach.</summary>
+    public record ClosedPnlEntry(string ExchangeOrderId, string Symbol, SharedOrderSide Side, decimal Qty, decimal EntryPrice, decimal ExitPrice, decimal RealizedPnl, decimal? OpenFee, decimal? CloseFee, DateTime OpenTime, DateTime CloseTime);
+
     /// <summary>Price/Quantity are the order's original target values (not the filled amount — see QuantityFilled/AveragePrice for that); SharedSymbol is populated so callers can recover BaseAsset/QuoteAsset without already knowing the symbol (needed by PositionReconciliationService's open-order safety net, which discovers orders via GetAllOpenOrdersAsync rather than a known symbol).</summary>
     public record ChildOrderSnapshot(string OrderId, string? ClientOrderId, SharedOrderStatus Status, decimal? AveragePrice, decimal? QuantityFilled, SharedOrderType Type, decimal? Price, decimal Quantity, SharedSymbol? SharedSymbol);
 
@@ -158,6 +163,21 @@ namespace CryptoManager.Net.Copytrading
         /// "can't evaluate right now" contract as GetTotalEquityAsync.
         /// </summary>
         Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct);
+
+        /// <summary>
+        /// Bybit-native call to the Closed PnL history endpoint (/v5/position/closed-pnl) - used by
+        /// FuturesTradeSyncService to catch up a plain (non-Copytrading) account's own trade history
+        /// on-demand. Unlike every other member here, this is account-wide, not per-symbol - the caller
+        /// doesn't know in advance which symbols this account has traded, so the exchange's own "all
+        /// symbols" mode (no symbol filter) is used. Cursor-paginated: pass the previous call's NextCursor
+        /// to continue; null NextCursor means no more pages. Null Items (not an empty list) on
+        /// failure/non-Bybit account - callers must treat that as "couldn't sync right now", not "no trades".
+        /// startTime and endTime are both required and the interval between them must not exceed 7 days -
+        /// confirmed live: Bybit silently ignores a lone startTime with no endTime and falls back to its own
+        /// default (the last 7 days), so a caller wanting older history MUST loop in &lt;=7-day windows
+        /// itself (see FuturesTradeSyncService.SyncAsync) rather than passing one wide startTime.
+        /// </summary>
+        Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

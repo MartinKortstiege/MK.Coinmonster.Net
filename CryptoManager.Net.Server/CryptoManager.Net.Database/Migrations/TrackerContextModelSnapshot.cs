@@ -537,6 +537,74 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("FiatPrices");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.FuturesTrade", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("CloseFee")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<DateTime>("CloseTime")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("EntryPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("ExchangeOrderId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal>("ExitPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("OpenFee")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<DateTime>("OpenTime")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("Qty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("QuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal>("RealizedPnl")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UserApiKeyId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserApiKeyId", "ExchangeOrderId")
+                        .IsUnique();
+
+                    b.ToTable("FuturesTrades");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.MasterTrade", b =>
                 {
                     b.Property<int>("Id")
@@ -1191,6 +1259,17 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyLink");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.FuturesTrade", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "UserApiKey")
+                        .WithMany()
+                        .HasForeignKey("UserApiKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserApiKey");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.MasterTrade", b =>

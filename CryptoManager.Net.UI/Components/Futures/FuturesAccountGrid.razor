@@ -1,0 +1,28 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@inject NavigationManager NavigationManager
+
+@if (Accounts.Count == 0)
+{
+    <MudText>@EmptyText</MudText>
+}
+else
+{
+    <MudGrid Spacing="3">
+        @foreach (var account in Accounts)
+        {
+            <MudItem xs="12" sm="6" md="4" @key="account.ApiKeyId">
+                <MudPaper Class="pa-0" Style="height:100%; cursor:pointer;" @onclick="@(() => OpenAccount(account))">
+                    <FuturesAccountStatsCard Account="account" />
+                </MudPaper>
+            </MudItem>
+        }
+    </MudGrid>
+}
+
+@code {
+    [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> Accounts { get; set; } = new();
+    [Parameter] public string EmptyText { get; set; } = "No accounts configured";
+
+    private void OpenAccount(ApiFuturesAccountSummary account)
+        => NavigationManager.NavigateTo($"futures/{account.ApiKeyId}/dashboard");
+}

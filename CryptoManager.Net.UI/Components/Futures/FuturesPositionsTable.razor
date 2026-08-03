@@ -1,0 +1,76 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject BalanceService BalanceService
+
+<MudTable T="ApiFuturePosition" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+          FixedHeader="true" Height="calc(100vh - 380px)">
+    <HeaderContent>
+        <MudTh>Symbol</MudTh>
+        <MudTh>Side</MudTh>
+        <MudTh>Size</MudTh>
+        <MudTh>Entry Price</MudTh>
+        <MudTh>Leverage</MudTh>
+        <MudTh>Liq. Price</MudTh>
+        <MudTh>Unrealized P&amp;L</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Symbol">@context.PositionId</MudTd>
+        <MudTd DataLabel="Side">
+            <MudChip T="string" Color="@(context.PositionSide == "Long" ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">@context.PositionSide</MudChip>
+        </MudTd>
+        <MudTd DataLabel="Size">@Math.Abs(context.PositionSize).ToString("0.########")</MudTd>
+        <MudTd DataLabel="Entry Price">@(context.AverageOpenPrice?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Leverage">@(context.Leverage != null ? $"{context.Leverage}x" : "-")</MudTd>
+        <MudTd DataLabel="Liq. Price">@(context.LiquidationPrice?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Unrealized P&amp;L">
+            @if (context.UnrealizedPnl != null)
+            {
+                <ColorVal Value="@context.UnrealizedPnl.Value" DecimalPlaces="2" />
+            }
+            else
+            {
+                <span>-</span>
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No open positions</MudText>
+    </NoRecordsContent>
+</MudTable>
+
+@code {
+    [Parameter] public int? ApiKeyId { get; set; }
+    [Parameter] public bool Active { get; set; }
+
+    private List<ApiFuturePosition> _rows = new();
+    private bool _loading;
+    private int? _loadedForApiKeyId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Active && ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        {
+            _loadedForApiKeyId = ApiKeyId;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loading = true;
+        StateHasChanged();
+
+        await BalanceService.GetFuturePositionsAsync(
+            data => { _rows = data.Items.ToList(); return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            apiKeyId: ApiKeyId.Value,
+            page: 1,
+            pageSize: 200);
+
+        _loading = false;
+        StateHasChanged();
+    }
+}

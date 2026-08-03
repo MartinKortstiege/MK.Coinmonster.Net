@@ -4,6 +4,7 @@ using CryptoManager.Net.Analyzers;
 using CryptoManager.Net.Auth;
 using CryptoManager.Net.Caching;
 using CryptoManager.Net.Copytrading;
+using CryptoManager.Net.Futures;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Email;
@@ -104,6 +105,7 @@ builder.Services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientF
 builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<CopyTradeExecutor>();
+builder.Services.AddScoped<FuturesTradeSyncService>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();
