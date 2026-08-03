@@ -99,6 +99,58 @@ namespace CryptoManager.Net.Controllers
             }
         }
 
+        /// <summary>
+        /// Live open positions for the Positionen tab - uses the same IChildTradingClient.GetPositionsAsync
+        /// this controller already relies on elsewhere (GetBalanceAsync's ActivatedCoins count,
+        /// GetTradePageAsync's open-positions merge), NOT BalancesController's older
+        /// "futures/positions?apiKeyId=" endpoint. That older endpoint calls CryptoExchange.Net's generic
+        /// shared GetPositionsAsync wrapper directly, which (confirmed live, see
+        /// SdkChildTradingClient.GetBybitPositionsAsync's own doc comment) never follows Bybit's cursor
+        /// pagination and silently caps at Bybit's default page size of 20 - real accounts with more open
+        /// positions than that showed far fewer here than on the Copytrading Positions view, which already
+        /// went through the fixed native bypass. Reuses BalancesController's exchange-agnostic
+        /// SharedPosition field-extraction helpers rather than duplicating them.
+        /// </summary>
+        [HttpGet("apikeys/{id}/positions")]
+        public async Task<ApiResult<IEnumerable<ApiFuturePosition>>> GetPositionsAsync(int id)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiFuturePosition>>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            var client = _clientFactory.Create(account!, Mode);
+
+            IReadOnlyList<SharedPosition> positions;
+            try
+            {
+                positions = await client.GetPositionsAsync(ct);
+            }
+            catch (Exception)
+            {
+                return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(Array.Empty<ApiFuturePosition>());
+            }
+
+            var rows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturePosition
+            {
+                ApiKeyId = id,
+                ApiKeyName = account!.Name,
+                Exchange = account.Exchange,
+                PositionId = BalancesController.GetPositionSymbol(x),
+                TradingMode = Mode.ToString(),
+                PositionSide = BalancesController.GetPositionSide(x),
+                MarginMode = BalancesController.GetMarginMode(x),
+                PositionSize = x.PositionSize,
+                AverageOpenPrice = x.AverageOpenPrice,
+                UnrealizedPnl = x.UnrealizedPnl,
+                LiquidationPrice = BalancesController.GetLiquidationPrice(x),
+                Leverage = x.Leverage,
+                UpdateTime = x.UpdateTime
+            });
+
+            return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(rows);
+        }
+
         [HttpGet("apikeys/{id}/performance")]
         public async Task<ApiResult<ApiFuturesPerformance>> GetPerformanceAsync(int id)
         {

@@ -43,11 +43,11 @@ else
         @foreach (var group in _groups)
         {
             <MudItem xs="12" sm="6" md="4" @key="group.Id">
-                <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenGroup(group))">
+                <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenPositions(group))">
                     <CopyGroupStatsCard Group="group" />
                 </MudPaper>
-                <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1">
-                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.SyncAlt" OnClick="@(() => OpenPositions(group))">Positions</MudButton>
+                <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1 mb-4">
+                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => OpenGroup(group))">Edit</MudButton>
                     <MudStack Row="true" Spacing="0">
                         @if (group.Status == CopyGroupStatus.Active)
                         {

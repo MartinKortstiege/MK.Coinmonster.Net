@@ -1,6 +1,6 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
-@inject BalanceService BalanceService
+@inject FuturesService FuturesService
 
 <MudTable T="ApiFuturePosition" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
           FixedHeader="true" Height="calc(100vh - 380px)">
@@ -41,6 +41,7 @@
 @code {
     [Parameter] public int? ApiKeyId { get; set; }
     [Parameter] public bool Active { get; set; }
+    [Parameter] public EventCallback<int> CountChanged { get; set; }
 
     private List<ApiFuturePosition> _rows = new();
     private bool _loading;
@@ -63,14 +64,13 @@
         _loading = true;
         StateHasChanged();
 
-        await BalanceService.GetFuturePositionsAsync(
-            data => { _rows = data.Items.ToList(); return Task.CompletedTask; },
+        await FuturesService.GetPositionsAsync(
+            data => { _rows = data.ToList(); return Task.CompletedTask; },
             error => Task.CompletedTask,
-            apiKeyId: ApiKeyId.Value,
-            page: 1,
-            pageSize: 200);
+            apiKeyId: ApiKeyId.Value);
 
         _loading = false;
         StateHasChanged();
+        await CountChanged.InvokeAsync(_rows.Count);
     }
 }

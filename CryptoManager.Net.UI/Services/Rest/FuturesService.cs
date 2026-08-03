@@ -25,6 +25,14 @@ namespace CryptoManager.Net.UI.Services.Rest
             await GetAsync($"futures/apikeys/{apiKeyId}/balance", onSuccess, onError ?? (x => NotifyError("Get Futures Balance", x)), true);
         }
 
+        public async Task GetPositionsAsync(
+            Func<IEnumerable<ApiFuturePosition>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int apiKeyId)
+        {
+            await GetAsync($"futures/apikeys/{apiKeyId}/positions", onSuccess, onError ?? (x => NotifyError("Get Futures Positions", x)), true);
+        }
+
         public async Task GetPerformanceAsync(
             Func<ApiFuturesPerformance, Task> onSuccess,
             Func<ApiError, Task>? onError,

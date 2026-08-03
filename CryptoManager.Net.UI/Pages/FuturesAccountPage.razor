@@ -41,8 +41,8 @@
         </MudToolBar>
 
         <MudTabs Rounded="true" ApplyEffectsToContainer="true">
-            <MudTabPanel Text="Positionen">
-                <FuturesPositionsTable ApiKeyId="ApiKeyId" Active="true" />
+            <MudTabPanel Text="@($"Positionen ({_positionsCount})")">
+                <FuturesPositionsTable ApiKeyId="ApiKeyId" Active="true" CountChanged="@(count => _positionsCount = count)" />
             </MudTabPanel>
             <MudTabPanel Text="P&amp;L">
                 <FuturesTradeTable ApiKeyId="ApiKeyId" Active="true" IncludeOpen="false" />
@@ -79,6 +79,7 @@ else if (_connectionIssues)
     public int ApiKeyId { get; set; }
 
     private ApiFuturesAccountSummary? _account;
+    private int _positionsCount;
     private bool _connectionIssues;
     private int? _loadedApiKeyId;
     private List<BreadcrumbItem> _breadcrumbs = new();

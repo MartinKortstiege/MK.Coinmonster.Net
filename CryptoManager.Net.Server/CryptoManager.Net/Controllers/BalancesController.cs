@@ -391,7 +391,9 @@ namespace CryptoManager.Net.Controllers
             return ApiResultPaged<IEnumerable<ApiFuturePosition>>.Ok(1, total, total, pageData);
         }
 
-        private static string GetPositionSide(SharedPosition position)
+        // internal, not private - reused by FuturesController.GetPositionsAsync for the same
+        // SharedPosition -> ApiFuturePosition mapping, so both use the same exchange-agnostic field extraction.
+        internal static string GetPositionSide(SharedPosition position)
         {
             var side = position.PositionSide.ToString();
 
@@ -406,7 +408,7 @@ namespace CryptoManager.Net.Controllers
             return position.PositionSize < 0 ? "Short" : "Long";
         }
 
-        private static string GetPositionSymbol(SharedPosition position)
+        internal static string GetPositionSymbol(SharedPosition position)
         {
             if (!string.IsNullOrWhiteSpace(position.Id) && position.Id != "0")
                 return position.Id;
@@ -427,7 +429,7 @@ namespace CryptoManager.Net.Controllers
             return "N/A";
         }
 
-        private static decimal? GetLiquidationPrice(SharedPosition position)
+        internal static decimal? GetLiquidationPrice(SharedPosition position)
         {
             if (position.LiquidationPrice.HasValue)
                 return position.LiquidationPrice.Value;
@@ -448,7 +450,7 @@ namespace CryptoManager.Net.Controllers
             return null;
         }
 
-        private static string GetMarginMode(SharedPosition position)
+        internal static string GetMarginMode(SharedPosition position)
         {
             var type = position.GetType();
 
