@@ -1,6 +1,6 @@
 # Umsetzungsplan: MT5-Anbindung an den CryptoManager (PoC → Produktion)
 
-**Grundlagen:** `Architecture.md` (Ist-Stand CryptoManager, Version 2026.8.3.1510) und die Architekturstudie „.NET/Blazor TradingPlattform als Master, MT5 als Execution Gateway".
+**Grundlagen:** `doc/AI/Architecture.md` (Ist-Stand CryptoManager, Version 2026.8.3.1510) und die Architekturstudie „.NET/Blazor TradingPlattform als Master, MT5 als Execution Gateway".
 **Zugehörige Dokumente:** `FEATURE_MT5_Gateway_Userstories.md`, `CLAUDE_CODE_PROMPTS_MT5_Gateway.md`.
 
 ---

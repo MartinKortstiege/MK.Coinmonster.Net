@@ -1,7 +1,7 @@
 # Feature: MT5 Execution Gateway für den CryptoManager
 
 **Betrifft:** CryptoManager.Net (Server, UI, Datenbank) + neues Deployable `Mt5Gateway` (Windows-Host mit MT5-Terminals).
-Zugehörige Dokumente: `UMSETZUNGSPLAN_MT5_Anbindung.md`, `CLAUDE_CODE_PROMPTS_MT5_Gateway.md`, `Architecture.md`, Architekturstudie MT5.
+Zugehörige Dokumente: `UMSETZUNGSPLAN_MT5_Anbindung.md`, `CLAUDE_CODE_PROMPTS_MT5_Gateway.md`, `doc/AI/Architecture.md`, Architekturstudie MT5.
 
 ## 1. Feature-Beschreibung
 

@@ -1,7 +1,7 @@
 # Claude Code Prompts: MT5 Execution Gateway
 
-Basis-Dokumente (ins Repo-Root des CryptoManager.Net legen, jeder Prompt verweist darauf):
-`Architecture.md` (Ist-Architektur — Pflichtlektüre für jede Session), `UMSETZUNGSPLAN_MT5_Anbindung.md`, `FEATURE_MT5_Gateway_Userstories.md`.
+Basis-Dokumente (liegen im Repo unter `doc/AI/Architecture.md` bzw. `doc/Feature MT5 Integration/`, jeder Prompt verweist darauf):
+`doc/AI/Architecture.md` (Ist-Architektur — Pflichtlektüre für jede Session), `UMSETZUNGSPLAN_MT5_Anbindung.md`, `FEATURE_MT5_Gateway_Userstories.md`.
 
 Reihenfolge M1 → M9 einhalten (entspricht den Phasen/Gates des Umsetzungsplans). Nach jedem Prompt bauen, testen, committen. **Bis Gate 4 ausschließlich Demo-Konten**; die LaptopMK-Echtgeld-Instanz wird niemals durch Claude Code deployt.
 
@@ -49,6 +49,24 @@ MasterSimulator aus Architecture.md).
 Abnahme: Beide Harnesse bauen/laufen (Python: requirements.txt), CSV entsteht,
 README beschreibt den kompletten Ablauf inkl. Allowlist-Handgriffen.
 ```
+
+### Manuelle Schritte vor M2 (nicht durch Claude Code automatisierbar)
+
+M1s Code/Doku-Gerüst ist vollständig (`tools/Mt5Poc/`), aber unverifiziert: diese
+Umgebung hat kein MT5-Terminal, kein `MtApi5.dll`, keinen Broker-Demo-Zugang. Vor
+Start von M2 (das die ADR-Entscheidung `tools/Mt5Poc/docs/ADR-001` referenziert)
+müssen folgende Schritte von Hand erledigt werden:
+
+- [ ] MT5-Terminal installieren + Broker-Demo-Konto eröffnen (`setup/Install-Mt5Terminal.ps1`)
+- [ ] WebRequest-/Socket-Allowlist + AutoTrading manuell aktivieren, EA attachen (`setup/README.md`)
+- [ ] `MtApi5.dll` besorgen/bauen (kein NuGet-Paket — bestätigt) und unter `dotnet/Mt5PocMtApi/libs/` ablegen
+- [ ] Beide Harnesse gegen das Demo-Konto laufen lassen, reale CSV-Ausgaben erzeugen (`aktion;t_ms;retcode;details`)
+- [ ] Alle vier Chaos-Szenarien gegen beide Bridges durchführen, `chaos/README.md`-Tabellen ausfüllen
+- [ ] Messwerte-Tabelle, Chaos-Summary, Decision, Go/No-Go, Abbruchkriterien und Broker-Wahl in `docs/ADR-001-mt5-bridge.md` eintragen
+
+Erst wenn ADR-001 eine getroffene Entscheidung (MtApi | Python | eigener EA) mit
+echten Messwerten enthält, ist der Platzhalter in M3 (`Bridge laut ADR: […]`)
+sinnvoll befüllbar und M2/M3 können beginnen.
 
 ---
 

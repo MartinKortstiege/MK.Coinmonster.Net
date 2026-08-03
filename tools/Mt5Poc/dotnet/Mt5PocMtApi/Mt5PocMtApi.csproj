@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Deliberately standalone - NOT referenced by CryptoManager.Net.sln and does not reference any
+         CryptoManager.Net project. This is a throwaway PoC measurement tool (Prompt M1), not production
+         code; keeping it fully outside the main solution means it can never accidentally pull PoC-quality
+         code into a real build. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- MtApi5 is NOT published on NuGet (confirmed: no matching package under MtApi5/MtApi/vdemydiuk.* on
+         nuget.org as of this writing) - it ships as source + compiled DLL releases only, from
+         https://github.com/vdemydiuk/mtapi. Build the MtApi5 class-library project from that repo, or take
+         a compiled MtApi5.dll from its Releases page, and drop it at libs/MtApi5.dll (gitignored - it's a
+         third-party binary, not something this repo should vendor). See ../../README.md's Prerequisites
+         section. This local <Reference> (not <PackageReference>) is why. -->
+    <Reference Include="MtApi5">
+      <HintPath>libs\MtApi5.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

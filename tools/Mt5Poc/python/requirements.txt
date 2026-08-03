@@ -1,0 +1,3 @@
+# Official MetaQuotes package - Windows-only (no Linux/macOS wheels), matches this PoC's Windows-terminal
+# requirement anyway. Pin a lower bound only; exact patch version isn't meaningful to fix here.
+MetaTrader5>=5.0.45
