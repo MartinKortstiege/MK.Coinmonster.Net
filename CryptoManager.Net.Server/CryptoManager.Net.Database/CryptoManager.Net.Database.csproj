@@ -7,8 +7,8 @@
     <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
          bumped by hand whenever the DB schema (a new EF Core migration) changes, shown on the About page
          via GET /system/version. -->
-    <Version>2026.8.3.1510</Version>
-    <AssemblyVersion>2026.8.3.1510</AssemblyVersion>
+    <Version>2026.8.3.2239</Version>
+    <AssemblyVersion>2026.8.3.2239</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
