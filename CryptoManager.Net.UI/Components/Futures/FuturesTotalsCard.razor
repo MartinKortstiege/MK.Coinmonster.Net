@@ -4,12 +4,12 @@
 @inject FuturesService FuturesService
 
 <MudPaper Class="pa-3 mb-3">
-    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Baseline" Class="mb-2" Style="overflow:hidden;">
+    <div style="display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:baseline; gap:8px; overflow:hidden;" class="mb-2">
         <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">
             <MudText Typo="Typo.subtitle1" Style="font-weight:600;">Gesamt</MudText>
         </div>
         <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap; flex-shrink:0;">(@Accounts.Count account(s))</MudText>
-    </MudStack>
+    </div>
 
     @if (_loading)
     {
