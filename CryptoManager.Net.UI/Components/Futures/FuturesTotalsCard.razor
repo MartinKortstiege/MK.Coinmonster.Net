@@ -4,8 +4,12 @@
 @inject FuturesService FuturesService
 
 <MudPaper Class="pa-3 mb-3">
-    <MudText Typo="Typo.subtitle1" Style="font-weight:600;" Class="mb-2">Gesamt</MudText>
-    <MudText Typo="Typo.caption" Class="mud-text-secondary">@Accounts.Count account(s)</MudText>
+    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Baseline" Class="mb-2" Style="overflow:hidden;">
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">
+            <MudText Typo="Typo.subtitle1" Style="font-weight:600;">Gesamt</MudText>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap; flex-shrink:0;">(@Accounts.Count account(s))</MudText>
+    </MudStack>
 
     @if (_loading)
     {
@@ -13,7 +17,7 @@
     }
     else
     {
-        <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;" class="mt-2">
+        <div class="mt-2 futures-totals-grid">
             <ChildStatTile Label="Equity" Value="_equity" />
             <ChildStatTile Label="Wallet Balance" Value="_walletBalance" />
             <ChildStatTile Label="Unrealized P&amp;L" Value="_unrealizedPnl" Colored="true" />

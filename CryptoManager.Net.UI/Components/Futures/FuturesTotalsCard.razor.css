@@ -1,0 +1,18 @@
+/* Unlike FuturesAccountStatsCard's fixed 2-column tile grid, the Gesamt card's boxes stay a fixed width
+   (approximating a single box's width in an account tile at desktop size) and wrap via auto-fill: as many
+   fit per row on a wide screen (all 7 in one row, given enough width), progressively fewer as the screen
+   narrows, until only 2 fit - matching the account tile's own layout at that point. */
+.futures-totals-grid {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(auto-fill, 150px);
+}
+
+/* Below MudBlazor's own xs/sm breakpoint (599.98px), force exactly 2 columns so the Gesamt card's layout
+   is identical to an account tile's on a phone screen, rather than however many 150px columns happen to
+   fit at that width. */
+@media (max-width: 599.98px) {
+    .futures-totals-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
