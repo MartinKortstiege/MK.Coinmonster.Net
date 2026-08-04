@@ -157,8 +157,11 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
-        public async Task ClosePositionAsync_BothSidesOpen_ClosesBothIndependently()
+        public async Task ClosePositionAsync_BothSidesOpen_ClosesChildOnlyNeverMaster()
         {
+            // The Master's own trades are opened/closed by an external bot the user runs independently -
+            // this button must never place an order back on the Master (would fight the bot's own state for
+            // a position this app has no business touching), only ever close the Child leg it actually opened.
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
             var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
 
@@ -169,8 +172,25 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var result = await fixture.Controller.ClosePositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
 
             Assert.That(result.Success, Is.True);
-            Assert.That(fixture.ExchangeState.Orders.Count(x => x.Side == SharedOrderSide.Sell), Is.EqualTo(2)); // one reduce-only close per side
+            Assert.That(fixture.ExchangeState.Orders.Count(x => x.Side == SharedOrderSide.Sell), Is.EqualTo(1)); // Child-only reduce-only close
+            Assert.That(fixture.ExchangeState.PositionsFor(masterAccountId).Single().PositionSize, Is.EqualTo(1m)); // Master left untouched
             Assert.That(fixture.ReconciliationTrigger.RequestCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task ClosePositionAsync_OnlyMasterOpen_ReturnsErrorAndNeverTouchesMaster()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+
+            var result = await fixture.Controller.ClosePositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.False);
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+            Assert.That(fixture.ExchangeState.PositionsFor(masterAccountId).Single().PositionSize, Is.EqualTo(1m));
         }
 
         [Test]
@@ -311,7 +331,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(result.Success, Is.True);
             // Closing a Short must be a reduce-only Buy (covers it) - a Sell would enlarge the Short instead.
-            Assert.That(fixture.ExchangeState.Orders.Count(x => x.Side == SharedOrderSide.Buy), Is.EqualTo(2));
+            // Child-only (see ClosePositionAsync_BothSidesOpen_ClosesChildOnlyNeverMaster) - exactly one order.
+            Assert.That(fixture.ExchangeState.Orders.Count(x => x.Side == SharedOrderSide.Buy), Is.EqualTo(1));
         }
 
         [Test]

@@ -123,8 +123,15 @@ namespace CryptoManager.Net.Copytrading
         private async Task StartSessionAsync(CopyGroup group, CancellationToken ct)
         {
             var master = group.MasterAccount;
-            var apiCredential = ExchangeCredentials.CreateCredentialsForExchange(master.Exchange, new DynamicCredentials(group.MasterTradingMode, master.Key, master.Secret, master.Pass));
-            var credentials = ExchangeCredentials.CreateFrom(master.Exchange, apiCredential);
+
+            // The "Simulator" pseudo-exchange isn't registered with CryptoClients.Net at all, and this
+            // Simulator's own IMasterEventSourceFactory branch never reads these credentials anyway (there's
+            // no real exchange to authenticate against) - CreateCredentialsForExchange's behavior for an
+            // unrecognized exchange name couldn't be confirmed from its (external, undocumented) source, so
+            // it's skipped defensively here regardless of what it would actually do.
+            var credentials = string.Equals(master.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase)
+                ? new ExchangeCredentials()
+                : ExchangeCredentials.CreateFrom(master.Exchange, ExchangeCredentials.CreateCredentialsForExchange(master.Exchange, new DynamicCredentials(group.MasterTradingMode, master.Key, master.Secret, master.Pass)));
 
             var source = _eventSourceFactory.Create(master.Exchange, group.MasterTradingMode, $"copygroup-{group.Id}", credentials, master.Environment);
             var session = new MasterGroupSession(group.Id, group.MasterAccountId, group.UserId, source);

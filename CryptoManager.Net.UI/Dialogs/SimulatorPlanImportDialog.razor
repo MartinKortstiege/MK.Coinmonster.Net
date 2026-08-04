@@ -1,0 +1,124 @@
+@inject SimulatorService SimulatorService
+@inject ISnackbar Snackbar
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+
+<MudDialog>
+    <TitleContent>
+        Ablaufplan importieren
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            CSV-Datei mit den Spalten SequenceNumber, Timestamp, EventType, Symbol, BaseAsset, QuoteAsset,
+            PositionSide, Qty, Price, ExchangeOrderId.
+        </MudText>
+
+        @if (_existingPlans.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mb-1">Bereits importiert</MudText>
+            <MudList T="string" Dense="true" Class="mb-3">
+                @foreach (var plan in _existingPlans)
+                {
+                    <MudListItem T="string">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                            <MudText Typo="Typo.body2">@plan.SourceFileName (@plan.EntryCount Einträge, @plan.ImportedAt.ToLocalTime().ToString("g"))</MudText>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="@(() => DeletePlanAsync(plan.PlanId))" />
+                        </MudStack>
+                    </MudListItem>
+                }
+            </MudList>
+        }
+
+        <InputFile OnChange="OnFileSelectedAsync" accept=".csv" />
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mt-2" />
+        }
+        @if (!string.IsNullOrEmpty(_statusMessage))
+        {
+            <MudAlert Severity="@(_statusIsError ? Severity.Error : Severity.Success)" Class="mt-2" Dense="true">@_statusMessage</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" OnClick="Close">Schließen</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter, EditorRequired] public int ApiKeyId { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool _loading;
+    private string? _statusMessage;
+    private bool _statusIsError;
+    private List<ApiSimulatorPlanSummary> _existingPlans = new();
+
+    // 20MB, matches SimulatorController.ImportPlanAsync's [RequestSizeLimit].
+    private const long MaxFileSize = 20_000_000;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPlansAsync();
+    }
+
+    private async Task LoadPlansAsync()
+    {
+        await SimulatorService.GetPlansAsync(
+            data => { _existingPlans = data.ToList(); return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            ApiKeyId);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnFileSelectedAsync(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs e)
+    {
+        _loading = true;
+        _statusMessage = null;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            using var stream = e.File.OpenReadStream(MaxFileSize);
+            using var memoryStream = new MemoryStream();
+            await stream.CopyToAsync(memoryStream);
+
+            await SimulatorService.ImportPlanAsync(
+                async result =>
+                {
+                    _statusMessage = $"{result.EntryCount} Einträge importiert.";
+                    _statusIsError = false;
+                    await LoadPlansAsync();
+                },
+                error =>
+                {
+                    _statusMessage = error.Message;
+                    _statusIsError = true;
+                    return Task.CompletedTask;
+                },
+                ApiKeyId,
+                e.File.Name,
+                memoryStream.ToArray());
+        }
+        catch (IOException)
+        {
+            _statusMessage = "Datei ist zu groß (max. 20 MB).";
+            _statusIsError = true;
+        }
+
+        _loading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task DeletePlanAsync(int planId)
+    {
+        await SimulatorService.DeletePlanAsync(
+            async () => await LoadPlansAsync(),
+            null,
+            planId);
+    }
+
+    private void Close() => MudDialog!.Close(DialogResult.Ok(true));
+}

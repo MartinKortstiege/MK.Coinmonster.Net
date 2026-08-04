@@ -1031,6 +1031,15 @@ namespace CryptoManager.Net.Copytrading
         /// <summary>Daily-limit safety brake, shared by HandleEntryFilledAsync and HandleEntryOrderPlacedAsync — counts all CopyTrade rows for this link in the last 24h (including Rejected ones; a link generating lots of rejects still trips the brake). Returns true (trade Rejected, group Paused, already saved) if the caller should stop.</summary>
         private async Task<bool> CheckAndApplyDailyLimitBrakeAsync(CopyGroup group, CopyLink link, CopyTrade trade, CancellationToken ct)
         {
+            // This brake exists purely as a real-money safety net against a runaway link. A Simulator-Master
+            // group can never touch real money (the Exchange Simulator's own hard safety guard refuses to run
+            // against anything but a Demo/Testnet/Simulator Child) - and a compressed replay creates every
+            // CopyTrade row within a few real minutes, all landing in the same real 24h bucket, so this check
+            // would otherwise silently pause any replay of more than ~50 historical trades partway through.
+            var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
+            if (masterAccount != null && string.Equals(masterAccount.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
+                return false;
+
             var since = DateTime.UtcNow.AddHours(-24);
             var count = await _dbContext.CopyTrades.CountAsync(x => x.CopyLinkId == link.Id && x.CreatedAt >= since, ct);
             var limit = _configuration.GetValue<int?>("Copytrading:DailyLinkTradeLimit") ?? 50;

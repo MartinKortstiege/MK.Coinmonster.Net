@@ -134,7 +134,7 @@ namespace CryptoManager.Net.Copytrading
                 // doc comment) - null here for a OneWay account/symbol, the actual Long/Short side for a
                 // Hedge one (see GetPositionModeAsync/IChildTradingClient's doc comment on why this can't be
                 // hardcoded one way or the other).
-                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
+                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 return result.As(result.Data?.Id!);
             }
         }
@@ -142,7 +142,7 @@ namespace CryptoManager.Net.Copytrading
         public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
-            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
+            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
             return result.As(result.Data?.Id!);
         }
 
@@ -585,12 +585,26 @@ namespace CryptoManager.Net.Copytrading
 
         /// <summary>
         /// Some exchanges (confirmed: Bybit) require either a Symbol or a SettleAsset exchange parameter
-        /// when listing futures symbols without a specific symbol filter. See SdkMasterEventSource's
-        /// identical helper for the full rationale/limitation (defaults to USDT, wrong for USDC-margined
-        /// contracts on exchanges that separate them).
+        /// when listing futures symbols without a specific symbol filter; Bitget instead requires its own
+        /// ProductType parameter for that same call, and ADDITIONALLY a MarginAsset parameter for
+        /// GetPositionsAsync specifically (confirmed live against a real Bitget Demo account: symbol rules
+        /// only demanded ProductType; positions demanded both, rejecting ProductType-only with its own
+        /// separate "MarginAsset... is missing" error) - sending both unconditionally on every Bitget call
+        /// confirmed live to work for both cases with no side effect from the unused extra parameter on
+        /// calls that don't need it. Every shared futures call (symbol rules, positions, open orders, TP/SL,
+        /// position mode) previously failed outright while this always sent "SettleAsset" regardless of
+        /// exchange - GetAllSymbolRulesAsync silently swallows that failure into an empty rule list
+        /// (`if (!result.Success) return [];`), which VolumeCalculator.CalculateAsync then correctly rejects
+        /// as SymbolNotTradable, so the practical symptom wasn't a crash, just every single Bitget Child copy
+        /// attempt silently going nowhere. See SdkMasterEventSource's identical helper for the Master-side
+        /// counterpart (same fix needed there for a Bitget Master). Still defaults to USDT for every
+        /// parameter kind - wrong for a USDC-margined contract on an exchange that separates them, a
+        /// pre-existing limitation this doesn't attempt to fix.
         /// </summary>
         private static ExchangeParameters BuildFuturesExchangeParameters(string exchange)
-            => new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
+            => string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase)
+                ? new ExchangeParameters(new ExchangeParameter(exchange, "ProductType", "UsdtFutures"), new ExchangeParameter(exchange, "MarginAsset", "USDT"))
+                : new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
 
         private static ChildOrderSnapshot ToSnapshot(string orderId, string? clientOrderId, SharedOrderStatus status, decimal? averagePrice, decimal? quantityFilled, SharedOrderType type, decimal? orderPrice, SharedOrderQuantity? orderQuantity, SharedSymbol? sharedSymbol)
             => new(orderId, clientOrderId, status, averagePrice, quantityFilled, type, orderPrice,

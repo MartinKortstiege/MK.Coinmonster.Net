@@ -158,13 +158,18 @@ namespace CryptoManager.Net.Copytrading
         /// <summary>
         /// Some exchanges (confirmed: Bybit) require either a Symbol or a SettleAsset exchange parameter
         /// when listing futures orders/positions without a specific symbol filter, which is exactly what the
-        /// tracker does on start. There's no per-group settle-asset selection in the UI/schema (v1 only
-        /// exposes "Futures" as PerpetualLinear), so this defaults to USDT — the most common linear-perpetual
-        /// settle asset — which will be wrong for a Master trading USDC-margined contracts on an exchange
-        /// that separates them. Harmless no-op for exchanges that don't use this parameter.
+        /// tracker does on start; Bitget instead requires its own ProductType parameter for symbol rules and
+        /// ADDITIONALLY a MarginAsset parameter for GetPositionsAsync - see SdkChildTradingClient's identical
+        /// helper for the live-confirmed failure mode and why both are sent unconditionally on every Bitget
+        /// call. There's no per-group settle-asset selection in the UI/schema (v1 only exposes "Futures" as
+        /// PerpetualLinear), so this still defaults to USDT for every parameter kind — the most common
+        /// linear-perpetual settle asset — which will be wrong for a Master trading USDC-margined contracts
+        /// on an exchange that separates them, a pre-existing limitation this doesn't attempt to fix.
         /// </summary>
         private static ExchangeParameters BuildFuturesExchangeParameters(string exchange)
-            => new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
+            => string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase)
+                ? new ExchangeParameters(new ExchangeParameter(exchange, "ProductType", "UsdtFutures"), new ExchangeParameter(exchange, "MarginAsset", "USDT"))
+                : new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
 
         public async Task StopAsync()
         {
