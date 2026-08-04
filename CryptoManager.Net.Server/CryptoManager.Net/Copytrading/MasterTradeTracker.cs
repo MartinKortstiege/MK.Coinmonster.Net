@@ -32,6 +32,26 @@ namespace CryptoManager.Net.Copytrading
             if (existing != null)
                 return; // duplicate/redelivered event - same dedup shape as CopyTradeExecutor.HandleEntryFilledAsync's own guard
 
+            // PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync publishes a synthetic
+            // EntryFilled event (ExchangeOrderId "reconcile-autorecovery|{symbol}|{side}|{qty}") purely to
+            // nudge an out-of-sync Child to catch up to an ALREADY-open Master position - it is not a new
+            // Master trade. Its dedup key changes every time the Master's position size changes (by design,
+            // so it can refire), and it isn't deduped against a real MasterTrade already open for the same
+            // symbol/side - so without this guard, every resize (and every simultaneously out-of-sync Child
+            // link on the same group) recorded ANOTHER "new" MasterTrade for the same real position, at a
+            // live price rather than the real entry price. Confirmed live on CoinTech02: 49 of that group's
+            // MasterTrade rows were reconcile-autorecovery duplicates with no matching CopyTrade at all,
+            // showing up as extra "unmatched" rows in the P&L/Order history reconciliation view.
+            // Still recorded when nothing is open yet (a position missed entirely, e.g. during an outage) -
+            // an approximate entry is better than the dashboard never showing it at all.
+            if (evt.ExchangeOrderId.StartsWith("reconcile-autorecovery", StringComparison.Ordinal))
+            {
+                var alreadyOpen = await _dbContext.MasterTrades.AnyAsync(x =>
+                    x.CopyGroupId == group.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide && x.Status == MasterTradeStatus.Open, ct);
+                if (alreadyOpen)
+                    return;
+            }
+
             _dbContext.MasterTrades.Add(new MasterTrade
             {
                 CopyGroupId = group.Id,
