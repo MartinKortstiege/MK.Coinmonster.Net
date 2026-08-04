@@ -151,6 +151,49 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task HandleExitFilledAsync_ZeroPriceExit_ClosesTradeButLeavesRealizedPnlNull()
+        {
+            // Regression: MasterOrderClassifier.ClassifyPositionDiff's poll-based exit synthesis can fall
+            // back to a literal 0 price when Bybit's position snapshot has no AverageOpenPrice at close time
+            // (confirmed live on CoinTech02 - real trades netting a few dollars showed as ~-$110 to ~-$220).
+            // Treating 0 as a real fill price used to fabricate a "closed for free" loss/gain; the position
+            // must still close (so it doesn't leak as a stale open row), but with no fabricated PnL number.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await SeedGroupAsync(db, userId: 1);
+            var tracker = new MasterTradeTracker(db);
+
+            await tracker.HandleEntryFilledAsync(group, EntryEvent(group.Id, "o1", 1m, 50000m, SharedPositionSide.Long), CancellationToken.None);
+            await tracker.HandleExitFilledAsync(group, ExitEvent(group.Id, 1m, 0m, SharedPositionSide.Long), CancellationToken.None);
+
+            var trade = await db.MasterTrades.SingleAsync(x => x.CopyGroupId == group.Id);
+            Assert.That(trade.Status, Is.EqualTo(MasterTradeStatus.Closed));
+            Assert.That(trade.ClosedAt, Is.Not.Null);
+            Assert.That(trade.RealizedPnl, Is.Null, "an unknown exit price must not be turned into a fabricated RealizedPnl");
+            Assert.That(trade.ExitPrice, Is.Null, "ExitPrice is left at its unset default rather than overwritten with the bogus 0");
+        }
+
+        [Test]
+        public async Task HandleExitFilledAsync_ZeroPriceThenRealPricePartialCloses_RealizedPnlReflectsOnlyTheRealSlice()
+        {
+            // The insidious variant found live: a trade partially closed once with the bogus 0 price (which
+            // used to poison the running RealizedPnl total) and again later with a real price. The final
+            // ExitPrice looks completely normal (it's just the last write), masking that the displayed total
+            // included a fabricated ~-$50000 delta from the first, bogus partial close.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await SeedGroupAsync(db, userId: 1);
+            var tracker = new MasterTradeTracker(db);
+
+            await tracker.HandleEntryFilledAsync(group, EntryEvent(group.Id, "o1", 2m, 50000m, SharedPositionSide.Long), CancellationToken.None);
+            await tracker.HandleExitFilledAsync(group, ExitEvent(group.Id, 1m, 0m, SharedPositionSide.Long), CancellationToken.None);
+            await tracker.HandleExitFilledAsync(group, ExitEvent(group.Id, 1m, 55000m, SharedPositionSide.Long), CancellationToken.None);
+
+            var trade = await db.MasterTrades.SingleAsync(x => x.CopyGroupId == group.Id);
+            Assert.That(trade.Status, Is.EqualTo(MasterTradeStatus.Closed));
+            Assert.That(trade.RealizedPnl, Is.EqualTo(5000m), "only the real 1-unit close at 55000 should count, not a fabricated delta from the 0-price partial");
+            Assert.That(trade.ExitPrice, Is.EqualTo(55000m));
+        }
+
+        [Test]
         public async Task HandleExitFilledAsync_NoOpenTrades_NoOp()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();

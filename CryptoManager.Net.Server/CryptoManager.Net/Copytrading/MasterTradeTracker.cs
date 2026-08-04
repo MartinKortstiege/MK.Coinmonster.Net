@@ -71,12 +71,27 @@ namespace CryptoManager.Net.Copytrading
                 remainingQtyToClose -= qtyForTrade;
                 var isFullyClosing = qtyForTrade >= trade.Qty;
 
-                // Sign-corrected for direction - same convention/reasoning as CopyTradeExecutor's Child-side
-                // fix: a Short (opened via Sell) profits when price falls.
-                var direction = trade.Side == SharedOrderSide.Buy ? 1m : -1m;
-                var realizedPnlForClose = (evt.Price - trade.EntryPrice) * qtyForTrade * direction;
-                trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + realizedPnlForClose;
-                trade.ExitPrice = evt.Price;
+                // evt.Price can be a literal 0 - MasterOrderClassifier.ClassifyPositionDiff's poll-based exit
+                // synthesis falls back to "current.AverageOpenPrice ?? previous.AverageOpenPrice ?? 0m" when
+                // neither snapshot has a price (confirmed live: happens for real despite that method's own
+                // doc comment calling the path unreachable for Bybit). Treating 0 as a real fill price turned
+                // "closed for free" into a fabricated ~-(EntryPrice*Qty) loss (or, on the short side, an
+                // equally fabricated gain) - confirmed against CoinTech02's real Bybit export, where every
+                // actual trade nets a small single-digit-dollar profit, not the ±$100+ swings this produced.
+                // Since RealizedPnl accumulates across partial closes, one bad partial here also poisons the
+                // running total on a trade whose LATER (and displayed) ExitPrice looks perfectly valid - so
+                // skip both fields entirely on an unknown price rather than trying to "fix" them with a guess.
+                // The position still closes for bookkeeping (Status/ClosedAt/ExitOrderId below), same
+                // "can't evaluate right now, don't fabricate a number" contract used elsewhere in Copytrading.
+                if (evt.Price > 0m)
+                {
+                    // Sign-corrected for direction - same convention/reasoning as CopyTradeExecutor's
+                    // Child-side fix: a Short (opened via Sell) profits when price falls.
+                    var direction = trade.Side == SharedOrderSide.Buy ? 1m : -1m;
+                    var realizedPnlForClose = (evt.Price - trade.EntryPrice) * qtyForTrade * direction;
+                    trade.RealizedPnl = (trade.RealizedPnl ?? 0m) + realizedPnlForClose;
+                    trade.ExitPrice = evt.Price;
+                }
                 // May be a synthetic "{Symbol}|{PositionSide}|{UpdateTime}" key rather than a real exchange
                 // order id when this exit was detected via the poll-based position-diff path instead of a
                 // real order-fill event - see this field's own doc comment on MasterTrade. Stored as-is
