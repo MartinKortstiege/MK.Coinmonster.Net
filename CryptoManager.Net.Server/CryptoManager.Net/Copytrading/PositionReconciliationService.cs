@@ -289,14 +289,19 @@ namespace CryptoManager.Net.Copytrading
                         _logger.LogError(ex, "PositionReconciliationService: failed to fetch Child position while bootstrapping untracked Master position, group {GroupId} link {LinkId} symbol {Symbol} side {Side}", group.Id, link.Id, symbol, positionSide);
                     }
 
+                    var masterTradeId = await new MasterTradeTracker(db).FindOrCreateOpenMasterTradeIdAsync(
+                        group.Id, symbol, positionSide, sampleBaseAsset, sampleQuoteAsset, sample.PositionSize, sample.AverageOpenPrice ?? 0m, ct);
+
                     var trade = new CopyTrade
                     {
                         CopyLinkId = link.Id,
                         // No real Master order id is known for a position that predates tracking - unique
                         // and stable enough (never reused across sweeps once this row exists, since the
                         // hasTrade check above then finds it) without colliding with any real numeric
-                        // exchange order id.
+                        // exchange order id. MasterTradeId (below) is the real link now - this string stays
+                        // purely a human-readable "how did this row come to exist" marker.
                         MasterOrderId = $"BOOTSTRAP-{link.Id}-{symbol}-{positionSide}-{DateTime.UtcNow.Ticks}",
+                        MasterTradeId = masterTradeId,
                         Symbol = symbol,
                         BaseAsset = sampleBaseAsset,
                         QuoteAsset = sampleQuoteAsset,

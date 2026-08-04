@@ -718,6 +718,15 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(link.RequiresManualSync, Is.True); // flagged for the dashboard's red dot / manual "Copy" button
             Assert.That(trade.BaseAsset, Is.EqualTo("BTC"));
             Assert.That(trade.QuoteAsset, Is.EqualTo("USDT"));
+
+            // Linked to a real MasterTrade row (see PLAN_MasterChild_Row_Linking.md), not orphaned under just
+            // the human-readable BOOTSTRAP-... MasterOrderId marker - this is what lets the P&L/Order history
+            // reconciliation view merge this bootstrapped Child row with its Master position into one line.
+            Assert.That(trade.MasterTradeId, Is.Not.Null);
+            var masterTrade = await verifyDb.MasterTrades.SingleAsync(x => x.Id == trade.MasterTradeId);
+            Assert.That(masterTrade.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(masterTrade.PositionSide, Is.EqualTo(SharedPositionSide.Long));
+            Assert.That(masterTrade.Status, Is.EqualTo(MasterTradeStatus.Open));
         }
 
         [Test]

@@ -237,5 +237,55 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(await db.MasterTrades.CountAsync(), Is.EqualTo(0));
         }
+
+        // --- FindOrCreateOpenMasterTradeIdAsync (Master<->Child row-linking, see PLAN_MasterChild_Row_Linking.md) ---
+
+        [Test]
+        public async Task FindOrCreateOpenMasterTradeIdAsync_OpenTradeAlreadyExists_ReturnsItsIdWithoutCreatingAnother()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await SeedGroupAsync(db, userId: 1);
+            var tracker = new MasterTradeTracker(db);
+
+            await tracker.HandleEntryFilledAsync(group, EntryEvent(group.Id, "o1", 1m, 50000m, SharedPositionSide.Long), CancellationToken.None);
+            var existing = await db.MasterTrades.SingleAsync(x => x.CopyGroupId == group.Id);
+
+            var foundId = await tracker.FindOrCreateOpenMasterTradeIdAsync(group.Id, "BTCUSDT", SharedPositionSide.Long, "BTC", "USDT", 1m, 50000m, CancellationToken.None);
+
+            Assert.That(foundId, Is.EqualTo(existing.Id));
+            Assert.That(await db.MasterTrades.CountAsync(x => x.CopyGroupId == group.Id), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task FindOrCreateOpenMasterTradeIdAsync_NothingOpenYet_CreatesAFallbackOpenRow()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await SeedGroupAsync(db, userId: 1);
+            var tracker = new MasterTradeTracker(db);
+
+            var createdId = await tracker.FindOrCreateOpenMasterTradeIdAsync(group.Id, "BTCUSDT", SharedPositionSide.Long, "BTC", "USDT", 1m, 50000m, CancellationToken.None);
+
+            var trade = await db.MasterTrades.SingleAsync(x => x.Id == createdId);
+            Assert.That(trade.Status, Is.EqualTo(MasterTradeStatus.Open));
+            Assert.That(trade.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(trade.Qty, Is.EqualTo(1m));
+            Assert.That(trade.EntryPrice, Is.EqualTo(50000m));
+        }
+
+        [Test]
+        public async Task FindOrCreateOpenMasterTradeIdAsync_DifferentSymbol_DoesNotMatchUnrelatedOpenTrade()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await SeedGroupAsync(db, userId: 1);
+            var tracker = new MasterTradeTracker(db);
+
+            await tracker.HandleEntryFilledAsync(group, EntryEvent(group.Id, "o1", 1m, 50000m, SharedPositionSide.Long), CancellationToken.None);
+
+            var foundId = await tracker.FindOrCreateOpenMasterTradeIdAsync(group.Id, "ETHUSDT", SharedPositionSide.Long, "ETH", "USDT", 5m, 3000m, CancellationToken.None);
+
+            Assert.That(await db.MasterTrades.CountAsync(x => x.CopyGroupId == group.Id), Is.EqualTo(2));
+            var ethTrade = await db.MasterTrades.SingleAsync(x => x.Id == foundId);
+            Assert.That(ethTrade.Symbol, Is.EqualTo("ETHUSDT"));
+        }
     }
 }

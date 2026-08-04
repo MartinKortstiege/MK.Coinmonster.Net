@@ -303,6 +303,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
 
+                    b.Property<int?>("MasterTradeId")
+                        .HasColumnType("int");
+
                     b.Property<string>("MasterTradeIds")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -347,6 +350,8 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasColumnType("decimal(28,8)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("MasterTradeId");
 
                     b.HasIndex("CopyLinkId", "MasterOrderId")
                         .IsUnique();
@@ -1258,7 +1263,13 @@ namespace CryptoManager.Net.Database.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("CryptoManager.Net.Database.Models.MasterTrade", "MasterTrade")
+                        .WithMany()
+                        .HasForeignKey("MasterTradeId");
+
                     b.Navigation("CopyLink");
+
+                    b.Navigation("MasterTrade");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.FuturesTrade", b =>

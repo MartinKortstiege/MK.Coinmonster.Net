@@ -134,5 +134,47 @@ namespace CryptoManager.Net.Copytrading
 
             await _dbContext.SaveChangesAsync(ct);
         }
+
+        /// <summary>
+        /// Returns the currently-open MasterTrade.Id for (CopyGroupId, Symbol, PositionSide), creating a
+        /// best-effort row (fallbackQty/fallbackPrice, same shape the bootstrap path already produced before
+        /// this method existed) if genuinely none is open yet. Used by every CopyTrade-creation site
+        /// (CopyTradeExecutor's event-driven/pending-entry/manual-sync paths, PositionReconciliationService's
+        /// untracked-position bootstrap) to populate CopyTrade.MasterTradeId - a real FK, independent of
+        /// whatever synthetic marker each of those paths happens to write into CopyTrade.MasterOrderId for
+        /// its own idempotency purposes (BOOTSTRAP-..., CPY-... manual-sync ids, reconcile-autorecovery|...).
+        /// See doc/Feature Copytrading/PLAN_MasterChild_Row_Linking.md for why the reconciliation view's join
+        /// needed this instead of continuing to match on those synthetic strings.
+        /// </summary>
+        public async Task<int> FindOrCreateOpenMasterTradeIdAsync(int copyGroupId, string symbol, SharedPositionSide positionSide,
+            string baseAsset, string quoteAsset, decimal fallbackQty, decimal fallbackPrice, CancellationToken ct)
+        {
+            var existing = await _dbContext.MasterTrades
+                .Where(x => x.CopyGroupId == copyGroupId && x.Symbol == symbol && x.PositionSide == positionSide && x.Status == MasterTradeStatus.Open)
+                .OrderByDescending(x => x.CreatedAt)
+                .FirstOrDefaultAsync(ct);
+            if (existing != null)
+                return existing.Id;
+
+            var trade = new MasterTrade
+            {
+                CopyGroupId = copyGroupId,
+                // Never collides with a real exchange order id or any other synthetic marker already in use
+                // (reconcile-autorecovery|..., BOOTSTRAP-...) - ticks makes every fallback row's id unique.
+                ExchangeOrderId = $"linked-fallback|{symbol}|{positionSide}|{DateTime.UtcNow.Ticks}",
+                Symbol = symbol,
+                BaseAsset = baseAsset,
+                QuoteAsset = quoteAsset,
+                Side = positionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy,
+                PositionSide = positionSide,
+                Qty = fallbackQty,
+                EntryPrice = fallbackPrice,
+                Status = MasterTradeStatus.Open,
+                CreatedAt = DateTime.UtcNow
+            };
+            _dbContext.MasterTrades.Add(trade);
+            await _dbContext.SaveChangesAsync(ct);
+            return trade.Id;
+        }
     }
 }

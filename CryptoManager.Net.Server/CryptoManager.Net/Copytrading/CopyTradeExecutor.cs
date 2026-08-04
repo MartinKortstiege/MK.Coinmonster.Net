@@ -96,10 +96,14 @@ namespace CryptoManager.Net.Copytrading
 
             if (trade == null)
             {
+                var masterTradeId = await new MasterTradeTracker(_dbContext).FindOrCreateOpenMasterTradeIdAsync(
+                    group.Id, evt.Symbol, evt.PositionSide, evt.BaseAsset, evt.QuoteAsset, evt.Qty, evt.Price, ct);
+
                 trade = new CopyTrade
                 {
                     CopyLinkId = link.Id,
                     MasterOrderId = evt.ExchangeOrderId,
+                    MasterTradeId = masterTradeId,
                     Symbol = evt.Symbol,
                     BaseAsset = evt.BaseAsset,
                     QuoteAsset = evt.QuoteAsset,
@@ -757,10 +761,14 @@ namespace CryptoManager.Net.Copytrading
 
             if (trade == null)
             {
+                var masterTradeId = await new MasterTradeTracker(_dbContext).FindOrCreateOpenMasterTradeIdAsync(
+                    group.Id, evt.Symbol, evt.PositionSide, evt.BaseAsset, evt.QuoteAsset, evt.Qty, evt.Price, ct);
+
                 trade = new CopyTrade
                 {
                     CopyLinkId = link.Id,
                     MasterOrderId = evt.ExchangeOrderId,
+                    MasterTradeId = masterTradeId,
                     Symbol = evt.Symbol,
                     BaseAsset = evt.BaseAsset,
                     QuoteAsset = evt.QuoteAsset,
@@ -1365,10 +1373,14 @@ namespace CryptoManager.Net.Copytrading
             }
             else if (trade == null)
             {
+                var masterTradeId = await new MasterTradeTracker(_dbContext).FindOrCreateOpenMasterTradeIdAsync(
+                    group.Id, symbol, positionSide, baseAsset, quoteAsset, masterQty, masterPosition.AverageOpenPrice ?? 0m, ct);
+
                 _dbContext.CopyTrades.Add(new CopyTrade
                 {
                     CopyLinkId = link.Id,
                     MasterOrderId = CopyOrderIds.BuildManual(link.Id, CopyOrderTag.ManualSync),
+                    MasterTradeId = masterTradeId,
                     Symbol = symbol,
                     BaseAsset = baseAsset,
                     QuoteAsset = quoteAsset,

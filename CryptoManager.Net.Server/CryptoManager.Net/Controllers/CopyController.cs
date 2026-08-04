@@ -1410,21 +1410,47 @@ namespace CryptoManager.Net.Controllers
             return ApiResult<ApiCopyReconciliationPage>.Ok(new ApiCopyReconciliationPage { Items = items, HasMore = hasMore });
         }
 
-        /// <summary>Outer join by MasterTrade.ExchangeOrderId == CopyTrade.MasterOrderId (1:1 in practice -
-        /// already enforced by CopyTrade's own unique index on (CopyLinkId, MasterOrderId)), then sorted
-        /// descending by whichever side's ClosedAt (or CreatedAt while still open) is more recent - a
-        /// Master-only or Child-only row uses its own single available time, interleaved among the matched
-        /// rows on that same axis rather than being appended separately.</summary>
+        /// <summary>Outer join by MasterTrade.Id == CopyTrade.MasterTradeId - a real FK populated by every
+        /// CopyTrade-creation path (see doc/Feature Copytrading/PLAN_MasterChild_Row_Linking.md), independent
+        /// of whatever synthetic marker (BOOTSTRAP-..., CPY-... manual-sync id, reconcile-autorecovery|...)
+        /// that path also writes into MasterOrderId for its own idempotency purposes. Falls back to the old
+        /// MasterOrderId==ExchangeOrderId string match, but only among Child rows with no MasterTradeId at
+        /// all - i.e. only for rows created before this FK existed; never as a second chance for rows the FK
+        /// join already had a shot at. When more than one Child row shares a MasterTradeId (e.g. an
+        /// auto-recovery attempt that got rejected, sitting alongside the row that actually got copied),
+        /// shows only a Copied/Closed row over a Rejected one on the merged line - the user wants to see the
+        /// real trade, not the rejection - and the losing row(s) are dropped entirely rather than appended as
+        /// their own orphan "unmatched" rows: they're redundant history for the same already-represented
+        /// position, not a second real trade. Sorted descending by whichever side's ClosedAt (or CreatedAt
+        /// while still open) is more recent - a Master-only or Child-only row uses its own single available
+        /// time, interleaved among the matched rows on that same axis rather than being appended separately.</summary>
         private static List<(MasterTrade? Master, CopyTrade? Child)> MergeAndSort(List<MasterTrade> masterRows, List<CopyTrade> childRows)
         {
-            var childByMasterOrderId = childRows.ToLookup(x => x.MasterOrderId);
+            var childByMasterTradeId = childRows.Where(x => x.MasterTradeId != null).ToLookup(x => x.MasterTradeId!.Value);
+            var childByMasterOrderId = childRows.Where(x => x.MasterTradeId == null).ToLookup(x => x.MasterOrderId);
             var matchedChildIds = new HashSet<int>();
             var merged = new List<(MasterTrade? Master, CopyTrade? Child)>();
             foreach (var m in masterRows)
             {
-                var c = childByMasterOrderId[m.ExchangeOrderId].FirstOrDefault();
-                if (c != null)
-                    matchedChildIds.Add(c.Id);
+                var candidates = childByMasterTradeId[m.Id].ToList();
+                CopyTrade? c;
+                if (candidates.Count > 0)
+                {
+                    c = candidates
+                        .OrderByDescending(x => x.Status is CopyTradeStatus.Copied or CopyTradeStatus.Closed)
+                        .ThenByDescending(x => x.CreatedAt)
+                        .First();
+                    // Every candidate is "spoken for" by this Master row, not just the one actually shown -
+                    // an unpicked Rejected attempt for the same position must not also appear as an orphan.
+                    foreach (var candidate in candidates)
+                        matchedChildIds.Add(candidate.Id);
+                }
+                else
+                {
+                    c = childByMasterOrderId[m.ExchangeOrderId].FirstOrDefault();
+                    if (c != null)
+                        matchedChildIds.Add(c.Id);
+                }
                 merged.Add((m, c));
             }
             foreach (var c in childRows.Where(x => !matchedChildIds.Contains(x.Id)))
