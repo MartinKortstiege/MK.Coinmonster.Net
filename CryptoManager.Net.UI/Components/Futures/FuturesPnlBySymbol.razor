@@ -42,16 +42,33 @@ else
 
 @code {
     [Parameter] public int? ApiKeyId { get; set; }
+    // Set (instead of ApiKeyId) for the "Gesamt" page - fans out one GetPnlBySymbolAsync call per account
+    // for the same period, sums RealizedPnl per Symbol, then re-sorts by |RealizedPnl| descending (same
+    // implied order the single-account bar chart already relies on the backend for).
+    [Parameter] public List<int>? ApiKeyIds { get; set; }
     [Parameter] public bool Active { get; set; }
 
     private string _period = "7d";
     private bool _loading;
     private List<ApiFuturesSymbolPnl> _rows = new();
     private int? _loadedForApiKeyId;
+    private string? _loadedForApiKeyIds;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (Active && ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        if (!Active)
+            return;
+
+        if (ApiKeyIds != null)
+        {
+            var key = string.Join(",", ApiKeyIds.OrderBy(x => x));
+            if (key != _loadedForApiKeyIds)
+            {
+                _loadedForApiKeyIds = key;
+                await LoadTotalAsync();
+            }
+        }
+        else if (ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
         {
             _loadedForApiKeyId = ApiKeyId;
             await LoadAsync();
@@ -61,7 +78,10 @@ else
     private async Task SetPeriodAsync(string period)
     {
         _period = period;
-        await LoadAsync();
+        if (ApiKeyIds != null)
+            await LoadTotalAsync();
+        else
+            await LoadAsync();
     }
 
     private async Task LoadAsync()
@@ -80,6 +100,39 @@ else
             },
             error => Task.CompletedTask,
             ApiKeyId.Value, _period);
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private async Task LoadTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _rows = new();
+            return;
+        }
+
+        _loading = true;
+        StateHasChanged();
+
+        var perAccount = new List<ApiFuturesSymbolPnl>?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPnlBySymbolAsync(
+                data => { perAccount[index] = data.ToList(); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyIds[index], _period));
+        }
+        await Task.WhenAll(tasks);
+
+        _rows = perAccount.Where(x => x != null).SelectMany(x => x!)
+            .GroupBy(x => x.Symbol)
+            .Select(g => new ApiFuturesSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
+            .OrderByDescending(x => Math.Abs(x.RealizedPnl))
+            .ToList();
 
         _loading = false;
         StateHasChanged();

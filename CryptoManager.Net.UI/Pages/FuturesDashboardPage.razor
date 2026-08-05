@@ -33,10 +33,10 @@ else
 {
     <MudTabs Rounded="true" ApplyEffectsToContainer="true">
         <MudTabPanel Text="@($"Live Accounts ({LiveAccounts.Count})")">
-            <FuturesAccountGrid Accounts="LiveAccounts" EmptyText="No Live accounts configured" />
+            <FuturesAccountGrid Accounts="LiveAccounts" Environment="live" EmptyText="No Live accounts configured" />
         </MudTabPanel>
         <MudTabPanel Text="@($"Demo Accounts ({DemoAccounts.Count})")">
-            <FuturesAccountGrid Accounts="DemoAccounts" EmptyText="No Demo accounts configured" />
+            <FuturesAccountGrid Accounts="DemoAccounts" Environment="demo" EmptyText="No Demo accounts configured" />
         </MudTabPanel>
     </MudTabs>
 }

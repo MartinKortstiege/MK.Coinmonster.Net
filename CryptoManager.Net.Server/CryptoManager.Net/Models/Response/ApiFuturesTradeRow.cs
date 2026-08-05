@@ -15,6 +15,12 @@ namespace CryptoManager.Net.Models.Response
     /// null) - the same "closed-only vs closed+open" split CopyController's reconciliation endpoints use.</summary>
     public record ApiFuturesTradeRow
     {
+        // Populated for both the single-account and the combined "Gesamt" (multi-account) endpoints - always
+        // set (even for a single-account call) so the merged Gesamt table and the regular per-account table
+        // can share one row-rendering code path without a null-check, mirroring how ApiFuturePosition already
+        // always carries its own ApiKeyId/ApiKeyName for provenance.
+        public int ApiKeyId { get; set; }
+        public string ApiKeyName { get; set; } = string.Empty;
         public string Symbol { get; set; } = string.Empty;
         public SharedPositionSide PositionSide { get; set; }
         public decimal Qty { get; set; }

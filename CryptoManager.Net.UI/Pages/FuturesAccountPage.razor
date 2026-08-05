@@ -26,13 +26,14 @@
     <MudPaper>
         <MudToolBar>
             <MudTooltip Text="Vorheriger Account">
-                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_groupIndex <= 0)" OnClick="@(() => NavigateToGroupIndex(_groupIndex - 1))" />
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" OnClick="NavigateToPrev" />
             </MudTooltip>
             <MudMenu>
                 <ActivatorContent>
                     <MudText Typo="Typo.h6" Class="cursor-pointer">@_account.Name</MudText>
                 </ActivatorContent>
                 <ChildContent>
+                    <MudMenuItem OnClick="NavigateToTotal">Gesamt</MudMenuItem>
                     @foreach (var account in _groupAccounts)
                     {
                         <MudMenuItem OnClick="@(() => NavigateToAccount(account.ApiKeyId))" Disabled="@(account.ApiKeyId == ApiKeyId)">@account.Name</MudMenuItem>
@@ -156,4 +157,16 @@ else if (_connectionIssues)
     }
 
     private void NavigateToAccount(int apiKeyId) => NavigationManager.NavigateTo($"futures/{apiKeyId}/dashboard");
+
+    // "Gesamt" sits conceptually before the first account in the switcher order, so "prev" from the first
+    // account (_groupIndex == 0) goes there instead of being disabled.
+    private void NavigateToPrev()
+    {
+        if (_groupIndex <= 0)
+            NavigateToTotal();
+        else
+            NavigateToGroupIndex(_groupIndex - 1);
+    }
+
+    private void NavigateToTotal() => NavigationManager.NavigateTo($"futures/total/{(IsLive(_account?.Environment) ? "live" : "demo")}/dashboard");
 }

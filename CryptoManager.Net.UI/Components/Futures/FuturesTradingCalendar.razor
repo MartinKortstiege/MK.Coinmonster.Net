@@ -49,6 +49,11 @@ else
 
 @code {
     [Parameter] public int? ApiKeyId { get; set; }
+    // Set (instead of ApiKeyId) for the "Gesamt" page - fans out one GetCalendarAsync call per account for
+    // the same year/month and sums RealizedPnl per Date, same fan-out-and-merge strategy as the other
+    // dashboard pieces (calendar reads are cheap, self-contained single-account reads, safe to merge
+    // client-side).
+    [Parameter] public List<int>? ApiKeyIds { get; set; }
     [Parameter] public bool Active { get; set; }
 
     private readonly string[] _dayLabels = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -59,6 +64,7 @@ else
     private bool _loading;
     private Dictionary<DateTime, decimal> _pnlByDay = new();
     private int? _loadedForApiKeyId;
+    private string? _loadedForApiKeyIds;
     private int _loadedYear;
     private int _loadedMonth;
 
@@ -67,10 +73,21 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!Active || ApiKeyId == null)
+        if (!Active)
             return;
 
-        if (ApiKeyId != _loadedForApiKeyId || _year != _loadedYear || _month != _loadedMonth)
+        if (ApiKeyIds != null)
+        {
+            var key = string.Join(",", ApiKeyIds.OrderBy(x => x));
+            if (key != _loadedForApiKeyIds || _year != _loadedYear || _month != _loadedMonth)
+            {
+                _loadedForApiKeyIds = key;
+                _loadedYear = _year;
+                _loadedMonth = _month;
+                await LoadTotalAsync();
+            }
+        }
+        else if (ApiKeyId != null && (ApiKeyId != _loadedForApiKeyId || _year != _loadedYear || _month != _loadedMonth))
         {
             _loadedForApiKeyId = ApiKeyId;
             _loadedYear = _year;
@@ -84,7 +101,10 @@ else
         var d = new DateTime(_year, _month, 1).AddMonths(-1);
         _year = d.Year;
         _month = d.Month;
-        await LoadAsync();
+        if (ApiKeyIds != null)
+            await LoadTotalAsync();
+        else
+            await LoadAsync();
     }
 
     private async Task NextMonthAsync()
@@ -92,7 +112,10 @@ else
         var d = new DateTime(_year, _month, 1).AddMonths(1);
         _year = d.Year;
         _month = d.Month;
-        await LoadAsync();
+        if (ApiKeyIds != null)
+            await LoadTotalAsync();
+        else
+            await LoadAsync();
     }
 
     private async Task LoadAsync()
@@ -113,6 +136,39 @@ else
             },
             error => Task.CompletedTask,
             ApiKeyId.Value, _year, _month);
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private async Task LoadTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _pnlByDay = new();
+            return;
+        }
+
+        _loading = true;
+        _loadedYear = _year;
+        _loadedMonth = _month;
+        StateHasChanged();
+
+        var perAccount = new List<ApiFuturesCalendarDay>?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetCalendarAsync(
+                data => { perAccount[index] = data.ToList(); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyIds[index], _year, _month));
+        }
+        await Task.WhenAll(tasks);
+
+        _pnlByDay = perAccount.Where(x => x != null).SelectMany(x => x!)
+            .GroupBy(x => x.Date)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.RealizedPnl));
 
         _loading = false;
         StateHasChanged();
