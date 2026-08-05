@@ -6,6 +6,7 @@
 @inject StreamService StreamService
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
+@inject NavigationManager NavigationManager
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Components.Copytrading
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -39,7 +40,23 @@
     <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
     <MudPaper>
         <MudToolBar>
-            <MudText Typo="Typo.h6">@_group.Name</MudText>
+            <MudTooltip Text="Vorherige Gruppe">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_groupsIndex <= 0)" OnClick="@(() => NavigateToGroupIndex(_groupsIndex - 1))" />
+            </MudTooltip>
+            <MudMenu>
+                <ActivatorContent>
+                    <MudText Typo="Typo.h6" Class="cursor-pointer">@_group.Name</MudText>
+                </ActivatorContent>
+                <ChildContent>
+                    @foreach (var group in _allGroups)
+                    {
+                        <MudMenuItem OnClick="@(() => NavigateToGroup(group.Id))" Disabled="@(group.Id == GroupId)">@group.Name</MudMenuItem>
+                    }
+                </ChildContent>
+            </MudMenu>
+            <MudTooltip Text="Nächste Gruppe">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_groupsIndex < 0 || _groupsIndex >= _allGroups.Count - 1)" OnClick="@(() => NavigateToGroupIndex(_groupsIndex + 1))" />
+            </MudTooltip>
             <MudSpacer />
             <MudTextField T="string" Value="_symbolFilter" ValueChanged="@((string v) => _symbolFilter = v)" Placeholder="Filter Symbol" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="min-width:180px;" />
             <MudSelect T="int?" Value="_selectedChildAccountId" ValueChanged="OnChildChangedAsync" Placeholder="Child" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0" Style="min-width:260px;">
@@ -317,6 +334,15 @@ else if (_connectionIssues)
     private bool _loading;
     private int? _loadedGroupId;
     private int? _selectedChildAccountId;
+
+    // Every one of the user's Copy Groups, in whatever order GetCopyGroupsAsync returns (matches
+    // CopytradingGroupsPage's own overview order) - drives the heading dropdown and prev/next paging arrows
+    // for jumping between groups (distinct from _selectedChildAccountId, which switches the Child *within*
+    // the currently open group). Loaded once (independent of GroupId), _groupsIndex recomputed every time
+    // GroupId changes.
+    private List<ApiCopyGroup> _allGroups = new();
+    private bool _allGroupsLoaded;
+    private int _groupsIndex = -1;
     private List<PositionRow> _rows = new();
     // A symbol can map to two rows now (Master and Child both run Hedge mode - independent, simultaneous
     // Long AND Short rows for the same symbol) - both share the same ticker price, so both must be updated
@@ -451,6 +477,13 @@ else if (_connectionIssues)
             _rows = new();
         }
 
+        if (!_allGroupsLoaded)
+        {
+            _allGroupsLoaded = true;
+            await LoadAllGroupsAsync();
+        }
+        _groupsIndex = _allGroups.FindIndex(x => x.Id == GroupId);
+
         await LoadGroupAsync();
 
         _breadcrumbs = new List<BreadcrumbItem>
@@ -481,6 +514,28 @@ else if (_connectionIssues)
             },
             GroupId);
     }
+
+    private async Task LoadAllGroupsAsync()
+    {
+        // No page/pageSize passed - same convention CopytradingGroupsPage.razor's own LoadGroupsAsync already
+        // uses to get "all" groups from this paginated endpoint.
+        await CopyService.GetCopyGroupsAsync(
+            data =>
+            {
+                _allGroups = data.Items.ToList();
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask);
+    }
+
+    private void NavigateToGroupIndex(int index)
+    {
+        if (index < 0 || index >= _allGroups.Count)
+            return;
+        NavigateToGroup(_allGroups[index].Id);
+    }
+
+    private void NavigateToGroup(int groupId) => NavigationManager.NavigateTo($"copytrading/{groupId}/positions");
 
     private bool _resuming;
 

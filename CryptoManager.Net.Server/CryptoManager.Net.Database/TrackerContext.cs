@@ -29,6 +29,11 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
         public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
         public DbSet<FuturesTrade> FuturesTrades { get; set; }
+        public DbSet<SimulatorPlan> SimulatorPlans { get; set; }
+        public DbSet<SimulatorPlanEntry> SimulatorPlanEntries { get; set; }
+        public DbSet<SimulatorPosition> SimulatorPositions { get; set; }
+        public DbSet<SimulatorBalance> SimulatorBalances { get; set; }
+        public DbSet<SimulatorOrder> SimulatorOrders { get; set; }
 
         protected TrackerContext()
         {

@@ -100,5 +100,30 @@ namespace CryptoManager.Net.UI.Services.Rest
             var parameters = new Dictionary<string, string> { ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
             await GetAsync($"futures/apikeys/{apiKeyId}/order-history", onSuccess, onError ?? (x => NotifyError("Get Futures Order History", x)), true, parameters);
         }
+
+        /// <summary>"Gesamt" (combined) P&amp;L tab - environment is "live" or "demo", matching every other
+        /// Live/Demo bucketing already used client-side (FuturesDashboardPage.razor's LiveAccounts/DemoAccounts).</summary>
+        public async Task GetTotalPnlHistoryAsync(
+            Func<ApiFuturesTradePage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            string environment,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["environment"] = environment, ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync("futures/apikeys/total/pnl-history", onSuccess, onError ?? (x => NotifyError("Get Futures Total Pnl History", x)), true, parameters);
+        }
+
+        /// <summary>See GetTotalPnlHistoryAsync - the "Gesamt" Orderhistory tab.</summary>
+        public async Task GetTotalOrderHistoryAsync(
+            Func<ApiFuturesTradePage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            string environment,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["environment"] = environment, ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync("futures/apikeys/total/order-history", onSuccess, onError ?? (x => NotifyError("Get Futures Total Order History", x)), true, parameters);
+        }
     }
 }

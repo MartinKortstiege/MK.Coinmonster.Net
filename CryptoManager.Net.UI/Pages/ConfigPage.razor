@@ -49,6 +49,10 @@
                 <MudTd DataLabel="Status"><span style="@(context.Invalid ? "color: red" : "")">@(context.Invalid ? "invalid" : "ok")</span></MudTd>
                 <MudTd Style="text-align:right">
                     <MudStack Row="true" Justify="Justify.FlexEnd">
+                        @if (string.Equals(context.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <MudButton OnClick="() => ImportAblaufplan(context)">Ablaufplan</MudButton>
+                        }
                         <MudButton OnClick="() => Check(context)">Validate</MudButton>
                         <MudButton OnClick="() => Edit(context)">Edit</MudButton>
                         <MudButton OnClick="() => Delete(context)">Delete</MudButton>
@@ -214,6 +218,14 @@
             key.Id,
             updateRequest
             );
+    }
+
+    private async Task ImportAblaufplan(ApiApiKey key)
+    {
+        await DialogService.ShowAsync<SimulatorPlanImportDialog>("Ablaufplan importieren", parameters: new DialogParameters<SimulatorPlanImportDialog>
+        {
+            { x => x.ApiKeyId, key.Id }
+        });
     }
 
     private string GetDisplayKey(string key)

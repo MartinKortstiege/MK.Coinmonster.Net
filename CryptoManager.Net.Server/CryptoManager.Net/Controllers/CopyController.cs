@@ -717,7 +717,7 @@ namespace CryptoManager.Net.Controllers
                 return;
 
             await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.Error,
-                before: null, after: new { Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = reason, Message = $"{symbol} is not (yet) tradable on the Child exchange - Copy is disabled until it is listed there." });
+                before: null, after: new { Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = reason, Message = $"{symbol}: Symbol auf Childbörse nicht verfügbar - Kopieren ist deaktiviert, bis es dort gelistet ist." });
         }
 
         [HttpPost("groups/{id}/positions/{symbol}/close")]
@@ -732,58 +732,48 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(clientError);
 
             // Deliberately not HttpContext.RequestAborted - see SyncPositionAsync's identical comment. This
-            // places real reduce-only close orders; a client-side disconnect/timeout must not cancel an
+            // places a real reduce-only close order; a client-side disconnect/timeout must not cancel an
             // order already committed to the exchange.
             var ct = CancellationToken.None;
             // Master and Child both run Hedge mode - a symbol can carry independent, simultaneous Long AND
             // Short positions, so the side must be explicit (from the dashboard row the user clicked) to
             // disambiguate which one this close targets.
+            //
+            // Master-side is intentionally READ-ONLY here (informational only - see MasterStillOpen below).
+            // This button must never place an order on the Master: the Master's own trades are opened/closed
+            // by an external bot the user runs independently, and this app copying its positions must not
+            // also start acting back on it - a close here closing the Master too would fight that bot the
+            // next time it re-opens the same position, and (worse) could close a Master position the bot
+            // still considers open, corrupting the bot's own state for a position this app has no business
+            // touching at all. Only the Child leg - the one this app actually opened - is ever closed here.
             var masterPosition = (await masterClient!.GetPositionsAsync(ct))
                 .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
             var childPosition = (await childClient!.GetPositionsAsync(ct))
                 .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
 
-            if (masterPosition == null && childPosition == null)
+            if (childPosition == null)
                 return ApiResult.Error(ApiErrors.CopyPositionNotFound);
 
-            var sample = masterPosition ?? childPosition;
-            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(sample!);
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(childPosition);
             // Closing side is always the opposite of the position's own side - Sell closes a Long, Buy closes a Short.
             var closeSide = side == SharedPositionSide.Short ? SharedOrderSide.Buy : SharedOrderSide.Sell;
 
-            if (masterPosition != null)
+            var childMode = await childClient!.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            var childOrderPositionSide = childMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
+            var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
+            var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, childPosition.PositionSize, clientOrderId, childPosition.AverageOpenPrice, reduceOnly: true, childOrderPositionSide, ct);
+            if (!result.Success)
             {
-                var masterMode = await masterClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
-                var masterOrderPositionSide = masterMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
-                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
-                var result = await masterClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, masterPosition.PositionSize, clientOrderId, masterPosition.AverageOpenPrice, reduceOnly: true, masterOrderPositionSide, ct);
-                if (!result.Success)
-                {
-                    // Persisted, not just a transient Snackbar - otherwise the exact exchange error is gone
-                    // the moment the toast disappears, making a failed manual action impossible to diagnose
-                    // after the fact.
-                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = "ManualClose", Side = "Master", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = masterPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
-                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
-                }
-            }
-
-            if (childPosition != null)
-            {
-                var childMode = await childClient!.GetPositionModeAsync(baseAsset, quoteAsset, ct);
-                var childOrderPositionSide = childMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
-                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
-                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, childPosition.PositionSize, clientOrderId, childPosition.AverageOpenPrice, reduceOnly: true, childOrderPositionSide, ct);
-                if (!result.Success)
-                {
-                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = "ManualClose", Side = "Child", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = childPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
-                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
-                }
+                // Persisted, not just a transient Snackbar - otherwise the exact exchange error is gone
+                // the moment the toast disappears, making a failed manual action impossible to diagnose
+                // after the fact.
+                await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                    before: null, after: new { Action = "ManualClose", Side = "Child", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = childPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
+                return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
             }
 
             await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.ManualClose,
-                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClosedMaster = masterPosition != null, ClosedChild = childPosition != null });
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClosedChild = true, MasterStillOpen = masterPosition != null });
 
             // The manual close moved real exchange state without going through the normal event pipeline -
             // nudge reconciliation to converge any stale CopyTrade/TP-SL bookkeeping onto the new reality

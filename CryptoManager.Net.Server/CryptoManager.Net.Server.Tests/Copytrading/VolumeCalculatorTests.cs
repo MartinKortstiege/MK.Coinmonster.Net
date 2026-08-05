@@ -88,6 +88,24 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task CalculateAsync_RoundsDownToZero_RejectsMinOrderSize_EvenWithNoMinFieldsPopulated()
+        {
+            // Regression: confirmed live against Bitget - MinTradeQuantity/MinNotionalValue rejects only
+            // fire when populated (HasValue). An exchange whose rules fetch is incomplete (Bitunix never
+            // provides MinNotionalValue at all) previously let a quantity that rounds down to exactly 0
+            // slip through as a "successful" VolumeResult, silently placing a zero-quantity order.
+            var state = CreateState(new SymbolRules("BTC", "USDT", true, MinTradeQuantity: null, MinNotionalValue: null, QuantityStep: 1m, QuantityDecimals: 0));
+            var client = new FakeChildTradingClient(state);
+            var calculator = CreateCalculator();
+
+            // 0.4 rounded to 0 decimals with step 1 -> 0
+            var result = await calculator.CalculateAsync(client, "key", "BTC", "USDT", 0.4m, 1.0m, 50000m, CancellationToken.None);
+
+            Assert.That(result.RejectCode, Is.EqualTo(VolumeRejectCode.MinOrderSize));
+            Assert.That(result.ChildQty, Is.Null);
+        }
+
+        [Test]
         public async Task CalculateAsync_BaseListedUnderDifferentQuote_RejectsQuoteMismatch()
         {
             var state = CreateState(new SymbolRules("BTC", "EUR", true, null, null, null, null));

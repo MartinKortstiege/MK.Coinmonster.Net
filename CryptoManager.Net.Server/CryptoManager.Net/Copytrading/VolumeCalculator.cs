@@ -48,6 +48,17 @@ namespace CryptoManager.Net.Copytrading
             var raw = masterQty * factor;
             var rounded = ExchangeHelpers.ApplyRules(raw, match.QuantityDecimals, match.QuantityStep);
 
+            // Unconditional, regardless of whether MinTradeQuantity/MinNotionalValue are populated - confirmed
+            // live against Bitget: an exchange whose rules fetch degrades to an empty/incomplete match (or,
+            // like Bitunix, simply never provides MinNotionalValue at all) previously let a quantity that
+            // rounded down to exactly 0 slip through as a "successful" VolumeResult, since both Min-checks
+            // below are skipped entirely when their corresponding field is null. That produced real,
+            // "successfully" Copied CopyTrade rows with ChildQty=0 - a zero-quantity order silently accepted
+            // instead of rejected. A rounded quantity of zero is never valid on any exchange regardless of
+            // what its own MinTradeQuantity/MinNotionalValue happen to report.
+            if (rounded <= 0m)
+                return new VolumeResult(null, VolumeRejectCode.MinOrderSize);
+
             if (match.MinTradeQuantity.HasValue && rounded < match.MinTradeQuantity.Value)
                 return new VolumeResult(null, VolumeRejectCode.MinOrderSize);
 

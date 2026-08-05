@@ -123,6 +123,11 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Ok(true);
             }
 
+            // No real exchange to call - Simulator credentials are never used to authenticate anywhere,
+            // so there's nothing to fail here.
+            if (IsSimulator(existingKey.Exchange))
+                return ApiResult<bool>.Ok(true);
+
             var environments = new Dictionary<string, string?> { { existingKey.Exchange, existingKey.Environment } };
             var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
             client.SetApiCredentials(existingKey.Exchange, existingKey.Key, existingKey.Secret, existingKey.Pass);
@@ -171,6 +176,9 @@ namespace CryptoManager.Net.Controllers
 
                 return ApiResult<bool>.Ok(true);
             }
+
+            if (IsSimulator(exchange))
+                return ApiResult<bool>.Ok(true);
 
             var client = new ExchangeRestClient(options => options.ApiEnvironments = new Dictionary<string, string?> { { exchange, environment } });
             try
@@ -285,6 +293,9 @@ namespace CryptoManager.Net.Controllers
             _clientProvider.ClearUserClients(UserId.ToString(), existingKey.Exchange);
             return ApiResult.Ok();
         }
+
+        private static bool IsSimulator(string exchange)
+            => exchange.Equals("Simulator", StringComparison.OrdinalIgnoreCase);
 
         private static bool IsBitunix(string exchange)
             => exchange.Equals(BitunixExchange.ExchangeName, StringComparison.OrdinalIgnoreCase);
