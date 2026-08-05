@@ -188,8 +188,27 @@ namespace CryptoManager.Net.Copytrading.Simulator
             PositionSide = x.PositionSide,
             PositionMode = SharedPositionMode.OneWay,
             TakeProfitPrice = x.TakeProfitPrice,
-            StopLossPrice = x.StopLossPrice
+            StopLossPrice = x.StopLossPrice,
+            Leverage = x.Leverage
         };
+
+        // No real exchange to reject this - always succeeds, storing the value against the fake position (if
+        // one exists yet) so a subsequent GetPositionsAsync reflects it, same round-tripping SetPositionTpSlAsync
+        // above already does for TakeProfitPrice/StopLossPrice.
+        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            var symbol = $"{baseAsset}{quoteAsset}";
+            var resolvedPositionSide = positionSide ?? SharedPositionSide.Long;
+            var position = await db.SimulatorPositions.SingleOrDefaultAsync(x => x.UserApiKeyId == _userApiKeyId && x.Symbol == symbol && x.PositionSide == resolvedPositionSide, ct);
+            if (position != null)
+            {
+                position.Leverage = leverage;
+                await db.SaveChangesAsync(ct);
+            }
+
+            return new ExchangeWebResult<decimal>("Simulator", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, leverage, null);
+        }
 
         public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {

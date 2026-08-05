@@ -176,6 +176,10 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("decimal(18,8)");
 
+                    b.Property<decimal?>("MaxLeverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
+
                     b.Property<decimal?>("MaxSlPct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
@@ -924,6 +928,10 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<decimal>("AverageOpenPrice")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("Leverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
 
                     b.Property<int>("PositionSide")
                         .HasColumnType("int");

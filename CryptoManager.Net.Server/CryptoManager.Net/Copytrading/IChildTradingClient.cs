@@ -178,6 +178,17 @@ namespace CryptoManager.Net.Copytrading
         /// itself (see FuturesTradeSyncService.SyncAsync) rather than passing one wide startTime.
         /// </summary>
         Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct);
+
+        /// <summary>
+        /// Sets this Child's leverage for a symbol before entering/enlarging a Futures position
+        /// (CopyTradeExecutor.TryApplyMaxLeverageAsync) - best-effort by design: the caller logs a failure and
+        /// still places the entry rather than blocking it, since most exchanges reject a leverage change while
+        /// a position is already open on that side (a followup buildout onto an existing position is expected
+        /// to hit exactly this and no-op - the leverage set on the position's first entry is still correct and
+        /// stays in effect). positionSide mirrors PlaceMarketOrderAsync's own contract (null for OneWay, the
+        /// actual Long/Short side for Hedge) - not meaningful for Spot, never called for a Spot link.
+        /// </summary>
+        Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory

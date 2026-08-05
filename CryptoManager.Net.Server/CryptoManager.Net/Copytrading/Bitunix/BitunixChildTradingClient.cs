@@ -348,8 +348,18 @@ namespace CryptoManager.Net.Copytrading.Bitunix
             return (items, nextCursor);
         }
 
+        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        {
+            var symbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+            var result = await _futuresApi.Account.SetLeverageAsync(symbol, MarginAsset, (int)leverage, ct);
+            return result.Success ? SuccessValue((decimal)result.Data.Leverage) : FailureValue<decimal>(result.Error);
+        }
+
         private static ExchangeWebResult<string> Success(string orderId) =>
             new ExchangeWebResult<string>("Bitunix", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
+
+        private static ExchangeWebResult<T> SuccessValue<T>(T data) =>
+            new ExchangeWebResult<T>("Bitunix", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, data, null);
 
         // WebError, not ServerError - confirmed via reflection that ServerError's own Message property comes
         // back empty for a plain (ErrorType, description) ErrorInfo (only ErrorDescription is populated, not
@@ -360,5 +370,8 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         // CopyTradeExecutor already uses for Bybit price-band rejections.
         private static ExchangeWebResult<string> Failure(BitunixError? error) =>
             new ExchangeWebResult<string>("Bitunix", new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
+
+        private static ExchangeWebResult<T> FailureValue<T>(BitunixError? error) =>
+            new ExchangeWebResult<T>("Bitunix", new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
     }
 }

@@ -30,5 +30,6 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? EquityGuardMaxLossAbs { get; set; }
         public decimal? DefaultTpPct { get; set; }
         public decimal? DefaultSlPct { get; set; }
+        public decimal? MaxLeverage { get; set; }
     }
 }

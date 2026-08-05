@@ -327,6 +327,10 @@ namespace CryptoManager.Net.Controllers
             if (defaultTpSlError != null)
                 return ApiResult<int>.Error(defaultTpSlError);
 
+            var maxLeverageError = CopyLinkRuleValidator.ValidateMaxLeverage(request.MaxLeverage);
+            if (maxLeverageError != null)
+                return ApiResult<int>.Error(maxLeverageError);
+
             var child = await _accountResolver.ResolveAsync(UserId, request.ChildAccountId);
             if (child == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -351,7 +355,8 @@ namespace CryptoManager.Net.Controllers
                 EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
                 EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs,
                 DefaultTpPct = request.DefaultTpPct,
-                DefaultSlPct = request.DefaultSlPct
+                DefaultSlPct = request.DefaultSlPct,
+                MaxLeverage = request.MaxLeverage
             };
             _dbContext.CopyLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -386,6 +391,10 @@ namespace CryptoManager.Net.Controllers
             if (defaultTpSlError != null)
                 return ApiResult.Error(defaultTpSlError);
 
+            var maxLeverageError = CopyLinkRuleValidator.ValidateMaxLeverage(request.MaxLeverage);
+            if (maxLeverageError != null)
+                return ApiResult.Error(maxLeverageError);
+
             var before = ToLinkSnapshot(link);
             link.Factor = request.Factor;
             link.MinProfitRatePct = request.MinProfitRatePct;
@@ -399,6 +408,7 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
             link.DefaultTpPct = request.DefaultTpPct;
             link.DefaultSlPct = request.DefaultSlPct;
+            link.MaxLeverage = request.MaxLeverage;
             link.CopyingStopped = request.CopyingStopped;
             await _dbContext.SaveChangesAsync();
 
@@ -1596,7 +1606,8 @@ namespace CryptoManager.Net.Controllers
             EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
             EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
             DefaultTpPct = link.DefaultTpPct,
-            DefaultSlPct = link.DefaultSlPct
+            DefaultSlPct = link.DefaultSlPct,
+            MaxLeverage = link.MaxLeverage
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new
@@ -1614,7 +1625,8 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossAbs,
             link.CopyingStopped,
             link.DefaultTpPct,
-            link.DefaultSlPct
+            link.DefaultSlPct,
+            link.MaxLeverage
         };
     }
 }

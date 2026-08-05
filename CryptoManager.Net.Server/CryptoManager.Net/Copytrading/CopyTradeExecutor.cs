@@ -267,6 +267,7 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
+                    await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
                     var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, clientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
@@ -409,6 +410,53 @@ namespace CryptoManager.Net.Copytrading
                 }
             }
         }
+
+        /// <summary>
+        /// Applies CopyLink.MaxLeverage (if configured) to the Child right before a brand-new entry is placed
+        /// - a no-op for Spot links or when MaxLeverage is unset (today's behavior, zero extra calls for the
+        /// vast majority of existing/default links). Reads the Master's own current leverage for this exact
+        /// (symbol, side) via a fresh GetPositionsAsync against the Master account (SharedPosition.Leverage -
+        /// the same field already trusted for display elsewhere), then applies min(Master, configured cap).
+        /// Best-effort like ApplyDefaultTpSlFallbackAsync above: a failure here (most commonly expected on a
+        /// followup buildout, since most exchanges reject a leverage change against an already-open position -
+        /// harmless, the first entry already set it correctly) is logged but never blocks the copy trade.
+        /// </summary>
+        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, IChildTradingClient childClient, MasterEvent evt, SharedPositionSide? orderPositionSide, CancellationToken ct)
+        {
+            if (link.MaxLeverage == null || group.MasterTradingMode == TradingMode.Spot)
+                return;
+
+            decimal? masterLeverage = null;
+            try
+            {
+                var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
+                if (masterAccount != null)
+                {
+                    var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
+                    var masterPositions = await masterClient.GetPositionsAsync(ct);
+                    masterLeverage = masterPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide)?.Leverage;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "CopyTradeExecutor: failed to read Master leverage for link {LinkId} symbol {Symbol} - falling back to the configured cap", link.Id, evt.Symbol);
+            }
+
+            var desiredLeverage = ResolveDesiredLeverage(link.MaxLeverage.Value, masterLeverage);
+
+            var result = await childClient.SetLeverageAsync(evt.BaseAsset, evt.QuoteAsset, desiredLeverage, orderPositionSide, ct);
+            if (!result.Success)
+                _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, evt.Symbol, result.Error?.Message);
+        }
+
+        /// <summary>
+        /// Pure leverage-selection rule: the Child copies the Master's own leverage unless it exceeds the
+        /// configured cap, in which case the cap wins - a lower Master leverage is copied verbatim, never
+        /// raised up to the cap. Falls back to the cap outright if the Master's leverage couldn't be read
+        /// (fails closed - never risks exceeding what the user configured).
+        /// </summary>
+        public static decimal ResolveDesiredLeverage(decimal configuredMax, decimal? masterLeverage)
+            => masterLeverage != null ? Math.Min(masterLeverage.Value, configuredMax) : configuredMax;
 
         /// <summary>
         /// Handles a Master exit fill, which may only be a PARTIAL close of the Master's position (e.g. the
@@ -861,6 +909,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
+                await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
                 var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {

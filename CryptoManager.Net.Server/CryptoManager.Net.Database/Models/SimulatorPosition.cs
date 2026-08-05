@@ -31,6 +31,8 @@ namespace CryptoManager.Net.Database.Models
         public decimal? TakeProfitPrice { get; set; }
         [Precision(28, 8)]
         public decimal? StopLossPrice { get; set; }
+        [Precision(9, 2)]
+        public decimal? Leverage { get; set; }
 
         public DateTime UpdatedAt { get; set; }
     }

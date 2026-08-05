@@ -83,6 +83,14 @@ namespace CryptoManager.Net.Database.Models
         [Precision(9, 4)]
         public decimal? DefaultSlPct { get; set; }
 
+        /// <summary>Leverage ceiling applied on a fresh Child entry (CopyTradeExecutor.TryApplyMaxLeverageAsync):
+        /// the Child gets min(Master's current leverage, this value), so a Master briefly running higher
+        /// leverage never exceeds what this link allows, but a lower Master leverage is still copied verbatim
+        /// rather than always maxed out. Null = today's behavior - leverage is never inspected or set at all,
+        /// the Child keeps whatever leverage it already has configured per symbol.</summary>
+        [Precision(9, 2)]
+        public decimal? MaxLeverage { get; set; }
+
         public virtual List<CopyTrade> Trades { get; set; } = new List<CopyTrade>();
     }
 }

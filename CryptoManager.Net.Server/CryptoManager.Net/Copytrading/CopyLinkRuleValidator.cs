@@ -32,5 +32,10 @@ namespace CryptoManager.Net.Copytrading
 
             return null;
         }
+
+        public static ApiError? ValidateMaxLeverage(decimal? maxLeverage)
+        {
+            return maxLeverage <= 0 ? ApiErrors.InvalidRuleValue : null;
+        }
     }
 }

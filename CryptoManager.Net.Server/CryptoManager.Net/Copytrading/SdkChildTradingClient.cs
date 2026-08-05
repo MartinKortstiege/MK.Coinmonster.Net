@@ -295,6 +295,18 @@ namespace CryptoManager.Net.Copytrading
             return result.As(result.Data?.Id ?? string.Empty);
         }
 
+        /// <summary>Generic CryptoExchange.Net.SharedApis.ILeverageRestClient path - both Bybit and Bitget
+        /// implement it (confirmed via reflection against CryptoExchange.Net 11.2.1: Bybit.Net's
+        /// BybitRestClientApi and Bitget.Net's BitgetRestClientFuturesApi), no exchange-specific bypass needed
+        /// unlike GetPositionModeAsync's documented upstream bug.</summary>
+        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var request = new SetLeverageRequest(symbol, leverage, positionSide, exchangeParameters: BuildFuturesExchangeParameters(_account.Exchange));
+            var result = await _client.SetLeverageAsync(_account.Exchange, request, ct);
+            return result.As(result.Data?.Leverage ?? leverage);
+        }
+
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
