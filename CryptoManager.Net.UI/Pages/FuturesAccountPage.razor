@@ -2,6 +2,7 @@
 @attribute [Authorize]
 
 @inject FuturesService FuturesService
+@inject NavigationManager NavigationManager
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Components.Futures
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -24,7 +25,23 @@
     <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
     <MudPaper>
         <MudToolBar>
-            <MudText Typo="Typo.h6">@_account.Name</MudText>
+            <MudTooltip Text="Vorheriger Account">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_groupIndex <= 0)" OnClick="@(() => NavigateToGroupIndex(_groupIndex - 1))" />
+            </MudTooltip>
+            <MudMenu>
+                <ActivatorContent>
+                    <MudText Typo="Typo.h6" Class="cursor-pointer">@_account.Name</MudText>
+                </ActivatorContent>
+                <ChildContent>
+                    @foreach (var account in _groupAccounts)
+                    {
+                        <MudMenuItem OnClick="@(() => NavigateToAccount(account.ApiKeyId))" Disabled="@(account.ApiKeyId == ApiKeyId)">@account.Name</MudMenuItem>
+                    }
+                </ChildContent>
+            </MudMenu>
+            <MudTooltip Text="Nächster Account">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_groupIndex < 0 || _groupIndex >= _groupAccounts.Count - 1)" OnClick="@(() => NavigateToGroupIndex(_groupIndex + 1))" />
+            </MudTooltip>
             <MudSpacer />
             @if (IsMobile)
             {
@@ -84,6 +101,12 @@ else if (_connectionIssues)
     private int? _loadedApiKeyId;
     private List<BreadcrumbItem> _breadcrumbs = new();
 
+    // Same Live/Demo group as _account, in whatever order GetAccountsAsync returns (matches the overview
+    // page's own tile order) - drives both the heading dropdown and the prev/next paging arrows. Never mixes
+    // Live and Demo accounts together.
+    private List<ApiFuturesAccountSummary> _groupAccounts = new();
+    private int _groupIndex = -1;
+
     private bool _showStats = true;
 
     private MudBreakpointProvider? _breakpointProvider;
@@ -104,6 +127,10 @@ else if (_connectionIssues)
             {
                 _account = data.FirstOrDefault(x => x.ApiKeyId == ApiKeyId);
                 _connectionIssues = _account == null;
+                // Same bucketing rule as FuturesDashboardPage's Live/Demo tabs - "live" (Bybit's exact
+                // real-money value) is Live, everything else (demo, testnet, ...) is Demo.
+                _groupAccounts = data.Where(x => IsLive(x.Environment) == IsLive(_account?.Environment)).ToList();
+                _groupIndex = _groupAccounts.FindIndex(x => x.ApiKeyId == ApiKeyId);
                 return Task.CompletedTask;
             },
             error =>
@@ -118,4 +145,15 @@ else if (_connectionIssues)
             new BreadcrumbItem(_account?.Name ?? ApiKeyId.ToString(), href: $"/futures/{ApiKeyId}/dashboard"),
         };
     }
+
+    private static bool IsLive(string? environment) => string.Equals(environment, "live", StringComparison.OrdinalIgnoreCase);
+
+    private void NavigateToGroupIndex(int index)
+    {
+        if (index < 0 || index >= _groupAccounts.Count)
+            return;
+        NavigateToAccount(_groupAccounts[index].ApiKeyId);
+    }
+
+    private void NavigateToAccount(int apiKeyId) => NavigationManager.NavigateTo($"futures/{apiKeyId}/dashboard");
 }

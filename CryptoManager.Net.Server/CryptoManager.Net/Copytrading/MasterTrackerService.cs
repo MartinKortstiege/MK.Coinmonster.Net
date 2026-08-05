@@ -124,12 +124,13 @@ namespace CryptoManager.Net.Copytrading
         {
             var master = group.MasterAccount;
 
-            // The "Simulator" pseudo-exchange isn't registered with CryptoClients.Net at all, and this
-            // Simulator's own IMasterEventSourceFactory branch never reads these credentials anyway (there's
-            // no real exchange to authenticate against) - CreateCredentialsForExchange's behavior for an
-            // unrecognized exchange name couldn't be confirmed from its (external, undocumented) source, so
-            // it's skipped defensively here regardless of what it would actually do.
-            var credentials = string.Equals(master.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase)
+            // Neither the "Simulator" pseudo-exchange nor Bitunix is registered with CryptoClients.Net at all
+            // (Bitunix.Net implements none of CryptoExchange.Net.SharedApis, confirmed via grep) -
+            // CreateCredentialsForExchange throws ArgumentException("Unknown exchange name: ...") for both.
+            // BitunixMasterEventSourceFactory (like SimulatorMasterEventSourceFactory) ignores this parameter
+            // entirely and looks up the Master's real Key/Secret itself via its own DB lookup keyed off the
+            // groupId embedded in userIdentifier - see its own StartAsync for why.
+            var credentials = string.Equals(master.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase) || string.Equals(master.Exchange, "Bitunix", StringComparison.OrdinalIgnoreCase)
                 ? new ExchangeCredentials()
                 : ExchangeCredentials.CreateFrom(master.Exchange, ExchangeCredentials.CreateCredentialsForExchange(master.Exchange, new DynamicCredentials(group.MasterTradingMode, master.Key, master.Secret, master.Pass)));
 
