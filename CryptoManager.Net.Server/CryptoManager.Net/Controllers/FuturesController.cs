@@ -200,17 +200,24 @@ namespace CryptoManager.Net.Controllers
             var ct = HttpContext.RequestAborted;
             await _syncService.SyncAsync(account!, Mode, ct);
 
+            // "Yesterday", not "today" - confirmed live against Bybit.com's own P&L dashboard: its 7D/30D/90D
+            // totals cover the last N *completed* calendar days and exclude the still-in-progress current
+            // day, so a rolling window ending at todayUtc (today's partial, still-accruing data included)
+            // silently diverged from Bybit's own number by however much has already closed today - not a
+            // rounding difference, tens of USDT on a real account. "month"/"all" are unaffected (a fixed
+            // calendar month, or literally "everything to date").
             var todayUtc = DateTime.UtcNow.Date;
+            var yesterdayUtc = todayUtc.AddDays(-1);
             DateTime startDate, endDate;
             switch (period)
             {
                 case "7d":
-                    startDate = todayUtc.AddDays(-6);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-6);
                     break;
                 case "90d":
-                    startDate = todayUtc.AddDays(-89);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-89);
                     break;
                 case "month":
                     if (year == null || month == null)
@@ -225,17 +232,12 @@ namespace CryptoManager.Net.Controllers
                     break;
                 case "30d":
                 default:
-                    startDate = todayUtc.AddDays(-29);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-29);
                     break;
             }
 
-            var daily = await _dbContext.FuturesTrades
-                .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
-                .GroupBy(x => x.CloseTime.Date)
-                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
-                .ToListAsync(ct);
-            var byDate = daily.ToDictionary(x => x.Date, x => x.Total);
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
 
             var dates = new List<DateTime>();
             var cumulative = new List<decimal>();
@@ -268,13 +270,23 @@ namespace CryptoManager.Net.Controllers
             var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var endDate = startDate.AddMonths(1).AddDays(-1);
 
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
+
+            return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(byDate.Select(x => new ApiFuturesCalendarDay { Date = x.Key, RealizedPnl = x.Value }));
+        }
+
+        // Single source of truth for "closed-trade PnL grouped by day" - both the Trading Calendar and the
+        // Performance Chart's cumulative total (and the number displayed above it) are built from this exact
+        // query, so the two views can never again disagree on what a given day's PnL was.
+        private async Task<Dictionary<DateTime, decimal>> GetDailyRealizedPnlAsync(int id, DateTime startDate, DateTime endDate, CancellationToken ct)
+        {
             var days = await _dbContext.FuturesTrades
                 .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
                 .GroupBy(x => x.CloseTime.Date)
-                .Select(g => new ApiFuturesCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
+                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
                 .ToListAsync(ct);
 
-            return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(days);
+            return days.ToDictionary(x => x.Date, x => x.Total);
         }
 
         [HttpGet("apikeys/{id}/pnl-by-symbol")]
