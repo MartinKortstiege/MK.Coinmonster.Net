@@ -7,16 +7,10 @@
 @implements IDisposable
 
 <MudNavMenu>
-    <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
-    <MudNavLink Href="/Quick" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalanceWallet">QuickView</MudNavLink>
-    <MudNavGroup Title="Trading" Icon="@Icons.Material.Filled.CurrencyExchange" Expanded="true">
-        <MudNavLink Href="/Assets" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.CurrencyBitcoin">Assets</MudNavLink>
-        <MudNavLink Href="/Symbols" Match="NavLinkMatch.Prefix" Icon="@CustomSvgs.SymbolIcon">Symbols</MudNavLink>
-        <MudNavLink Href="/Exchanges" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Web">Exchanges</MudNavLink>
-    </MudNavGroup>
-    <MudNavGroup Title="Futures" Icon="@Icons.Material.Filled.ShowChart" Expanded="true">
-        <MudNavLink Href="/futures/dashboard" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
-    </MudNavGroup>
+    @* The Futures dashboard is the app's landing page ("/" redirects here, see Home.razor) - promoted out
+       of its own "Futures" group (which had no other children left after Trading/QuickView were hidden) to
+       a plain top-level link, first in the menu. *@
+    <MudNavLink Href="/futures/dashboard" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
     @* MudNavGroup has no Href - its whole header is only ever an expand/collapse toggle, with no way to
        also make it a link. The dashboard now lives at the group's own root ("/copytrading"), so the header
        needs to navigate there directly (explicit ask) while still expanding/collapsing the per-group list -
