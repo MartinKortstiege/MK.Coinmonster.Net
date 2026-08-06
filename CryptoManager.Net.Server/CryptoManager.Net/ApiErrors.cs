@@ -32,6 +32,8 @@ namespace CryptoManager.Net
         public static ApiError InvalidOrExpiredToken { get; } = new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 23).ToString(), "Invalid or expired link");
         public static ApiError ConfirmationEmailFailed { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 24).ToString(), "Account created, but the confirmation email could not be sent - contact the administrator");
         public static ApiError ApiKeyHasHistory { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 25).ToString(), "Key has recorded history (e.g. balances) and cannot be deleted");
+        public static ApiError TelegramChatIdNotConfigured { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 26).ToString(), "No Telegram chat id configured yet - save one first");
+        public static ApiError TelegramTestMessageFailed(string? reason) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 27).ToString(), $"Failed to send the test message: {reason ?? "unknown error"}");
     }
 
 }

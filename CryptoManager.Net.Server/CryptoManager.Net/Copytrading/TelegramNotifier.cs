@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Copytrading
 {
@@ -34,25 +35,69 @@ namespace CryptoManager.Net.Copytrading
         public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
             => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct);
 
-        private async Task SendAsync(string message, string chatId, CancellationToken ct)
+        public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default)
+            => string.IsNullOrEmpty(chatId)
+                ? Task.FromResult<(bool, string?)>((false, "No chat id configured"))
+                : SendAsync("✅ Test message from CryptoManager.Net - your Telegram notifications are working.", chatId, ct);
+
+        public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(chatId))
+                return Task.CompletedTask;
+
+            var html = $"{System.Net.WebUtility.HtmlEncode(text)} <a href=\"{System.Net.WebUtility.HtmlEncode(url)}\">{System.Net.WebUtility.HtmlEncode(url)}</a>";
+            return SendAsync(html, chatId, ct, parseMode: "HTML");
+        }
+
+        private async Task<(bool Success, string? Error)> SendAsync(string message, string chatId, CancellationToken ct, string? parseMode = null)
         {
             if (string.IsNullOrEmpty(_botToken))
-                return;
+                return (false, "Telegram bot token not configured on the server");
 
             try
             {
+                // parse_mode is omitted entirely (not sent as null) when unset, so every existing plain-text
+                // caller (Copytrading alerts, equity guard, ...) gets byte-for-byte the same request body as
+                // before - only NotifyLinkAsync opts into HTML parsing.
+                object payload = parseMode == null
+                    ? new { chat_id = chatId, text = message }
+                    : new { chat_id = chatId, text = message, parse_mode = parseMode };
+
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendMessage",
-                    new { chat_id = chatId, text = message },
+                    payload,
                     ct);
 
                 if (!response.IsSuccessStatusCode)
-                    _logger.LogWarning("TelegramNotifier: sendMessage failed with status {Status}", response.StatusCode);
+                {
+                    var body = await response.Content.ReadAsStringAsync(ct);
+                    var description = TryExtractDescription(body);
+                    _logger.LogWarning("TelegramNotifier: sendMessage failed with status {Status}: {Body}", response.StatusCode, body);
+                    return (false, description ?? $"Telegram returned {(int)response.StatusCode} {response.StatusCode}");
+                }
+
+                return (true, null);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Alerting must never take down or block the trading pipeline it's reporting on.
                 _logger.LogWarning(ex, "TelegramNotifier: failed to send message");
+                return (false, ex.Message);
+            }
+        }
+
+        // Telegram's own error body shape: {"ok":false,"error_code":400,"description":"Bad Request: chat not found"}
+        // - "description" is the only field worth surfacing to the user (error_code duplicates the HTTP status).
+        private static string? TryExtractDescription(string body)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                return doc.RootElement.TryGetProperty("description", out var desc) ? desc.GetString() : null;
+            }
+            catch (JsonException)
+            {
+                return null;
             }
         }
     }

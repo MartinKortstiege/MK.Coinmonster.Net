@@ -36,6 +36,14 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 Sent.Add((message, chatId));
                 return Task.CompletedTask;
             }
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+            {
+                Sent.Add(($"{text} {url}", chatId));
+                return Task.CompletedTask;
+            }
         }
 
         private sealed class Fixture : IDisposable

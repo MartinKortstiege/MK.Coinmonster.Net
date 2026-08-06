@@ -320,9 +320,14 @@ namespace CryptoManager.Net.Controllers
                 // Redundant extra channel, not a replacement - email above always fires (guaranteed to
                 // exist, confirmed at registration); Telegram only if the user linked their own chat id
                 // (Config page). Sent to the USER's own chat id, not the admin's - a different overload
-                // of ITelegramNotifier than the one Copytrading alerts use.
+                // of ITelegramNotifier than the one Copytrading alerts use. No email address in the message
+                // text itself (explicit ask) - the recipient's own chat id already identifies them, no need
+                // to also print PII into a message that could be forwarded/screenshotted. NotifyLinkAsync,
+                // not plain NotifyAsync - confirmed live that Telegram's own auto-link detection doesn't
+                // reliably linkify an IP-literal/non-standard-port host (the Runtime deployment's own links),
+                // rendering as inert plain text instead of something clickable.
                 if (!string.IsNullOrEmpty(user.TelegramChatId))
-                    await _telegramNotifier.NotifyAsync($"Password reset requested for {user.Email}: {link}", user.TelegramChatId, ct);
+                    await _telegramNotifier.NotifyLinkAsync("Password reset requested. Use this link to set a new password:", link, user.TelegramChatId, ct);
             }
 
             return ApiResult.Ok();
@@ -377,6 +382,20 @@ namespace CryptoManager.Net.Controllers
             user.TelegramChatId = string.IsNullOrWhiteSpace(request.ChatId) ? null : request.ChatId.Trim();
             await _dbContext.SaveChangesAsync(ct);
             return ApiResult.Ok();
+        }
+
+        /// <summary>Profile page's "Send test message" button - uses whatever chat id is currently saved on
+        /// the user (not one passed from the client), so this only ever exercises the value that's actually
+        /// persisted, not whatever's still unsaved in the form field.</summary>
+        [HttpPost("telegram-test-message")]
+        public async Task<ApiResult> SendTelegramTestMessageAsync(CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            if (string.IsNullOrEmpty(user.TelegramChatId))
+                return ApiResult.Error(ApiErrors.TelegramChatIdNotConfigured);
+
+            var (sent, error) = await _telegramNotifier.SendTestMessageAsync(user.TelegramChatId, ct);
+            return sent ? ApiResult.Ok() : ApiResult.Error(ApiErrors.TelegramTestMessageFailed(error));
         }
 
         [HttpPut("profile")]
@@ -435,11 +454,25 @@ namespace CryptoManager.Net.Controllers
 
         // Reuses CorsOrigins (its first entry) as the UI's base URL rather than a dedicated config key -
         // it's already set correctly per environment (Bicep always puts the deployed UI's own URL first
-        // for dev/prod; Development/Runtime appsettings are already single-value and correct).
+        // for dev/prod; Development appsettings is already single-value and correct).
+        //
+        // Runtime (appsettings.Runtime.json) is the one exception: CorsOrigins there is the literal sentinel
+        // "SAME_HOST_ANY" (see Program.cs's CORS policy) - not a URL at all, since the Runtime UI is reachable
+        // via localhost, a LAN hostname, or a LAN IP, and there's no single fixed origin to bake into an
+        // email/Telegram link. Confirmed live: using that sentinel literally produced an unclickable
+        // "SAME_HOST_ANY/reset-password?token=..." link in the reset email/Telegram message. In that case,
+        // derive the real origin from the incoming request instead - the browser's Origin header (always
+        // present for this cross-port POST, confirmed by the CORS policy needing to validate it) reflects
+        // exactly which of those three hosts the user is actually on, and Request.Host is a safe fallback if
+        // it's ever missing (e.g. a non-browser client) since the CORS policy already only allows port 7301.
         private string GetFrontendBaseUrl()
         {
             var origins = _configuration["CorsOrigins"]?.Split(';', StringSplitOptions.RemoveEmptyEntries);
-            return origins != null && origins.Length > 0 ? origins[0] : string.Empty;
+            if (origins != null && origins.Length > 0 && origins[0] != "SAME_HOST_ANY")
+                return origins[0];
+
+            var origin = Request.Headers.Origin.FirstOrDefault();
+            return !string.IsNullOrEmpty(origin) ? origin : $"{Request.Scheme}://{Request.Host.Host}:7301";
         }
     }
 }

@@ -47,7 +47,12 @@
             <MudText Typo="Typo.h6" Class="mb-2">Telegram</MudText>
             <MudTextField T="string" Label="Telegram chat id" @bind-Value="_telegramChatId"
                           HelperText="Optional - password reset links and notifications are also sent here if set. Message any 'get my chat id' bot on Telegram to find yours." />
-            <MudButton OnClick="SaveTelegramChatIdAsync" Color="Color.Primary" Style="margin-top:12px;">Save</MudButton>
+            <MudStack Row="true" Spacing="2" Style="margin-top:12px;">
+                <MudButton OnClick="SaveTelegramChatIdAsync" Color="Color.Primary">Save</MudButton>
+                <MudButton OnClick="SendTelegramTestMessageAsync" Color="Color.Primary" Disabled="@(_sendingTestMessage || string.IsNullOrEmpty(AuthProvider.User?.TelegramChatId))">
+                    @(_sendingTestMessage ? "Sending..." : "Send test message")
+                </MudButton>
+            </MudStack>
         </MudPaper>
     </MudItem>
 
@@ -100,6 +105,7 @@
     private bool _notifyAlertEmail;
     private bool _notifyAlertTelegram;
     private bool _sendingReset;
+    private bool _sendingTestMessage;
 
     protected override void OnInitialized()
     {
@@ -135,6 +141,18 @@
         }
         else
             Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task SendTelegramTestMessageAsync()
+    {
+        _sendingTestMessage = true;
+        var result = await LoginService.SendTelegramTestMessageAsync();
+        _sendingTestMessage = false;
+
+        if (result.Success)
+            Snackbar.Add("Test message sent", Severity.Success);
+        else
+            Snackbar.Add(result.Errors?.FirstOrDefault()?.Message ?? "Failed to send test message", Severity.Warning);
     }
 
     private async Task SaveNotificationPreferencesAsync()

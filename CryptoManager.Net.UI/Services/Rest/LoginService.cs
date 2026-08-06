@@ -23,7 +23,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Login failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>(_jsonOptions);
                 if (!data!.Success)
                     return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
 
@@ -46,7 +46,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Registration failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>(_jsonOptions);
                 if (!data!.Success)
                     return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
 
@@ -71,7 +71,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Confirmation failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>(_jsonOptions);
                 if (!data!.Success)
                     return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
 
@@ -93,7 +93,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult { Success = false, Errors = [new ApiError { Message = "Request failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                 return new ApiResult { Success = data!.Success, Errors = data.Errors };
             }
             catch (Exception ex)
@@ -111,7 +111,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult { Success = false, Errors = [new ApiError { Message = "Request failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                 return new ApiResult { Success = data!.Success, Errors = data.Errors };
             }
             catch (Exception ex)
@@ -129,7 +129,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult<ApiUser> { Success = false, Errors = [new ApiError { Message = "Reset failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<ApiUser>>(_jsonOptions);
                 if (!data!.Success)
                     return new ApiResult<ApiUser> { Success = false, Errors = data.Errors };
 
@@ -157,7 +157,28 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        public async Task<ApiResult> SendTelegramTestMessageAsync()
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Post, "users/telegram-test-message");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Send failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                 return new ApiResult { Success = data!.Success, Errors = data.Errors };
             }
             catch (Exception ex)
@@ -181,7 +202,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                 return new ApiResult { Success = data!.Success, Errors = data.Errors };
             }
             catch (Exception ex)
@@ -211,7 +232,7 @@ namespace CryptoManager.Net.UI.Services.Rest
                 if (!result.IsSuccessStatusCode)
                     return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
 
-                var data = await result.Content.ReadFromJsonAsync<ApiResult>();
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
                 return new ApiResult { Success = data!.Success, Errors = data.Errors };
             }
             catch (Exception ex)
