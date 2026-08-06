@@ -1,66 +1,13 @@
-﻿@page "/"
-@using CryptoManager.Net.UI.Authorization
-@using CryptoManager.Net.UI.Components.Widgets
-@using CryptoManager.Net.UI.Services.Stream
+@page "/"
+@inject NavigationManager NavigationManager
 
-@inject AuthStateProvider AuthProvider
-@inject StreamService StreamService
-
-<PageTitle>Dashboard | CryptoManager.Net</PageTitle>
-
-<MudGrid>
-    @if (AuthProvider.User != null)
-    {
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <BalanceWidget />
-                <BalanceHistoryWidget />
-                <BalanceAssetsWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <AssetsVolumeWidget />
-                <AssetsUpWidget />
-                <AssetsDownWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <ExchangesWidget />
-            </MudStack>
-        </MudItem>
-    }
-    else
-    {
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <AssetsVolumeWidget />
-                <AssetsUpWidget />
-                <AssetsDownWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <ExchangesWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-        </MudItem>
-    }   
-
-</MudGrid>
-
-@code{
-
+@code {
+    // The Futures dashboard is the app's landing page (explicit ask) - the old generic Dashboard this page
+    // used to render is hidden from navigation (see NavMenu.razor) and slated for removal, see
+    // doc/Navigation-Cleanup-TODO.md. Kept as a redirect rather than deleted so "/" (bookmarks, post-login/
+    // post-register/post-reset NavigateTo("/") call sites) keeps working instead of 404ing.
     protected override void OnInitialized()
     {
-        AuthProvider.AuthenticationStateChanged += (x) => InvokeAsync(StateHasChanged);
-        StreamService.OnStatusChanged += () => InvokeAsync(StateHasChanged);
+        NavigationManager.NavigateTo("/futures/dashboard", replace: true);
     }
-
 }
