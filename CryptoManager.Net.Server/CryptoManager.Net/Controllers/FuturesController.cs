@@ -99,6 +99,58 @@ namespace CryptoManager.Net.Controllers
             }
         }
 
+        /// <summary>
+        /// Live open positions for the Positionen tab - uses the same IChildTradingClient.GetPositionsAsync
+        /// this controller already relies on elsewhere (GetBalanceAsync's ActivatedCoins count,
+        /// GetTradePageAsync's open-positions merge), NOT BalancesController's older
+        /// "futures/positions?apiKeyId=" endpoint. That older endpoint calls CryptoExchange.Net's generic
+        /// shared GetPositionsAsync wrapper directly, which (confirmed live, see
+        /// SdkChildTradingClient.GetBybitPositionsAsync's own doc comment) never follows Bybit's cursor
+        /// pagination and silently caps at Bybit's default page size of 20 - real accounts with more open
+        /// positions than that showed far fewer here than on the Copytrading Positions view, which already
+        /// went through the fixed native bypass. Reuses BalancesController's exchange-agnostic
+        /// SharedPosition field-extraction helpers rather than duplicating them.
+        /// </summary>
+        [HttpGet("apikeys/{id}/positions")]
+        public async Task<ApiResult<IEnumerable<ApiFuturePosition>>> GetPositionsAsync(int id)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<IEnumerable<ApiFuturePosition>>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            var client = _clientFactory.Create(account!, Mode);
+
+            IReadOnlyList<SharedPosition> positions;
+            try
+            {
+                positions = await client.GetPositionsAsync(ct);
+            }
+            catch (Exception)
+            {
+                return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(Array.Empty<ApiFuturePosition>());
+            }
+
+            var rows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturePosition
+            {
+                ApiKeyId = id,
+                ApiKeyName = account!.Name,
+                Exchange = account.Exchange,
+                PositionId = BalancesController.GetPositionSymbol(x),
+                TradingMode = Mode.ToString(),
+                PositionSide = BalancesController.GetPositionSide(x),
+                MarginMode = BalancesController.GetMarginMode(x),
+                PositionSize = x.PositionSize,
+                AverageOpenPrice = x.AverageOpenPrice,
+                UnrealizedPnl = x.UnrealizedPnl,
+                LiquidationPrice = BalancesController.GetLiquidationPrice(x),
+                Leverage = x.Leverage,
+                UpdateTime = x.UpdateTime
+            });
+
+            return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(rows);
+        }
+
         [HttpGet("apikeys/{id}/performance")]
         public async Task<ApiResult<ApiFuturesPerformance>> GetPerformanceAsync(int id)
         {
@@ -148,17 +200,24 @@ namespace CryptoManager.Net.Controllers
             var ct = HttpContext.RequestAborted;
             await _syncService.SyncAsync(account!, Mode, ct);
 
+            // "Yesterday", not "today" - confirmed live against Bybit.com's own P&L dashboard: its 7D/30D/90D
+            // totals cover the last N *completed* calendar days and exclude the still-in-progress current
+            // day, so a rolling window ending at todayUtc (today's partial, still-accruing data included)
+            // silently diverged from Bybit's own number by however much has already closed today - not a
+            // rounding difference, tens of USDT on a real account. "month"/"all" are unaffected (a fixed
+            // calendar month, or literally "everything to date").
             var todayUtc = DateTime.UtcNow.Date;
+            var yesterdayUtc = todayUtc.AddDays(-1);
             DateTime startDate, endDate;
             switch (period)
             {
                 case "7d":
-                    startDate = todayUtc.AddDays(-6);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-6);
                     break;
                 case "90d":
-                    startDate = todayUtc.AddDays(-89);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-89);
                     break;
                 case "month":
                     if (year == null || month == null)
@@ -173,17 +232,12 @@ namespace CryptoManager.Net.Controllers
                     break;
                 case "30d":
                 default:
-                    startDate = todayUtc.AddDays(-29);
-                    endDate = todayUtc;
+                    endDate = yesterdayUtc;
+                    startDate = endDate.AddDays(-29);
                     break;
             }
 
-            var daily = await _dbContext.FuturesTrades
-                .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
-                .GroupBy(x => x.CloseTime.Date)
-                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
-                .ToListAsync(ct);
-            var byDate = daily.ToDictionary(x => x.Date, x => x.Total);
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
 
             var dates = new List<DateTime>();
             var cumulative = new List<decimal>();
@@ -216,13 +270,23 @@ namespace CryptoManager.Net.Controllers
             var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var endDate = startDate.AddMonths(1).AddDays(-1);
 
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
+
+            return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(byDate.Select(x => new ApiFuturesCalendarDay { Date = x.Key, RealizedPnl = x.Value }));
+        }
+
+        // Single source of truth for "closed-trade PnL grouped by day" - both the Trading Calendar and the
+        // Performance Chart's cumulative total (and the number displayed above it) are built from this exact
+        // query, so the two views can never again disagree on what a given day's PnL was.
+        private async Task<Dictionary<DateTime, decimal>> GetDailyRealizedPnlAsync(int id, DateTime startDate, DateTime endDate, CancellationToken ct)
+        {
             var days = await _dbContext.FuturesTrades
                 .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
                 .GroupBy(x => x.CloseTime.Date)
-                .Select(g => new ApiFuturesCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
+                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
                 .ToListAsync(ct);
 
-            return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(days);
+            return days.ToDictionary(x => x.Date, x => x.Total);
         }
 
         [HttpGet("apikeys/{id}/pnl-by-symbol")]
@@ -259,27 +323,78 @@ namespace CryptoManager.Net.Controllers
         /// <summary>Closed trades only - the P&amp;L tab.</summary>
         [HttpGet("apikeys/{id}/pnl-history")]
         public async Task<ApiResult<ApiFuturesTradePage>> GetPnlHistoryAsync(int id, int page = 1, int pageSize = 50)
-            => await GetTradePageAsync(id, includeOpen: false, page, pageSize);
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<ApiFuturesTradePage>.Error(error);
+            return await GetTradePageAsync([account!], includeOpen: false, page, pageSize);
+        }
 
         /// <summary>Closed trades plus this account's currently-open positions (Status = Open) - the
         /// Orderhistory tab.</summary>
         [HttpGet("apikeys/{id}/order-history")]
         public async Task<ApiResult<ApiFuturesTradePage>> GetOrderHistoryAsync(int id, int page = 1, int pageSize = 50)
-            => await GetTradePageAsync(id, includeOpen: true, page, pageSize);
-
-        private async Task<ApiResult<ApiFuturesTradePage>> GetTradePageAsync(int id, bool includeOpen, int page, int pageSize)
         {
             var (account, error) = await ResolveAccountAsync(id);
             if (error != null)
                 return ApiResult<ApiFuturesTradePage>.Error(error);
+            return await GetTradePageAsync([account!], includeOpen: true, page, pageSize);
+        }
 
+        /// <summary>Same as GetPnlHistoryAsync, combined (unioned, correctly re-paginated - not N
+        /// independently-paginated pages merged client-side) across every account in the caller's Live or
+        /// Demo group - the "Gesamt" P&amp;L tab.</summary>
+        [HttpGet("apikeys/total/pnl-history")]
+        public async Task<ApiResult<ApiFuturesTradePage>> GetTotalPnlHistoryAsync(string environment, int page = 1, int pageSize = 50)
+        {
+            var (accounts, error) = await ResolveAccountsByEnvironmentAsync(environment);
+            if (error != null)
+                return ApiResult<ApiFuturesTradePage>.Error(error);
+            return await GetTradePageAsync(accounts, includeOpen: false, page, pageSize);
+        }
+
+        /// <summary>See GetOrderHistoryAsync/GetTotalPnlHistoryAsync - the "Gesamt" Orderhistory tab.</summary>
+        [HttpGet("apikeys/total/order-history")]
+        public async Task<ApiResult<ApiFuturesTradePage>> GetTotalOrderHistoryAsync(string environment, int page = 1, int pageSize = 50)
+        {
+            var (accounts, error) = await ResolveAccountsByEnvironmentAsync(environment);
+            if (error != null)
+                return ApiResult<ApiFuturesTradePage>.Error(error);
+            return await GetTradePageAsync(accounts, includeOpen: true, page, pageSize);
+        }
+
+        /// <summary>Same Live/"everything else is Demo" bucketing UI already uses client-side
+        /// (FuturesDashboardPage.razor's LiveAccounts/DemoAccounts) - kept as its own server-side copy rather
+        /// than a shared helper, matching this app's existing tolerance for a small duplicated comparison
+        /// (see e.g. Bitunix's BuildFuturesExchangeParameters/SplitBase/SplitQuote precedent).</summary>
+        private async Task<(List<UserApiKey> Accounts, ApiError? Error)> ResolveAccountsByEnvironmentAsync(string environment)
+        {
+            var isLive = string.Equals(environment, "live", StringComparison.OrdinalIgnoreCase);
+            var accounts = await _dbContext.UserApiKeys
+                .Where(x => x.UserId == UserId && !x.Invalid)
+                .AsNoTracking()
+                .ToListAsync();
+
+            var matching = accounts.Where(x => string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase) == isLive).ToList();
+            if (matching.Count == 0)
+                return (matching, ApiErrors.NoApiKeyConfigured);
+
+            return (matching, null);
+        }
+
+        private async Task<ApiResult<ApiFuturesTradePage>> GetTradePageAsync(List<UserApiKey> accounts, bool includeOpen, int page, int pageSize)
+        {
             var ct = HttpContext.RequestAborted;
-            await _syncService.SyncAsync(account!, Mode, ct);
+            foreach (var account in accounts)
+                await _syncService.SyncAsync(account, Mode, ct);
 
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 100);
 
-            var closedQuery = _dbContext.FuturesTrades.Where(x => x.UserApiKeyId == id);
+            var ids = accounts.Select(x => x.Id).ToList();
+            var namesById = accounts.ToDictionary(x => x.Id, x => x.Name);
+
+            var closedQuery = _dbContext.FuturesTrades.Where(x => ids.Contains(x.UserApiKeyId));
             var totalClosed = await closedQuery.CountAsync(ct);
             var windowStart = (page - 1) * pageSize;
 
@@ -292,6 +407,8 @@ namespace CryptoManager.Net.Controllers
 
             var items = closedRows.Select(x => new ApiFuturesTradeRow
             {
+                ApiKeyId = x.UserApiKeyId,
+                ApiKeyName = namesById.GetValueOrDefault(x.UserApiKeyId, string.Empty),
                 Symbol = x.Symbol,
                 PositionSide = x.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long,
                 Qty = x.Qty,
@@ -308,27 +425,33 @@ namespace CryptoManager.Net.Controllers
             var hasMore = totalClosed > windowStart + pageSize;
 
             // Open positions are only shown on page 1 of the Orderhistory tab - they're "right now" state,
-            // not part of the closed-history pagination window.
+            // not part of the closed-history pagination window. One live positions call per account - not
+            // batchable, each account is a different exchange client/credentials.
             if (includeOpen && page == 1)
             {
-                try
+                foreach (var account in accounts)
                 {
-                    var client = _clientFactory.Create(account!, Mode);
-                    var positions = await client.GetPositionsAsync(ct);
-                    var openRows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturesTradeRow
+                    try
                     {
-                        Symbol = x.Symbol,
-                        PositionSide = x.PositionSide,
-                        Qty = Math.Abs(x.PositionSize),
-                        Value = x.AverageOpenPrice != null ? Math.Abs(x.PositionSize) * x.AverageOpenPrice.Value : null,
-                        ProfitAbs = x.UnrealizedPnl,
-                        Status = ApiFuturesTradeStatus.Open
-                    });
-                    items = openRows.Concat(items).ToList();
-                }
-                catch (Exception)
-                {
-                    // Best-effort - closed history still renders even if the live positions call fails.
+                        var client = _clientFactory.Create(account, Mode);
+                        var positions = await client.GetPositionsAsync(ct);
+                        var openRows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturesTradeRow
+                        {
+                            ApiKeyId = account.Id,
+                            ApiKeyName = account.Name,
+                            Symbol = x.Symbol,
+                            PositionSide = x.PositionSide,
+                            Qty = Math.Abs(x.PositionSize),
+                            Value = x.AverageOpenPrice != null ? Math.Abs(x.PositionSize) * x.AverageOpenPrice.Value : null,
+                            ProfitAbs = x.UnrealizedPnl,
+                            Status = ApiFuturesTradeStatus.Open
+                        });
+                        items = openRows.Concat(items).ToList();
+                    }
+                    catch (Exception)
+                    {
+                        // Best-effort - closed history still renders even if one account's live positions call fails.
+                    }
                 }
             }
 

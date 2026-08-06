@@ -1,0 +1,99 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@inject FuturesService FuturesService
+
+<MudPaper Class="pa-3 mb-3">
+    <div style="display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:baseline; gap:8px; overflow:hidden;" class="mb-2">
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">
+            <MudText Typo="Typo.subtitle1" Style="font-weight:600;">Gesamt</MudText>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap; flex-shrink:0;">(@Accounts.Count account(s))</MudText>
+    </div>
+
+    @if (_loading)
+    {
+        <LoaderComponent />
+    }
+    else
+    {
+        <div class="mt-2 futures-totals-grid">
+            <ChildStatTile Label="Equity" Value="_equity" />
+            <ChildStatTile Label="Wallet Balance" Value="_walletBalance" />
+            <ChildStatTile Label="Unrealized P&amp;L" Value="_unrealizedPnl" Colored="true" />
+            <ChildStatTile Label="Today" Value="_todayAbs" Colored="true" />
+            <ChildStatTile Label="Available Margin" Value="_availableMargin" />
+            <ChildStatTile Label="Activated Coins" IntValue="_activatedCoins" />
+            <ChildStatTile Label="Total Profit" Value="_sinceStartAbs" Colored="true" ColSpan="2" />
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> Accounts { get; set; } = new();
+
+    private bool _loading = true;
+    private decimal? _equity;
+    private decimal? _walletBalance;
+    private decimal? _unrealizedPnl;
+    private decimal? _availableMargin;
+    private decimal _todayAbs;
+    private decimal _sinceStartAbs;
+    private int _activatedCoins;
+    private string? _loadedForKey;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Keyed on the account id set, not just Count - LiveAccounts/DemoAccounts can change composition
+        // (an account moved between tabs) without the count itself changing.
+        var key = string.Join(",", Accounts.Select(x => x.ApiKeyId).OrderBy(x => x));
+        if (key == _loadedForKey)
+            return;
+
+        _loadedForKey = key;
+        _loading = true;
+        await InvokeAsync(StateHasChanged);
+
+        if (Accounts.Count == 0)
+        {
+            _equity = _walletBalance = _unrealizedPnl = _availableMargin = null;
+            _todayAbs = _sinceStartAbs = 0m;
+            _activatedCoins = 0;
+            _loading = false;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        var balances = new ApiChildAccountBalance?[Accounts.Count];
+        var performances = new ApiFuturesPerformance?[Accounts.Count];
+
+        var tasks = new List<Task>();
+        for (var i = 0; i < Accounts.Count; i++)
+        {
+            var index = i;
+            var apiKeyId = Accounts[i].ApiKeyId;
+            tasks.Add(FuturesService.GetBalanceAsync(data => { balances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, apiKeyId));
+            tasks.Add(FuturesService.GetPerformanceAsync(data => { performances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, apiKeyId));
+        }
+        await Task.WhenAll(tasks);
+
+        _equity = SumOrNull(balances.Select(x => x?.Equity));
+        _walletBalance = SumOrNull(balances.Select(x => x?.WalletBalance));
+        _unrealizedPnl = SumOrNull(balances.Select(x => x?.UnrealizedPnl));
+        _availableMargin = SumOrNull(balances.Select(x => x?.AvailableMargin));
+        _activatedCoins = balances.Sum(x => x?.ActivatedCoins ?? 0);
+        _todayAbs = performances.Sum(x => x?.TodayAbs ?? 0m);
+        _sinceStartAbs = performances.Sum(x => x?.SinceStartAbs ?? 0m);
+
+        _loading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // A tile with no data available anywhere should still show "-" (Value == null), not a misleading 0 -
+    // same "can't evaluate right now" contract IChildTradingClient's balance methods already use.
+    private static decimal? SumOrNull(IEnumerable<decimal?> values)
+    {
+        var list = values.ToList();
+        return list.All(x => x == null) ? null : list.Sum(x => x ?? 0m);
+    }
+}

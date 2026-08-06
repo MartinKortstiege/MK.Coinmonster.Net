@@ -13,6 +13,23 @@ namespace CryptoManager.Net.Database.Models
 
         public string MasterOrderId { get; set; } = string.Empty;
         public string MasterTradeIds { get; set; } = "[]";
+
+        /// <summary>
+        /// Real FK to the MasterTrade row for this CopyTrade's underlying (CopyGroupId, Symbol, PositionSide)
+        /// open position - set at creation time by every path that can create a CopyTrade row (event-driven
+        /// entry, pending Limit entry, manual Sync, PositionReconciliationService's bootstrap), NOT derived
+        /// from MasterOrderId. MasterOrderId stays exactly as-is (its own idempotency/uniqueness contract is
+        /// unchanged) - it's frequently a synthetic marker (BOOTSTRAP-..., CPY-... manual-sync id,
+        /// reconcile-autorecovery|...) with no relation to the real Master order, which is exactly why
+        /// CopyController.MergeAndSort's reconciliation join couldn't reliably match Master/Child rows into
+        /// one line before this field existed - confirmed live (CoinTech02, 2026-08-04): a real Master fill
+        /// and its real Child fill routinely ended up disconnected because whichever of those four paths
+        /// happened to place the real order never referenced the real Master order id. Null on rows created
+        /// before this field existed - MergeAndSort falls back to the old string match for those.
+        /// </summary>
+        public int? MasterTradeId { get; set; }
+        public virtual MasterTrade? MasterTrade { get; set; }
+
         public string Symbol { get; set; } = string.Empty;
         /// <summary>
         /// Populated from MasterEvent.BaseAsset/QuoteAsset at CopyTrade creation time - kept alongside the

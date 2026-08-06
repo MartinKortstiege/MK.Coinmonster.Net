@@ -25,22 +25,35 @@ namespace CryptoManager.Net.Server.Tests.Users
 
         private sealed class FakeTelegramNotifier : ITelegramNotifier
         {
+            public List<string> SendTestMessageCalls { get; } = [];
+            public bool NextSendTestMessageResult { get; set; } = true;
+            public string? NextSendTestMessageError { get; set; }
+
             public Task NotifyAsync(string message, CancellationToken ct = default) => Task.CompletedTask;
             public Task NotifyAsync(string message, string chatId, CancellationToken ct = default) => Task.CompletedTask;
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default)
+            {
+                SendTestMessageCalls.Add(chatId);
+                return Task.FromResult<(bool, string?)>((NextSendTestMessageResult, NextSendTestMessageError));
+            }
+
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
-        private static UsersController CreateController(TrackerContext dbContext, int userId)
+        private static (UsersController Controller, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext, int userId)
         {
             var configuration = new ConfigurationBuilder().Build();
             var jwtService = new JwtService(configuration);
             var authService = new AuthService(dbContext, jwtService);
+            var telegramNotifier = new FakeTelegramNotifier();
 
-            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, new FakeEmailSender(), new FakeTelegramNotifier(), dbContext)
+            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, new FakeEmailSender(), telegramNotifier, dbContext)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
             controller.ControllerContext.HttpContext.Items["userId"] = userId;
-            return controller;
+            return (controller, telegramNotifier);
         }
 
         private static async Task<User> SeedUserAsync(TrackerContext db, string email = "user@test.com")
@@ -56,7 +69,7 @@ namespace CryptoManager.Net.Server.Tests.Users
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
             var user = await SeedUserAsync(db);
-            var controller = CreateController(db, user.Id);
+            var (controller, _) = CreateController(db, user.Id);
 
             var result = await controller.UpdateProfileAsync(new UpdateProfileRequest { Username = "Martin", AvatarUrl = "https://example.com/a.png" }, CancellationToken.None);
 
@@ -74,7 +87,7 @@ namespace CryptoManager.Net.Server.Tests.Users
             user.Username = "Old";
             user.AvatarUrl = "https://example.com/old.png";
             await db.SaveChangesAsync();
-            var controller = CreateController(db, user.Id);
+            var (controller, _) = CreateController(db, user.Id);
 
             var result = await controller.UpdateProfileAsync(new UpdateProfileRequest { Username = "  ", AvatarUrl = "" }, CancellationToken.None);
 
@@ -89,7 +102,7 @@ namespace CryptoManager.Net.Server.Tests.Users
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
             var user = await SeedUserAsync(db);
-            var controller = CreateController(db, user.Id);
+            var (controller, _) = CreateController(db, user.Id);
 
             var result = await controller.UpdateNotificationPreferencesAsync(new UpdateNotificationPreferencesRequest
             {
@@ -116,7 +129,7 @@ namespace CryptoManager.Net.Server.Tests.Users
             user.AvatarUrl = "https://example.com/a.png";
             user.NotifyAlertTelegram = true;
             await db.SaveChangesAsync();
-            var controller = CreateController(db, user.Id);
+            var (controller, _) = CreateController(db, user.Id);
 
             var result = await controller.GetUserAsync();
 
@@ -124,6 +137,49 @@ namespace CryptoManager.Net.Server.Tests.Users
             Assert.That(result.Data!.Username, Is.EqualTo("Martin"));
             Assert.That(result.Data!.AvatarUrl, Is.EqualTo("https://example.com/a.png"));
             Assert.That(result.Data!.NotifyAlertTelegram, Is.True);
+        }
+
+        [Test]
+        public async Task SendTelegramTestMessageAsync_ChatIdConfigured_SendsToSavedChatIdAndReturnsSuccess()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            user.TelegramChatId = "12345";
+            await db.SaveChangesAsync();
+            var (controller, telegramNotifier) = CreateController(db, user.Id);
+
+            var result = await controller.SendTelegramTestMessageAsync(CancellationToken.None);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(telegramNotifier.SendTestMessageCalls, Is.EqualTo(new[] { "12345" }));
+        }
+
+        [Test]
+        public async Task SendTelegramTestMessageAsync_NoChatIdConfigured_ReturnsErrorWithoutSending()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            var (controller, telegramNotifier) = CreateController(db, user.Id);
+
+            var result = await controller.SendTelegramTestMessageAsync(CancellationToken.None);
+
+            Assert.That(result.Success, Is.False);
+            Assert.That(telegramNotifier.SendTestMessageCalls, Is.Empty);
+        }
+
+        [Test]
+        public async Task SendTelegramTestMessageAsync_SendFails_ReturnsError()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            user.TelegramChatId = "12345";
+            await db.SaveChangesAsync();
+            var (controller, telegramNotifier) = CreateController(db, user.Id);
+            telegramNotifier.NextSendTestMessageResult = false;
+
+            var result = await controller.SendTelegramTestMessageAsync(CancellationToken.None);
+
+            Assert.That(result.Success, Is.False);
         }
     }
 }

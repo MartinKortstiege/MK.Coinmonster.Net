@@ -57,6 +57,7 @@ builder.Services.AddScoped<ApiKeyService>();
 builder.Services.AddScoped<QuickViewService>();
 builder.Services.AddScoped<CopyService>();
 builder.Services.AddScoped<FuturesService>();
+builder.Services.AddScoped<SimulatorService>();
 builder.Services.AddScoped<SystemService>();
 
 builder.Services.AddScoped<StreamService>();

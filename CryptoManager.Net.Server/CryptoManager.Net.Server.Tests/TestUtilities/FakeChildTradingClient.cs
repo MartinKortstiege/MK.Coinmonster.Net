@@ -47,6 +47,11 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public int GetAllSymbolRulesCallCount;
         public int SetPositionTpSlCallCount;
         public int CancelPositionTpSlCallCount;
+        public bool NextSetLeverageShouldFail;
+        /// <summary>Every SetLeverageAsync call made across every FakeChildTradingClient sharing this state,
+        /// in order - lets tests assert leverage was (or wasn't) applied, and with which capped value,
+        /// without needing to inspect exchange-side position state.</summary>
+        public List<(int AccountId, string BaseAsset, string QuoteAsset, decimal Leverage, SharedPositionSide? PositionSide)> SetLeverageCalls { get; } = new();
 
         /// <summary>Simulated total account equity, keyed by account id like PositionsByAccountId - null by
         /// default (GetTotalEquityAsync returns null, exercising the "can't evaluate" path). Set per account
@@ -269,6 +274,21 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.MaxMarketOrderQuantity);
+
+        public Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        {
+            _state.SetLeverageCalls.Add((_accountId, baseAsset, quoteAsset, leverage, positionSide));
+            if (_state.NextSetLeverageShouldFail)
+            {
+                _state.NextSetLeverageShouldFail = false;
+                return Task.FromResult(new ExchangeWebResult<decimal>("Fake", ArgumentError.Invalid("Leverage", "Simulated leverage failure")));
+            }
+
+            if (positionSide != null)
+                FindOrCreatePosition(baseAsset, quoteAsset, positionSide.Value).Leverage = leverage;
+
+            return Task.FromResult(new ExchangeWebResult<decimal>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, leverage, null));
+        }
 
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
         {

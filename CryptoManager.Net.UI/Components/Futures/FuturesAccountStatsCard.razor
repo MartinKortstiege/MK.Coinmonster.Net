@@ -4,8 +4,12 @@
 @inject FuturesService FuturesService
 
 <MudPaper Class="pa-3" Style="height:100%;">
-    <MudText Typo="Typo.subtitle1" Style="font-weight:600;" Class="mb-2">@Account.Name</MudText>
-    <MudText Typo="Typo.caption" Class="mud-text-secondary">@Account.Exchange &middot; @Account.Environment</MudText>
+    <div style="display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:baseline; gap:8px; overflow:hidden;" class="mb-2">
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">
+            <MudText Typo="Typo.subtitle1" Style="font-weight:600;">@Account.Name</MudText>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap; flex-shrink:0;">@Account.Exchange &middot; @Account.Environment</MudText>
+    </div>
 
     @if (_loading)
     {

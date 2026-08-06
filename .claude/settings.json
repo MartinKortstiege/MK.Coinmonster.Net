@@ -9,7 +9,10 @@
       "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM CopyGroups WHERE Id = 7\")",
       "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM ApiKeys WHERE Id IN \\(12,13\\)\")",
       "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME LIKE '%Key%' OR TABLE_NAME LIKE '%Account%'\")",
-      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM UserApiKeys WHERE Id IN \\(12,13\\)\")"
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM UserApiKeys WHERE Id IN \\(12,13\\)\")",
+      "Bash(dotnet build *)",
+      "Bash(dotnet test *)",
+      "Bash(dotnet vstest *)"
     ]
   }
 }

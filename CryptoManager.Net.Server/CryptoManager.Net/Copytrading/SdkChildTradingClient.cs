@@ -1,3 +1,4 @@
+using Bitget.Net.Enums;
 using Bybit.Net.Enums;
 using Bybit.Net.Objects.Models.V5;
 using CryptoClients.Net.Interfaces;
@@ -133,7 +134,7 @@ namespace CryptoManager.Net.Copytrading
                 // doc comment) - null here for a OneWay account/symbol, the actual Long/Short side for a
                 // Hedge one (see GetPositionModeAsync/IChildTradingClient's doc comment on why this can't be
                 // hardcoded one way or the other).
-                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
+                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 return result.As(result.Data?.Id!);
             }
         }
@@ -141,7 +142,7 @@ namespace CryptoManager.Net.Copytrading
         public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
-            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide }, ct);
+            var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
             return result.As(result.Data?.Id!);
         }
 
@@ -294,6 +295,18 @@ namespace CryptoManager.Net.Copytrading
             return result.As(result.Data?.Id ?? string.Empty);
         }
 
+        /// <summary>Generic CryptoExchange.Net.SharedApis.ILeverageRestClient path - both Bybit and Bitget
+        /// implement it (confirmed via reflection against CryptoExchange.Net 11.2.1: Bybit.Net's
+        /// BybitRestClientApi and Bitget.Net's BitgetRestClientFuturesApi), no exchange-specific bypass needed
+        /// unlike GetPositionModeAsync's documented upstream bug.</summary>
+        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        {
+            var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
+            var request = new SetLeverageRequest(symbol, leverage, positionSide, exchangeParameters: BuildFuturesExchangeParameters(_account.Exchange));
+            var result = await _client.SetLeverageAsync(_account.Exchange, request, ct);
+            return result.As(result.Data?.Leverage ?? leverage);
+        }
+
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
@@ -346,20 +359,46 @@ namespace CryptoManager.Net.Copytrading
         /// </summary>
         public async Task<IReadOnlyDictionary<(string Symbol, SharedPositionSide Side), SharedMarginMode>> GetPositionMarginModesAsync(CancellationToken ct)
         {
-            if (_tradingMode == TradingMode.Spot || !string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+            if (_tradingMode == TradingMode.Spot)
                 return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
 
-            var result = await _client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, settleAsset: "USDT", ct: ct);
-            if (!result.Success)
-                return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-
-            var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-            foreach (var position in result.Data.List)
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
             {
-                var side = position.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long;
-                modes[(position.Symbol.ToUpperInvariant(), side)] = position.TradeMode == TradeMode.Isolated ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                var result = await _client.Bybit.V5Api.Trading.GetPositionsAsync(Category.Linear, settleAsset: "USDT", ct: ct);
+                if (!result.Success)
+                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+                var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                foreach (var position in result.Data.List)
+                {
+                    var side = position.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long;
+                    modes[(position.Symbol.ToUpperInvariant(), side)] = position.TradeMode == TradeMode.Isolated ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                }
+                return modes;
             }
-            return modes;
+
+            if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bitget-native, same reasoning as the Bybit branch above: margin mode isn't in the shared
+                // SharedPosition model either. UNVERIFIED LIVE - method/field names taken from Bitget.Net
+                // 3.12.1 via reflection against the installed package, not yet exercised against a real
+                // account. marginAsset passed null for "all margin assets", matching the null-means-all
+                // convention Bybit's own settleAsset param uses elsewhere in this file - confirm Bitget's
+                // API actually accepts that instead of requiring an explicit value.
+                var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionsAsync(BitgetProductTypeV2.UsdtFutures, marginAsset: null!, ct: ct);
+                if (!result.Success)
+                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+                var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                foreach (var position in result.Data)
+                {
+                    var side = position.PositionSide == Bitget.Net.Enums.V2.PositionSide.Short ? SharedPositionSide.Short : SharedPositionSide.Long;
+                    modes[(position.Symbol.ToUpperInvariant(), side)] = position.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                }
+                return modes;
+            }
+
+            return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
         }
 
         /// <summary>
@@ -379,52 +418,120 @@ namespace CryptoManager.Net.Copytrading
         /// </summary>
         public async Task<ChildAccountBalanceSummary?> GetAccountBalanceSummaryAsync(CancellationToken ct)
         {
-            if (!string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            var result = await _client.Bybit.V5Api.Account.GetBalancesAsync(AccountType.Unified, null, ct);
-            if (!result.Success)
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
-                return null;
+                var result = await _client.Bybit.V5Api.Account.GetBalancesAsync(AccountType.Unified, null, ct);
+                if (!result.Success)
+                {
+                    _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                    return null;
+                }
+
+                var balance = result.Data.List.FirstOrDefault();
+                if (balance == null)
+                    return null;
+
+                return new ChildAccountBalanceSummary(balance.TotalEquity, balance.TotalWalletBalance, balance.TotalAvailableBalance, balance.TotalPerpUnrealizedPnl);
             }
 
-            var balance = result.Data.List.FirstOrDefault();
-            if (balance == null)
-                return null;
+            if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bitget-native Futures balance call - no shared "account balance summary" concept exists,
+                // same reasoning as the Bybit branch. UNVERIFIED LIVE: BitgetFuturesBalance has no single
+                // field distinct from Equity for "wallet balance excluding unrealized PnL" the way Bybit's
+                // TotalWalletBalance does - approximated here as Equity minus UnrealizedProfitAndLoss.
+                // Confirm this actually matches Bitget's own account-overview wallet-balance figure before
+                // trusting it for EquityGuardService's threshold math (see GetTotalEquityAsync).
+                var result = await _client.Bitget.FuturesApiV2.Account.GetBalancesAsync(BitgetProductTypeV2.UsdtFutures, ct);
+                if (!result.Success)
+                {
+                    _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                    return null;
+                }
 
-            return new ChildAccountBalanceSummary(balance.TotalEquity, balance.TotalWalletBalance, balance.TotalAvailableBalance, balance.TotalPerpUnrealizedPnl);
+                var balance = result.Data.FirstOrDefault();
+                if (balance == null)
+                    return null;
+
+                var unrealizedPnl = balance.UnrealizedProfitAndLoss ?? 0m;
+                return new ChildAccountBalanceSummary(balance.Equity, balance.Equity - unrealizedPnl, balance.Available, balance.UnrealizedProfitAndLoss);
+            }
+
+            return null;
         }
 
         public async Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct)
         {
-            if (!string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
-                return (null, null);
-
-            var result = await _client.Bybit.V5Api.Trading.GetClosedProfitLossAsync(Category.Linear, null, startTime, endTime, 100, cursor, ct);
-            if (!result.Success)
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Failed to get closed PnL for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
-                return (null, null);
+                var result = await _client.Bybit.V5Api.Trading.GetClosedProfitLossAsync(Category.Linear, null, startTime, endTime, 100, cursor, ct);
+                if (!result.Success)
+                {
+                    _logger.LogWarning("Failed to get closed PnL for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                    return (null, null);
+                }
+
+                _logger.LogInformation("GetClosedPnlAsync account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
+                    _account.Id, startTime, endTime, cursor, result.Data.List.Count(), result.Data.NextPageCursor);
+
+                var items = result.Data.List.Select(x => new ClosedPnlEntry(
+                    x.OrderId,
+                    x.Symbol,
+                    x.Side == OrderSide.Buy ? SharedOrderSide.Buy : SharedOrderSide.Sell,
+                    x.ClosedSize,
+                    x.AverageEntryPrice,
+                    x.AverageExitPrice,
+                    x.ClosedPnl,
+                    x.OpenFee,
+                    x.CloseFee,
+                    x.CreateTime,
+                    x.UpdateTime)).ToList();
+
+                return (items, result.Data.NextPageCursor);
             }
 
-            _logger.LogInformation("GetClosedPnlAsync account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
-                _account.Id, startTime, endTime, cursor, result.Data.List.Count(), result.Data.NextPageCursor);
+            if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bitget-native closed-position history (FuturesApiV2.GetPositionHistoryAsync) - no shared
+                // "closed PnL history" concept exists in CryptoExchange.Net at all, same as Bybit.
+                // UNVERIFIED LIVE, two assumptions that must be confirmed against a real account before
+                // trusting this for the Futures Dashboard:
+                // 1. idLessThan is Bitget's own descending-ID pagination cursor - passed straight through as
+                //    this method's opaque `cursor` string. Unconfirmed whether repeatedly calling with the
+                //    returned EndId actually walks the full [startTime, endTime] range the same way Bybit's
+                //    NextPageCursor does, or whether Bitget's endpoint has its own version of Bybit's
+                //    silent-7-day-default quirk (see FuturesTradeSyncService's MaxQueryWindow comment).
+                // 2. ProfitAndLoss is assumed GROSS (matching this app's established gross-PnL convention -
+                //    see FuturesController) as opposed to NetProfit, which is likely already fee-netted.
+                //    Confirm this before trusting it - this is exactly the mistake already made and
+                //    reverted once for Bybit (see FuturesController.cs git history).
+                var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionHistoryAsync(BitgetProductTypeV2.UsdtFutures, null, startTime, endTime, cursor, 100, ct);
+                if (!result.Success)
+                {
+                    _logger.LogWarning("Failed to get closed PnL for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
+                    return (null, null);
+                }
 
-            var items = result.Data.List.Select(x => new ClosedPnlEntry(
-                x.OrderId,
-                x.Symbol,
-                x.Side == OrderSide.Buy ? SharedOrderSide.Buy : SharedOrderSide.Sell,
-                x.ClosedSize,
-                x.AverageEntryPrice,
-                x.AverageExitPrice,
-                x.ClosedPnl,
-                x.OpenFee,
-                x.CloseFee,
-                x.CreateTime,
-                x.UpdateTime)).ToList();
+                _logger.LogInformation("GetClosedPnlAsync (Bitget) account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
+                    _account.Id, startTime, endTime, cursor, result.Data.Entries.Length, result.Data.EndId);
 
-            return (items, result.Data.NextPageCursor);
+                var items = result.Data.Entries.Select(x => new ClosedPnlEntry(
+                    x.PositionId,
+                    x.Symbol,
+                    x.Side == Bitget.Net.Enums.V2.PositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy,
+                    x.CloseTotalPosition,
+                    x.AverageOpenPrice,
+                    x.AverageClosePrice,
+                    x.ProfitAndLoss,
+                    x.OpenFee,
+                    x.CloseFee,
+                    x.CreateTime,
+                    x.UpdateTime)).ToList();
+
+                return (items, result.Data.EndId);
+            }
+
+            return (null, null);
         }
 
         public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
@@ -440,19 +547,36 @@ namespace CryptoManager.Net.Copytrading
         public async Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {
             // Not exposed by CryptoExchange.Net's SharedApis SymbolRules at all (only min qty/notional/step) -
-            // Bybit-native lookup, same bypass pattern as GetPositionMarginModesAsync/PlaceMarketOrderAsync.
-            if (_tradingMode == TradingMode.Spot || !string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+            // native lookup per exchange, same bypass pattern as GetPositionMarginModesAsync/PlaceMarketOrderAsync.
+            if (_tradingMode == TradingMode.Spot)
                 return null;
 
-            var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
-            var result = await _client.Bybit.V5Api.ExchangeData.GetLinearInverseSymbolsAsync(Category.Linear, symbol: bybitSymbol, ct: ct);
-            if (!result.Success || result.Data.List.Length == 0)
-                return null;
+            if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+                var result = await _client.Bybit.V5Api.ExchangeData.GetLinearInverseSymbolsAsync(Category.Linear, symbol: bybitSymbol, ct: ct);
+                if (!result.Success || result.Data.List.Length == 0)
+                    return null;
 
-            // MaxMarketOrderQuantity, not the (often larger) MaxOrderQuantity that only applies to Limit
-            // orders - Bybit gives Market orders a tighter, separate cap since they have no price protection
-            // of their own beyond the slippage tolerance.
-            return result.Data.List[0].LotSizeFilter?.MaxMarketOrderQuantity;
+                // MaxMarketOrderQuantity, not the (often larger) MaxOrderQuantity that only applies to Limit
+                // orders - Bybit gives Market orders a tighter, separate cap since they have no price protection
+                // of their own beyond the slippage tolerance.
+                return result.Data.List[0].LotSizeFilter?.MaxMarketOrderQuantity;
+            }
+
+            if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bitget-native contract lookup - MaxMarketOrderQuantity is a direct field here (no nested
+                // lot-size filter like Bybit's), same reasoning otherwise. UNVERIFIED LIVE.
+                var bitgetSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+                var result = await _client.Bitget.FuturesApiV2.ExchangeData.GetContractsAsync(BitgetProductTypeV2.UsdtFutures, symbol: bitgetSymbol, ct: ct);
+                if (!result.Success || result.Data.Length == 0)
+                    return null;
+
+                return result.Data[0].MaxMarketOrderQuantity;
+            }
+
+            return null;
         }
 
         public async Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)
@@ -473,12 +597,26 @@ namespace CryptoManager.Net.Copytrading
 
         /// <summary>
         /// Some exchanges (confirmed: Bybit) require either a Symbol or a SettleAsset exchange parameter
-        /// when listing futures symbols without a specific symbol filter. See SdkMasterEventSource's
-        /// identical helper for the full rationale/limitation (defaults to USDT, wrong for USDC-margined
-        /// contracts on exchanges that separate them).
+        /// when listing futures symbols without a specific symbol filter; Bitget instead requires its own
+        /// ProductType parameter for that same call, and ADDITIONALLY a MarginAsset parameter for
+        /// GetPositionsAsync specifically (confirmed live against a real Bitget Demo account: symbol rules
+        /// only demanded ProductType; positions demanded both, rejecting ProductType-only with its own
+        /// separate "MarginAsset... is missing" error) - sending both unconditionally on every Bitget call
+        /// confirmed live to work for both cases with no side effect from the unused extra parameter on
+        /// calls that don't need it. Every shared futures call (symbol rules, positions, open orders, TP/SL,
+        /// position mode) previously failed outright while this always sent "SettleAsset" regardless of
+        /// exchange - GetAllSymbolRulesAsync silently swallows that failure into an empty rule list
+        /// (`if (!result.Success) return [];`), which VolumeCalculator.CalculateAsync then correctly rejects
+        /// as SymbolNotTradable, so the practical symptom wasn't a crash, just every single Bitget Child copy
+        /// attempt silently going nowhere. See SdkMasterEventSource's identical helper for the Master-side
+        /// counterpart (same fix needed there for a Bitget Master). Still defaults to USDT for every
+        /// parameter kind - wrong for a USDC-margined contract on an exchange that separates them, a
+        /// pre-existing limitation this doesn't attempt to fix.
         /// </summary>
         private static ExchangeParameters BuildFuturesExchangeParameters(string exchange)
-            => new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
+            => string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase)
+                ? new ExchangeParameters(new ExchangeParameter(exchange, "ProductType", "UsdtFutures"), new ExchangeParameter(exchange, "MarginAsset", "USDT"))
+                : new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", "USDT"));
 
         private static ChildOrderSnapshot ToSnapshot(string orderId, string? clientOrderId, SharedOrderStatus status, decimal? averagePrice, decimal? quantityFilled, SharedOrderType type, decimal? orderPrice, SharedOrderQuantity? orderQuantity, SharedSymbol? sharedSymbol)
             => new(orderId, clientOrderId, status, averagePrice, quantityFilled, type, orderPrice,

@@ -96,6 +96,14 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 Messages.Add($"[{chatId}] {message}");
                 return Task.CompletedTask;
             }
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+            {
+                Messages.Add($"[{chatId}] {text} {url}");
+                return Task.CompletedTask;
+            }
         }
 
         [Test]

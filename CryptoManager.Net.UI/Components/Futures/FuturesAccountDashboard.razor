@@ -72,16 +72,21 @@
     </MudPaper>
 
     <MudPaper Class="pa-3">
-        <FuturesTradingCalendar ApiKeyId="ApiKeyId" Active="true" />
+        <FuturesTradingCalendar ApiKeyId="ApiKeyId" ApiKeyIds="ApiKeyIds" Active="true" />
     </MudPaper>
 
     <MudPaper Class="pa-3">
-        <FuturesPnlBySymbol ApiKeyId="ApiKeyId" Active="true" />
+        <FuturesPnlBySymbol ApiKeyId="ApiKeyId" ApiKeyIds="ApiKeyIds" Active="true" />
     </MudPaper>
 </MudStack>
 
 @code {
     [Parameter] public int? ApiKeyId { get; set; }
+    // Set (instead of ApiKeyId) for the "Gesamt" page - stat tiles/chart are fanned out and summed
+    // client-side per account (same proven pattern FuturesTotalsCard.razor already uses for the overview
+    // page's own Gesamt card), fed into this component's own existing tile grid/ratio calculations so the
+    // Gesamt page shows the exact same tile set a single account's page does, not a reduced summary.
+    [Parameter] public List<int>? ApiKeyIds { get; set; }
 
     private bool _loadingBalance;
     private bool _loadingPerformance;
@@ -91,10 +96,20 @@
     private ApiFuturesPerformance? _performance;
     private CopyPerformanceChartGeometry? _geometry;
     private int? _loadedForApiKeyId;
+    private string? _loadedForApiKeyIds;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        if (ApiKeyIds != null)
+        {
+            var key = string.Join(",", ApiKeyIds.OrderBy(x => x));
+            if (key != _loadedForApiKeyIds)
+            {
+                _loadedForApiKeyIds = key;
+                await Task.WhenAll(LoadBalanceTotalAsync(), LoadPerformanceTotalAsync(), LoadChartTotalAsync());
+            }
+        }
+        else if (ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
         {
             _loadedForApiKeyId = ApiKeyId;
             await Task.WhenAll(LoadBalanceAsync(), LoadPerformanceAsync(), LoadChartAsync());
@@ -104,7 +119,10 @@
     private async Task SetChartPeriodAsync(string period)
     {
         _chartPeriod = period;
-        await LoadChartAsync();
+        if (ApiKeyIds != null)
+            await LoadChartTotalAsync();
+        else
+            await LoadChartAsync();
     }
 
     private async Task LoadBalanceAsync()
@@ -160,6 +178,143 @@
 
         _loadingChart = false;
         await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadBalanceTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _balance = null;
+            return;
+        }
+
+        _loadingBalance = true;
+        await InvokeAsync(StateHasChanged);
+
+        var balances = new ApiChildAccountBalance?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetBalanceAsync(data => { balances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, ApiKeyIds[index]));
+        }
+        await Task.WhenAll(tasks);
+
+        _balance = new ApiChildAccountBalance
+        {
+            // "Best effort" for the combined view - available if at least one account's own balance came
+            // through, rather than hiding everything just because one account's live call failed.
+            Available = balances.Any(x => x?.Available == true),
+            Equity = SumOrNull(balances.Select(x => x?.Equity)),
+            WalletBalance = SumOrNull(balances.Select(x => x?.WalletBalance)),
+            UnrealizedPnl = SumOrNull(balances.Select(x => x?.UnrealizedPnl)),
+            AvailableMargin = SumOrNull(balances.Select(x => x?.AvailableMargin)),
+            ActivatedCoins = balances.Sum(x => x?.ActivatedCoins ?? 0)
+        };
+
+        _loadingBalance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadPerformanceTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _performance = null;
+            return;
+        }
+
+        _loadingPerformance = true;
+        await InvokeAsync(StateHasChanged);
+
+        var performances = new ApiFuturesPerformance?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPerformanceAsync(data => { performances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, ApiKeyIds[index]));
+        }
+        await Task.WhenAll(tasks);
+
+        _performance = new ApiFuturesPerformance
+        {
+            SinceStartAbs = performances.Sum(x => x?.SinceStartAbs ?? 0m),
+            TodayAbs = performances.Sum(x => x?.TodayAbs ?? 0m),
+            // Average daily profit doesn't sum meaningfully across accounts of different ages/sizes the way
+            // absolute PnL does - sum is still the least-surprising choice here (matches "combined average
+            // daily run-rate across every account"), used only by the two ratio tiles below.
+            AvgDailyProfit = performances.Sum(x => x?.AvgDailyProfit ?? 0m)
+        };
+
+        _loadingPerformance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadChartTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _geometry = null;
+            return;
+        }
+
+        _loadingChart = true;
+        await InvokeAsync(StateHasChanged);
+
+        var series = new (DateTime[] Dates, decimal[] Values)?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPerformanceChartAsync(
+                data => { series[index] = (data.Dates, data.CumulativeAbs); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyIds[index], _chartPeriod));
+        }
+        await Task.WhenAll(tasks);
+
+        var (dates, values) = MergeChartSeries(series.Where(x => x != null).Select(x => x!.Value).ToList());
+        _geometry = dates.Length == 0 ? null : CopyPerformanceChartGeometry.Build(dates, values);
+
+        _loadingChart = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // Cumulative PnL curves, one per account, don't necessarily share the same date coverage (a newer
+    // account has less history) - union every date actually seen across accounts, forward-fill each
+    // account's own last-known cumulative value onto that shared axis (a date with no entry for an account
+    // means "no trade that day," not "back to zero"), then sum per date.
+    private static (DateTime[] Dates, decimal[] Values) MergeChartSeries(List<(DateTime[] Dates, decimal[] Values)> series)
+    {
+        var allDates = series.SelectMany(s => s.Dates).Distinct().OrderBy(d => d).ToArray();
+        if (allDates.Length == 0)
+            return (Array.Empty<DateTime>(), Array.Empty<decimal>());
+
+        var merged = new decimal[allDates.Length];
+        foreach (var (dates, values) in series)
+        {
+            var lastValue = 0m;
+            var seriesIndex = 0;
+            for (var i = 0; i < allDates.Length; i++)
+            {
+                while (seriesIndex < dates.Length && dates[seriesIndex] <= allDates[i])
+                {
+                    lastValue = values[seriesIndex];
+                    seriesIndex++;
+                }
+                merged[i] += lastValue;
+            }
+        }
+        return (allDates, merged);
+    }
+
+    // A tile with no data available anywhere should still show "-" (Value == null), not a misleading 0 -
+    // same "can't evaluate right now" contract IChildTradingClient's balance methods already use (mirrors
+    // FuturesTotalsCard.razor's identical helper).
+    private static decimal? SumOrNull(IEnumerable<decimal?> values)
+    {
+        var list = values.ToList();
+        return list.All(x => x == null) ? null : list.Sum(x => x ?? 0m);
     }
 
     private static string FormatSigned(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("N2") + " USDT";

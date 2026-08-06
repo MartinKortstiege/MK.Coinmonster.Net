@@ -176,6 +176,10 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("decimal(18,8)");
 
+                    b.Property<decimal?>("MaxLeverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
+
                     b.Property<decimal?>("MaxSlPct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
@@ -303,6 +307,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
 
+                    b.Property<int?>("MasterTradeId")
+                        .HasColumnType("int");
+
                     b.Property<string>("MasterTradeIds")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -347,6 +354,8 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasColumnType("decimal(28,8)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("MasterTradeId");
 
                     b.HasIndex("CopyLinkId", "MasterOrderId")
                         .IsUnique();
@@ -724,6 +733,237 @@ namespace CryptoManager.Net.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("RefreshTokens");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorBalance", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("AvailableMargin")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal>("Equity")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserApiKeyId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("WalletBalance")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserApiKeyId")
+                        .IsUnique();
+
+                    b.ToTable("SimulatorBalances");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorOrder", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal?>("AveragePrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ClientOrderId")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("OrderId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("Price")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("QuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UserApiKeyId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserApiKeyId");
+
+                    b.ToTable("SimulatorOrders");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlan", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("ImportedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SourceFileName")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UserApiKeyId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserApiKeyId");
+
+                    b.ToTable("SimulatorPlans");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlanEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("EventType")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ExchangeOrderId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Price")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal>("Qty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("QuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SequenceNumber")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SimulatorPlanId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SimulatorPlanId", "ExchangeOrderId")
+                        .IsUnique();
+
+                    b.ToTable("SimulatorPlanEntries");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPosition", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("AverageOpenPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("Leverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<int>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Qty")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("StopLossPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal?>("TakeProfitPrice")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserApiKeyId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserApiKeyId", "Symbol", "PositionSide")
+                        .IsUnique();
+
+                    b.ToTable("SimulatorPositions");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.User", b =>
@@ -1258,7 +1498,13 @@ namespace CryptoManager.Net.Database.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("CryptoManager.Net.Database.Models.MasterTrade", "MasterTrade")
+                        .WithMany()
+                        .HasForeignKey("MasterTradeId");
+
                     b.Navigation("CopyLink");
+
+                    b.Navigation("MasterTrade");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.FuturesTrade", b =>
@@ -1292,6 +1538,61 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyGroup");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorBalance", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "UserApiKey")
+                        .WithMany()
+                        .HasForeignKey("UserApiKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserApiKey");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorOrder", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "UserApiKey")
+                        .WithMany()
+                        .HasForeignKey("UserApiKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserApiKey");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlan", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "UserApiKey")
+                        .WithMany()
+                        .HasForeignKey("UserApiKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserApiKey");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlanEntry", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SimulatorPlan", "SimulatorPlan")
+                        .WithMany("Entries")
+                        .HasForeignKey("SimulatorPlanId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SimulatorPlan");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPosition", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "UserApiKey")
+                        .WithMany()
+                        .HasForeignKey("UserApiKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserApiKey");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.UserApiKey", b =>
@@ -1401,6 +1702,11 @@ namespace CryptoManager.Net.Database.Migrations
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
                 {
                     b.Navigation("JournalEntries");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlan", b =>
+                {
+                    b.Navigation("Entries");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.User", b =>

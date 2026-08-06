@@ -23,6 +23,7 @@
             <MudNumericField T="decimal?" Label="Min. profit amount" HelperText="Reject the trade if the expected profit at the child's volume is below this amount" @bind-Value="MinProfitAmount" Min="0.00000001m" />
             <MudNumericField T="decimal?" Label="Max. SL %" HelperText="Reject the trade if the master's SL distance exceeds this %" @bind-Value="MaxSlPct" Min="0.0001m" />
             <MudNumericField T="decimal?" Label="Trailing SL %" HelperText="Trail the child's stop loss behind the price by this %" @bind-Value="TrailingSlPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Max leverage" HelperText="Leave empty to never touch leverage. When set, the child copies the master's own leverage unless it exceeds this value, in which case this cap is used instead." @bind-Value="MaxLeverage" Min="1m" />
 
             <MudSwitch T="bool" @bind-Value="Enabled" Label="Enabled" Color="Color.Primary" />
 
@@ -72,6 +73,7 @@
     public decimal? MinProfitAmount { get; set; }
     public decimal? MaxSlPct { get; set; }
     public decimal? TrailingSlPct { get; set; }
+    public decimal? MaxLeverage { get; set; }
     public bool Enabled { get; set; } = true;
     public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
     public bool EquityGuardEnabled { get; set; }
@@ -110,6 +112,7 @@
             MinProfitAmount = ExistingLink.MinProfitAmount;
             MaxSlPct = ExistingLink.MaxSlPct;
             TrailingSlPct = ExistingLink.TrailingSlPct;
+            MaxLeverage = ExistingLink.MaxLeverage;
             Enabled = ExistingLink.Enabled;
             OutOfSyncRecoveryMode = ExistingLink.OutOfSyncRecoveryMode;
             EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
@@ -141,6 +144,7 @@
                 EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
                 DefaultTpPct = DefaultTpPct,
                 DefaultSlPct = DefaultSlPct,
+                MaxLeverage = MaxLeverage,
                 CopyingStopped = CopyingStopped
             }));
         }
@@ -160,7 +164,8 @@
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
                 EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
                 DefaultTpPct = DefaultTpPct,
-                DefaultSlPct = DefaultSlPct
+                DefaultSlPct = DefaultSlPct,
+                MaxLeverage = MaxLeverage
             }));
         }
     }

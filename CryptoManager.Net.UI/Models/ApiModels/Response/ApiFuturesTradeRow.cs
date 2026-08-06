@@ -10,6 +10,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
 
     public record ApiFuturesTradeRow
     {
+        public int ApiKeyId { get; set; }
+        public string ApiKeyName { get; set; } = string.Empty;
         public string Symbol { get; set; } = string.Empty;
         public SharedPositionSide PositionSide { get; set; }
         public decimal Qty { get; set; }

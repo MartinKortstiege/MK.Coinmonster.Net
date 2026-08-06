@@ -81,6 +81,13 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
             Assert.That(triggerTrade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
             Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+
+            // See PLAN_MasterChild_Row_Linking.md - every CopyTrade-creation site (including this one, even
+            // a Rejected outcome) links to a real MasterTrade row, not just whatever synthetic marker ends
+            // up in MasterOrderId, so the reconciliation view can merge Master/Child rows into one line.
+            Assert.That(triggerTrade.MasterTradeId, Is.Not.Null);
+            var masterTrade = await db.MasterTrades.SingleAsync(x => x.Id == triggerTrade.MasterTradeId);
+            Assert.That(masterTrade.Symbol, Is.EqualTo("BTCUSDT"));
         }
 
         [Test]
@@ -257,6 +264,34 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             var trade = await db.CopyTrades.SingleAsync(x => x.Id == openTrade.Id);
             Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
+        }
+
+        [Test]
+        public async Task SyncChildToMasterAsync_ManualSyncOpensNewChildPosition_LinksToRealMasterTrade()
+        {
+            // The manual "Copy"/"Sync" dashboard button (CopyController -> this method) is one of the four
+            // CopyTrade-creation sites that used to leave its row disconnected from the real Master trade
+            // (MasterOrderId was CopyOrderIds.BuildManual's own CPY-... id, unrelated to any Master order) -
+            // see PLAN_MasterChild_Row_Linking.md, confirmed live on CoinTech02/ADAUSDT.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, _) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Manual);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.0001m, 5m, 0.0001m, 4));
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+            // Child left flat - a manual sync from nothing, same as the live ADAUSDT case.
+
+            var (outcome, error) = await fixture.Executor.SyncChildToMasterAsync(groupId, linkId, "BTCUSDT", SharedPositionSide.Long, isAutomatic: false, CancellationToken.None);
+
+            Assert.That(outcome, Is.EqualTo(SyncOutcome.Synced));
+            Assert.That(error, Is.Null);
+
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.MasterOrderId, Does.StartWith(CopyOrderIds.Prefix), "still the manual-sync ClientOrderId scheme, unchanged");
+            Assert.That(trade.MasterTradeId, Is.Not.Null);
+            var masterTrade = await db.MasterTrades.SingleAsync(x => x.Id == trade.MasterTradeId);
+            Assert.That(masterTrade.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(masterTrade.PositionSide, Is.EqualTo(SharedPositionSide.Long));
         }
     }
 }

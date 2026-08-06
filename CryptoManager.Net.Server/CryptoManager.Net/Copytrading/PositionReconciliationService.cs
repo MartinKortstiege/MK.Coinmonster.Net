@@ -138,6 +138,21 @@ namespace CryptoManager.Net.Copytrading
 
         private async Task ReconcileGroupAsync(CopyGroup group, CancellationToken ct)
         {
+            // This whole service exists to catch a REAL Master's position drifting out from under the
+            // event-driven pipeline (a missed websocket frame, a restart, a liquidation) by comparing REST
+            // snapshots that are assumed to change slowly relative to this service's own poll/trigger latency.
+            // A Simulator-Master replay violates that assumption by design - in fast mode every entry in an
+            // Ablaufplan fires back-to-back with no delay, and MasterTrackerService.StartSessionAsync already
+            // calls RequestReconciliation() on every session (re)start, so a sweep can - and, confirmed live,
+            // reliably does - land mid-replay, see the Master already holding a position the event-driven
+            // Child copy hasn't caught up to yet, and permanently flag RequiresManualSync=true before the
+            // replay is even a few entries in. Since a Simulator-Master group can never hold a position that
+            // "predates tracking" or gets missed by a dropped websocket frame (SimulatorMasterEventSource IS
+            // the only source of truth for it), none of this service's passes are meaningful here - matches
+            // CheckAndApplyDailyLimitBrakeAsync's identical Simulator-Master exemption and its reasoning.
+            if (string.Equals(group.MasterAccount.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
+                return;
+
             var enabledLinks = group.Links.Where(x => x.Enabled).ToList();
             var enabledLinkIds = enabledLinks.Select(x => x.Id).ToList();
             if (enabledLinkIds.Count == 0)
@@ -289,14 +304,19 @@ namespace CryptoManager.Net.Copytrading
                         _logger.LogError(ex, "PositionReconciliationService: failed to fetch Child position while bootstrapping untracked Master position, group {GroupId} link {LinkId} symbol {Symbol} side {Side}", group.Id, link.Id, symbol, positionSide);
                     }
 
+                    var masterTradeId = await new MasterTradeTracker(db).FindOrCreateOpenMasterTradeIdAsync(
+                        group.Id, symbol, positionSide, sampleBaseAsset, sampleQuoteAsset, sample.PositionSize, sample.AverageOpenPrice ?? 0m, ct);
+
                     var trade = new CopyTrade
                     {
                         CopyLinkId = link.Id,
                         // No real Master order id is known for a position that predates tracking - unique
                         // and stable enough (never reused across sweeps once this row exists, since the
                         // hasTrade check above then finds it) without colliding with any real numeric
-                        // exchange order id.
+                        // exchange order id. MasterTradeId (below) is the real link now - this string stays
+                        // purely a human-readable "how did this row come to exist" marker.
                         MasterOrderId = $"BOOTSTRAP-{link.Id}-{symbol}-{positionSide}-{DateTime.UtcNow.Ticks}",
+                        MasterTradeId = masterTradeId,
                         Symbol = symbol,
                         BaseAsset = sampleBaseAsset,
                         QuoteAsset = sampleQuoteAsset,

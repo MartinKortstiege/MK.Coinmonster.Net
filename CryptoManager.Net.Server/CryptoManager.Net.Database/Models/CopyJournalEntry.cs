@@ -91,6 +91,11 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added for this (link, symbol, side). Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
         SymbolCopyingStopped,
         /// <summary>User-triggered "resume copying this coin" (CopyController.ResumeCopyingPositionAsync) - the matching CopyLinkSymbolBlock row was removed.</summary>
-        SymbolCopyingResumed
+        SymbolCopyingResumed,
+
+        /// <summary>SimulatorMasterEventSource refused to start a replay (Error level) - always the hard live-trading safety guard (an enabled Child resolves to a Live environment). Never bypassable.</summary>
+        SimulatorReplayRefused,
+        /// <summary>SimulatorMasterEventSource reached the end of its loaded SimulatorPlan and set the group to Paused (Info level) - the only signal that a replay finished rather than silently stopped.</summary>
+        SimulatorReplayCompleted
     }
 }

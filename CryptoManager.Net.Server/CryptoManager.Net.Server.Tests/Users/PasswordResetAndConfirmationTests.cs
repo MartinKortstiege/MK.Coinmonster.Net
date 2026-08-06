@@ -49,9 +49,22 @@ namespace CryptoManager.Net.Server.Tests.Users
                 UserMessages.Add((chatId, message));
                 return Task.CompletedTask;
             }
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            // Records into the same UserMessages list NotifyAsync(message, chatId, ...) uses - existing
+            // password-reset tests assert against UserMessages regardless of which of the two the production
+            // code actually calls (ForgotPasswordAsync uses NotifyLinkAsync specifically so the link renders
+            // as a clickable Telegram HTML link, not relying on Telegram's own unreliable auto-link detection).
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+            {
+                UserMessages.Add((chatId, $"{text} {url}"));
+                return Task.CompletedTask;
+            }
         }
 
-        private static (UsersController Controller, FakeEmailSender EmailSender, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext, bool requireEmailConfirmation = true)
+        private static (UsersController Controller, FakeEmailSender EmailSender, FakeTelegramNotifier TelegramNotifier) CreateController(
+            TrackerContext dbContext, bool requireEmailConfirmation = true, string corsOrigins = "https://localhost:1234", string? requestOrigin = null, string? requestHost = null)
         {
             var configValues = new Dictionary<string, string?>
             {
@@ -59,7 +72,7 @@ namespace CryptoManager.Net.Server.Tests.Users
                 ["AccessTokenLifeTime"] = "15",
                 ["RefreshTokenLifeTime"] = "43200",
                 ["JwtSecret"] = "test-secret-test-secret-test-secret-1234",
-                ["CorsOrigins"] = "https://localhost:1234",
+                ["CorsOrigins"] = corsOrigins,
                 ["PasswordResetTokenLifeTimeMinutes"] = "60",
                 ["EmailConfirmationTokenLifeTimeMinutes"] = "1440",
                 ["RequireEmailConfirmation"] = requireEmailConfirmation ? "true" : "false"
@@ -70,9 +83,18 @@ namespace CryptoManager.Net.Server.Tests.Users
             var emailSender = new FakeEmailSender();
             var telegramNotifier = new FakeTelegramNotifier();
 
+            var httpContext = new DefaultHttpContext();
+            if (requestOrigin != null)
+                httpContext.Request.Headers.Origin = requestOrigin;
+            if (requestHost != null)
+            {
+                httpContext.Request.Scheme = "https";
+                httpContext.Request.Host = new HostString(requestHost, 7301);
+            }
+
             var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, emailSender, telegramNotifier, dbContext)
             {
-                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+                ControllerContext = new ControllerContext { HttpContext = httpContext }
             };
             return (controller, emailSender, telegramNotifier);
         }
@@ -246,6 +268,62 @@ namespace CryptoManager.Net.Server.Tests.Users
             Assert.That(telegramNotifier.UserMessages, Has.Count.EqualTo(1));
             Assert.That(telegramNotifier.UserMessages[0].ChatId, Is.EqualTo("12345"));
             Assert.That(telegramNotifier.AdminMessages, Is.Empty); // sent to the user's chat, not the admin's
+        }
+
+        [Test]
+        public async Task ForgotPassword_UserWithTelegramChatId_MessageDoesNotContainEmailAddress()
+        {
+            // Explicit ask: the reset message sent to the user's own Telegram chat must not print their
+            // email address - the chat id already identifies the recipient, no need for extra PII in a
+            // message that could be forwarded/screenshotted.
+            using var db = CreateDbContext();
+            var (controller, _, telegramNotifier) = CreateController(db);
+
+            var user = new User { Email = "forgot3@test.com", CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow, EmailConfirmed = true, TelegramChatId = "12345" };
+            db.Users.Add(user);
+            await db.SaveChangesAsync();
+
+            await controller.ForgotPasswordAsync(new ForgotPasswordRequest { Email = "forgot3@test.com" }, CancellationToken.None);
+
+            Assert.That(telegramNotifier.UserMessages, Has.Count.EqualTo(1));
+            Assert.That(telegramNotifier.UserMessages[0].Message, Does.Not.Contain("forgot3@test.com"));
+            Assert.That(telegramNotifier.UserMessages[0].Message, Does.Contain("reset-password?token="));
+        }
+
+        [Test]
+        public async Task ForgotPassword_SameHostAnyCorsOrigin_UsesRequestOriginForLink()
+        {
+            // CorsOrigins="SAME_HOST_ANY" (Runtime deployment only) is a CORS-policy sentinel, not a URL -
+            // confirmed live: baking it literally into the link produced an unclickable
+            // "SAME_HOST_ANY/reset-password?token=..." message. The real origin must come from the request.
+            using var db = CreateDbContext();
+            var (controller, emailSender, _) = CreateController(db, corsOrigins: "SAME_HOST_ANY", requestOrigin: "https://192.168.1.50:7301");
+
+            var user = new User { Email = "forgot4@test.com", CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow, EmailConfirmed = true };
+            db.Users.Add(user);
+            await db.SaveChangesAsync();
+
+            await controller.ForgotPasswordAsync(new ForgotPasswordRequest { Email = "forgot4@test.com" }, CancellationToken.None);
+
+            Assert.That(emailSender.Sent, Has.Count.EqualTo(1));
+            Assert.That(emailSender.Sent[0].Body, Does.Contain("https://192.168.1.50:7301/reset-password?token="));
+            Assert.That(emailSender.Sent[0].Body, Does.Not.Contain("SAME_HOST_ANY"));
+        }
+
+        [Test]
+        public async Task ForgotPassword_SameHostAnyCorsOrigin_NoOriginHeader_FallsBackToRequestHost()
+        {
+            using var db = CreateDbContext();
+            var (controller, emailSender, _) = CreateController(db, corsOrigins: "SAME_HOST_ANY", requestHost: "192.168.1.50");
+
+            var user = new User { Email = "forgot5@test.com", CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow, EmailConfirmed = true };
+            db.Users.Add(user);
+            await db.SaveChangesAsync();
+
+            await controller.ForgotPasswordAsync(new ForgotPasswordRequest { Email = "forgot5@test.com" }, CancellationToken.None);
+
+            Assert.That(emailSender.Sent, Has.Count.EqualTo(1));
+            Assert.That(emailSender.Sent[0].Body, Does.Contain("https://192.168.1.50:7301/reset-password?token="));
         }
 
         [Test]

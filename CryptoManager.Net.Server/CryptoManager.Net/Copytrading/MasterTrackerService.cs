@@ -123,8 +123,16 @@ namespace CryptoManager.Net.Copytrading
         private async Task StartSessionAsync(CopyGroup group, CancellationToken ct)
         {
             var master = group.MasterAccount;
-            var apiCredential = ExchangeCredentials.CreateCredentialsForExchange(master.Exchange, new DynamicCredentials(group.MasterTradingMode, master.Key, master.Secret, master.Pass));
-            var credentials = ExchangeCredentials.CreateFrom(master.Exchange, apiCredential);
+
+            // Neither the "Simulator" pseudo-exchange nor Bitunix is registered with CryptoClients.Net at all
+            // (Bitunix.Net implements none of CryptoExchange.Net.SharedApis, confirmed via grep) -
+            // CreateCredentialsForExchange throws ArgumentException("Unknown exchange name: ...") for both.
+            // BitunixMasterEventSourceFactory (like SimulatorMasterEventSourceFactory) ignores this parameter
+            // entirely and looks up the Master's real Key/Secret itself via its own DB lookup keyed off the
+            // groupId embedded in userIdentifier - see its own StartAsync for why.
+            var credentials = string.Equals(master.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase) || string.Equals(master.Exchange, "Bitunix", StringComparison.OrdinalIgnoreCase)
+                ? new ExchangeCredentials()
+                : ExchangeCredentials.CreateFrom(master.Exchange, ExchangeCredentials.CreateCredentialsForExchange(master.Exchange, new DynamicCredentials(group.MasterTradingMode, master.Key, master.Secret, master.Pass)));
 
             var source = _eventSourceFactory.Create(master.Exchange, group.MasterTradingMode, $"copygroup-{group.Id}", credentials, master.Environment);
             var session = new MasterGroupSession(group.Id, group.MasterAccountId, group.UserId, source);

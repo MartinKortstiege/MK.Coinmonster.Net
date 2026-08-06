@@ -8,6 +8,10 @@
           FixedHeader="true" Height="calc(100vh - 380px)">
     <HeaderContent>
         <MudTh Style="width:1%"></MudTh>
+        @if (Environment != null)
+        {
+            <MudTh>Account</MudTh>
+        }
         <MudTh>Symbol</MudTh>
         <MudTh>Quantity</MudTh>
         <MudTh>Value</MudTh>
@@ -22,6 +26,10 @@
                 <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@(context.Status == ApiFuturesTradeStatus.Open ? Color.Warning : Color.Success)" Size="Size.Small" />
             </MudTooltip>
         </MudTd>
+        @if (Environment != null)
+        {
+            <MudTd DataLabel="Account">@context.ApiKeyName</MudTd>
+        }
         <MudTd DataLabel="Symbol">
             <MudStack Spacing="0">
                 <MudText Typo="Typo.body2">@context.Symbol</MudText>
@@ -54,6 +62,12 @@
 
 @code {
     [Parameter] public int? ApiKeyId { get; set; }
+    // Set (instead of ApiKeyId) for the "Gesamt" page - "live" or "demo". Unlike FuturesPositionsTable's
+    // client-side fan-out, this calls a dedicated backend endpoint (GetTotalPnlHistoryAsync/
+    // GetTotalOrderHistoryAsync) instead of merging N independently-paginated single-account pages, since
+    // that would break correct cross-account ordering/HasMore - see FuturesController.GetTradePageAsync's own
+    // doc comment.
+    [Parameter] public string? Environment { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public bool IncludeOpen { get; set; }
 
@@ -64,10 +78,21 @@
     private bool _hasMore;
     private int _page = 1;
     private int? _loadedForApiKeyId;
+    private string? _loadedForEnvironment;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (Active && ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        if (!Active)
+            return;
+
+        if (Environment != null && Environment != _loadedForEnvironment)
+        {
+            _loadedForEnvironment = Environment;
+            _page = 1;
+            _rows = new();
+            await LoadAsync(replace: true);
+        }
+        else if (Environment == null && ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
         {
             _loadedForApiKeyId = ApiKeyId;
             _page = 1;
@@ -84,25 +109,42 @@
 
     private async Task LoadAsync(bool replace)
     {
-        if (ApiKeyId == null)
-            return;
-
         _loading = true;
         StateHasChanged();
 
-        if (IncludeOpen)
+        if (Environment != null)
         {
-            await FuturesService.GetOrderHistoryAsync(
-                data => { ApplyPage(data, replace); return Task.CompletedTask; },
-                error => Task.CompletedTask,
-                ApiKeyId.Value, _page, PageSize);
+            if (IncludeOpen)
+            {
+                await FuturesService.GetTotalOrderHistoryAsync(
+                    data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                    error => Task.CompletedTask,
+                    Environment, _page, PageSize);
+            }
+            else
+            {
+                await FuturesService.GetTotalPnlHistoryAsync(
+                    data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                    error => Task.CompletedTask,
+                    Environment, _page, PageSize);
+            }
         }
-        else
+        else if (ApiKeyId != null)
         {
-            await FuturesService.GetPnlHistoryAsync(
-                data => { ApplyPage(data, replace); return Task.CompletedTask; },
-                error => Task.CompletedTask,
-                ApiKeyId.Value, _page, PageSize);
+            if (IncludeOpen)
+            {
+                await FuturesService.GetOrderHistoryAsync(
+                    data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                    error => Task.CompletedTask,
+                    ApiKeyId.Value, _page, PageSize);
+            }
+            else
+            {
+                await FuturesService.GetPnlHistoryAsync(
+                    data => { ApplyPage(data, replace); return Task.CompletedTask; },
+                    error => Task.CompletedTask,
+                    ApiKeyId.Value, _page, PageSize);
+            }
         }
 
         _loading = false;

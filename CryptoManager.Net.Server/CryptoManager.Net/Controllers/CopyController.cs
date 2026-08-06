@@ -327,6 +327,10 @@ namespace CryptoManager.Net.Controllers
             if (defaultTpSlError != null)
                 return ApiResult<int>.Error(defaultTpSlError);
 
+            var maxLeverageError = CopyLinkRuleValidator.ValidateMaxLeverage(request.MaxLeverage);
+            if (maxLeverageError != null)
+                return ApiResult<int>.Error(maxLeverageError);
+
             var child = await _accountResolver.ResolveAsync(UserId, request.ChildAccountId);
             if (child == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -351,7 +355,8 @@ namespace CryptoManager.Net.Controllers
                 EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
                 EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs,
                 DefaultTpPct = request.DefaultTpPct,
-                DefaultSlPct = request.DefaultSlPct
+                DefaultSlPct = request.DefaultSlPct,
+                MaxLeverage = request.MaxLeverage
             };
             _dbContext.CopyLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -386,6 +391,10 @@ namespace CryptoManager.Net.Controllers
             if (defaultTpSlError != null)
                 return ApiResult.Error(defaultTpSlError);
 
+            var maxLeverageError = CopyLinkRuleValidator.ValidateMaxLeverage(request.MaxLeverage);
+            if (maxLeverageError != null)
+                return ApiResult.Error(maxLeverageError);
+
             var before = ToLinkSnapshot(link);
             link.Factor = request.Factor;
             link.MinProfitRatePct = request.MinProfitRatePct;
@@ -399,6 +408,7 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
             link.DefaultTpPct = request.DefaultTpPct;
             link.DefaultSlPct = request.DefaultSlPct;
+            link.MaxLeverage = request.MaxLeverage;
             link.CopyingStopped = request.CopyingStopped;
             await _dbContext.SaveChangesAsync();
 
@@ -717,7 +727,7 @@ namespace CryptoManager.Net.Controllers
                 return;
 
             await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.Error,
-                before: null, after: new { Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = reason, Message = $"{symbol} is not (yet) tradable on the Child exchange - Copy is disabled until it is listed there." });
+                before: null, after: new { Symbol = symbol, LinkId = link.Id, PositionSide = positionSide, Reason = reason, Message = $"{symbol}: Symbol auf Childbörse nicht verfügbar - Kopieren ist deaktiviert, bis es dort gelistet ist." });
         }
 
         [HttpPost("groups/{id}/positions/{symbol}/close")]
@@ -732,58 +742,48 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(clientError);
 
             // Deliberately not HttpContext.RequestAborted - see SyncPositionAsync's identical comment. This
-            // places real reduce-only close orders; a client-side disconnect/timeout must not cancel an
+            // places a real reduce-only close order; a client-side disconnect/timeout must not cancel an
             // order already committed to the exchange.
             var ct = CancellationToken.None;
             // Master and Child both run Hedge mode - a symbol can carry independent, simultaneous Long AND
             // Short positions, so the side must be explicit (from the dashboard row the user clicked) to
             // disambiguate which one this close targets.
+            //
+            // Master-side is intentionally READ-ONLY here (informational only - see MasterStillOpen below).
+            // This button must never place an order on the Master: the Master's own trades are opened/closed
+            // by an external bot the user runs independently, and this app copying its positions must not
+            // also start acting back on it - a close here closing the Master too would fight that bot the
+            // next time it re-opens the same position, and (worse) could close a Master position the bot
+            // still considers open, corrupting the bot's own state for a position this app has no business
+            // touching at all. Only the Child leg - the one this app actually opened - is ever closed here.
             var masterPosition = (await masterClient!.GetPositionsAsync(ct))
                 .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
             var childPosition = (await childClient!.GetPositionsAsync(ct))
                 .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
 
-            if (masterPosition == null && childPosition == null)
+            if (childPosition == null)
                 return ApiResult.Error(ApiErrors.CopyPositionNotFound);
 
-            var sample = masterPosition ?? childPosition;
-            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(sample!);
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(childPosition);
             // Closing side is always the opposite of the position's own side - Sell closes a Long, Buy closes a Short.
             var closeSide = side == SharedPositionSide.Short ? SharedOrderSide.Buy : SharedOrderSide.Sell;
 
-            if (masterPosition != null)
+            var childMode = await childClient!.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            var childOrderPositionSide = childMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
+            var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
+            var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, childPosition.PositionSize, clientOrderId, childPosition.AverageOpenPrice, reduceOnly: true, childOrderPositionSide, ct);
+            if (!result.Success)
             {
-                var masterMode = await masterClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
-                var masterOrderPositionSide = masterMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
-                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
-                var result = await masterClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, masterPosition.PositionSize, clientOrderId, masterPosition.AverageOpenPrice, reduceOnly: true, masterOrderPositionSide, ct);
-                if (!result.Success)
-                {
-                    // Persisted, not just a transient Snackbar - otherwise the exact exchange error is gone
-                    // the moment the toast disappears, making a failed manual action impossible to diagnose
-                    // after the fact.
-                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = "ManualClose", Side = "Master", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = masterPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
-                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
-                }
-            }
-
-            if (childPosition != null)
-            {
-                var childMode = await childClient!.GetPositionModeAsync(baseAsset, quoteAsset, ct);
-                var childOrderPositionSide = childMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
-                var clientOrderId = CopyOrderIds.BuildManual(link!.Id, CopyOrderTag.ManualClose);
-                var result = await childClient.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, childPosition.PositionSize, clientOrderId, childPosition.AverageOpenPrice, reduceOnly: true, childOrderPositionSide, ct);
-                if (!result.Success)
-                {
-                    await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
-                        before: null, after: new { Action = "ManualClose", Side = "Child", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = childPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
-                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
-                }
+                // Persisted, not just a transient Snackbar - otherwise the exact exchange error is gone
+                // the moment the toast disappears, making a failed manual action impossible to diagnose
+                // after the fact.
+                await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                    before: null, after: new { Action = "ManualClose", Side = "Child", Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClientOrderId = clientOrderId, Qty = childPosition.PositionSize, ErrorCode = result.Error?.ErrorCode, Message = result.Error?.Message });
+                return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
             }
 
             await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.ManualClose,
-                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClosedMaster = masterPosition != null, ClosedChild = childPosition != null });
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, ClosedChild = true, MasterStillOpen = masterPosition != null });
 
             // The manual close moved real exchange state without going through the normal event pipeline -
             // nudge reconciliation to converge any stale CopyTrade/TP-SL bookkeeping onto the new reality
@@ -1410,21 +1410,47 @@ namespace CryptoManager.Net.Controllers
             return ApiResult<ApiCopyReconciliationPage>.Ok(new ApiCopyReconciliationPage { Items = items, HasMore = hasMore });
         }
 
-        /// <summary>Outer join by MasterTrade.ExchangeOrderId == CopyTrade.MasterOrderId (1:1 in practice -
-        /// already enforced by CopyTrade's own unique index on (CopyLinkId, MasterOrderId)), then sorted
-        /// descending by whichever side's ClosedAt (or CreatedAt while still open) is more recent - a
-        /// Master-only or Child-only row uses its own single available time, interleaved among the matched
-        /// rows on that same axis rather than being appended separately.</summary>
+        /// <summary>Outer join by MasterTrade.Id == CopyTrade.MasterTradeId - a real FK populated by every
+        /// CopyTrade-creation path (see doc/Feature Copytrading/PLAN_MasterChild_Row_Linking.md), independent
+        /// of whatever synthetic marker (BOOTSTRAP-..., CPY-... manual-sync id, reconcile-autorecovery|...)
+        /// that path also writes into MasterOrderId for its own idempotency purposes. Falls back to the old
+        /// MasterOrderId==ExchangeOrderId string match, but only among Child rows with no MasterTradeId at
+        /// all - i.e. only for rows created before this FK existed; never as a second chance for rows the FK
+        /// join already had a shot at. When more than one Child row shares a MasterTradeId (e.g. an
+        /// auto-recovery attempt that got rejected, sitting alongside the row that actually got copied),
+        /// shows only a Copied/Closed row over a Rejected one on the merged line - the user wants to see the
+        /// real trade, not the rejection - and the losing row(s) are dropped entirely rather than appended as
+        /// their own orphan "unmatched" rows: they're redundant history for the same already-represented
+        /// position, not a second real trade. Sorted descending by whichever side's ClosedAt (or CreatedAt
+        /// while still open) is more recent - a Master-only or Child-only row uses its own single available
+        /// time, interleaved among the matched rows on that same axis rather than being appended separately.</summary>
         private static List<(MasterTrade? Master, CopyTrade? Child)> MergeAndSort(List<MasterTrade> masterRows, List<CopyTrade> childRows)
         {
-            var childByMasterOrderId = childRows.ToLookup(x => x.MasterOrderId);
+            var childByMasterTradeId = childRows.Where(x => x.MasterTradeId != null).ToLookup(x => x.MasterTradeId!.Value);
+            var childByMasterOrderId = childRows.Where(x => x.MasterTradeId == null).ToLookup(x => x.MasterOrderId);
             var matchedChildIds = new HashSet<int>();
             var merged = new List<(MasterTrade? Master, CopyTrade? Child)>();
             foreach (var m in masterRows)
             {
-                var c = childByMasterOrderId[m.ExchangeOrderId].FirstOrDefault();
-                if (c != null)
-                    matchedChildIds.Add(c.Id);
+                var candidates = childByMasterTradeId[m.Id].ToList();
+                CopyTrade? c;
+                if (candidates.Count > 0)
+                {
+                    c = candidates
+                        .OrderByDescending(x => x.Status is CopyTradeStatus.Copied or CopyTradeStatus.Closed)
+                        .ThenByDescending(x => x.CreatedAt)
+                        .First();
+                    // Every candidate is "spoken for" by this Master row, not just the one actually shown -
+                    // an unpicked Rejected attempt for the same position must not also appear as an orphan.
+                    foreach (var candidate in candidates)
+                        matchedChildIds.Add(candidate.Id);
+                }
+                else
+                {
+                    c = childByMasterOrderId[m.ExchangeOrderId].FirstOrDefault();
+                    if (c != null)
+                        matchedChildIds.Add(c.Id);
+                }
                 merged.Add((m, c));
             }
             foreach (var c in childRows.Where(x => !matchedChildIds.Contains(x.Id)))
@@ -1580,7 +1606,8 @@ namespace CryptoManager.Net.Controllers
             EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
             EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
             DefaultTpPct = link.DefaultTpPct,
-            DefaultSlPct = link.DefaultSlPct
+            DefaultSlPct = link.DefaultSlPct,
+            MaxLeverage = link.MaxLeverage
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new
@@ -1598,7 +1625,8 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossAbs,
             link.CopyingStopped,
             link.DefaultTpPct,
-            link.DefaultSlPct
+            link.DefaultSlPct,
+            link.MaxLeverage
         };
     }
 }

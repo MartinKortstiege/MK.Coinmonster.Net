@@ -150,6 +150,76 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task GetPnlHistoryAsync_MasterTradeIdLinkedButMasterOrderIdStringsDiffer_StillMergesIntoOneRow()
+        {
+            // The bug this FK exists to fix: MasterOrderId is frequently a synthetic marker (BOOTSTRAP-...,
+            // CPY-... manual-sync id, reconcile-autorecovery|...) unrelated to the real Master order, so the
+            // old string join left real Master/Child pairs on separate rows. MasterTradeId is a real FK,
+            // independent of what either side's MasterOrderId string happens to be.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link, _, _) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var master = ClosedMaster(group.Id, "8f46d2d0-real-fill", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow);
+            db.MasterTrades.Add(master);
+            await db.SaveChangesAsync();
+
+            var child = ClosedChild(link.Id, "CPY-00000001-MS-unrelated", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow);
+            child.MasterTradeId = master.Id;
+            db.CopyTrades.Add(child);
+            await db.SaveChangesAsync();
+
+            var (controller, _) = CreateController(db, userId: 1);
+            var result = await controller.GetPnlHistoryAsync(group.Id, link.ChildAccountId);
+
+            var row = result.Data!.Items.Single();
+            Assert.That(row.HasMasterTrade, Is.True);
+            Assert.That(row.HasChildTrade, Is.True);
+        }
+
+        [Test]
+        public async Task GetOrderHistoryAsync_MultipleChildRowsShareMasterTradeId_PrefersCopiedOverRejected()
+        {
+            // The auto-recovery/manual-sync noise pattern found live: a rejected attempt ("waiting for a
+            // better price") and the row that actually got copied can both end up linked to the same
+            // MasterTrade. The user wants to see the real trade, not the rejection, on the merged line.
+            // Uses Order history (includeOpen: true), not P&L - a Rejected row is never Closed, so the P&L
+            // tab's own Status=Closed filter would exclude it before MergeAndSort ever saw it, and this
+            // tie-break wouldn't be exercised.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link, _, _) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var master = ClosedMaster(group.Id, "real-fill", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow);
+            db.MasterTrades.Add(master);
+            await db.SaveChangesAsync();
+
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = link.Id,
+                MasterOrderId = "real-fill",
+                MasterTradeId = master.Id,
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1m,
+                MasterEntryPrice = 50000m,
+                Status = CopyTradeStatus.Rejected,
+                RejectReasonCode = "AutoRecoveryWaitingForBetterPrice",
+                CreatedAt = DateTime.UtcNow.AddMinutes(-31)
+            });
+            var copiedChild = ClosedChild(link.Id, "CPY-00000001-MS-manual", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow);
+            copiedChild.MasterTradeId = master.Id;
+            db.CopyTrades.Add(copiedChild);
+            await db.SaveChangesAsync();
+
+            var (controller, _) = CreateController(db, userId: 1);
+            var result = await controller.GetOrderHistoryAsync(group.Id, link.ChildAccountId);
+
+            var row = result.Data!.Items.Single(x => x.Symbol == "BTCUSDT");
+            Assert.That(row.ChildQty, Is.EqualTo(1m), "the merged row must show the real Copied trade, not the Rejected attempt");
+        }
+
+        [Test]
         public async Task GetPnlHistoryAsync_ChildTradeWithNoMatchingMasterOrder_YellowRowWithMasterSideAbsent()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();

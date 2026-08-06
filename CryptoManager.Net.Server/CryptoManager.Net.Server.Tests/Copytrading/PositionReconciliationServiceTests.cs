@@ -718,6 +718,15 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(link.RequiresManualSync, Is.True); // flagged for the dashboard's red dot / manual "Copy" button
             Assert.That(trade.BaseAsset, Is.EqualTo("BTC"));
             Assert.That(trade.QuoteAsset, Is.EqualTo("USDT"));
+
+            // Linked to a real MasterTrade row (see PLAN_MasterChild_Row_Linking.md), not orphaned under just
+            // the human-readable BOOTSTRAP-... MasterOrderId marker - this is what lets the P&L/Order history
+            // reconciliation view merge this bootstrapped Child row with its Master position into one line.
+            Assert.That(trade.MasterTradeId, Is.Not.Null);
+            var masterTrade = await verifyDb.MasterTrades.SingleAsync(x => x.Id == trade.MasterTradeId);
+            Assert.That(masterTrade.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(masterTrade.PositionSide, Is.EqualTo(SharedPositionSide.Long));
+            Assert.That(masterTrade.Status, Is.EqualTo(MasterTradeStatus.Open));
         }
 
         [Test]
@@ -857,6 +866,49 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var verifyDb = fixture.CreateDbContext();
             var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_SimulatorMasterGroup_NeverFlagsRequiresManualSync_EvenWhenChildDiverges()
+        {
+            // Regression: a fast (Simulator-Child) Ablaufplan replay fires every entry back-to-back with no
+            // delay, and MasterTrackerService.StartSessionAsync triggers an immediate reconciliation sweep on
+            // every session start - confirmed live, that sweep can land mid-replay, see the Master already
+            // holding a position the event-driven Child copy hasn't caught up to yet, and permanently flag
+            // RequiresManualSync=true before a single entry ever gets copied. A Simulator-Master group can
+            // never have a position "predating tracking" or a missed websocket event - SimulatorMasterEventSource
+            // IS the only source of truth for it - so ReconcileGroupAsync must skip it entirely, same reasoning
+            // as CheckAndApplyDailyLimitBrakeAsync's identical Simulator-Master exemption.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var master = new UserApiKey { UserId = 1, Name = "SimMaster", Exchange = "Simulator", Key = "n/a", Secret = "n/a" };
+                var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
+                db.UserApiKeys.AddRange(master, child);
+                await db.SaveChangesAsync();
+
+                var group = new CopyGroup { UserId = 1, Name = "SimG", MasterAccountId = master.Id, MasterTradingMode = TradingMode.PerpetualLinear, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+                db.CopyGroups.Add(group);
+                await db.SaveChangesAsync();
+
+                var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = 1m, Enabled = true };
+                db.CopyLinks.Add(link);
+                await db.SaveChangesAsync();
+
+                linkId = link.Id;
+                masterAccountId = master.Id;
+                childAccountId = child.Id;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // would normally trip the 2% threshold
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var link2 = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(link2.RequiresManualSync, Is.False);
         }
 
         // --- Never auto-corrects (see PositionReconciliationService.ReconcileSyncStatusAsync's doc comment
