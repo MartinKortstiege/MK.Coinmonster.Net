@@ -154,26 +154,29 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
-        public async Task AutoRecoveryWaitingForBetterPrice_ReEvaluatedOnceMasterAveragePriceTurnsFavorable_NotTreatedAsDuplicate()
+        public async Task ReconcileAutoRecoveryEvent_ReEvaluatedOnceMasterAveragePriceTurnsFavorable_NotTreatedAsDuplicate()
         {
             // Regression guard for the live-found bug: PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync
-            // republishes a synthetic EntryFilled event with the SAME ExchangeOrderId every sweep for as long
-            // as Master's position size doesn't change. Before the fix, the first unfavorable evaluation
-            // permanently "used up" that id via the generic duplicate-guard - no later sweep, however
-            // favorable Master's average price later became, could ever get back in. Simulates that exact
-            // scenario: same evt fired twice, Master's live average price moves favorably in between.
+            // republishes a synthetic EntryFilled event (ExchangeOrderId prefixed "reconcile-autorecovery|")
+            // with the SAME id every sweep for as long as Master's position size doesn't change.
+            // HandleEntryFilledAsync now skips the (CopyLinkId, MasterOrderId) CopyTrade lookup entirely for
+            // this id shape (see its own doc comment for the two live bugs that lookup caused) and calls
+            // EvaluateAutomaticRecoveryAsync directly every time - an unfavorable attempt leaves no CopyTrade
+            // row at all (nothing to "use up"), so a later, favorable re-publish of the exact same id always
+            // gets a fresh look. Simulates that: same evt fired twice, Master's live average price moves
+            // favorably in between.
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
             var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
 
             var fixture = new Fixture(db);
             fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
 
-            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 51000m); // worse than 50000 -> unfavorable
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 51000m, orderId: "reconcile-autorecovery|BTCUSDT|Long|1"); // worse than 50000 -> unfavorable
             await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
 
             Assert.That(fixture.ExchangeState.Orders, Is.Empty);
-            var afterFirstAttempt = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
-            Assert.That(afterFirstAttempt.RejectReasonCode, Is.EqualTo("AutoRecoveryWaitingForBetterPrice"));
+            Assert.That(await db.CopyTrades.AnyAsync(x => x.MasterOrderId == evt.ExchangeOrderId), Is.False,
+                "an unfavorable reconciliation ping must leave no row behind to collide with a later, favorable re-publish of the same id");
 
             // Master's own average moved (further trading, unrelated to this stale event's own fixed price) -
             // the SAME 51000 fill is now favorable relative to Master's NEW 52000 average.
@@ -185,8 +188,68 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1), "the re-evaluation should have placed a real order instead of being silently swallowed as a duplicate");
 
-            var afterSecondAttempt = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
-            Assert.That(afterSecondAttempt.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+            var afterSecondAttempt = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(afterSecondAttempt.Status, Is.EqualTo(CopyTradeStatus.Copied));
+        }
+
+        [Test]
+        public async Task ReconcileAutoRecoveryEvent_MatchesUnrelatedOldRejectedRowForSameSymbol_StillSyncsRealPosition()
+        {
+            // Regression guard for a second live-found bug: a reconcile-autorecovery id can collide with an
+            // old, terminally-Rejected CopyTrade row from a completely different code path (e.g. a
+            // BOOTSTRAP-era MinOrderSize rejection) that happens to share the same MasterOrderId string,
+            // while the position's actual currently-open row lives under a different id entirely. Since
+            // HandleEntryFilledAsync no longer looks the row up by MasterOrderId for this event shape at all,
+            // that old row's mere existence/status must never block the real sync.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic);
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 2.0m, price: 49000m, orderId: "reconcile-autorecovery|BTCUSDT|Long|2");
+
+            // An old, unrelated, terminally-Rejected row that happens to share this exact MasterOrderId string.
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = evt.ExchangeOrderId,
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 2.0m,
+                Status = CopyTradeStatus.Rejected,
+                RejectReasonCode = "MinOrderSize",
+                CreatedAt = DateTime.UtcNow.AddDays(-6)
+            });
+            // The real, currently-open position - a different MasterOrderId, exactly like a BOOTSTRAP row.
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "BOOTSTRAP-1-BTCUSDT-Long-1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1.0m,
+                ChildQty = 0.5m,
+                ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow.AddDays(-2)
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, 50000m));
+
+            // gap = 2.0 - 0.5 = 1.5 @ 49000 -> blended = (0.5*50000 + 1.5*49000)/2.0 = 49250, better than 50000 for a Long.
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1), "the old, unrelated Rejected row must not have blocked the real top-up");
+            Assert.That(fixture.ExchangeState.Orders[0].Quantity, Is.EqualTo(1.5m));
+
+            var realTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "BOOTSTRAP-1-BTCUSDT-Long-1");
+            Assert.That(realTrade.Status, Is.EqualTo(CopyTradeStatus.Copied), "the real position's row must stay Copied, not get overwritten");
+            Assert.That(realTrade.ChildQty, Is.EqualTo(2.0m));
         }
 
         [Test]

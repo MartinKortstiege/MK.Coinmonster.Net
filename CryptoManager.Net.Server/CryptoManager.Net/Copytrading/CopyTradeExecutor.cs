@@ -68,23 +68,43 @@ namespace CryptoManager.Net.Copytrading
 
             var group = link.CopyGroup;
 
+            // Synthetic reconciliation pings (ExchangeOrderId prefixed "reconcile-autorecovery|" - see
+            // PositionReconciliationService.TryOpportunisticAutomaticRecoveryAsync) are periodic "please
+            // re-check the live Master/Child divergence right now" signals, not one-time fill events - handled
+            // via this dedicated path that never does the (CopyLinkId, MasterOrderId) CopyTrade lookup below.
+            // That lookup/duplicate-guard exists to stop a REAL exchange fill being processed twice; applying
+            // it to a reconciliation ping was actively wrong, for two reasons found live on 2026-08-07:
+            // 1) the ping's stable id (based on Master's CURRENT position size) can collide with an old,
+            //    unrelated, terminally-Rejected row from a completely different code path (e.g. a
+            //    MinOrderSize rejection recorded when this link/symbol was first bootstrapped) while the
+            //    position's actual, currently-open CopyTrade row lives under a totally different
+            //    MasterOrderId (a BOOTSTRAP-... id, or a real fill's own id) - the lookup finds the wrong,
+            //    dead row and the ping gets silently discarded as a "duplicate" of something it has nothing
+            //    to do with. Confirmed live: TRXUSDT/DOGEUSDT/NOTUSDT/etc. kept being re-published as
+            //    "favorable" every sweep yet never actually synced, because the lookup kept hitting a Rejected
+            //    row from 2026-08-01 instead of the real, currently-open position.
+            // 2) even when the lookup DID find the right, currently-open row (Status=Copied), a successful
+            //    EvaluateAutomaticRecoveryAsync below unconditionally overwrote that row's Status to Rejected,
+            //    corrupting the bookkeeping HandleExitFilledAsync/HandleTpSlEventAsync and the dashboard rely
+            //    on to find open positions.
+            // EvaluateAutomaticRecoveryAsync (and SyncChildToMasterAsync beneath it) never needed a CopyTrade
+            // lookup in the first place - both work entirely off LIVE exchange positions, and
+            // SyncChildToMasterAsync finds/updates the correct currently-open row itself, by (link, symbol,
+            // side, Status=Copied), completely independent of whatever id triggered the call - so skipping the
+            // lookup here doesn't lose any bookkeeping, it just stops using the wrong key to look it up.
+            if (evt.ExchangeOrderId.StartsWith("reconcile-autorecovery|", StringComparison.Ordinal))
+            {
+                if (link.RequiresManualSync && link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic)
+                {
+                    var isBlockedForTopUp = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide, ct);
+                    if (!isBlockedForTopUp)
+                        await EvaluateAutomaticRecoveryAsync(group, link, evt, ct);
+                }
+                return;
+            }
+
             var trade = await _dbContext.CopyTrades.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.MasterOrderId == evt.ExchangeOrderId, ct);
-            // "AutoRecoveryWaitingForBetterPrice" is deliberately NOT treated as finished, unlike every other
-            // terminal status/reason below - it means "the price wasn't favorable that one time", not "this
-            // was mirrored (or genuinely rejected) and is done". PositionReconciliationService's own opportunistic
-            // recovery (TryOpportunisticAutomaticRecoveryAsync) republishes a synthetic EntryFilled event with
-            // the SAME ExchangeOrderId every sweep for as long as Master's position size doesn't change (by
-            // design - see that method's own doc comment on why the id is stable), specifically so a later
-            // sweep gets a fresh look once the price does turn favorable. Without this exclusion, the FIRST
-            // unfavorable evaluation would permanently "use up" that id via the generic duplicate-guard below,
-            // and no later sweep - however favorable the price - could ever get back in: confirmed live as
-            // 2,240+ silently self-rejected "DuplicateEvent" retries over 6h on a link stuck exactly this way,
-            // even though the price had since turned favorable. Falling through here re-runs the normal
-            // RequiresManualSync/EvaluateAutomaticRecoveryAsync check further down against a fresh live price,
-            // reusing this same row (it never got past that gate before, so ChildEntryOrderId is still null -
-            // a completely ordinary "fresh entry" path, not a resume-after-crash one).
-            var isStillWaitingForBetterPrice = trade?.Status == CopyTradeStatus.Rejected && trade.RejectReasonCode == "AutoRecoveryWaitingForBetterPrice";
-            if (trade != null && trade.Status != CopyTradeStatus.Pending && !isStillWaitingForBetterPrice)
+            if (trade != null && trade.Status != CopyTradeStatus.Pending)
             {
                 // Already-finished trade for this exact master order — a redelivered/duplicate event.
                 await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { Reason = "DuplicateEvent" }, ct);

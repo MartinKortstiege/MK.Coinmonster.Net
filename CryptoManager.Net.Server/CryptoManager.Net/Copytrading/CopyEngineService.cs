@@ -61,6 +61,25 @@ namespace CryptoManager.Net.Copytrading
             {
                 _logger.LogInformation("CopyEngineService started");
 
+                // Diagnostic only (2026-08-07 incident, see doc/Feature Reliability Monitoring/IMPROVEMENTS.md):
+                // completely independent of _input/the channel/the read loop below, on purpose - the read-loop
+                // heartbeat added earlier did NOT fire even after a confirmed fresh redeploy+restart, while
+                // PositionReconciliationService kept running normally in the same process the whole time. This
+                // tests the remaining, more fundamental question: is THIS Task (CopyEngineService.ExecuteAsync
+                // itself) still actually being scheduled/making progress at all, independent of anything to do
+                // with _input.ReadAsync specifically? If this ALSO stops logging, the problem is with this
+                // method's own async continuation, not the channel/read path. Fire-and-forget is safe here -
+                // failure to log a heartbeat is diagnostic-only, never something to act on/retry.
+                _ = Task.Run(async () =>
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        _logger.LogInformation("CopyEngineService: independent heartbeat - ExecuteAsync's Task is still alive and scheduled");
+                        try { await Task.Delay(TimeSpan.FromSeconds(10), ct); }
+                        catch (OperationCanceledException) { break; }
+                    }
+                }, CancellationToken.None);
+
                 var shuttingDown = false;
                 while (!shuttingDown)
                 {
@@ -99,6 +118,7 @@ namespace CryptoManager.Net.Copytrading
 
                     foreach (var evt in item!.Data)
                     {
+                        _logger.LogInformation("CopyEngineService: dispatching event {EventType}/{OrderId} for group {GroupId} to its group channel", evt.Type, evt.ExchangeOrderId, evt.GroupId);
                         var channel = GetOrCreateGroupChannel(evt.GroupId, ct);
                         await channel.Writer.WriteAsync(evt, ct);
                     }
@@ -127,6 +147,7 @@ namespace CryptoManager.Net.Copytrading
             if (_groupChannels.TryGetValue(groupId, out var existing))
                 return existing;
 
+            _logger.LogInformation("CopyEngineService: creating group worker for group {GroupId}", groupId);
             var channel = Channel.CreateUnbounded<MasterEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             _groupChannels[groupId] = channel;
             _groupWorkers[groupId] = Task.Run(() => GroupWorkerLoopAsync(groupId, channel.Reader, ct), CancellationToken.None);
@@ -135,10 +156,12 @@ namespace CryptoManager.Net.Copytrading
 
         private async Task GroupWorkerLoopAsync(int groupId, ChannelReader<MasterEvent> reader, CancellationToken ct)
         {
+            _logger.LogInformation("CopyEngineService: group worker for group {GroupId} started", groupId);
             try
             {
                 await foreach (var evt in reader.ReadAllAsync(ct))
                 {
+                    _logger.LogInformation("CopyEngineService: group worker {GroupId} picked up event {EventType}/{OrderId}", groupId, evt.Type, evt.ExchangeOrderId);
                     // A stuck REST call inside ProcessEventAsync (SDK request with no/huge timeout, network
                     // hang, ...) must never permanently wedge this group's single consumer - that would
                     // silently stop ALL future processing (entries, exits, TP/SL) for the group with no
@@ -184,22 +207,31 @@ namespace CryptoManager.Net.Copytrading
 
         private async Task ProcessEventAsync(int groupId, MasterEvent evt, CancellationToken ct)
         {
+            _logger.LogInformation("CopyEngineService: ProcessEventAsync entered for group {GroupId} event {EventType}/{OrderId}", groupId, evt.Type, evt.ExchangeOrderId);
+
             // Entry/ExitFilled, the six Tp/Sl variants (Prompt 2.3 — CopyTradeExecutor.HandleTpSlEventAsync)
             // and the three entry-order-mirroring variants (Prompt 2.4 — HandleEntryOrder*Async) are executed
             // here; anything else is ignored cheaply before spending a DB round-trip.
             var isTpSlEvent = _tpSlEventTypes.Contains(evt.Type);
             var isEntryOrderEvent = _entryOrderEventTypes.Contains(evt.Type);
             if (evt.Type != MasterEventType.EntryFilled && evt.Type != MasterEventType.ExitFilled && !isTpSlEvent && !isEntryOrderEvent)
+            {
+                _logger.LogInformation("CopyEngineService: ProcessEventAsync ignoring event type {EventType} for group {GroupId} (not a handled type)", evt.Type, groupId);
                 return;
+            }
 
             List<int> enabledLinkIds;
             using (var db = _dbContextFactory.CreateDbContext())
             {
                 var group = await db.CopyGroups.Include(x => x.Links).SingleOrDefaultAsync(x => x.Id == groupId, ct);
                 if (group == null || group.Status != CopyGroupStatus.Active) // pause takes effect before any executor step
+                {
+                    _logger.LogWarning("CopyEngineService: ProcessEventAsync skipping group {GroupId} - group is {Reason}", groupId, group == null ? "not found" : $"not Active (Status={group.Status})");
                     return;
+                }
 
                 enabledLinkIds = group.Links.Where(x => x.Enabled).Select(x => x.Id).ToList();
+                _logger.LogInformation("CopyEngineService: ProcessEventAsync group {GroupId} has {LinkCount} enabled link(s)", groupId, enabledLinkIds.Count);
 
                 // Group-level (not per-link) Master trade bookkeeping for the performance dashboard - reuses
                 // this same context/group fetch, runs regardless of link count (unlike the fan-out below),
