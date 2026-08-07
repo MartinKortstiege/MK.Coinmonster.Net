@@ -86,7 +86,7 @@ builder.Services.AddSingleton<IProcessInput<Ticker>, ChannelTickerProcessInput>(
 builder.Services.AddSingleton<IProcessInput<FiatPrice>, ChannelFiatPriceProcessInput>(x => new ChannelFiatPriceProcessInput(ChannelRegistrations.FiatPriceChannel.Reader));
 builder.Services.AddSingleton<IProcessInput<PendingAssetCalculation>, ChannelAssetCalculationProcessInput>(x => new ChannelAssetCalculationProcessInput(ChannelRegistrations.AssetCalculationChannel.Reader));
 builder.Services.AddSingleton<IPublishOutput<MasterEvent>, ChannelMasterEventPublishOutput>(x => new ChannelMasterEventPublishOutput(ChannelRegistrations.MasterEventChannel.Writer));
-builder.Services.AddSingleton<IProcessInput<MasterEvent>, ChannelMasterEventProcessInput>(x => new ChannelMasterEventProcessInput(ChannelRegistrations.MasterEventChannel.Reader));
+builder.Services.AddSingleton<IProcessInput<MasterEvent>, ChannelMasterEventProcessInput>(x => new ChannelMasterEventProcessInput(ChannelRegistrations.MasterEventChannel.Reader, x.GetRequiredService<ILogger<ChannelMasterEventProcessInput>>()));
 builder.Services.AddSingleton<SdkMasterEventSourceFactory>();
 builder.Services.AddSingleton<SimulatorMasterEventSourceFactory>();
 builder.Services.AddSingleton<BitunixMasterEventSourceFactory>();

@@ -68,11 +68,24 @@ namespace CryptoManager.Net.Copytrading
                     }
                     catch (OperationCanceledException)
                     {
+                        // Confirmed live (2026-08-07, LaptopMK real-money accounts): this whole main loop can
+                        // stop consuming events with ZERO other log trace anywhere - other background services
+                        // (confirmed via PositionReconciliationService staying fully alive throughout) keep
+                        // running fine, so this is not a shared-shutdown token. Root cause not yet confirmed,
+                        // but this catch clause and the null-check below are the only two paths that can end
+                        // the loop without an exception reaching the outer LogCritical handler - if this is
+                        // really what's happening, this line is the only trace that will ever exist of it.
+                        _logger.LogWarning(ct.IsCancellationRequested
+                            ? "CopyEngineService: main loop cancelled (ct.IsCancellationRequested=true) - normal shutdown"
+                            : "CopyEngineService: _input.ReadAsync threw OperationCanceledException but ct.IsCancellationRequested=false - unexpected, stopping anyway");
                         break;
                     }
 
                     if (item == null)
+                    {
+                        _logger.LogWarning("CopyEngineService: _input.ReadAsync returned null (channel completed?) - main loop stopping, no further Master events will be processed until restart");
                         break;
+                    }
 
                     foreach (var evt in item.Data)
                     {
