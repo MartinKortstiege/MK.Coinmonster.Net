@@ -214,6 +214,14 @@ if (!string.IsNullOrEmpty(builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_
 #endif
 var app = builder.Build();
 
+// Confirms (a) this build actually contains the ThreadPool change above, and (b) SetMinThreads really took
+// effect - both otherwise unverifiable from the outside. Logged via the real pipeline (not Console.WriteLine)
+// specifically so it lands in the rolling file sink the user copies over for diagnosis.
+ThreadPool.GetMinThreads(out var confirmedMinWorker, out var confirmedMinCompletionPort);
+app.Services.GetRequiredService<ILogger<Program>>().LogInformation(
+    "Startup: ThreadPool min threads = {Worker} worker / {CompletionPort} completion-port (build {BuildMarker})",
+    confirmedMinWorker, confirmedMinCompletionPort, "2026-08-07-copyengine-diag-2");
+
 app.UseCors("Default");
 
 // First in the pipeline (right after CORS, so an error response still carries CORS headers) so it wraps
