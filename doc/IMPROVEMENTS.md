@@ -15,7 +15,6 @@ Feature-Datei — hier steht nur ein sortierter Link-Index. Offene Punkte sind n
 ### Sicherheit und Stabilität
 
 - [Portfolio-weite Aktionen bei Config-Änderungen auf bereits offenem Buch](Feature%20Copytrading/IMPROVEMENTS.md#-open--improvement-idea-portfolio-wide-actions-when-copytrading-config-changes-on-an-already-open-book) *(Copytrading)* — Factor-Rescale als Bulk-Aktion, EquityGuard-Live-Vorschau vor dem Speichern, Leverage-Risikoanzeige, Catch-up-Sync nach Pause/Reaktivierung.
-- [Incident: DailyLinkTradeLimit-Bremse pausierte die ganze Gruppe, Master-Trades wurden nicht gespiegelt](Feature%20Copytrading/IMPROVEMENTS.md#-incident-dailylinktradelimit-safety-brake-silently-paused-the-whole-group-master-trades-went-unmirrored) *(Copytrading)* — Gruppe muss noch manuell fortgesetzt und die verwaiste Position nachsynchronisiert werden.
 - [US-3 — MasterTrackerService: bekannte Lücken](Feature%20Copytrading/IMPROVEMENTS.md#us-3--mastertrackerservice) *(Copytrading, älterer Katalog — vor Verwendung auf Aktualität prüfen)* — u. a. kein Bootstrap für Spot-Positionen vor Tracking-Start, kein Retention-Job, keine Behandlung von Teilausführungen.
 - [US-4 — CopyEngineService: bekannte Lücken](Feature%20Copytrading/IMPROVEMENTS.md#us-4--copyengineservice) *(Copytrading, älterer Katalog — vor Verwendung auf Aktualität prüfen)* — u. a. konfigurierte Copy-Regeln (MinProfitRatePct/MaxSlPct) werden nie ausgewertet, sequentielles statt paralleles Link-Fanout.
 - [Production-Readiness: verbleibende Schritte vor Go-Live](Production-Readiness.md#remaining-before-go-live-2026-08-01---all-real-world-actions-none-of-them-run-automatically) — Azure-Prod-Resourcegroup anlegen, Telegram-Bot-Token/Chat-ID besorgen, `*.Prod.ps1`-Skripte ausführen, neues `jwtSecret` generieren. ⚠️ Zieldatum (01.08.2026) bereits verstrichen und das tatsächlich genutzte Live-System ist aktuell LaptopMK, nicht die geplante Azure-Prod-Subscription — vor Bearbeitung mit dem User klären, ob diese Checkliste noch gilt oder überholt ist.
@@ -47,7 +46,7 @@ Bitunix noch keine Copytrading-Anbindung hat — als Fakt festgehalten, aber (no
 Jede Feature-Datei führt ihre eigenen erledigten Punkte in voller Länge in ihrem eigenen
 "Geschlossene Tasks"-Kapitel. Hier nur die Links dorthin:
 
-- [Feature Copytrading](Feature%20Copytrading/IMPROVEMENTS.md#geschlossene-tasks) — 61 erledigte Einträge (Bugfixes, Features, UX-Verbesserungen).
+- [Feature Copytrading](Feature%20Copytrading/IMPROVEMENTS.md#geschlossene-tasks) — 62 erledigte Einträge (Bugfixes, Features, UX-Verbesserungen; zuletzt: DailyLinkTradeLimit-Bremse pausiert nicht mehr die ganze Gruppe, 2026-08-07).
 - [Feature Equityguard](Feature%20Equityguard/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.
 - [Feature Profile](Feature%20Profile/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.
 - [Feature Stop-Copying](Feature%20Stop-Copying/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.

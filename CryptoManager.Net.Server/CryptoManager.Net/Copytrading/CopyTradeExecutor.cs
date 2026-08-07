@@ -1097,14 +1097,14 @@ namespace CryptoManager.Net.Copytrading
             await _dbContext.SaveChangesAsync(ct);
         }
 
-        /// <summary>Daily-limit safety brake, shared by HandleEntryFilledAsync and HandleEntryOrderPlacedAsync — counts all CopyTrade rows for this link in the last 24h (including Rejected ones; a link generating lots of rejects still trips the brake). Returns true (trade Rejected, group Paused, already saved) if the caller should stop.</summary>
+        /// <summary>Daily-limit safety brake, shared by HandleEntryFilledAsync and HandleEntryOrderPlacedAsync — counts all CopyTrade rows for this link in the last 24h (including Rejected ones; a link generating lots of rejects still trips the brake). Returns true (this one entry Rejected, already saved) if the caller should stop.</summary>
         private async Task<bool> CheckAndApplyDailyLimitBrakeAsync(CopyGroup group, CopyLink link, CopyTrade trade, CancellationToken ct)
         {
             // This brake exists purely as a real-money safety net against a runaway link. A Simulator-Master
             // group can never touch real money (the Exchange Simulator's own hard safety guard refuses to run
             // against anything but a Demo/Testnet/Simulator Child) - and a compressed replay creates every
             // CopyTrade row within a few real minutes, all landing in the same real 24h bucket, so this check
-            // would otherwise silently pause any replay of more than ~50 historical trades partway through.
+            // would otherwise silently block any replay of more than ~50 historical trades partway through.
             var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
             if (masterAccount != null && string.Equals(masterAccount.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
                 return false;
@@ -1119,8 +1119,16 @@ namespace CryptoManager.Net.Copytrading
             trade.RejectReasonCode = "DailyLimit";
             await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
 
-            group.Status = CopyGroupStatus.Paused;
-            group.UpdatedAt = DateTime.UtcNow;
+            // Deliberately does NOT pause the group anymore (see doc/Feature Copytrading/IMPROVEMENTS.md,
+            // "DailyLinkTradeLimit safety brake silently paused the whole group" incident) - pausing stopped
+            // MasterTrackerService's tracking session for the WHOLE group, which silently stopped mirroring
+            // every subsequent Master event including real, profitable closes (HandleExitFilledAsync never
+            // routes through this brake at all - exits/loss-avoidance always run, same posture as
+            // CopyingStopped/RequiresManualSync elsewhere in this file). The safety purpose is still fully
+            // preserved without pausing: this same check runs again on every future entry event and keeps
+            // rejecting them for as long as the rolling 24h count (which counts Rejected rows too) stays over
+            // the limit - a runaway link still can't place new/enlarging entries, it just no longer silently
+            // takes every other link in the group, and every future exit for this link, down with it too.
             await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.DailyLimitExceeded, before: null, after: new { LinkId = link.Id, count, limit }, ct);
 
             await _dbContext.SaveChangesAsync(ct);

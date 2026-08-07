@@ -63,34 +63,6 @@ they came up investigating the live case:
   sizing check alongside it. Worth at least surfacing (e.g. a warning badge if Child leverage differs from
   Master's for a symbol) before considering actively managing it.
 
-## 🟡 Incident: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
-
-Reported live: Master closed MASKUSDT at 11:15:32 (real, profitable) but nothing happened on the Child.
-Root-caused via journal + log, not a bug: `CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync` tripped at
-11:14:24 for link 7 (CT02-Demo) - 75 `CopyTrade` rows in the last 24h vs. the default
-`Copytrading:DailyLinkTradeLimit` of 50 (mostly from today's heavy manual Copy-button testing, which creates
-a row per click/retry same as automatic entries). The brake doesn't just reject the one triggering trade -
-it sets `group.Status = CopyGroupStatus.Paused` for the **whole group**, which `MasterTrackerService`'s
-config-watch loop picks up within seconds and fully stops Master-event tracking for that group
-(`Stopped master tracking session for group 6` at 11:14:51) - confirmed still stopped at the time of
-reporting, no `GroupResumed` since. Every Master trade from that point on (confirmed: the MASKUSDT close,
-and anything after) was never even observed by the app, let alone mirrored.
-
-**Concrete fallout found**: `CopyTrades` row 204 (MASKUSDT Long, `ChildQty=1573.5`) is still `Status=Copied`
-with no `ClosedAt` - the Child's real position was very likely never closed to match Master's exit. Not a
-real-money risk here specifically (this group's Child account is Bybit Demo Trading, virtual funds), but
-needs a manual Copy-button sync once the group is active again (`GetPositionsAsync` reads live exchange
-state, so the dashboard will correctly show the now-flat Master vs. the still-open Child and let a normal
-Copy click close it out - no special-casing needed).
-
-**Action taken**: raised `Copytrading:DailyLinkTradeLimit` to `10000` in `appsettings.Development.json`
-(explicit user request, aimed at "practically disabled" for a dev/testing account) - server restart required
-to take effect. **Not done automatically and still needs the user to do manually**: resume the group itself
-(Pause/Resume are deliberately never auto-reversed) and re-check/re-sync the positions dashboard for anything
-that drifted out of sync during the pause window - raising the limit only prevents this from re-tripping
-going forward, it doesn't retroactively fix the group's current `Paused` status or the stale MASKUSDT
-CopyTrade row.
-
 ## US-3 — MasterTrackerService
 
 - **Spot entry-price bootstrap gap (accepted, but still a real limitation).** A spot position bought
@@ -187,6 +159,51 @@ CopyTrade row.
   `OrdersController`/`BalancesController`/`TradesController`. Deferred intentionally, not forgotten.
 
 ## Geschlossene Tasks
+
+## 🟢 Incident — resolved: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
+
+Reported live: Master closed MASKUSDT at 11:15:32 (real, profitable) but nothing happened on the Child.
+Root-caused via journal + log, not a bug: `CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync` tripped at
+11:14:24 for link 7 (CT02-Demo) - 75 `CopyTrade` rows in the last 24h vs. the default
+`Copytrading:DailyLinkTradeLimit` of 50 (mostly from today's heavy manual Copy-button testing, which creates
+a row per click/retry same as automatic entries). The brake doesn't just reject the one triggering trade -
+it sets `group.Status = CopyGroupStatus.Paused` for the **whole group**, which `MasterTrackerService`'s
+config-watch loop picks up within seconds and fully stops Master-event tracking for that group
+(`Stopped master tracking session for group 6` at 11:14:51) - confirmed still stopped at the time of
+reporting, no `GroupResumed` since. Every Master trade from that point on (confirmed: the MASKUSDT close,
+and anything after) was never even observed by the app, let alone mirrored.
+
+**Concrete fallout found**: `CopyTrades` row 204 (MASKUSDT Long, `ChildQty=1573.5`) is still `Status=Copied`
+with no `ClosedAt` - the Child's real position was very likely never closed to match Master's exit. Not a
+real-money risk here specifically (this group's Child account is Bybit Demo Trading, virtual funds), but
+needs a manual Copy-button sync once the group is active again (`GetPositionsAsync` reads live exchange
+state, so the dashboard will correctly show the now-flat Master vs. the still-open Child and let a normal
+Copy click close it out - no special-casing needed).
+
+**Action taken (immediate mitigation)**: raised `Copytrading:DailyLinkTradeLimit` to `10000` in
+`appsettings.Development.json` (explicit user request, aimed at "practically disabled" for a dev/testing
+account) - server restart required to take effect. **Still needs the user to do manually, unaffected by the
+code fix below**: resume the group that was already paused by this specific incident (Pause/Resume are
+deliberately never auto-reversed) and re-check/re-sync the positions dashboard for anything that drifted out
+of sync during the pause window - the fix prevents this exact failure mode going forward, it doesn't
+retroactively fix this group's current `Paused` status or the stale MASKUSDT `CopyTrade` row.
+
+**Fixed (root cause, not just the config band-aid above)**: `CheckAndApplyDailyLimitBrakeAsync` no longer
+sets `group.Status = CopyGroupStatus.Paused` when it trips. It still rejects the one over-limit entry
+(`RejectReasonCode = "DailyLimit"`) and still logs the `DailyLimitExceeded` journal warning (which
+`CopyJournalTelegramDecorator` already forwards to Telegram - confirmed end-to-end, not just at the
+decorator-unit-test level). The safety purpose is unaffected: the same check re-runs on every future entry
+event and keeps rejecting them for as long as the rolling 24h count (which already counted Rejected rows)
+stays over the limit - a runaway link still can't place new/enlarging entries. What changes is that the
+group is never fully paused anymore, so `MasterTrackerService` keeps its tracking session alive and every
+other event type - exits, TP/SL, and every other link in the same group - keeps flowing normally, exactly
+matching the "exits/loss-avoidance always run" posture already established everywhere else in this file
+(`CopyingStopped`, `RequiresManualSync`). A real, profitable Master close like the MASKUSDT one in this
+incident is now mirrored immediately, even while the same link's entries are still being throttled.
+
+New tests (`DailyLimitBrakeTests.cs`): tripping the brake leaves the group `Active` (the core regression
+guard), a Telegram alert is still sent, and an already-open position on the same link still closes normally
+on the next Master exit even after the brake has tripped. 424 tests passing (421 + 3 new).
 
 ## 🟢 Bug — resolved: Automatic recovery could get permanently stuck on the first unfavorable price, even once conditions later turned favorable
 
