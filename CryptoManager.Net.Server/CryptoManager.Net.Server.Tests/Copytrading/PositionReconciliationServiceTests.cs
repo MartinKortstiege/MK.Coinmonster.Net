@@ -516,6 +516,28 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task ReconcileAllAsync_ChildPositionSharedSymbolNull_FallsBackToSplittingSymbolString_StillCorrectsTp()
+        {
+            // Confirmed live on a real account: Bybit's GetPositionsAsync doesn't always populate SharedSymbol
+            // on the CHILD side either (the Master-side equivalent is covered by
+            // ReconcileAllAsync_MasterHoldsUntrackedPosition_SharedSymbolNull_FallsBackToSplittingSymbolString
+            // above) - CopySyncCalculator.SplitUsdtQuotedSymbol's raw-Symbol-string fallback must still let a
+            // real correction go through, not just avoid crashing.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            var childPosition = new SharedPosition(null!, "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long };
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m));
+        }
+
+        [Test]
         public async Task ReconcileAllAsync_MasterFlatForSymbol_DoesNotTouchOrphanedChildTpSl()
         {
             // Safety: an orphaned Child (Master doesn't hold this symbol at all - possibly left open on

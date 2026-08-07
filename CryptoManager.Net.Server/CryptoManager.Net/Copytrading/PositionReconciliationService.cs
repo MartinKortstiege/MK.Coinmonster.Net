@@ -673,8 +673,20 @@ namespace CryptoManager.Net.Copytrading
                     if (desired.ChildEntryPrice == null || masterPosition.AverageOpenPrice is null or 0m)
                         continue; // can't translate a ratio yet (Child's own entry fill not confirmed, or Master's entry price unknown) - retry next sweep, same guard HandleTpSlEventAsync itself uses
 
-                    var baseAsset = childPosition.SharedSymbol?.BaseAsset ?? string.Empty;
-                    var quoteAsset = childPosition.SharedSymbol?.QuoteAsset ?? string.Empty;
+                    // CopySyncCalculator.SplitUsdtQuotedSymbol, not childPosition.SharedSymbol?.X ?? "" directly -
+                    // SharedSymbol isn't reliably populated by every exchange adapter (confirmed live: Bybit's
+                    // GetPositionsAsync left it null here, which silently produced empty baseAsset/quoteAsset -
+                    // every downstream CancelPositionTpSlAsync/GetPositionModeAsync call for this position then
+                    // failed with Bybit's "missing symbol or settleCoin" on every single reconciliation sweep
+                    // forever, no backoff, ~196k failed calls/day on a real account until the resulting log growth
+                    // helped fill the disk and took SQL's transaction log down with it - see this method's own
+                    // established use of the same helper a few lines up (masterPosition) for exactly this reason.
+                    var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(childPosition);
+                    if (baseAsset.Length == 0)
+                    {
+                        _logger.LogWarning("PositionReconciliationService: could not resolve base/quote asset for group {GroupId} link {LinkId} symbol {Symbol} - skipping TP/SL reconciliation this sweep", group.Id, link.Id, symbol);
+                        continue;
+                    }
 
                     var desiredTpPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.TakeProfitPrice), desired.ChildEntryPrice.Value);
                     var desiredSlPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.StopLossPrice), desired.ChildEntryPrice.Value);
