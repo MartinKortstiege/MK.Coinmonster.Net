@@ -1,63 +1,54 @@
-# Reliability Monitoring - planned, not yet implemented
+## Geschlossene Tasks
+
+## 🟢 Feature: heartbeat tracking + Telegram watchdog for critical background services
 
 Motivated by a live incident on LaptopMK (real-money accounts, CoinTech02→Copy02 and CoinTech03→Copy03),
 2026-08-07: `CopyEngineService` silently stopped processing Master events for 90+ minutes with **zero log
 trace** - no crash, no error, nothing. `PositionReconciliationService` kept running fine the whole time,
 repeatedly identifying favorable auto-recovery opportunities and "publishing" synthetic entry events every
 sweep (logged, looked completely normal) - but `CopyEngineService` never consumed any of them, so nothing
-actually got copied. Confirmed via log analysis (`CopyEngineService started` at 08:41:42, then absolute
-silence from that logger through 10:23; reproduced again after a fresh restart at 10:31:41, first stall
-symptom within ~30s). Root cause not fully pinned down yet - see the code-level gaps below, which are
-either the direct cause or at minimum make this exact class of failure structurally invisible.
+actually got copied. The user's explicit ask coming out of this: **"Ich brauche 100% Verlässlichkeit dass
+die Services alle richtig laufen. Wenn nicht, dann sollte ich per Telegram benachrichtigt werden."**
 
-The user's explicit ask coming out of this: **"Ich brauche 100% Verlässlichkeit dass die Services alle
-richtig laufen. Wenn nicht, dann sollte ich per Telegram benachrichtigt werden."** ("I need 100% confidence
-the services are all actually running. If not, I should be notified via Telegram.")
+A defensive-logging-only fix shipped first (git history: `CopyEngineService.cs`/
+`ChannelMasterEventProcessInput.cs`) - it only helps if someone manually greps the log file. This entry
+covers the actual watchdog built on top of it.
 
-## Immediate/already-applied (see git history, not part of this planned feature)
+**Shipped**:
+- `IServiceHeartbeatTracker`/`ServiceHeartbeatTracker` (`Services/`) - in-memory `ConcurrentDictionary<string,
+  DateTime>` "I'm alive" board, deliberately not DB-backed (a DB table would add its own failure mode into
+  the very thing meant to detect failures - same reasoning as the SQL-log-full incident that started this
+  investigation). `CopyEngineService`, `PositionReconciliationService`, `MasterTrackerService`, and
+  `EquityGuardService` each record a heartbeat once per loop iteration, regardless of whether that
+  iteration's own work succeeded or threw - `CopyEngineService` reuses its existing independent 10s
+  heartbeat `Task.Run` (decoupled from the event-read path, proven live to keep firing even when the
+  channel-read path itself was fully stalled) rather than adding a second one.
+- `ReliabilityMonitoringOptions` (`Services/`) - single source of truth for per-service staleness thresholds
+  (`CopyEngineService` 60s, `PositionReconciliationService` 120s, `EquityGuardService`/`MasterTrackerService`
+  150s - justified against each service's own loop interval and its lack of a per-call REST/websocket
+  timeout, which is a real, separate follow-up, not fixed here) and the shared `IsStale` rule, so the
+  watchdog's alert and the health endpoint's JSON can never disagree. A service with no heartbeat yet is
+  judged against the watchdog's own process-start time, so it only trips once it's genuinely been silent
+  that long - no false positive in the first seconds of boot, no permanent invisibility either.
+- `ReliabilityWatchdogService` (`Services/`, new `IBackgroundService`) - its own 30s timer loop, calls
+  `ITelegramNotifier.NotifyAsync` (fixed admin chat) directly on a fresh stale→OK or OK→stale transition
+  only (de-duplicated via an in-memory `HashSet<string>` - no re-alert every tick for an ongoing outage).
+  Deliberately does **not** go through `ICopyJournal`: every journal entry is already auto-forwarded to the
+  same Telegram chat by `CopyJournalTelegramDecorator`, so going through both would double-send, and a
+  system-wide "service X is stale" event has no natural `userId`/`copyGroupId` to log it under anyway.
+- `GET /System/reliability` (`SystemController.cs`) - unauthenticated, no DB calls, returns HTTP 503 (not
+  200) when anything is stale so a plain "is this URL returning 200" external uptime monitor reflects real
+  health, alongside a detailed per-service JSON body either way. Explicitly opts out of the controller's
+  class-level response cache so a real outage can never hide behind a cached "still healthy" response. This
+  is the "who watches the watchdog" answer for a whole-process/host-down scenario - wiring an actual external
+  monitor (UptimeRobot/healthchecks.io/etc.) to this URL is the user's own follow-up step, not built here.
+- 11 new tests (`Services/ServiceHeartbeatTrackerTests.cs`, `Services/ReliabilityWatchdogServiceTests.cs`)
+  plus one heartbeat-wiring regression test added to each of the 4 existing service test fixtures - fresh/
+  stale/recovered transitions, de-dup, never-heartbeated handling, one-service-stale-doesn't-affect-another.
+  421 tests passing (406 + 15 new).
 
-- Defensive logging added to `CopyEngineService.ExecuteAsync`'s previously-100%-silent exit paths (null
-  return from `_input.ReadAsync`, the dead-code `OperationCanceledException` catch) and
-  `ChannelMasterEventProcessInput.ReadAsync`'s silent cancellation-to-null conversion - so the *next*
-  occurrence of this exact failure mode leaves a trace instead of nothing. This is a diagnostic aid, not a
-  fix for whatever is actually causing the stall.
-
-## Planned: active heartbeat + Telegram alerting (not started)
-
-The logging fix above only helps if someone happens to go looking at the log file - it doesn't notify
-anyone. What's actually needed is active monitoring that pages the user the moment something goes stale,
-without requiring them to check logs manually.
-
-**Design sketch** (to be refined into a real plan before implementation):
-
-1. Each critical background service (`CopyEngineService`, `PositionReconciliationService`,
-   `MasterTrackerService`, `EquityGuardService` - the full `IBackgroundService` roster in
-   `BackgroundServiceManager`) records a "last successful activity" timestamp on every iteration/sweep -
-   likely an in-memory `ConcurrentDictionary<string, DateTime>` behind a small shared service (a DB table is
-   probably unnecessary/adds its own failure mode - see the very SQL-log-full incident that started this
-   whole investigation) into which watching for something isn't itself dependent on).
-2. A new lightweight watchdog (itself a `BackgroundService` with its own simple timer loop, deliberately not
-   reusing the same infra it's meant to watch) periodically checks every tracked service's last-heartbeat
-   age against an expected threshold (per-service, since sweep intervals differ - e.g.
-   `Copytrading:ReconciliationIntervalSeconds` vs the event-driven `CopyEngineService`, which needs its own
-   "still alive" signal even with no events to process, e.g. a periodic no-op heartbeat rather than only
-   updating on real event processing).
-3. On staleness, send a Telegram alert to the admin chat (`ITelegramNotifier.NotifyAsync`, the existing
-   fixed-admin-chat overload) - and consider *also* the affected group's own user
-   (`ITelegramNotifier.NotifyAsync(message, chatId)`) if these services are ever run multi-tenant rather than
-   effectively single-operator today.
-4. **De-duplication is important**: don't re-alert every watchdog tick for the same ongoing outage - track
-   "already alerted for this staleness episode" per service, same pattern `CopyLink.EquityGuardLastWarnedTier`
-   already uses for a conceptually similar "don't spam the same warning repeatedly" problem
-   (`EquityGuardService.cs`).
-5. Stretch/optional: surface current heartbeat state on an admin-only page/endpoint too, for at-a-glance
-   verification beyond just "no alert fired yet" - useful for confirming the watchdog itself is trustworthy.
-
-**Open questions to resolve before implementation:**
-- What's a sane staleness threshold for `CopyEngineService` specifically, given it's event-driven (no fixed
-  sweep interval to compare against) - probably needs its own synthetic periodic heartbeat independent of
-  whether real Master events are arriving, so silence-because-no-events and silence-because-stuck are
-  distinguishable.
-- Whether the watchdog itself needs a "who watches the watchdog" fallback (e.g. an external uptime check
-  hitting a `/health` endpoint from outside the process) for the case where the whole process/host is down,
-  not just one internal service - that failure mode isn't covered by an in-process watchdog at all.
+**Deliberately out of scope for this pass** (not built): a new Blazor admin page (the JSON endpoint is the
+full deliverable), per-call timeouts inside the 3 sweep-based services' REST/websocket calls (the loop-level
+heartbeat still correctly reads as stale if one hangs, just without pinpointing which call), and a deeper
+per-group-session heartbeat inside `MasterTrackerService` (its heartbeat only proves the session-management
+loop itself is alive, not that every individual session is still processing).

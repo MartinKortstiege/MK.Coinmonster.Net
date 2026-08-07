@@ -1,3 +1,5 @@
+## Geschlossene Tasks
+
 ## 🟢 Feature: Equityguard (automatic loss circuit breaker)
 
 Explicit ask: once a Child's unrealized loss across all of its open positions for a link exceeds either a %-of-equity

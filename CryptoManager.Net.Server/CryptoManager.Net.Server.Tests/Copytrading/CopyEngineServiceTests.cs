@@ -5,6 +5,7 @@ using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public CopyEngineService Service { get; }
             public FakeExchangeState ExchangeState { get; }
             public TestDbContextFactory DbContextFactory { get; }
+            public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
 
             private readonly ServiceProvider _provider;
             private readonly Channel<PublishItem<MasterEvent>> _channel;
@@ -54,7 +56,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     configuration,
                     DbContextFactory,
                     processInput,
-                    _provider.GetRequiredService<IServiceScopeFactory>());
+                    _provider.GetRequiredService<IServiceScopeFactory>(),
+                    HeartbeatTracker);
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();
@@ -1038,6 +1041,23 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             cts.Cancel();
             try { await serviceTask; } catch (OperationCanceledException) { }
+        }
+
+        [Test]
+        public async Task ExecuteAsync_RecordsAHeartbeatViaTheIndependentHeartbeatLoop()
+        {
+            // Regression guard for the reliability watchdog (doc/Feature Reliability Monitoring/IMPROVEMENTS.md,
+            // motivated by this exact service silently stalling for 90+ minutes with zero log trace on
+            // 2026-08-07) - the independent heartbeat Task.Run must record into the shared tracker, not just log.
+            using var fixture = new Fixture();
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            Assert.That(fixture.HeartbeatTracker.GetHeartbeats(), Contains.Key(ServiceHeartbeatNames.CopyEngine));
         }
     }
 }

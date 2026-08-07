@@ -5,6 +5,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,7 +61,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading.Simulator
                     DbContextFactory,
                     simulatorEventSourceFactory,
                     publishOutput,
-                    _provider.GetRequiredService<IServiceScopeFactory>());
+                    _provider.GetRequiredService<IServiceScopeFactory>(),
+                    new ServiceHeartbeatTracker());
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();

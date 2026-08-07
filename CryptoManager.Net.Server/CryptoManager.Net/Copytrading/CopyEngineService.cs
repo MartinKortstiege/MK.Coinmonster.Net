@@ -1,6 +1,7 @@
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +25,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IDbContextFactory<TrackerContext> _dbContextFactory;
         private readonly IProcessInput<MasterEvent> _input;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IServiceHeartbeatTracker _heartbeatTracker;
         private readonly TimeSpan _aggregationWindow;
         private readonly TimeSpan _eventProcessingTimeout;
         private readonly TimeSpan _readHeartbeatTimeout;
@@ -41,12 +43,14 @@ namespace CryptoManager.Net.Copytrading
             IConfiguration configuration,
             IDbContextFactory<TrackerContext> dbContextFactory,
             IProcessInput<MasterEvent> input,
-            IServiceScopeFactory scopeFactory)
+            IServiceScopeFactory scopeFactory,
+            IServiceHeartbeatTracker heartbeatTracker)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
             _input = input;
             _scopeFactory = scopeFactory;
+            _heartbeatTracker = heartbeatTracker;
             _aggregationWindow = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:AggregationWindowSeconds") ?? 5);
             _eventProcessingTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:EventProcessingTimeoutSeconds") ?? 60);
             _readHeartbeatTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReadHeartbeatTimeoutSeconds") ?? 30);
@@ -75,6 +79,7 @@ namespace CryptoManager.Net.Copytrading
                     while (!ct.IsCancellationRequested)
                     {
                         _logger.LogInformation("CopyEngineService: independent heartbeat - ExecuteAsync's Task is still alive and scheduled");
+                        _heartbeatTracker.RecordHeartbeat(ServiceHeartbeatNames.CopyEngine);
                         try { await Task.Delay(TimeSpan.FromSeconds(10), ct); }
                         catch (OperationCanceledException) { break; }
                     }

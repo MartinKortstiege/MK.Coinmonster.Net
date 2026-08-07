@@ -1,0 +1,13 @@
+namespace CryptoManager.Net.Services
+{
+    /// <summary>Well-known keys used by IServiceHeartbeatTracker/ReliabilityMonitoringOptions - centralised so
+    /// the producing services, ReliabilityWatchdogService, and SystemController's reliability endpoint can
+    /// never drift out of sync via a typo'd string literal.</summary>
+    public static class ServiceHeartbeatNames
+    {
+        public const string CopyEngine = "CopyEngineService";
+        public const string EquityGuard = "EquityGuardService";
+        public const string MasterTracker = "MasterTrackerService";
+        public const string PositionReconciliation = "PositionReconciliationService";
+    }
+}

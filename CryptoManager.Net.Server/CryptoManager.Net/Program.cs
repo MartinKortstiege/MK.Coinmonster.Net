@@ -118,11 +118,14 @@ builder.Services.AddAsSingletonAndBackgroundService<AssetCalculationProcessServi
 builder.Services.AddAsSingletonAndBackgroundService<SymbolUsdVolumeService>();
 builder.Services.AddAsSingletonAndBackgroundService<UserPortfolioSnapshotService>();
 builder.Services.AddAsSingletonAndBackgroundService<AssetStatsAnalyzerService>();
+builder.Services.AddSingleton<IServiceHeartbeatTracker, ServiceHeartbeatTracker>();
+builder.Services.AddSingleton<ReliabilityMonitoringOptions>();
 builder.Services.AddAsSingletonAndBackgroundService<PositionReconciliationService>();
 builder.Services.AddSingleton<IReconciliationTrigger>(x => x.GetRequiredService<PositionReconciliationService>());
 builder.Services.AddAsSingletonAndBackgroundService<MasterTrackerService>();
 builder.Services.AddAsSingletonAndBackgroundService<CopyEngineService>();
 builder.Services.AddAsSingletonAndBackgroundService<EquityGuardService>();
+builder.Services.AddAsSingletonAndBackgroundService<ReliabilityWatchdogService>();
 builder.Services.AddSingleton<SdkChildTradingClientFactory>();
 builder.Services.AddSingleton<SimulatorChildTradingClientFactory>();
 builder.Services.AddSingleton<BitunixChildTradingClientFactory>();

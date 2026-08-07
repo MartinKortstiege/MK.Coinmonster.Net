@@ -2,6 +2,7 @@ using CryptoClients.Net.Models;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IMasterEventSourceFactory _eventSourceFactory;
         private readonly IPublishOutput<MasterEvent> _publishOutput;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IServiceHeartbeatTracker _heartbeatTracker;
         private readonly IReconciliationTrigger? _reconciliationTrigger;
         private readonly TimeSpan _configWatchInterval;
 
@@ -34,6 +36,7 @@ namespace CryptoManager.Net.Copytrading
             IMasterEventSourceFactory eventSourceFactory,
             IPublishOutput<MasterEvent> publishOutput,
             IServiceScopeFactory scopeFactory,
+            IServiceHeartbeatTracker heartbeatTracker,
             IReconciliationTrigger? reconciliationTrigger = null)
         {
             _logger = logger;
@@ -41,6 +44,7 @@ namespace CryptoManager.Net.Copytrading
             _eventSourceFactory = eventSourceFactory;
             _publishOutput = publishOutput;
             _scopeFactory = scopeFactory;
+            _heartbeatTracker = heartbeatTracker;
             _reconciliationTrigger = reconciliationTrigger;
             _configWatchInterval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ConfigWatchIntervalSeconds") ?? 30);
         }
@@ -57,6 +61,8 @@ namespace CryptoManager.Net.Copytrading
                 {
                     _logger.LogError(ex, "MasterTrackerService config-watch loop exception");
                 }
+
+                _heartbeatTracker.RecordHeartbeat(ServiceHeartbeatNames.MasterTracker);
 
                 try
                 {
