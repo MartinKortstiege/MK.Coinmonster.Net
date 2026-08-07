@@ -26,6 +26,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly TimeSpan _aggregationWindow;
         private readonly TimeSpan _eventProcessingTimeout;
+        private readonly TimeSpan _readHeartbeatTimeout;
 
         // Touched only from ExecuteAsync's single loop - no locking needed (mirrors MasterTrackerService._sessions).
         private readonly Dictionary<int, Channel<MasterEvent>> _groupChannels = new();
@@ -48,6 +49,7 @@ namespace CryptoManager.Net.Copytrading
             _scopeFactory = scopeFactory;
             _aggregationWindow = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:AggregationWindowSeconds") ?? 5);
             _eventProcessingTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:EventProcessingTimeoutSeconds") ?? 60);
+            _readHeartbeatTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReadHeartbeatTimeoutSeconds") ?? 30);
         }
 
         public async Task ExecuteAsync(CancellationToken ct)
@@ -59,35 +61,43 @@ namespace CryptoManager.Net.Copytrading
             {
                 _logger.LogInformation("CopyEngineService started");
 
-                while (true)
+                var shuttingDown = false;
+                while (!shuttingDown)
                 {
-                    PublishItem<MasterEvent>? item;
-                    try
+                    // Confirmed live (2026-08-07, LaptopMK real-money accounts): a plain `await _input.ReadAsync(ct)`
+                    // stopped returning at all for 90+ minutes - not an exception, not a null, just never
+                    // completing - while PositionReconciliationService kept successfully publishing into the
+                    // same channel the whole time. Leading theory: a lost/starved continuation wake-up (see
+                    // Program.cs's ThreadPool.SetMinThreads change and doc/Feature Reliability Monitoring/
+                    // IMPROVEMENTS.md), not yet proven. Bounding every read with its own short timeout - and
+                    // simply retrying, sequentially, never concurrently, so ChannelReader's SingleReader
+                    // contract is never violated - turns an indefinite silent stall into, at worst, a series
+                    // of logged heartbeat retries, and self-heals if a single read attempt was the one that
+                    // got stuck rather than the channel/reader itself being permanently wedged.
+                    PublishItem<MasterEvent>? item = null;
+                    while (item == null)
                     {
-                        item = await _input.ReadAsync(ct);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Confirmed live (2026-08-07, LaptopMK real-money accounts): this whole main loop can
-                        // stop consuming events with ZERO other log trace anywhere - other background services
-                        // (confirmed via PositionReconciliationService staying fully alive throughout) keep
-                        // running fine, so this is not a shared-shutdown token. Root cause not yet confirmed,
-                        // but this catch clause and the null-check below are the only two paths that can end
-                        // the loop without an exception reaching the outer LogCritical handler - if this is
-                        // really what's happening, this line is the only trace that will ever exist of it.
-                        _logger.LogWarning(ct.IsCancellationRequested
-                            ? "CopyEngineService: main loop cancelled (ct.IsCancellationRequested=true) - normal shutdown"
-                            : "CopyEngineService: _input.ReadAsync threw OperationCanceledException but ct.IsCancellationRequested=false - unexpected, stopping anyway");
-                        break;
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        readCts.CancelAfter(_readHeartbeatTimeout);
+                        item = await _input.ReadAsync(readCts.Token);
+
+                        if (item == null)
+                        {
+                            if (ct.IsCancellationRequested)
+                            {
+                                _logger.LogInformation("CopyEngineService: main loop cancelled - normal shutdown");
+                                shuttingDown = true;
+                                break;
+                            }
+
+                            _logger.LogWarning("CopyEngineService: no new Master event within {Timeout} - retrying read (heartbeat, reader loop still alive)", _readHeartbeatTimeout);
+                        }
                     }
 
-                    if (item == null)
-                    {
-                        _logger.LogWarning("CopyEngineService: _input.ReadAsync returned null (channel completed?) - main loop stopping, no further Master events will be processed until restart");
+                    if (shuttingDown)
                         break;
-                    }
 
-                    foreach (var evt in item.Data)
+                    foreach (var evt in item!.Data)
                     {
                         var channel = GetOrCreateGroupChannel(evt.GroupId, ct);
                         await channel.Writer.WriteAsync(evt, ct);

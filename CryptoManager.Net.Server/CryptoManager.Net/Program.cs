@@ -29,6 +29,23 @@ using Microsoft.EntityFrameworkCore;
 using Serilog;
 using System.Text.Json.Serialization;
 
+// Confirmed live (2026-08-07, LaptopMK real-money Copytrading): CopyEngineService's single-reader
+// Channel<MasterEvent> consumer loop stopped waking up on new items for 90+ minutes with zero exception/log
+// trace anywhere, while the writer side (PositionReconciliationService) kept publishing successfully the
+// whole time - i.e. items were queued, but the reader's continuation never got scheduled to pick them up.
+// The .NET ThreadPool's default minimum thread count (based on Environment.ProcessorCount, often just a
+// handful) combined with this app's large number of concurrent per-group/per-symbol background loops
+// (MasterTrackerService sessions, ticker/symbol/fiat-price publishers, websocket connections, ...) is a
+// well-known trigger for exactly this class of symptom: under sustained load the pool can take a long time
+// to inject new worker threads (throttled to ~1-2/sec once exhausted), so a queued continuation (channel
+// reads use AllowSynchronousContinuations=false, so they're always queued, never run inline) can sit
+// unscheduled far longer than anyone would expect. Raising the floor costs a small amount of memory per
+// thread and nothing else - cheap insurance against this specific failure mode recurring. Not proven to be
+// the actual root cause yet (see doc/Feature Reliability Monitoring/IMPROVEMENTS.md), but a safe, standard
+// mitigation regardless of what turns out to be the deeper explanation.
+ThreadPool.GetMinThreads(out var minWorkerThreads, out var minCompletionPortThreads);
+ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, 64), Math.Max(minCompletionPortThreads, 64));
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Config-driven (see appsettings.json's "Serilog" section) - writes to both console (unchanged
