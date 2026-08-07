@@ -82,7 +82,7 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
         services.AddSingleton<IConfiguration>(config);
 
         services.AddSingleton<IPublishOutput<MasterEvent>>(_ => new ChannelMasterEventPublishOutput(ChannelRegistrations.MasterEventChannel.Writer));
-        services.AddSingleton<IProcessInput<MasterEvent>>(_ => new ChannelMasterEventProcessInput(ChannelRegistrations.MasterEventChannel.Reader));
+        services.AddSingleton<IProcessInput<MasterEvent>>(x => new ChannelMasterEventProcessInput(ChannelRegistrations.MasterEventChannel.Reader, x.GetRequiredService<ILogger<ChannelMasterEventProcessInput>>()));
         services.AddSingleton<IMasterEventSourceFactory, SdkMasterEventSourceFactory>();
         services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();
         services.AddSingleton<VolumeCalculator>();

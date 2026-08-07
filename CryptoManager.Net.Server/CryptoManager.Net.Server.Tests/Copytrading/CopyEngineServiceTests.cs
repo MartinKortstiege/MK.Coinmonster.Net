@@ -47,7 +47,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
                 DbContextFactory = new TestDbContextFactory(dbName);
                 _channel = Channel.CreateUnbounded<PublishItem<MasterEvent>>();
-                var processInput = new ChannelMasterEventProcessInput(_channel.Reader);
+                var processInput = new ChannelMasterEventProcessInput(_channel.Reader, NullLogger<ChannelMasterEventProcessInput>.Instance);
 
                 Service = new CopyEngineService(
                     NullLogger<CopyEngineService>.Instance,
