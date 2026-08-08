@@ -77,6 +77,9 @@
                     <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
                 </MudTooltip>
             }
+            <MudTooltip Text="@(SelectedLink?.HideNonTradableSymbols == true ? "Nicht handelbare Coins einblenden" : "Nicht handelbare Coins ausblenden")">
+                <MudIconButton Size="Size.Medium" Icon="@(SelectedLink?.HideNonTradableSymbols == true ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)" Color="@(SelectedLink?.HideNonTradableSymbols == true ? Color.Warning : Color.Default)" OnClick="ToggleHideNonTradableAsync" />
+            </MudTooltip>
             <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
         </MudToolBar>
 
@@ -154,9 +157,18 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="Status">
-                    <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
-                        <MudIcon Icon="@StatusIcon" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
-                    </MudTooltip>
+                    @if (!context.Data.ChildSymbolTradable)
+                    {
+                        <MudTooltip Text="@($"{context.Data.Symbol} ist auf der Child-Börse nicht handelbar")">
+                            <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />
+                        </MudTooltip>
+                    }
+                    else
+                    {
+                        <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
+                            <MudIcon Icon="@StatusIcon" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
+                        </MudTooltip>
+                    }
                 </MudTd>
                 <MudTd DataLabel="Symbol">
                     <MudStack Spacing="0">
@@ -215,6 +227,21 @@
                                 }
                             </MudButton>
                         </MudTooltip>
+                        @if (context.Data.ForceCopyableTradeId != null)
+                        {
+                            <MudTooltip Text="@($"Wurde durch eine Copy-Regel abgelehnt ({context.Data.ForceCopyReasonCode}) - trotzdem kopieren?")">
+                                <MudButton Size="Size.Small" Color="Color.Error" Disabled="@context.IsForceCopying" OnClick="@(() => ForceCopyAsync(context))">
+                                    @if (context.IsForceCopying)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                    }
+                                    else
+                                    {
+                                        @:Trotzdem kopieren
+                                    }
+                                </MudButton>
+                            </MudTooltip>
+                        }
                         <MudTooltip Text="History">
                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => ShowHistoryAsync(context))" />
                         </MudTooltip>
@@ -301,6 +328,10 @@ else if (_connectionIssues)
         // successful sync replaces this row entirely via LoadPositionsAsync, so the field never needs
         // resetting on success - only on failure, where the same row instance is kept and re-enabled.
         public bool IsSyncing { get; set; }
+
+        /// <summary>Same in-flight-feedback purpose as IsSyncing, for the separate "Trotzdem kopieren"
+        /// (Force Copy) button shown only when Data.ForceCopyableTradeId is set.</summary>
+        public bool IsForceCopying { get; set; }
 
         private static int SideSign(string side) => side == "Short" ? -1 : 1;
 
@@ -412,6 +443,8 @@ else if (_connectionIssues)
         get
         {
             IEnumerable<PositionRow> query = _rows;
+            if (SelectedLink?.HideNonTradableSymbols == true)
+                query = query.Where(x => x.Data.ChildSymbolTradable);
             if (!string.IsNullOrWhiteSpace(_symbolFilter))
                 query = query.Where(x => x.Data.Symbol.Contains(_symbolFilter, StringComparison.OrdinalIgnoreCase));
 
@@ -598,6 +631,32 @@ else if (_connectionIssues)
         await LoadPositionsAsync();
     }
 
+    /// <summary>Optimistic flip (immediate UI feedback, matching the rest of this page's button conventions)
+    /// with a revert-on-failure - CopyLink.HideNonTradableSymbols is a plain persisted field, not something
+    /// LoadPositionsAsync/LoadGroupAsync would otherwise refresh on its own after this call.</summary>
+    private async Task ToggleHideNonTradableAsync()
+    {
+        var link = SelectedLink;
+        if (link == null)
+            return;
+
+        var newValue = !link.HideNonTradableSymbols;
+        link.HideNonTradableSymbols = newValue;
+        StateHasChanged();
+
+        await CopyService.SetHideNonTradableSymbolsAsync(
+            () => Task.CompletedTask,
+            error =>
+            {
+                link.HideNonTradableSymbols = !newValue;
+                StateHasChanged();
+                return Task.CompletedTask;
+            },
+            GroupId,
+            link.Id,
+            newValue);
+    }
+
     private async Task LoadPositionsAsync()
     {
         if (_group == null || _selectedChildAccountId == null)
@@ -778,6 +837,32 @@ else if (_connectionIssues)
             _selectedChildAccountId.Value,
             row.Data.PositionSide,
             slippageTolerancePct);
+    }
+
+    private async Task ForceCopyAsync(PositionRow row)
+    {
+        if (row.Data.ForceCopyableTradeId == null)
+            return;
+
+        row.IsForceCopying = true;
+        StateHasChanged();
+
+        await CopyService.ForceCopyPositionAsync(
+            async () =>
+            {
+                NotifyAction(row.Data.Symbol, "Force Copy", true);
+                // Leaves row.IsForceCopying = true deliberately - same reasoning as SyncAsync's IsSyncing:
+                // LoadPositionsAsync replaces _rows with fresh PositionRow instances, discarding this one.
+                await LoadPositionsAsync();
+            },
+            async error =>
+            {
+                row.IsForceCopying = false;
+                StateHasChanged();
+                NotifyAction(row.Data.Symbol, "Force Copy", false);
+            },
+            GroupId,
+            row.Data.ForceCopyableTradeId.Value);
     }
 
     private async Task ToggleSymbolStoppedAsync(PositionRow row)

@@ -447,6 +447,25 @@ namespace CryptoManager.Net.Controllers
             return ApiResult.Ok();
         }
 
+        /// <summary>
+        /// Toggles CopyLink.HideNonTradableSymbols - a purely cosmetic positions-dashboard preference (see
+        /// its own doc comment), so this is a narrow single-field endpoint like ReactivateLinkAsync above
+        /// rather than routing through UpdateLinkAsync's full-form validation. Not journalled - a display
+        /// toggle flipped every session isn't audit-worthy the way a trading-relevant config change is.
+        /// </summary>
+        [HttpPut("groups/{id}/links/{linkId}/hide-non-tradable")]
+        public async Task<ApiResult> SetHideNonTradableSymbolsAsync(int id, int linkId, bool value)
+        {
+            var link = await _dbContext.CopyLinks.Where(x => x.Id == linkId && x.CopyGroupId == id && x.CopyGroup.UserId == UserId).SingleOrDefaultAsync();
+            if (link == null)
+                return ApiResult.Error(ApiErrors.CopyLinkNotFound);
+
+            link.HideNonTradableSymbols = value;
+            await _dbContext.SaveChangesAsync();
+
+            return ApiResult.Ok();
+        }
+
         /// <summary>force=true bypasses the open-trades check - see DeleteGroupAsync's identical doc comment.</summary>
         [HttpDelete("groups/{id}/links/{linkId}")]
         public async Task<ApiResult> DeleteLinkAsync(int id, int linkId, bool force = false)
@@ -551,6 +570,14 @@ namespace CryptoManager.Net.Controllers
                 .Select(x => new { x.Symbol, x.PositionSide })
                 .AsNoTracking()
                 .ToListAsync();
+            // Loaded once up front, same posture as blockedSymbols above - filtered to just rule-rejected
+            // rows (SQL-side, via the RuleCode names) rather than every Rejected row for the link, which
+            // could otherwise be a very large set on a link that's tripped the daily-limit brake repeatedly.
+            var ruleCodeNames = Enum.GetNames<RuleCode>();
+            var forceCopyableTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Rejected && ruleCodeNames.Contains(x.RejectReasonCode!))
+                .AsNoTracking()
+                .ToListAsync();
 
             var masterOpen = masterPositions.Where(x => x.PositionSize != 0).ToList();
             var childOpen = childPositions.Where(x => x.PositionSize != 0).ToList();
@@ -583,6 +610,14 @@ namespace CryptoManager.Net.Controllers
                 var signedMasterQty = CopySyncCalculator.SignedQty(masterQty, positionSide);
                 var signedChildQty = CopySyncCalculator.SignedQty(childQty, positionSide);
                 var hasMasterMarginMode = masterMarginModes.TryGetValue((symbol.ToUpperInvariant(), positionSide), out var masterMarginMode);
+
+                // Long opens via Buy, Short opens via Sell - see MasterEvent.PositionSide's doc comment
+                // (CopyTrade.Side is stored the same way HandleEntryFilledAsync computed it).
+                var entrySideForRow = positionSide == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+                var forceCopyTrade = forceCopyableTrades
+                    .Where(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.Side == entrySideForRow)
+                    .OrderByDescending(x => x.CreatedAt)
+                    .FirstOrDefault();
 
                 // Only meaningful (and only checked) when the Child doesn't hold this position yet - a
                 // symbol that's already open on the Child obviously trades there. Reported live: MASKUSDT
@@ -621,7 +656,9 @@ namespace CryptoManager.Net.Controllers
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
                     IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
                     ChildSymbolTradable = childSymbolTradable,
-                    IsCopyingStopped = blockedSymbols.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)
+                    IsCopyingStopped = blockedSymbols.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide),
+                    ForceCopyableTradeId = forceCopyTrade?.Id,
+                    ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode
                 });
             }
 
@@ -833,6 +870,33 @@ namespace CryptoManager.Net.Controllers
             await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.Rejected,
                 before: null, after: new { Action = "ManualSync", Symbol = symbol, LinkId = link!.Id, PositionSide = side, Reason = "UserDeclinedTolerantRetry" });
 
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Re-attempts a specific entry previously rejected by one of this link's optional copy-rules
+        /// (MinProfitRatePct/MinProfitAmount/MaxSlPct - see RuleEvaluator), bypassing rule evaluation for
+        /// this one trade - the "Force Copy" override from doc/Feature Copytrading/
+        /// FEATURE_Copytrading_Userstories.md US-5/US-7. Ownership is checked here, not in
+        /// CopyTradeExecutor (which has no per-request user context) - the trade must belong to a CopyLink
+        /// whose CopyGroup is owned by the current user and matches the route's group id, so a user can
+        /// never force-copy a trade belonging to someone else's link by guessing an id.
+        /// </summary>
+        [HttpPost("groups/{id}/copy-trades/{copyTradeId}/force-copy")]
+        public async Task<ApiResult> ForceCopyAsync(int id, int copyTradeId)
+        {
+            var owned = await _dbContext.CopyTrades
+                .AnyAsync(x => x.Id == copyTradeId && x.CopyLink.CopyGroup.Id == id && x.CopyLink.CopyGroup.UserId == UserId);
+            if (!owned)
+                return ApiResult.Error(ApiErrors.CopyTradeNotFound);
+
+            // Deliberately not HttpContext.RequestAborted - same reasoning as SyncPositionAsync/ClosePositionAsync:
+            // this places a real exchange order, a client-side disconnect must not cancel it mid-flight.
+            var (success, error) = await _executor.ForceCopyRejectedTradeAsync(copyTradeId, CancellationToken.None);
+            if (!success)
+                return ApiResult.Error(error!);
+
+            _reconciliationTrigger.RequestReconciliation();
             return ApiResult.Ok();
         }
 
@@ -1607,7 +1671,8 @@ namespace CryptoManager.Net.Controllers
             EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
             DefaultTpPct = link.DefaultTpPct,
             DefaultSlPct = link.DefaultSlPct,
-            MaxLeverage = link.MaxLeverage
+            MaxLeverage = link.MaxLeverage,
+            HideNonTradableSymbols = link.HideNonTradableSymbols
         };
 
         private static object ToLinkSnapshot(CopyLink link) => new

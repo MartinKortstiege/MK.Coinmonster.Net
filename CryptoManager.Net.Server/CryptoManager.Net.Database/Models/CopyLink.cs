@@ -91,6 +91,13 @@ namespace CryptoManager.Net.Database.Models
         [Precision(9, 2)]
         public decimal? MaxLeverage { get; set; }
 
+        /// <summary>UI-only preference for the positions dashboard (CopytradingPositionsPage.razor): hides
+        /// rows for a symbol that isn't tradable on this Child exchange at all (ApiCopyPosition.
+        /// ChildSymbolTradable=false) when true. Purely cosmetic - doesn't affect copying/tracking behavior
+        /// at all, persisted here (rather than browser-local state) so it's remembered per Child across
+        /// sessions/devices, matching every other per-Child preference on this entity.</summary>
+        public bool HideNonTradableSymbols { get; set; }
+
         public virtual List<CopyTrade> Trades { get; set; } = new List<CopyTrade>();
     }
 }

@@ -192,6 +192,22 @@ namespace CryptoManager.Net.Copytrading
             if (await CheckAndApplyDailyLimitBrakeAsync(group, link, trade, ct))
                 return;
 
+            if (await CheckAndApplyRuleEvaluationAsync(group, link, trade, evt, ct))
+                return;
+
+            await PlaceEntryOrderAsync(group, link, trade, evt, entrySide, isFollowupBuildout, ct);
+        }
+
+        /// <summary>
+        /// Places (or resumes) the Child's entry order for an already-accepted trade (past every reject
+        /// gate - symbol block, RequiresManualSync, daily limit, copy-rules) and drives it through to a
+        /// fill/Copied status. Extracted out of HandleEntryFilledAsync so CopyTradeExecutor.
+        /// ForceCopyRejectedTradeAsync can place the exact same order for a previously rule-rejected trade,
+        /// skipping straight past rule evaluation (the whole point of a manual Force-Copy override) without
+        /// duplicating any of this logic.
+        /// </summary>
+        private async Task PlaceEntryOrderAsync(CopyGroup group, CopyLink link, CopyTrade trade, MasterEvent evt, SharedOrderSide entrySide, bool isFollowupBuildout, CancellationToken ct)
+        {
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
             {
@@ -697,10 +713,13 @@ namespace CryptoManager.Net.Copytrading
         ///
         /// Out of scope (see doc/Feature Copytrading/Recon.txt, Prompt 2.3): Spot TP/SL is a different
         /// mechanism entirely (a separate trigger order, not a position attribute — see
-        /// MasterOrderClassifier.ClassifySpotTriggerOrder) and isn't mirrored here. CopyLink's MaxSlPct/
-        /// TrailingSlPct/MinProfitRatePct/MinProfitAmount and CopyTradeSlMode.EngineManaged are a distinct,
-        /// larger per-link risk-management override feature — not built here either; every CopyTrade this
-        /// method touches stays in the default Native mode (verbatim Master mirroring).
+        /// MasterOrderClassifier.ClassifySpotTriggerOrder) and isn't mirrored here. CopyLink.MaxSlPct's
+        /// ongoing cap IS applied below (see the "MaxSlPct's ongoing half" comment further down) - ties into
+        /// RuleEvaluator's entry-time half, see doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md
+        /// US-5/US-6. TrailingSlPct/CopyTradeSlMode.EngineManaged remain a distinct, not-yet-built feature
+        /// (a continuously-running per-position price watcher, deliberately deferred - see IMPROVEMENTS.md);
+        /// every CopyTrade this method touches otherwise stays in the default Native mode (verbatim Master
+        /// mirroring, modulo the MaxSlPct cap).
         /// </summary>
         public async Task HandleTpSlEventAsync(int groupId, int linkId, MasterEvent evt, CancellationToken ct)
         {
@@ -779,6 +798,19 @@ namespace CryptoManager.Net.Copytrading
             var ratio = (evt.Price - evt.MasterEntryPrice.Value) / evt.MasterEntryPrice.Value;
             var childTriggerPrice = referenceTrade.ChildEntryPrice.Value * (1 + ratio);
 
+            // MaxSlPct's ongoing half (the entry-time half lives in CheckAndApplyRuleEvaluationAsync): if the
+            // Master moves its SL further away than the configured maximum, the Child's SL stays capped at
+            // that maximum instead of following - per doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md
+            // US-6 point 2 ("bleibt der Child-SL beim erlaubten Maximum stehen"). Never widens a tighter SL -
+            // see CopyRuleCalculator.CapSlPrice's own doc comment.
+            var wasCapped = false;
+            if (!isTakeProfit && link.MaxSlPct != null)
+            {
+                var cappedPrice = CopyRuleCalculator.CapSlPrice(referenceTrade.ChildEntryPrice.Value, childTriggerPrice, link.MaxSlPct.Value, evt.PositionSide);
+                wasCapped = cappedPrice != childTriggerPrice;
+                childTriggerPrice = cappedPrice;
+            }
+
             var setResult = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, childTriggerPrice, positionMode, evt.PositionSide, ct);
             if (!setResult.Success)
             {
@@ -794,7 +826,7 @@ namespace CryptoManager.Net.Copytrading
             }
 
             await _copyJournal.LogAsync(group.UserId, group.Id, referenceTrade.Id, CopyJournalLevel.Info, CopyJournalEventType.TpSlSynced,
-                before: null, after: new { Side = side, MasterPrice = evt.Price, MasterEntryPrice = evt.MasterEntryPrice, ChildPrice = childTriggerPrice, ChildEntryPrice = referenceTrade.ChildEntryPrice }, ct);
+                before: null, after: new { Side = side, MasterPrice = evt.Price, MasterEntryPrice = evt.MasterEntryPrice, ChildPrice = childTriggerPrice, ChildEntryPrice = referenceTrade.ChildEntryPrice, Capped = wasCapped }, ct);
 
             await _dbContext.SaveChangesAsync(ct);
         }
@@ -887,6 +919,9 @@ namespace CryptoManager.Net.Copytrading
             }
 
             if (await CheckAndApplyDailyLimitBrakeAsync(group, link, trade, ct))
+                return;
+
+            if (await CheckAndApplyRuleEvaluationAsync(group, link, trade, evt, ct))
                 return;
 
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
@@ -1133,6 +1168,88 @@ namespace CryptoManager.Net.Copytrading
 
             await _dbContext.SaveChangesAsync(ct);
             return true;
+        }
+
+        /// <summary>
+        /// Evaluates this link's optional copy-rules (MinProfitRatePct/MinProfitAmount/MaxSlPct - see
+        /// RuleEvaluator, doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md US-5) against the
+        /// Master's live TP/SL for this symbol/side at the moment of copying. A link with none of these
+        /// configured always passes (today's unconditional-copy behavior, unchanged) without even resolving
+        /// the Master account. Returns true (this one entry Rejected, already saved) if the caller should
+        /// stop - same shape/calling convention as CheckAndApplyDailyLimitBrakeAsync, called right after it
+        /// from both HandleEntryFilledAsync and HandleEntryOrderPlacedAsync. A Force-Copy override
+        /// (ForceCopyRejectedTradeAsync) skips this method entirely rather than special-casing it here.
+        /// </summary>
+        private async Task<bool> CheckAndApplyRuleEvaluationAsync(CopyGroup group, CopyLink link, CopyTrade trade, MasterEvent evt, CancellationToken ct)
+        {
+            if (link.MinProfitRatePct == null && link.MinProfitAmount == null && link.MaxSlPct == null)
+                return false;
+
+            var masterAccount = await _accountResolver.ResolveAsync(group.UserId, group.MasterAccountId, ct);
+            if (masterAccount == null)
+                return false;
+
+            var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
+            var masterPositions = await masterClient.GetPositionsAsync(ct);
+            var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
+
+            // approxChildQty: the pre-rounding Master*Factor estimate - VolumeCalculator's actual rounded
+            // quantity isn't computed until later in PlaceEntryOrderAsync, and isn't needed for a threshold check.
+            var ruleCode = RuleEvaluator.Evaluate(link, evt.PositionSide, evt.Price, masterPosition?.TakeProfitPrice, masterPosition?.StopLossPrice, evt.Qty * link.Factor);
+            if (ruleCode == null)
+                return false;
+
+            trade.Status = CopyTradeStatus.Rejected;
+            trade.RejectReasonCode = ruleCode.ToString();
+            await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected,
+                before: null, after: new { trade.RejectReasonCode, MasterTp = masterPosition?.TakeProfitPrice, MasterSl = masterPosition?.StopLossPrice }, ct);
+            await _dbContext.SaveChangesAsync(ct);
+            return true;
+        }
+
+        /// <summary>
+        /// Re-attempts a specific entry that was previously rejected by a copy-rule (RuleEvaluator/RuleCode -
+        /// see doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md US-5's "Force Copy" acceptance
+        /// criterion), bypassing rule evaluation entirely - that's the whole point of the override. Only
+        /// eligible for a rule-based rejection: DailyLimit/SymbolCopyingStopped/etc. have their own, separate
+        /// resolution paths (the daily limit self-clears as the 24h window rolls forward; a symbol block is
+        /// an explicit user pause) and aren't what US-5's Force-Copy was asking for. Reconstructs a minimal
+        /// MasterEvent directly from the CopyTrade row's own already-persisted fields - the original event
+        /// object was never itself persisted, but everything PlaceEntryOrderAsync needs already lives on the
+        /// row (this is exactly why HandleEntryFilledAsync durably saves MasterQty/MasterEntryPrice/Symbol/
+        /// BaseAsset/QuoteAsset/Side onto the trade before ever evaluating anything that could reject it).
+        /// </summary>
+        public async Task<(bool Success, ApiError? Error)> ForceCopyRejectedTradeAsync(int copyTradeId, CancellationToken ct)
+        {
+            var trade = await _dbContext.CopyTrades.Include(x => x.CopyLink).ThenInclude(x => x.CopyGroup).SingleOrDefaultAsync(x => x.Id == copyTradeId, ct);
+            if (trade == null)
+                return (false, ApiErrors.CopyTradeNotFound);
+
+            if (trade.Status != CopyTradeStatus.Rejected || !Enum.TryParse<RuleCode>(trade.RejectReasonCode, out _))
+                return (false, ApiErrors.CopyTradeNotForceCopyable);
+
+            var link = trade.CopyLink;
+            var group = link.CopyGroup;
+            var evt = new MasterEvent
+            {
+                GroupId = group.Id,
+                MasterAccountId = group.MasterAccountId,
+                Symbol = trade.Symbol,
+                BaseAsset = trade.BaseAsset,
+                QuoteAsset = trade.QuoteAsset,
+                Type = MasterEventType.EntryFilled,
+                Qty = trade.MasterQty,
+                Price = trade.MasterEntryPrice,
+                PositionSide = trade.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long,
+                ExchangeOrderId = trade.MasterOrderId,
+                Timestamp = DateTime.UtcNow
+            };
+
+            trade.Status = CopyTradeStatus.Pending;
+            await _dbContext.SaveChangesAsync(ct);
+
+            await PlaceEntryOrderAsync(group, link, trade, evt, trade.Side, isFollowupBuildout: false, ct);
+            return trade.Status == CopyTradeStatus.Copied ? (true, null) : (false, ApiErrors.OrderPlacementFailed(trade.RejectReasonCode ?? "ForceCopyFailed"));
         }
 
         /// <summary>

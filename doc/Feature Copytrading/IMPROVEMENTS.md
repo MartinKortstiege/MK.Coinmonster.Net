@@ -90,11 +90,11 @@ they came up investigating the live case:
 
 ## US-4 — CopyEngineService
 
-- **Copy-rules (`MinProfitRatePct`, `MinProfitAmount`, `MaxSlPct`, `TrailingSlPct`) are stored on
-  `CopyLink` but never evaluated.** US-4 only implements volume rounding + quote-mismatch checks
-  (`VolumeCalculator`). The actual rule-evaluation engine (`RuleEvaluator`, `RuleCode` enum,
-  Force-Copy path) is explicitly US-5 scope per the docs and has not been started. Right now every
-  enabled link with `Factor > 0` copies unconditionally regardless of its configured rules.
+- ~~Copy-rules (`MinProfitRatePct`, `MinProfitAmount`, `MaxSlPct`, `TrailingSlPct`) stored on `CopyLink`
+  but never evaluated.~~ **`MinProfitRatePct`/`MinProfitAmount`/`MaxSlPct` fixed - see the "Copy-rules
+  evaluation engine (US-5)" entry in Geschlossene Tasks below. `TrailingSlPct`/`CopyTradeSlMode.EngineManaged`
+  (US-6's trailing-stop) remains open - deliberately deferred, meaningfully more complex (a continuously-
+  running per-position price watcher).**
 - **Aggregation window is cosmetic only.** Because `MasterOrderClassifier` can't report partial
   fills (see above), the "5s aggregation window" from the architecture doc couldn't be built as
   literally specified. It currently only tags a journal entry `IsFollowupBuildout: true`/`false` —
@@ -159,6 +159,46 @@ they came up investigating the live case:
   `OrdersController`/`BalancesController`/`TradesController`. Deferred intentionally, not forgotten.
 
 ## Geschlossene Tasks
+
+## 🟢 Feature: Copy-rules evaluation engine (US-5) - MinProfitRatePct/MinProfitAmount/MaxSlPct + Force-Copy
+
+`CopyLink.MinProfitRatePct`/`MinProfitAmount`/`MaxSlPct` existed on the model, editable in `CopyLinkDialog.razor`,
+bounds-validated by `CopyLinkRuleValidator` on save - but were never evaluated at trade-execution time
+(confirmed by reading every reference before starting: only CRUD/DTO mapping and the save-time validator,
+no `RuleEvaluator`/`RuleCode` existed anywhere). Original rule semantics recovered from
+`doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md` US-5/US-6/US-7 rather than guessed (direction-
+aware TP/SL-relative-to-entry percentages; missing Master TP/SL while a rule is set is itself a violation).
+`TrailingSlPct`/`CopyTradeSlMode.EngineManaged` (US-6's trailing-stop) is a separate, meaningfully more
+complex feature (a continuously-running per-position price watcher) - deliberately deferred, not built here.
+
+- **New `CopyRuleCalculator`** (`Copytrading/CopyRuleCalculator.cs`) - pure, direction-aware math
+  (`ProfitRatePct`/`ProfitAmount`/`RiskPct`/`CapSlPrice`), mirrors `CopySyncCalculator`'s style/location.
+- **New `RuleCode` enum + `RuleEvaluator`** (`Copytrading/RuleEvaluator.cs`) - evaluates a link's configured
+  rules against the Master's live TP/SL (fetched the same way `EvaluateAutomaticRecoveryAsync` already
+  resolves Master's live position - no new plumbing) at the moment of copying; first violation wins, no
+  rules configured always passes (today's unconditional-copy behavior, unchanged).
+- **Wired into `HandleEntryFilledAsync`/`HandleEntryOrderPlacedAsync`** via a new
+  `CheckAndApplyRuleEvaluationAsync`, called right after `CheckAndApplyDailyLimitBrakeAsync` - same
+  reject-and-save shape every other gate in these methods already uses.
+- **`MaxSlPct`'s ongoing half**: `HandleTpSlEventAsync` now caps the Child's SL at the configured maximum
+  (via `CopyRuleCalculator.CapSlPrice`) instead of following if the Master later moves its own SL further
+  away - per US-6 point 2 ("bleibt der Child-SL beim erlaubten Maximum stehen"), journalled as `Capped: true`.
+- **Force-Copy override**: `HandleEntryFilledAsync`'s order-placement tail was extracted into a new shared
+  `PlaceEntryOrderAsync` so the new `CopyTradeExecutor.ForceCopyRejectedTradeAsync` can re-attempt a
+  specific rule-rejected trade (reconstructing a minimal `MasterEvent` from the `CopyTrade` row's own
+  already-persisted fields - the original event was never itself persisted) without duplicating any
+  placement logic. Scoped specifically to rule-rejections (not a general "force any rejection" - `DailyLimit`/
+  `SymbolCopyingStopped` have their own separate resolution paths). New `POST
+  groups/{id}/copy-trades/{copyTradeId}/force-copy` (`CopyController.ForceCopyAsync`, ownership-checked
+  against the current user before delegating - `CopyTradeExecutor` has no per-request user context of its
+  own). UI: `ApiCopyPosition.ForceCopyableTradeId` (computed in `GetPositionsAsync` alongside `IsInSync`)
+  drives a new "Trotzdem kopieren" button on `CopytradingPositionsPage.razor`, shown only for a
+  rule-rejected row, same in-flight-feedback pattern the existing Sync button already has.
+- 35 new tests: `CopyRuleCalculatorTests.cs`/`RuleEvaluatorTests.cs` (pure math/logic, Long/Short, boundary-
+  exactly-at-threshold-passes), `CopyRuleEnforcementTests.cs` (end-to-end via `CopyTradeExecutor`: each rule
+  rejects correctly, rules passing/unconfigured copies normally, the `MaxSlPct` cap engages on a later
+  Master SL move but not when still within the cap, Force-Copy bypasses rules and places the order, Force-
+  Copy refuses a non-rule rejection reason). 459 tests passing (424 + 35 new).
 
 ## 🟢 Incident — resolved: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
 

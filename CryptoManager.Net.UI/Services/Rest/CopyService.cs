@@ -222,6 +222,16 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync($"copy/groups/{groupId}/links/{linkId}/reactivate", onSuccess, onError ?? (x => NotifyError("Reactivate Copy Link", x)), true);
         }
 
+        public async Task SetHideNonTradableSymbolsAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int linkId,
+            bool value)
+        {
+            await PutAsync($"copy/groups/{groupId}/links/{linkId}/hide-non-tradable?value={value}", onSuccess, onError ?? (x => NotifyError("Nicht handelbare Coins ausblenden", x)), true);
+        }
+
         public async Task DeleteCopyLinkAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,
@@ -347,6 +357,17 @@ namespace CryptoManager.Net.UI.Services.Rest
             SharedPositionSide side)
         {
             await PostAsync($"copy/groups/{groupId}/positions/{symbol}/resume-copying?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Resume Copying Position", x)), true);
+        }
+
+        /// <summary>Force-copies a specific entry previously rejected by one of the link's optional
+        /// copy-rules (ApiCopyPosition.ForceCopyableTradeId) - see CopyController.ForceCopyAsync.</summary>
+        public async Task ForceCopyPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int copyTradeId)
+        {
+            await PostAsync($"copy/groups/{groupId}/copy-trades/{copyTradeId}/force-copy", onSuccess, onError ?? (x => NotifyError("Force Copy Position", x)), true);
         }
 
         /// <summary>Records a "no" answer to the "retry with larger price tolerance?" prompt (CopytradingPositionsPage) so the decision is visible in the position's Detail history, not just the original failure.</summary>

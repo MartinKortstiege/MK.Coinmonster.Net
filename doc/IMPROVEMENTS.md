@@ -46,7 +46,7 @@ Bitunix noch keine Copytrading-Anbindung hat — als Fakt festgehalten, aber (no
 Jede Feature-Datei führt ihre eigenen erledigten Punkte in voller Länge in ihrem eigenen
 "Geschlossene Tasks"-Kapitel. Hier nur die Links dorthin:
 
-- [Feature Copytrading](Feature%20Copytrading/IMPROVEMENTS.md#geschlossene-tasks) — 62 erledigte Einträge (Bugfixes, Features, UX-Verbesserungen; zuletzt: DailyLinkTradeLimit-Bremse pausiert nicht mehr die ganze Gruppe, 2026-08-07).
+- [Feature Copytrading](Feature%20Copytrading/IMPROVEMENTS.md#geschlossene-tasks) — 63 erledigte Einträge (Bugfixes, Features, UX-Verbesserungen; zuletzt: Copy-Regeln-Engine MinProfitRatePct/MinProfitAmount/MaxSlPct + Force-Copy, 2026-08-07).
 - [Feature Equityguard](Feature%20Equityguard/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.
 - [Feature Profile](Feature%20Profile/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.
 - [Feature Stop-Copying](Feature%20Stop-Copying/IMPROVEMENTS.md#geschlossene-tasks) — 1 erledigter Eintrag.

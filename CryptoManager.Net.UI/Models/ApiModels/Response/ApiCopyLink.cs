@@ -31,5 +31,6 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? DefaultTpPct { get; set; }
         public decimal? DefaultSlPct { get; set; }
         public decimal? MaxLeverage { get; set; }
+        public bool HideNonTradableSymbols { get; set; }
     }
 }

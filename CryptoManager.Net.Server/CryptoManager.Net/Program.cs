@@ -83,6 +83,17 @@ builder.Services.AddCryptoClients(
     bybitOptions: options =>
     {
         options.Rest.AutoTimestamp = true;
+    },
+    // Bitget.Net's BitgetFuturesBalance model mistypes the "assetList" field (List<string> instead of a
+    // list of asset objects), so GetBalancesAsync throws a JSON conversion error on any account where
+    // that field is populated (confirmed live against a real Bitget Demo account, 2026-08-07 - still
+    // broken as of the latest available Bitget.Net v4.3.2). OutputOriginalData lets
+    // SdkChildTradingClient.GetAccountBalanceSummaryAsync fall back to parsing the raw JSON directly for
+    // the 3 fields it actually needs instead of losing the whole balance summary to this one bad field -
+    // see that method's own comment for the fallback itself.
+    bitgetOptions: options =>
+    {
+        options.Rest.OutputOriginalData = true;
     });
 
 // Bybit's V5 API requires either a Symbol or a SettleAsset filter when listing futures orders/

@@ -7,6 +7,8 @@ using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database.Models;
 using Microsoft.Extensions.Logging;
+using System.Globalization;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Copytrading
 {
@@ -160,7 +162,18 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var result = await _client.GetFuturesOrderAsync(_account.Exchange, new GetOrderRequest(symbol, orderId), ct);
+                // Confirmed live (2026-08-07, real Bitget Demo account, group 12/link 14 BTC+DOGE manual
+                // sync): without ExchangeParameters, this call fails outright with "Required exchange
+                // parameter `ProductType` for exchange `Bitget` is missing" - a symbol+orderId already
+                // disambiguating the request (per Bybit's documented "Symbol OR SettleAsset" rule) turned
+                // out NOT to exempt Bitget from also needing ProductType/MarginAsset here, contrary to
+                // CheckExchangeApiImplementation.md's earlier, explicitly-unverified assumption that it
+                // would. The real order had already filled by the time this ran - the failed call was
+                // silently swallowed by the `if (!result.Success) return null` below, which PollForFillAsync
+                // (CopyTradeExecutor) reads as "not filled yet"; after exhausting its retries it cancels the
+                // (already-filled) order and reports a false "OrderNotFilled" - the order/position itself
+                // was always fine, only this status check was blind to it.
+                var result = await _client.GetFuturesOrderAsync(_account.Exchange, new GetOrderRequest(symbol, orderId) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 if (!result.Success)
                     return null;
 
@@ -182,7 +195,9 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var result = await _client.GetFuturesOpenOrdersAsync(_account.Exchange, new GetOpenOrdersRequest(symbol), ct);
+                // Same missing-ExchangeParameters gap as GetOrderAsync above - applied here too rather than
+                // waiting for a second live failure to prove it independently.
+                var result = await _client.GetFuturesOpenOrdersAsync(_account.Exchange, new GetOpenOrdersRequest(symbol) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 if (!result.Success)
                     return [];
 
@@ -206,9 +221,12 @@ namespace CryptoManager.Net.Copytrading
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
+            // Same missing-ExchangeParameters gap as GetOrderAsync's own comment - a stray unfilled order
+            // cancel silently no-op'ing for the same reason would leave it resting on the book instead of
+            // actually being cancelled.
             var result = _tradingMode == TradingMode.Spot
                 ? await _client.CancelSpotOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId), ct)
-                : await _client.CancelFuturesOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId), ct);
+                : await _client.CancelFuturesOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
 
             return result.Success;
         }
@@ -445,6 +463,20 @@ namespace CryptoManager.Net.Copytrading
                 var result = await _client.Bitget.FuturesApiV2.Account.GetBalancesAsync(BitgetProductTypeV2.UsdtFutures, ct);
                 if (!result.Success)
                 {
+                    // Bitget.Net's BitgetFuturesBalance model (confirmed still broken in v4.3.2, the latest
+                    // available as of 2026-08-07) fails to deserialize the "assetList" field on accounts
+                    // where it's populated (confirmed live: this Demo account's cross-asset-union balance -
+                    // "assetList":[{"coin":"BTC","available":"0.5","balance":"0.5"}]) - the SDK types that
+                    // field as List<string>, so every call against such an account throws a JSON conversion
+                    // error before any of the balance figures we actually need can be read. The account-level
+                    // figures (accountEquity/available/unrealizedPL) are present and well-formed in the same
+                    // response regardless, so parse those three directly out of the raw JSON as a fallback
+                    // instead of waiting on an upstream fix - needs OutputOriginalData enabled for Bitget
+                    // (see Program.cs's AddCryptoClients call) to have a raw string to fall back to.
+                    var fallback = TryParseBitgetBalanceFromRawJson(result.OriginalData);
+                    if (fallback != null)
+                        return fallback;
+
                     _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
                     return null;
                 }
@@ -458,6 +490,26 @@ namespace CryptoManager.Net.Copytrading
             }
 
             return null;
+        }
+
+        private static ChildAccountBalanceSummary? TryParseBitgetBalanceFromRawJson(string? raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+                return null;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var entry = doc.RootElement.GetProperty("data")[0];
+                var equity = decimal.Parse(entry.GetProperty("accountEquity").GetString()!, CultureInfo.InvariantCulture);
+                var available = decimal.Parse(entry.GetProperty("available").GetString()!, CultureInfo.InvariantCulture);
+                var unrealizedPnl = decimal.Parse(entry.GetProperty("unrealizedPL").GetString()!, CultureInfo.InvariantCulture);
+                return new ChildAccountBalanceSummary(equity, equity - unrealizedPnl, available, unrealizedPnl);
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public async Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct)

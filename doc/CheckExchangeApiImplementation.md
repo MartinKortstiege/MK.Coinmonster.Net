@@ -74,7 +74,11 @@ for the pattern) is faster than redeploying the full app for each attempt:
   `SetPositionModeAsync` - same treatment. A symbol/orderId-scoped call (`GetFuturesOrderAsync`,
   `CancelOrderAsync`) likely doesn't need `SettleAsset`/`ProductType`-style parameters (a specific
   symbol/order already disambiguates it, per Bybit's own documented "Symbol OR SettleAsset" rule) - but verify
-  this assumption transfers instead of just inheriting it.
+  this assumption transfers instead of just inheriting it. **Confirmed false for Bitget (2026-08-07, see the
+  resolved incident below): `GetFuturesOrderAsync`/`GetFuturesOpenOrdersAsync`/`CancelFuturesOrderAsync` all
+  fail outright without `ProductType`/`MarginAsset` too**, despite being symbol+orderId-scoped. Don't assume
+  this exemption transfers to a future exchange either - the doc's original wording ("likely doesn't need")
+  was itself a guess that turned out wrong once actually tested live.
 - If `BuildFuturesExchangeParameters` needs a branch for the new exchange, add it in **both**
   `SdkChildTradingClient.cs` and `SdkMasterEventSource.cs` (currently hand-duplicated, not shared) - and check
   whether more than one named parameter is needed, like Bitget's `ProductType` + `MarginAsset`.
@@ -111,3 +115,65 @@ Regardless of integration shape, a new exchange still needs, per the Bitunix pre
 - Confirm `ApiKeyDialog.razor` doesn't need changes (Key/Secret/Pass are already unconditionally rendered for
   every exchange; Pass is already optional) - it shouldn't, but verify for exchanges with an unusual
   credential shape (e.g. requiring more than key/secret/passphrase).
+
+## 🟢 Resolved: Bitget Demo account balance summary always failed silently (2026-08-07)
+
+Reported as "Bitget demo delivers no numbers in the dashboard". Root cause: `SdkChildTradingClient
+.GetAccountBalanceSummaryAsync`'s Bitget-native branch calls `_client.Bitget.FuturesApiV2.Account
+.GetBalancesAsync(...)`, which threw a JSON deserialization error on **every** call against this account:
+`The JSON value could not be converted to System.String. Path: $.data[0].assetList[0]`.
+
+Confirmed live (raw-response diagnostic, `OutputOriginalData` on a throwaway `BitgetRestClient`, credentials
+read directly from the `UserApiKeys` table - they're stored in plaintext, see `UserApiKey.cs`) that Bitget's
+actual response includes `"assetList":[{"coin":"BTC","available":"0.5","balance":"0.5"}]` (a list of
+objects - non-USDT collateral, this account has an "asset union"/cross-margin BTC balance configured), but
+`Bitget.Net`'s `BitgetFuturesBalance` model types `AssetList` as `List<string>`. **Still broken in Bitget.Net
+v4.3.2**, the newest version available as of this date - not something a version bump fixes, and not
+something we can override without an upstream PR (this is a bug in the SDK's model, not in how we call it).
+Given `CheckAndApplyDailyLimitBrakeAsync`-adjacent lesson above ("don't assume symbol-rules and positions
+need the same treatment") - this is the same class of surprise, just in a third call (account balance) rather
+than symbol-rules/positions.
+
+Fix: rather than wait on upstream, `GetAccountBalanceSummaryAsync`'s Bitget branch now falls back to parsing
+`accountEquity`/`available`/`unrealizedPL` directly out of the raw JSON (`WebCallResult.OriginalData`) when
+the typed deserialization fails - those three fields are well-formed in the same response regardless of the
+broken `assetList` field. Requires `OutputOriginalData = true` for Bitget specifically (set in `Program.cs`'s
+`AddCryptoClients` call) so there's a raw string to fall back to. Verified live end-to-end after redeploying:
+`GET /Futures/apikeys/24/balance` went from erroring to returning real numbers.
+
+**Lesson for future exchanges**: an account with an unusual-but-legitimate balance shape (extra collateral
+assets, a "union"/cross-margin mode, etc.) can trip a bug in the SDK's model that a plain USDT-only demo
+account never would. Live-verify the balance call specifically against the account that's actually reporting
+a problem, not just any demo key for that exchange - a differently-configured account on the same exchange
+can behave completely differently against the same SDK code path.
+
+## 🟢 Resolved: manual Sync on Bitget always reported "OrderNotFilled" even though the order filled (2026-08-07)
+
+Reported as "BTC und DOGE synchronisieren hat nicht funktioniert" (group 12/link 14). The journal showed a
+real market order placed successfully (got an exchange order id), followed 2.5s later by an `Error` entry
+("OrderNotFilled") and the order being cancelled - `CopyTradeExecutor.PollForFillAsync` calls
+`SdkChildTradingClient.GetOrderAsync` up to 5 times (500ms apart) waiting for `Status == Filled`, gives up,
+and cancels what it believes is still an open order.
+
+Confirmed live via a diagnostic trade (100 DOGE, immediately reduced back out afterward - see this session's
+scratchpad probe) that the order actually filled in under 1 second. The real bug: `GetOrderAsync`'s Bitget
+branch called `_client.GetFuturesOrderAsync(...)` **without** `ExchangeParameters`, which fails outright with
+`"Required exchange parameter 'ProductType' for exchange 'Bitget' is missing"` - a call that looks like a
+plain "check status" request actually returns an *error*, not "not found yet". `GetOrderAsync`'s
+`if (!result.Success) return null` swallowed that error, and `PollForFillAsync` reads `null` as "not filled
+yet" - so a manual Sync on Bitget was **guaranteed** to hit this every time, regardless of how fast the fill
+actually was. This is the exact case section 2's checklist above flags as unverified for a symbol/orderId-
+scoped call - now confirmed to also apply to `GetFuturesOpenOrdersAsync`/`CancelFuturesOrderAsync`, fixed the
+same way in all three.
+
+Fix: `SdkChildTradingClient.GetOrderAsync`/`GetOpenOrdersAsync`/`CancelOrderAsync`'s futures branches now pass
+`BuildFuturesExchangeParameters(_account.Exchange)` like every other Bitget futures call in this file already
+did - these three were simply missed when the exchange was first wired up. Verified via the same diagnostic
+trade: with `ExchangeParameters` attached, the identical order-status call correctly reported `Filled` within
+1 second.
+
+**Lesson for future exchanges**: "symbol/orderId already disambiguates the request" is an assumption inherited
+from Bybit's own documented behavior, not something that transfers automatically - it happened to be true for
+Bitget's order-*placement* call but false for its order-*status*/*cancel* calls on the very same exchange.
+Live-test each call independently rather than extending a working exchange-parameter decision from one call
+to a "similar-looking" one.

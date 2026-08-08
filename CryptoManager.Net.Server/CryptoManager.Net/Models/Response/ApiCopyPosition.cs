@@ -54,5 +54,12 @@ namespace CryptoManager.Net.Models.Response
         /// enlarging entries are blocked (see CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped"
         /// check), independent of CopyLink.CopyingStopped which does the same link-wide.</summary>
         public bool IsCopyingStopped { get; set; }
+
+        /// <summary>Set when the most recent CopyTrade for this (link, symbol, side) was rejected by one of
+        /// the link's optional copy-rules (RuleEvaluator/RuleCode) and is still eligible for the "Trotzdem
+        /// kopieren" (Force Copy) override - CopyController.ForceCopyAsync's id parameter. Null otherwise
+        /// (including for every other rejection reason, e.g. DailyLimit - those aren't force-copyable).</summary>
+        public int? ForceCopyableTradeId { get; set; }
+        public string? ForceCopyReasonCode { get; set; }
     }
 }

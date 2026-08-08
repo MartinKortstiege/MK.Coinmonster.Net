@@ -176,6 +176,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("decimal(18,8)");
 
+                    b.Property<bool>("HideNonTradableSymbols")
+                        .HasColumnType("bit");
+
                     b.Property<decimal?>("MaxLeverage")
                         .HasPrecision(9, 2)
                         .HasColumnType("decimal(9,2)");
