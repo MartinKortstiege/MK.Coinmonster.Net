@@ -2,6 +2,7 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -50,6 +51,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IChildTradingClientFactory _clientFactory;
         private readonly IPublishOutput<MasterEvent> _publishOutput;
         private readonly ITelegramNotifier _telegramNotifier;
+        private readonly IServiceHeartbeatTracker _heartbeatTracker;
         private readonly TimeSpan _interval;
 
         // Bounded to 1 and DropWrite: this is a "please sweep soon" doorbell, not a work queue - a burst of
@@ -69,13 +71,15 @@ namespace CryptoManager.Net.Copytrading
             IDbContextFactory<TrackerContext> dbContextFactory,
             IChildTradingClientFactory clientFactory,
             IPublishOutput<MasterEvent> publishOutput,
-            ITelegramNotifier telegramNotifier)
+            ITelegramNotifier telegramNotifier,
+            IServiceHeartbeatTracker heartbeatTracker)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
             _clientFactory = clientFactory;
             _publishOutput = publishOutput;
             _telegramNotifier = telegramNotifier;
+            _heartbeatTracker = heartbeatTracker;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReconciliationIntervalSeconds") ?? 15);
         }
 
@@ -93,6 +97,8 @@ namespace CryptoManager.Net.Copytrading
                 {
                     _logger.LogError(ex, "PositionReconciliationService sweep failed");
                 }
+
+                _heartbeatTracker.RecordHeartbeat(ServiceHeartbeatNames.PositionReconciliation);
 
                 try
                 {

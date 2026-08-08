@@ -7,6 +7,8 @@ using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database.Models;
 using Microsoft.Extensions.Logging;
+using System.Globalization;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Copytrading
 {
@@ -160,7 +162,18 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var result = await _client.GetFuturesOrderAsync(_account.Exchange, new GetOrderRequest(symbol, orderId), ct);
+                // Confirmed live (2026-08-07, real Bitget Demo account, group 12/link 14 BTC+DOGE manual
+                // sync): without ExchangeParameters, this call fails outright with "Required exchange
+                // parameter `ProductType` for exchange `Bitget` is missing" - a symbol+orderId already
+                // disambiguating the request (per Bybit's documented "Symbol OR SettleAsset" rule) turned
+                // out NOT to exempt Bitget from also needing ProductType/MarginAsset here, contrary to
+                // CheckExchangeApiImplementation.md's earlier, explicitly-unverified assumption that it
+                // would. The real order had already filled by the time this ran - the failed call was
+                // silently swallowed by the `if (!result.Success) return null` below, which PollForFillAsync
+                // (CopyTradeExecutor) reads as "not filled yet"; after exhausting its retries it cancels the
+                // (already-filled) order and reports a false "OrderNotFilled" - the order/position itself
+                // was always fine, only this status check was blind to it.
+                var result = await _client.GetFuturesOrderAsync(_account.Exchange, new GetOrderRequest(symbol, orderId) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 if (!result.Success)
                     return null;
 
@@ -182,7 +195,9 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                var result = await _client.GetFuturesOpenOrdersAsync(_account.Exchange, new GetOpenOrdersRequest(symbol), ct);
+                // Same missing-ExchangeParameters gap as GetOrderAsync above - applied here too rather than
+                // waiting for a second live failure to prove it independently.
+                var result = await _client.GetFuturesOpenOrdersAsync(_account.Exchange, new GetOpenOrdersRequest(symbol) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
                 if (!result.Success)
                     return [];
 
@@ -206,9 +221,12 @@ namespace CryptoManager.Net.Copytrading
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
+            // Same missing-ExchangeParameters gap as GetOrderAsync's own comment - a stray unfilled order
+            // cancel silently no-op'ing for the same reason would leave it resting on the book instead of
+            // actually being cancelled.
             var result = _tradingMode == TradingMode.Spot
                 ? await _client.CancelSpotOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId), ct)
-                : await _client.CancelFuturesOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId), ct);
+                : await _client.CancelFuturesOrderAsync(_account.Exchange, new CancelOrderRequest(symbol, orderId) { ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
 
             return result.Success;
         }
@@ -445,6 +463,20 @@ namespace CryptoManager.Net.Copytrading
                 var result = await _client.Bitget.FuturesApiV2.Account.GetBalancesAsync(BitgetProductTypeV2.UsdtFutures, ct);
                 if (!result.Success)
                 {
+                    // Bitget.Net's BitgetFuturesBalance model (confirmed still broken in v4.3.2, the latest
+                    // available as of 2026-08-07) fails to deserialize the "assetList" field on accounts
+                    // where it's populated (confirmed live: this Demo account's cross-asset-union balance -
+                    // "assetList":[{"coin":"BTC","available":"0.5","balance":"0.5"}]) - the SDK types that
+                    // field as List<string>, so every call against such an account throws a JSON conversion
+                    // error before any of the balance figures we actually need can be read. The account-level
+                    // figures (accountEquity/available/unrealizedPL) are present and well-formed in the same
+                    // response regardless, so parse those three directly out of the raw JSON as a fallback
+                    // instead of waiting on an upstream fix - needs OutputOriginalData enabled for Bitget
+                    // (see Program.cs's AddCryptoClients call) to have a raw string to fall back to.
+                    var fallback = TryParseBitgetBalanceFromRawJson(result.OriginalData);
+                    if (fallback != null)
+                        return fallback;
+
                     _logger.LogWarning("Failed to get account balance summary for account {AccountId}: {Error}", _account.Id, result.Error?.Message);
                     return null;
                 }
@@ -458,6 +490,26 @@ namespace CryptoManager.Net.Copytrading
             }
 
             return null;
+        }
+
+        private static ChildAccountBalanceSummary? TryParseBitgetBalanceFromRawJson(string? raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+                return null;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var entry = doc.RootElement.GetProperty("data")[0];
+                var equity = decimal.Parse(entry.GetProperty("accountEquity").GetString()!, CultureInfo.InvariantCulture);
+                var available = decimal.Parse(entry.GetProperty("available").GetString()!, CultureInfo.InvariantCulture);
+                var unrealizedPnl = decimal.Parse(entry.GetProperty("unrealizedPL").GetString()!, CultureInfo.InvariantCulture);
+                return new ChildAccountBalanceSummary(equity, equity - unrealizedPnl, available, unrealizedPnl);
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public async Task<(IReadOnlyList<ClosedPnlEntry>? Items, string? NextCursor)> GetClosedPnlAsync(DateTime startTime, DateTime endTime, string? cursor, CancellationToken ct)
@@ -485,7 +537,8 @@ namespace CryptoManager.Net.Copytrading
                     x.OpenFee,
                     x.CloseFee,
                     x.CreateTime,
-                    x.UpdateTime)).ToList();
+                    x.UpdateTime,
+                    x.Leverage)).ToList();
 
                 return (items, result.Data.NextPageCursor);
             }
@@ -494,17 +547,20 @@ namespace CryptoManager.Net.Copytrading
             {
                 // Bitget-native closed-position history (FuturesApiV2.GetPositionHistoryAsync) - no shared
                 // "closed PnL history" concept exists in CryptoExchange.Net at all, same as Bybit.
-                // UNVERIFIED LIVE, two assumptions that must be confirmed against a real account before
-                // trusting this for the Futures Dashboard:
-                // 1. idLessThan is Bitget's own descending-ID pagination cursor - passed straight through as
-                //    this method's opaque `cursor` string. Unconfirmed whether repeatedly calling with the
-                //    returned EndId actually walks the full [startTime, endTime] range the same way Bybit's
-                //    NextPageCursor does, or whether Bitget's endpoint has its own version of Bybit's
-                //    silent-7-day-default quirk (see FuturesTradeSyncService's MaxQueryWindow comment).
-                // 2. ProfitAndLoss is assumed GROSS (matching this app's established gross-PnL convention -
-                //    see FuturesController) as opposed to NetProfit, which is likely already fee-netted.
-                //    Confirm this before trusting it - this is exactly the mistake already made and
-                //    reverted once for Bybit (see FuturesController.cs git history).
+                //
+                // CONFIRMED LIVE (2026-08-08, real Bitget Demo account, NEARUSDT/DOGEUSDT positions):
+                // unlike Bybit (where the raw ClosedPnl field already matches Bybit's own dashboard, see the
+                // comment on that branch above), Bitget's `ProfitAndLoss` is GROSS and does NOT match what
+                // Bitget's own UI shows - `NetProfit` (ProfitAndLoss minus OpenFee/CloseFee/funding) does.
+                // Reported live: our P&L table showed 6.024/3.339 for two trades where Bitget's own dashboard
+                // showed 4.0873/2.5811 - exactly ProfitAndLoss vs NetProfit for the same two positions.
+                // Using NetProfit here, not ProfitAndLoss.
+                //
+                // idLessThan pagination (Bitget's own descending-ID cursor, passed straight through as this
+                // method's opaque `cursor` string) is still UNVERIFIED - unconfirmed whether repeatedly
+                // calling with the returned EndId actually walks the full [startTime, endTime] range the same
+                // way Bybit's NextPageCursor does, or whether Bitget's endpoint has its own version of Bybit's
+                // silent-7-day-default quirk (see FuturesTradeSyncService's MaxQueryWindow comment).
                 var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionHistoryAsync(BitgetProductTypeV2.UsdtFutures, null, startTime, endTime, cursor, 100, ct);
                 if (!result.Success)
                 {
@@ -515,6 +571,33 @@ namespace CryptoManager.Net.Copytrading
                 _logger.LogInformation("GetClosedPnlAsync (Bitget) account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
                     _account.Id, startTime, endTime, cursor, result.Data.Entries.Length, result.Data.EndId);
 
+                // Bitget's closed-position history has no leverage field at all (confirmed live, see the
+                // comment above) - the account/leverage endpoint (FuturesApiV2.Account.GetBalanceAsync, one
+                // call per distinct symbol on THIS page) only reports the CURRENT configured leverage, not
+                // what was actually used at the time each position closed. Best-effort and approximate:
+                // wrong if leverage was changed for that symbol since the trade closed, but still far closer
+                // to reality than assuming 1x (today's pre-fix behavior, via ROI% falling back to notional
+                // when Leverage is null). Failures are swallowed per-symbol - a leverage lookup failing must
+                // not break the whole closed-PnL fetch. Only CrossMarginLeverage is used, confirmed live
+                // against real Cross-margin positions (NEARUSDT/DOGEUSDT, matched Bitget's own 5.08% ROI
+                // display exactly) - Isolated-margin positions fall back to null/notional-only below,
+                // IsolatedMarginLongLeverage/IsolatedMarginShortLeverage exist on the same model but are
+                // unverified against a real Isolated position.
+                var leverageBySymbol = new Dictionary<string, decimal?>(StringComparer.OrdinalIgnoreCase);
+                foreach (var symbol in result.Data.Entries.Select(x => x.Symbol).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var balanceResult = await _client.Bitget.FuturesApiV2.Account.GetBalanceAsync(BitgetProductTypeV2.UsdtFutures, symbol, "USDT", ct);
+                        leverageBySymbol[symbol] = balanceResult.Success ? balanceResult.Data.CrossMarginLeverage : null;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "GetClosedPnlAsync (Bitget) account {AccountId}: failed to fetch leverage for symbol {Symbol}", _account.Id, symbol);
+                        leverageBySymbol[symbol] = null;
+                    }
+                }
+
                 var items = result.Data.Entries.Select(x => new ClosedPnlEntry(
                     x.PositionId,
                     x.Symbol,
@@ -522,11 +605,12 @@ namespace CryptoManager.Net.Copytrading
                     x.CloseTotalPosition,
                     x.AverageOpenPrice,
                     x.AverageClosePrice,
-                    x.ProfitAndLoss,
+                    x.NetProfit,
                     x.OpenFee,
                     x.CloseFee,
                     x.CreateTime,
-                    x.UpdateTime)).ToList();
+                    x.UpdateTime,
+                    x.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? null : leverageBySymbol.GetValueOrDefault(x.Symbol))).ToList();
 
                 return (items, result.Data.EndId);
             }

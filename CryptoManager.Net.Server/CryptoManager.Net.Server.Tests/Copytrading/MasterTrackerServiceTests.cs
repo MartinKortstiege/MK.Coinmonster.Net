@@ -4,6 +4,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public FakeMasterEventSourceFactory SourceFactory { get; }
             public Channel<PublishItem<MasterEvent>> Channel { get; }
             public TestDbContextFactory DbContextFactory { get; }
+            public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
             private readonly ServiceProvider _provider;
 
             public Fixture()
@@ -45,7 +47,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     DbContextFactory,
                     SourceFactory,
                     publishOutput,
-                    _provider.GetRequiredService<IServiceScopeFactory>());
+                    _provider.GetRequiredService<IServiceScopeFactory>(),
+                    HeartbeatTracker);
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();
@@ -241,6 +244,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 sourceFactory,
                 publishOutput,
                 provider.GetRequiredService<IServiceScopeFactory>(),
+                new ServiceHeartbeatTracker(),
                 trigger);
 
             await service.ReconcileSessionsAsync(CancellationToken.None);
@@ -251,6 +255,22 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             source.EmitConnectedChange(true);
             Assert.That(trigger.RequestCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task ExecuteAsync_RecordsAHeartbeatEachLoopIteration()
+        {
+            // Regression guard for the reliability watchdog (doc/Feature Reliability Monitoring/IMPROVEMENTS.md) -
+            // every config-watch loop iteration, successful or not, must record that this service is alive.
+            using var fixture = new Fixture();
+            using var cts = new CancellationTokenSource();
+            var task = fixture.Service.ExecuteAsync(cts.Token);
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+            cts.Cancel();
+            await task;
+
+            Assert.That(fixture.HeartbeatTracker.GetHeartbeats(), Contains.Key(ServiceHeartbeatNames.MasterTracker));
         }
     }
 }

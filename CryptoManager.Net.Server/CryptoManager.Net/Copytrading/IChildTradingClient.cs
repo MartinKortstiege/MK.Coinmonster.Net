@@ -13,8 +13,13 @@ namespace CryptoManager.Net.Copytrading
 
     /// <summary>One closed position from Bybit's own Closed PnL history - see GetClosedPnlAsync. Already
     /// fully aggregated by the exchange (avg entry/exit price, total realized PnL) - no FIFO fill-matching
-    /// needed, unlike MasterTradeTracker's event-driven approach.</summary>
-    public record ClosedPnlEntry(string ExchangeOrderId, string Symbol, SharedOrderSide Side, decimal Qty, decimal EntryPrice, decimal ExitPrice, decimal RealizedPnl, decimal? OpenFee, decimal? CloseFee, DateTime OpenTime, DateTime CloseTime);
+    /// needed, unlike MasterTradeTracker's event-driven approach. Leverage is what ROI% (FuturesController)
+    /// divides notional by to get margin - null means "unknown", callers fall back to notional-only (today's
+    /// pre-fix behavior). Bybit/Bitunix both return real per-trade leverage directly; Bitget's closed-position
+    /// history has no leverage field at all (confirmed live, 2026-08-08) - its branch instead fetches the
+    /// CURRENT per-symbol leverage setting as a best-effort approximation, which can be wrong if leverage was
+    /// changed after the trade closed (see that branch's own comment for why no better source exists).</summary>
+    public record ClosedPnlEntry(string ExchangeOrderId, string Symbol, SharedOrderSide Side, decimal Qty, decimal EntryPrice, decimal ExitPrice, decimal RealizedPnl, decimal? OpenFee, decimal? CloseFee, DateTime OpenTime, DateTime CloseTime, decimal? Leverage = null);
 
     /// <summary>Price/Quantity are the order's original target values (not the filled amount — see QuantityFilled/AveragePrice for that); SharedSymbol is populated so callers can recover BaseAsset/QuoteAsset without already knowing the symbol (needed by PositionReconciliationService's open-order safety net, which discovers orders via GetAllOpenOrdersAsync rather than a known symbol).</summary>
     public record ChildOrderSnapshot(string OrderId, string? ClientOrderId, SharedOrderStatus Status, decimal? AveragePrice, decimal? QuantityFilled, SharedOrderType Type, decimal? Price, decimal Quantity, SharedSymbol? SharedSymbol);

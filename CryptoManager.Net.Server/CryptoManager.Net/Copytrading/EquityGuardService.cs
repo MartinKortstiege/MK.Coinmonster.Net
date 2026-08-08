@@ -3,6 +3,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Email;
 using CryptoManager.Net.Publish;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,6 +34,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly ITelegramNotifier _telegramNotifier;
         private readonly IEmailSender _emailSender;
+        private readonly IServiceHeartbeatTracker _heartbeatTracker;
         private readonly TimeSpan _interval;
 
         // ICopyJournal is Scoped (backed by a scoped TrackerContext - see CopyJournal), so it can't be
@@ -45,7 +47,8 @@ namespace CryptoManager.Net.Copytrading
             IChildTradingClientFactory clientFactory,
             IServiceScopeFactory scopeFactory,
             ITelegramNotifier telegramNotifier,
-            IEmailSender emailSender)
+            IEmailSender emailSender,
+            IServiceHeartbeatTracker heartbeatTracker)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
@@ -53,6 +56,7 @@ namespace CryptoManager.Net.Copytrading
             _scopeFactory = scopeFactory;
             _telegramNotifier = telegramNotifier;
             _emailSender = emailSender;
+            _heartbeatTracker = heartbeatTracker;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:EquityGuardIntervalSeconds") ?? 30);
         }
 
@@ -75,6 +79,8 @@ namespace CryptoManager.Net.Copytrading
                 {
                     _logger.LogError(ex, "EquityGuardService sweep failed");
                 }
+
+                _heartbeatTracker.RecordHeartbeat(ServiceHeartbeatNames.EquityGuard);
 
                 try
                 {

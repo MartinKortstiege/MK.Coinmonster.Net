@@ -1,3 +1,5 @@
+## Geschlossene Tasks
+
 ## 🟢 Feature: Stop copying ("Bot beenden") - link-wide and per-position
 
 Explicit ask: manually stop copying either for an entire Child (all positions wind down naturally as the

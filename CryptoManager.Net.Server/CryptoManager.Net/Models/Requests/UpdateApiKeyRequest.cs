@@ -7,5 +7,6 @@ namespace CryptoManager.Net.Models.Requests
         public string Key { get; set; } = string.Empty;
         public string Secret { get; set; } = string.Empty;
         public string? Pass { get; set; }
+        public decimal? ForeignFeePct { get; set; }
     }
 }

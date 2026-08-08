@@ -2,9 +2,14 @@
 
 Deckt die gesamte im Rahmen dieses Features gebaute Funktionalität ab: Gruppen-/Link-Verwaltung,
 Entry-/Exit-Kopie (Long & Short), TP/SL-Sync, Hedge-Mode, Positions-Dashboard, Reconciliation-Sicherheitsnetz,
-Daily-Limit-Bremse und Journal. Basis: `doc/Feature Copytrading/IMPROVEMENTS.md` (Bug-/Feature-Historie) und
-Code-Review von `CopyController`, `CopyTradeExecutor`, `MasterOrderClassifier`, `PositionReconciliationService`,
-`CopyLinkRuleValidator`, `CopyRoleValidator`, `VolumeCalculator` (Stand: dieser Zeitpunkt).
+Daily-Limit-Bremse, Copy-Regeln-Engine (Abschnitt 17) und Journal. Basis: `doc/Feature Copytrading/IMPROVEMENTS.md`
+(Bug-/Feature-Historie) und Code-Review von `CopyController`, `CopyTradeExecutor`, `MasterOrderClassifier`,
+`PositionReconciliationService`, `CopyLinkRuleValidator`, `CopyRoleValidator`, `VolumeCalculator`,
+`RuleEvaluator`, `CopyRuleCalculator` (Stand: 2026-08-07).
+
+**Zuletzt aktualisiert 2026-08-07**: Daily-Limit-Bremse (Abschnitt 13) pausiert die Gruppe nicht mehr
+(Incident-Fix), neuer Abschnitt 17 für die Copy-Regeln-Engine + Force-Copy (bisher nur automatisiert, noch
+nicht manuell/im Browser getestet).
 
 ## Legende
 
@@ -194,13 +199,18 @@ Code-Review von `CopyController`, `CopyTradeExecutor`, `MasterOrderClassifier`, 
 
 ## 13. Daily-Limit-Bremse (`CheckAndApplyDailyLimitBrakeAsync`)
 
+**Geändert 2026-08-07** (Incident: "DailyLinkTradeLimit safety brake silently paused the whole group" —
+siehe `IMPROVEMENTS.md`): die Bremse pausiert die Gruppe **nicht mehr**. TC-DAILY-02/03 unten spiegeln das
+neue, korrigierte Verhalten — nicht mehr das alte, fehlerhafte.
+
 | ID | Schritte | Erwartetes Ergebnis | Prio |
 |---|---|---|---|
-| TC-DAILY-01 | Innerhalb von 24 h werden für einen Link genau 50 `CopyTrade`-Zeilen erzeugt (egal ob erfolgreich oder abgelehnt), dann ein 51. Entry-Event. | Der 51. Trade wird abgelehnt (`Rejected`/`DailyLimit`), Journal `Rejected` + `DailyLimitExceeded`. | M |
-| TC-DAILY-02 | Direkt im Anschluss an TC-DAILY-01. | Die **gesamte Gruppe** wird auf `Paused` gesetzt — nicht nur der auslösende Link. | H |
-| TC-DAILY-03 | Nach TC-DAILY-02: ein weiteres Master-Event für einen **anderen**, unauffälligen Link derselben Gruppe. | Wird ebenfalls **nicht** kopiert, solange die Gruppe pausiert bleibt (Gruppen-Status wirkt global). | H |
-| TC-DAILY-04 | Nutzer setzt die Gruppe manuell fort (`Resume`). | Entry-Kopie funktioniert für alle Links wieder normal, sofern die 24h-Zählung mittlerweile wieder unter dem Limit liegt. | M |
-| TC-DAILY-05 | Limit über Konfiguration (`Copytrading:DailyLinkTradeLimit`) auf einen anderen Wert setzen (z. B. 5) und Szenario wiederholen. | Bremse greift beim konfigurierten Wert statt beim Default 50. | N |
+| TC-DAILY-01 | Innerhalb von 24 h werden für einen Link genau 50 `CopyTrade`-Zeilen erzeugt (egal ob erfolgreich oder abgelehnt), dann ein 51. Entry-Event. | Der 51. Trade wird abgelehnt (`Rejected`/`DailyLimit`), Journal `Rejected` + `DailyLimitExceeded` (per Telegram weitergeleitet, falls konfiguriert). | H |
+| TC-DAILY-02 | Direkt im Anschluss an TC-DAILY-01. | Die Gruppe bleibt `Status = Active` — **wird nicht mehr pausiert.** Nur der eine auslösende Trade ist `Rejected`. | H |
+| TC-DAILY-03 | Nach TC-DAILY-01: ein Master-**Exit** (Close) auf genau dem Link/Symbol, der gerade die Bremse ausgelöst hat. | Der Exit wird **normal gespiegelt** — `HandleExitFilledAsync` ist von der Bremse nie betroffen, unabhängig vom Gruppenstatus. Das ist der Kern-Regressionstest für den behobenen Incident (ein echter, profitabler Close ging vorher verloren). | H |
+| TC-DAILY-04 | Nach TC-DAILY-01: ein weiteres Master-**Entry**-Event für einen **anderen**, unauffälligen Link derselben Gruppe. | Wird normal kopiert — die Bremse wirkt ausschließlich pro Link, nicht mehr gruppenweit. | H |
+| TC-DAILY-05 | Nach TC-DAILY-01: ein 52., 53. Entry-Event für **denselben** betroffenen Link, ohne dass Zeit vergeht. | Wird ebenfalls jeweils `Rejected`/`DailyLimit` — die Bremse bleibt für diesen Link selbsttätig wirksam (rollierendes 24h-Fenster inkl. Rejected-Zeilen), ganz ohne den früheren `Paused`-Mechanismus. | M |
+| TC-DAILY-06 | Limit über Konfiguration (`Copytrading:DailyLinkTradeLimit`) auf einen anderen Wert setzen (z. B. 5) und Szenario wiederholen. | Bremse greift beim konfigurierten Wert statt beim Default 50. | N |
 
 ## 14. Journal / Protokoll (`GET /copy/journal`)
 
@@ -238,22 +248,52 @@ Code-Review von `CopyController`, `CopyTradeExecutor`, `MasterOrderClassifier`, 
 | TC-ERR-06 | Reduce-only-Close-Order würde durch Rundungsdrift minimal mehr verkaufen, als die Child-Position tatsächlich hält. | Wird von der Börse dank `reduceOnly` sicher geklemmt/abgelehnt statt die Position auf die Gegenseite zu drehen. | H |
 | TC-ERR-07 | `SharedPosition.SharedSymbol` liefert `null` (Börsen-Adapter-Eigenheit) bei einem synthetisierten Exit-/Bootstrap-Event. | `BaseAsset`/`QuoteAsset` werden zuverlässig aus der `CopyTrade`-Zeile bzw. durch Aufsplitten des kombinierten Symbol-Strings ermittelt statt leer zu bleiben. | N |
 
-## 17. Bekannte Einschränkungen (bewusst **nicht** Teil dieser Testfälle)
+## 17. Copy-Regeln-Engine (`RuleEvaluator`, `CopyRuleCalculator`) + Force-Copy — **neu, 2026-08-07, noch nicht manuell getestet**
+
+Voraussetzung zusätzlich zum Standard: Link mit mindestens einer der drei Regeln (`MinProfitRatePct`,
+`MinProfitAmount`, `MaxSlPct`) konfiguriert (`CopyLinkDialog`). Master braucht ein sichtbares TP bzw. SL
+(`GetPositionsAsync`), damit die Regel überhaupt etwas zu prüfen hat. **Diese Sektion war zum Zeitpunkt der
+Implementierung nur über die automatisierte Testsuite abgedeckt (459 Tests), noch nicht interaktiv im
+Browser** - hat also Priorität für den nächsten manuellen Testdurchgang.
+
+| ID | Schritte | Erwartetes Ergebnis | Prio |
+|---|---|---|---|
+| TC-RULE-01 | Link mit `MinProfitRatePct = 10`; Master eröffnet eine Position, deren eigenes TP nur ~3 % Gewinn verspricht. | Trade wird **nicht** kopiert, `CopyTrade.Status = Rejected`, `RejectReasonCode = MinProfitRateNotMet`, Journal-Eintrag sichtbar (Info-Level). | H |
+| TC-RULE-02 | Link mit `MinProfitRatePct = 10`; Master-TP verspricht ≥ 10 % Gewinn. | Trade wird normal kopiert wie ohne Regel. | H |
+| TC-RULE-03 | Link mit `MinProfitRatePct` gesetzt; Master hat **kein** TP gesetzt. | Wird ebenfalls abgelehnt (`MinProfitRateNotMet`) — eine nicht auswertbare Regel gilt als nicht erfüllt. | M |
+| TC-RULE-04 | Link mit `MinProfitAmount = 50` (Quote-Währung); Master-TP × Child-Menge ergibt rechnerisch weniger als 50. | Trade wird abgelehnt, `RejectReasonCode = MinProfitAmountNotMet`. | H |
+| TC-RULE-05 | Link mit `MaxSlPct = 5`; Master-SL impliziert > 5 % Risiko vom Entry. | Trade wird abgelehnt, `RejectReasonCode = MaxSlExceeded`. | H |
+| TC-RULE-06 | Link mit `MaxSlPct` gesetzt; Master hat **kein** SL gesetzt. | Wird ebenfalls abgelehnt (`MaxSlExceeded`) — analog TC-RULE-03. | M |
+| TC-RULE-07 | Link **ohne** irgendeine der drei Regeln (Standardfall). | Verhalten unverändert wie vor dieser Änderung — jeder Trade wird unbedingt kopiert (Regressionstest). | H |
+| TC-RULE-08 | Wie TC-RULE-01/05, aber Symbol-Kurzform prüfen: Short-Position statt Long. | Formeln sind richtungsbewusst (Short: TP unterhalb, SL oberhalb Entry) — Ablehnung/Erfolg muss weiterhin korrekt sein, nicht spiegelverkehrt. | H |
+| TC-RULE-09 | Nach TC-RULE-01 (abgelehnter Trade): Positions-Dashboard öffnen. | Zeile zeigt einen zusätzlichen Button **"Trotzdem kopieren"** (nur bei regelbedingter Ablehnung sichtbar, nicht z. B. bei `DailyLimit`). | H |
+| TC-RULE-10 | "Trotzdem kopieren" klicken. | Spinner während der Anfrage, danach wird die Order tatsächlich platziert (Regel bewusst übersprungen), `CopyTrade.Status = Copied`, Button verschwindet (Reload). | H |
+| TC-RULE-11 | "Trotzdem kopieren" für einen Trade versuchen, der **nicht** regelbedingt abgelehnt wurde (z. B. `DailyLimit`, direkt per API-Call mit dessen `CopyTradeId`). | Wird abgelehnt (`CopyTradeNotForceCopyable`), keine Order wird platziert. | M |
+| TC-RULE-12 | Force-Copy-Aufruf mit einer `copyTradeId`, die zu einem **fremden** Link/User gehört (direkter API-Call). | Wird abgelehnt (`CopyTradeNotFound`) — Ownership-Check verhindert Zugriff auf fremde Trades. | M |
+| TC-RULE-13 | Link mit `MaxSlPct = 10`; Position bereits offen und synchron; Master verschiebt sein SL nachträglich auf > 10 % Risiko. | Child-SL wird **nicht** auf den neuen Master-Wert nachgezogen, sondern bleibt bei genau 10 % Risiko stehen ("gedeckelt") — sichtbar am `SlPrice` in der DB bzw. im Detail-Journal (`TpSlSynced` mit `Capped: true` im Payload). | H |
+| TC-RULE-14 | Wie TC-RULE-13, aber Master verschiebt SL nur auf z. B. 6 % Risiko (innerhalb des Caps). | Child-SL folgt normal, unverändert wie vor dieser Änderung (kein Capping, wenn nicht nötig). | M |
+| TC-RULE-15 | Alle drei Regeln gleichzeitig auf einem Link konfigurieren, Master-Event so wählen, dass mehrere Regeln gleichzeitig verletzt wären. | Ablehnung erfolgt mit dem Grund der **zuerst geprüften** Regel (Reihenfolge: `MinProfitRatePct` → `MinProfitAmount` → `MaxSlPct`), nicht mehrfach/widersprüchlich. | N |
+
+## 18. Bekannte Einschränkungen (bewusst **nicht** Teil dieser Testfälle)
 
 Diese Punkte sind im UI sichtbar/konfigurierbar, aber aktuell **funktional nicht wirksam** — hier auf
 "funktioniert wie beschrieben" zu testen, würde fehlschlagen und ist kein Produktfehler, sondern ein
 offen dokumentierter Umsetzungsstand:
 
-- **`MinProfitRatePct` / `MinProfitAmount` / `MaxSlPct` / `TrailingSlPct`** (Link-Regeln): werden gespeichert,
-  validiert (`> 0` falls gesetzt) und angezeigt, aber **nirgends ausgewertet** — kein Trade wird deswegen
-  abgelehnt, kein SL wird gedeckelt, nichts wird nachgezogen. Jeder aktive Link mit `Factor > 0` kopiert
-  unbedingt, unabhängig von diesen Feldern.
-- **`CopyTradeSlMode.EngineManaged`**: Enum-Wert existiert, wird aber nie gesetzt — es gibt aktuell nur den
-  `Native`-Modus (1:1-Spiegelung).
-- **Journal-Event-Typen `SlCapped`, `TrailingMoved`, `ForceCopy`, `ApprovalSent`, `ApprovalAnswer`,
-  `MasterFill`, `MasterEntryFilled`, `MasterExitFilled`, `MasterTpSet/Moved/Cancelled`,
-  `MasterSlSet/Moved/Cancelled`, `MasterEntryOrderPlaced/Moved/Cancelled`**: im Enum vorhanden, aber aktuell
-  von keinem Code-Pfad erreichbar.
+- **`TrailingSlPct` / `CopyTradeSlMode.EngineManaged`** (Link-Regel + Enum-Wert): werden gespeichert und
+  angezeigt, aber **nirgends ausgewertet** — kein Trailing-SL wird nachgezogen, es gibt weiterhin nur den
+  `Native`-Modus (1:1-Spiegelung des Master-SL, ggf. durch `MaxSlPct` gedeckelt). Bewusst zurückgestellt
+  (eigene, deutlich komplexere Phase - siehe "Copy-rules evaluation engine (US-5)" in `IMPROVEMENTS.md`).
+  **`MinProfitRatePct`/`MinProfitAmount`/`MaxSlPct`** sind seit 2026-08-07 dagegen wirksam — siehe Abschnitt
+  18 unten.
+- **Journal-Event-Typen `TrailingMoved`, `ApprovalSent`, `ApprovalAnswer`, `MasterFill`, `MasterEntryFilled`,
+  `MasterExitFilled`, `MasterTpSet/Moved/Cancelled`, `MasterSlSet/Moved/Cancelled`,
+  `MasterEntryOrderPlaced/Moved/Cancelled`**: im Enum vorhanden, aber aktuell von keinem Code-Pfad erreichbar.
+  `ForceCopy` und `SlCapped` existieren ebenfalls im Enum, werden aber (Stand jetzt) **nicht** verwendet - ein
+  Force-Copy wird über den ganz normalen `Copied`-Eintrag protokolliert (kein eigenes "das war ein manueller
+  Override"-Signal im Journal), eine `MaxSlPct`-Deckelung über ein `Capped: true`-Feld im normalen
+  `TpSlSynced`-Payload statt eines eigenen Event-Typs. Rein kosmetisch/beobachtbarkeits-relevant, kein
+  funktionaler Fehler - beim Testen von Abschnitt 18 also nicht nach diesen Event-Typen suchen.
 - **Automatische, aber sicher begrenzte Re-Synchronisation** (z. B. nur innerhalb einer Preisabweichung von
   x % oder bei gewahrtem Gewinnverhältnis y:1): als offene Verbesserungsidee in `IMPROVEMENTS.md`
   festgehalten, noch nicht implementiert. Heute gilt ausschließlich TC-RECON-06/07 (nur Flag, nie Auto-Order).

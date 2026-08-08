@@ -5,6 +5,7 @@ using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public FakeExchangeState ExchangeState { get; }
             public TestDbContextFactory DbContextFactory { get; }
             public Channel<PublishItem<MasterEvent>> Channel { get; }
+            public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
 
             public Fixture(int? reconciliationIntervalSeconds = null)
             {
@@ -43,7 +45,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     DbContextFactory,
                     new FakeChildTradingClientFactory(ExchangeState),
                     publishOutput,
-                    new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance));
+                    new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance),
+                    HeartbeatTracker);
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();
@@ -1134,6 +1137,22 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
             Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+        }
+
+        [Test]
+        public async Task ExecuteAsync_RecordsAHeartbeatEachLoopIteration()
+        {
+            // Regression guard for the reliability watchdog (doc/Feature Reliability Monitoring/IMPROVEMENTS.md) -
+            // every ExecuteAsync loop iteration, successful or not, must record that this service is alive.
+            using var fixture = new Fixture();
+            using var cts = new CancellationTokenSource();
+            var task = fixture.Service.ExecuteAsync(cts.Token);
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+            cts.Cancel();
+            await task;
+
+            Assert.That(fixture.HeartbeatTracker.GetHeartbeats(), Contains.Key(ServiceHeartbeatNames.PositionReconciliation));
         }
     }
 }

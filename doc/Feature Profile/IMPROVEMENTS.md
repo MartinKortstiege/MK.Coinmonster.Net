@@ -1,3 +1,5 @@
+## Geschlossene Tasks
+
 ## 🟢 Feature: Profile page (Username, Avatar, Password reset, Telegram, Notification preferences)
 
 Explicit ask: a dedicated user-profile page covering Username, Avatar, Email, password reset, Telegram

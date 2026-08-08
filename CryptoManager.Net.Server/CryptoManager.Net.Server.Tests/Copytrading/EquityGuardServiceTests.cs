@@ -4,6 +4,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Email;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,6 +54,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public TestDbContextFactory DbContextFactory { get; }
             public FakeEmailSender EmailSender { get; } = new();
             public FakeTelegramNotifier TelegramNotifier { get; } = new();
+            public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
 
             private readonly ServiceProvider _provider;
 
@@ -77,7 +79,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     new FakeChildTradingClientFactory(ExchangeState),
                     _provider.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
                     TelegramNotifier,
-                    EmailSender);
+                    EmailSender,
+                    HeartbeatTracker);
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();
@@ -306,6 +309,25 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(fixture.EmailSender.Sent, Is.Empty);
             Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+        }
+
+        [Test]
+        public async Task ExecuteAsync_RecordsAHeartbeatEachLoopIteration()
+        {
+            // Regression guard for the reliability watchdog (doc/Feature Reliability Monitoring/IMPROVEMENTS.md) -
+            // every ExecuteAsync loop iteration, successful or not, must record that this service is alive.
+            // Runs the real ExecuteAsync loop briefly (not SweepAllAsync directly) since the heartbeat is
+            // recorded in the loop itself, after the sweep's own try/catch, so it fires regardless of whether
+            // the sweep succeeded.
+            using var fixture = new Fixture();
+            using var cts = new CancellationTokenSource();
+            var task = fixture.Service.ExecuteAsync(cts.Token);
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+            cts.Cancel();
+            await task;
+
+            Assert.That(fixture.HeartbeatTracker.GetHeartbeats(), Contains.Key(ServiceHeartbeatNames.EquityGuard));
         }
     }
 }

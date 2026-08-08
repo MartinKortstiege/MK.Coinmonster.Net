@@ -41,6 +41,13 @@ namespace CryptoManager.Net.Database.Models
         [Precision(28, 8)]
         public decimal? CloseFee { get; set; }
 
+        /// <summary>Used to compute ROI% against margin (EntryPrice*Qty/Leverage) instead of full notional -
+        /// see FuturesController's Pct calculations. Null (rows synced before this field existed, or an
+        /// exchange branch that couldn't determine it) falls back to notional-only, matching this app's
+        /// pre-fix behavior rather than showing no % at all.</summary>
+        [Precision(9, 2)]
+        public decimal? Leverage { get; set; }
+
         public DateTime OpenTime { get; set; }
         public DateTime CloseTime { get; set; }
     }

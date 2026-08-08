@@ -1,3 +1,5 @@
+## Geschlossene Tasks
+
 ## 🟢 Feature: Default TP/SL fallback for Copytrading positions
 
 Explicit ask: TP/SL values configured on a Copy Link (as a %, from the Child's own entry price) get applied to

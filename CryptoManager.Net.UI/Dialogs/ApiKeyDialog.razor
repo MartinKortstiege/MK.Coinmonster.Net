@@ -29,6 +29,7 @@
             <MudTextField T="string" Label="API Key" @bind-Value="Key" @onchange="x => _valid = null" Required="true" />
             <MudTextField T="string" Label="API Secret" @bind-Value="Secret" @onchange="x => _valid = null" Required="true" InputType="InputType.Password" />
             <MudTextField T="string" Label="Passphrase" HelperText="Optional (required for some exchanges)" @bind-Value="Pass" @onchange="x => _valid = null" InputType="InputType.Password" />
+            <MudNumericField T="decimal" Label="Fremdgebühr (%)" @bind-Value="ForeignFeePct" Min="0" Max="100" HelperText="0% = keine Gebühr. Realisierte Gewinne werden um diesen Satz reduziert (Verluste bleiben unverändert)." />
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -49,6 +50,7 @@
     public string Key { get; set; } = string.Empty;
     public string Secret { get; set; } = string.Empty;
     public string? Pass { get; set; }
+    public decimal ForeignFeePct { get; set; }
 
     [Parameter]
     public Dictionary<int, string> ApiKeysConfigured { get; set; } = new();
@@ -78,6 +80,7 @@
             Exchange = ExistingApiKey.Exchange;
             ExchangeEnvironment = ExistingApiKey.Environment;
             Key = ExistingApiKey.Key;
+            ForeignFeePct = ExistingApiKey.ForeignFeePct ?? 0m;
             // Secret and Pass are not returned from the API for security reasons
             // User will need to re-enter them
 
@@ -135,7 +138,8 @@
                 Environment = ExchangeEnvironment,
                 Key = Key,
                 Secret = WebUtility.UrlEncode(Secret),
-                Pass = Pass
+                Pass = Pass,
+                ForeignFeePct = ForeignFeePct
             }));
         }
         else
@@ -147,7 +151,8 @@
                 Environment = ExchangeEnvironment,
                 Key = Key,
                 Secret = WebUtility.UrlEncode(Secret),
-                Pass = Pass
+                Pass = Pass,
+                ForeignFeePct = ForeignFeePct
             }));
         }
     }

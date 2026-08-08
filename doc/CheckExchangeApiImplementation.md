@@ -74,7 +74,11 @@ for the pattern) is faster than redeploying the full app for each attempt:
   `SetPositionModeAsync` - same treatment. A symbol/orderId-scoped call (`GetFuturesOrderAsync`,
   `CancelOrderAsync`) likely doesn't need `SettleAsset`/`ProductType`-style parameters (a specific
   symbol/order already disambiguates it, per Bybit's own documented "Symbol OR SettleAsset" rule) - but verify
-  this assumption transfers instead of just inheriting it.
+  this assumption transfers instead of just inheriting it. **Confirmed false for Bitget (2026-08-07, see the
+  resolved incident below): `GetFuturesOrderAsync`/`GetFuturesOpenOrdersAsync`/`CancelFuturesOrderAsync` all
+  fail outright without `ProductType`/`MarginAsset` too**, despite being symbol+orderId-scoped. Don't assume
+  this exemption transfers to a future exchange either - the doc's original wording ("likely doesn't need")
+  was itself a guess that turned out wrong once actually tested live.
 - If `BuildFuturesExchangeParameters` needs a branch for the new exchange, add it in **both**
   `SdkChildTradingClient.cs` and `SdkMasterEventSource.cs` (currently hand-duplicated, not shared) - and check
   whether more than one named parameter is needed, like Bitget's `ProductType` + `MarginAsset`.
@@ -111,3 +115,118 @@ Regardless of integration shape, a new exchange still needs, per the Bitunix pre
 - Confirm `ApiKeyDialog.razor` doesn't need changes (Key/Secret/Pass are already unconditionally rendered for
   every exchange; Pass is already optional) - it shouldn't, but verify for exchanges with an unusual
   credential shape (e.g. requiring more than key/secret/passphrase).
+
+## 🟢 Resolved: Bitget Demo account balance summary always failed silently (2026-08-07)
+
+Reported as "Bitget demo delivers no numbers in the dashboard". Root cause: `SdkChildTradingClient
+.GetAccountBalanceSummaryAsync`'s Bitget-native branch calls `_client.Bitget.FuturesApiV2.Account
+.GetBalancesAsync(...)`, which threw a JSON deserialization error on **every** call against this account:
+`The JSON value could not be converted to System.String. Path: $.data[0].assetList[0]`.
+
+Confirmed live (raw-response diagnostic, `OutputOriginalData` on a throwaway `BitgetRestClient`, credentials
+read directly from the `UserApiKeys` table - they're stored in plaintext, see `UserApiKey.cs`) that Bitget's
+actual response includes `"assetList":[{"coin":"BTC","available":"0.5","balance":"0.5"}]` (a list of
+objects - non-USDT collateral, this account has an "asset union"/cross-margin BTC balance configured), but
+`Bitget.Net`'s `BitgetFuturesBalance` model types `AssetList` as `List<string>`. **Still broken in Bitget.Net
+v4.3.2**, the newest version available as of this date - not something a version bump fixes, and not
+something we can override without an upstream PR (this is a bug in the SDK's model, not in how we call it).
+Given `CheckAndApplyDailyLimitBrakeAsync`-adjacent lesson above ("don't assume symbol-rules and positions
+need the same treatment") - this is the same class of surprise, just in a third call (account balance) rather
+than symbol-rules/positions.
+
+Fix: rather than wait on upstream, `GetAccountBalanceSummaryAsync`'s Bitget branch now falls back to parsing
+`accountEquity`/`available`/`unrealizedPL` directly out of the raw JSON (`WebCallResult.OriginalData`) when
+the typed deserialization fails - those three fields are well-formed in the same response regardless of the
+broken `assetList` field. Requires `OutputOriginalData = true` for Bitget specifically (set in `Program.cs`'s
+`AddCryptoClients` call) so there's a raw string to fall back to. Verified live end-to-end after redeploying:
+`GET /Futures/apikeys/24/balance` went from erroring to returning real numbers.
+
+**Lesson for future exchanges**: an account with an unusual-but-legitimate balance shape (extra collateral
+assets, a "union"/cross-margin mode, etc.) can trip a bug in the SDK's model that a plain USDT-only demo
+account never would. Live-verify the balance call specifically against the account that's actually reporting
+a problem, not just any demo key for that exchange - a differently-configured account on the same exchange
+can behave completely differently against the same SDK code path.
+
+## 🟢 Resolved: manual Sync on Bitget always reported "OrderNotFilled" even though the order filled (2026-08-07)
+
+Reported as "BTC und DOGE synchronisieren hat nicht funktioniert" (group 12/link 14). The journal showed a
+real market order placed successfully (got an exchange order id), followed 2.5s later by an `Error` entry
+("OrderNotFilled") and the order being cancelled - `CopyTradeExecutor.PollForFillAsync` calls
+`SdkChildTradingClient.GetOrderAsync` up to 5 times (500ms apart) waiting for `Status == Filled`, gives up,
+and cancels what it believes is still an open order.
+
+Confirmed live via a diagnostic trade (100 DOGE, immediately reduced back out afterward - see this session's
+scratchpad probe) that the order actually filled in under 1 second. The real bug: `GetOrderAsync`'s Bitget
+branch called `_client.GetFuturesOrderAsync(...)` **without** `ExchangeParameters`, which fails outright with
+`"Required exchange parameter 'ProductType' for exchange 'Bitget' is missing"` - a call that looks like a
+plain "check status" request actually returns an *error*, not "not found yet". `GetOrderAsync`'s
+`if (!result.Success) return null` swallowed that error, and `PollForFillAsync` reads `null` as "not filled
+yet" - so a manual Sync on Bitget was **guaranteed** to hit this every time, regardless of how fast the fill
+actually was. This is the exact case section 2's checklist above flags as unverified for a symbol/orderId-
+scoped call - now confirmed to also apply to `GetFuturesOpenOrdersAsync`/`CancelFuturesOrderAsync`, fixed the
+same way in all three.
+
+Fix: `SdkChildTradingClient.GetOrderAsync`/`GetOpenOrdersAsync`/`CancelOrderAsync`'s futures branches now pass
+`BuildFuturesExchangeParameters(_account.Exchange)` like every other Bitget futures call in this file already
+did - these three were simply missed when the exchange was first wired up. Verified via the same diagnostic
+trade: with `ExchangeParameters` attached, the identical order-status call correctly reported `Filled` within
+1 second.
+
+**Lesson for future exchanges**: "symbol/orderId already disambiguates the request" is an assumption inherited
+from Bybit's own documented behavior, not something that transfers automatically - it happened to be true for
+Bitget's order-*placement* call but false for its order-*status*/*cancel* calls on the very same exchange.
+Live-test each call independently rather than extending a working exchange-parameter decision from one call
+to a "similar-looking" one.
+
+## 🟢 Resolved: Bitget P&L showed gross RealizedPnl/notional-based ROI% instead of Bitget's own net/margin-based numbers (2026-08-08)
+
+Reported as two separate mismatches against the real Bitget dashboard, same NEARUSDT/DOGEUSDT closed trades:
+first the absolute PnL (6.024/3.339 shown vs. Bitget's 4.0873/2.5811), then the ROI% (0.51% shown vs.
+Bitget's 5.08%).
+
+**Absolute PnL**: `SdkChildTradingClient.GetClosedPnlAsync`'s Bitget branch read `x.ProfitAndLoss` (gross -
+before open/close fees and funding) instead of `x.NetProfit` (same `BitgetPositionHistoryEntry`, already
+netted) - confirmed live via a raw-response diagnostic that `NetProfit` matches Bitget's own dashboard figure
+exactly for both trades. Fixed by switching to `NetProfit`.
+
+**ROI%**: `FuturesController`'s `SinceStartPct`/`TodayPct`/`ProfitPct` all divided RealizedPnl by full
+notional (`EntryPrice * Qty`), not margin (`Notional / Leverage`) - correct only at 1x. Off by exactly the
+leverage factor (10x on this account, 0.51% vs. 5.08% is a ~10:1 ratio). `FuturesTrade` had no `Leverage`
+column at all before this fix. Source availability differs sharply by exchange:
+- **Bybit**: `BybitClosedPnl.Leverage` already exists per-trade in the closed-PnL response - was simply never
+  read. Exact fix, no extra API calls.
+- **Bitunix**: same story, `BitunixPositionHistory.Leverage` exists per-trade already. Exact fix.
+- **Bitget**: confirmed live that `BitgetPositionHistoryEntry` (the closed-position-history model) has **no
+  leverage field at all**, and the SDK has no "get current leverage" endpoint either (only `SetLeverageAsync`).
+  The only available source is `FuturesApiV2.Account.GetBalanceAsync(productType, symbol, marginAsset)` - a
+  **per-symbol, per-request** call (`CrossMarginLeverage`) that reports the exchange's **current** configured
+  leverage, not what was actually in effect when a given historical trade closed. Approximate by necessity;
+  confirmed live it happened to match (NEARUSDT ROI landed on exactly 5.0857% vs. Bitget's 5.08%) since
+  leverage hadn't changed since. Only Cross-margin is wired up (confirmed live); `BitgetFuturesBalance` also
+  exposes `IsolatedMarginLongLeverage`/`IsolatedMarginShortLeverage` but these are unverified against a real
+  Isolated position, so Isolated-margin Bitget trades still fall back to notional-only for now.
+
+`Margin(entryPrice, qty, leverage)` (new `FuturesController` helper) falls back to notional-only whenever
+`Leverage` is null (pre-fix rows, or a branch/margin-mode that can't determine it) - never breaks, just less
+accurate, matching this app's existing tolerance for "approximate when the real number isn't available"
+elsewhere (see the Master-fee lookup in `CopyController.BuildReconciliationRow`).
+
+**Operational note**: fixing the read path doesn't retroactively fix already-persisted `FuturesTrade` rows -
+`FuturesTradeSyncService` dedups by `ExchangeOrderId` and never re-fetches a row it already has, so old rows
+keep their gross/no-leverage values forever unless deleted and re-synced. Deleting `FuturesTrades` for an
+account (safe - it's exchange-recoverable cache, not user-authored data) and re-hitting any dashboard endpoint
+re-populates it correctly. Discovered along the way: **a single transient failure mid-sync (e.g. a slow Bybit
+response tripping the `recv_window` check) discards the ENTIRE sync's progress**, not just that one chunk -
+`FuturesTradeSyncService.SyncAsync` accumulates all fetched rows in one local list and only writes to the DB
+after the full `[startTime, endTime]` loop completes without error. Wiping and resyncing 10 accounts live hit
+this repeatedly (two accounts needed several retries before a clean run got through uninterrupted) - worth
+hardening later (e.g. commit progress per-window instead of all-or-nothing) if a wide backfill like this needs
+to happen again. Also confirmed live: Bybit's closed-PnL endpoint hard-rejects `startTime` beyond 2 years back
+("Can't query order earlier than 2 years") - a deliberate lookback beyond that fails outright rather than
+silently truncating.
+
+**Lesson for future exchanges**: "gross vs. net" and "notional vs. margin" are two independent gaps that can
+each differ per exchange, and per field within the same exchange - Bitget needed a different fix for each
+(`NetProfit` field swap vs. a whole new per-symbol API call), while Bybit/Bitunix needed no new data source
+for either, just reading fields that were already there. Never assume a fix verified on one exchange (or even
+one field of one exchange) generalizes - check each number against that exchange's own UI independently.

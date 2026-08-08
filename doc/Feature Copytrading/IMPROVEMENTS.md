@@ -1,3 +1,7 @@
+## Offene Tasks
+
+### Sicherheit und Stabilität
+
 ## 🟡 Open — improvement idea: portfolio-wide actions when Copytrading config changes on an already-open book
 
 Motivated by a live investigation of a real Copytrading link (CoinTech03 → Copy03, real-money accounts on
@@ -58,6 +62,202 @@ they came up investigating the live case:
   silently whatever any Copy order uses; a Factor change changes capital-at-risk with no leverage-aware
   sizing check alongside it. Worth at least surfacing (e.g. a warning badge if Child leverage differs from
   Master's for a symbol) before considering actively managing it.
+
+## US-3 — MasterTrackerService
+
+- **Spot entry-price bootstrap gap (accepted, but still a real limitation).** A spot position bought
+  *before* tracking started (group activated late, or a service restart happens mid-position) has no
+  known entry price — `MasterOrderClassifier` can't classify any TP/SL trigger order for that symbol
+  until the master's *next* fresh entry. No REST-based bootstrap was built. Consider a
+  `GetSpotOpenOrdersAsync`/recent-fills lookup on session start if this turns out to matter in
+  practice.
+- **`ProcessedMasterEvents` has no retention/cleanup.** Grows forever, one row per classified event.
+  Not a practical problem yet (bounded by real trading volume), but no job exists to prune old rows.
+- **`MasterTradingMode` is restricted to `Spot`/`PerpetualLinear` only** in the API/UI validation
+  (`ApiErrors.UnsupportedTradingMode`). `DeliveryLinear` and inverse-contract variants are accepted
+  by the DB column (it's the raw SDK enum) but rejected at the controller. Revisit if inverse/delivery
+  futures support is ever needed.
+- **`SharedFuturesOrder.IsCloseOrder == null` is treated as "not a close"** (→ `EntryFilled`).
+  Documented caveat: an exchange integration that never populates this field on a genuine reduce-only
+  close would misclassify it as a new entry. No better native signal exists in the shared SDK model.
+- **The `"MKO-"` ClientOrderId prefix filter is speculative.** Nothing in this repo (or any known
+  external system) actually produces `MKO-`-prefixed orders — it's filtered defensively per the
+  original spec but has never been validated against a real "bot framework."
+- **`MasterOrderClassifier` only handles full fills** (`SharedOrderStatus.Filled`) — there is no
+  `PartiallyFilled` handling at all. This is the root cause of the US-4 aggregation-window
+  simplification below; if partial-fill tracking is ever wanted, it needs to be added here first (a
+  US-3-scoped change, not US-4).
+
+## US-4 — CopyEngineService
+
+- ~~Copy-rules (`MinProfitRatePct`, `MinProfitAmount`, `MaxSlPct`, `TrailingSlPct`) stored on `CopyLink`
+  but never evaluated.~~ **`MinProfitRatePct`/`MinProfitAmount`/`MaxSlPct` fixed - see the "Copy-rules
+  evaluation engine (US-5)" entry in Geschlossene Tasks below. `TrailingSlPct`/`CopyTradeSlMode.EngineManaged`
+  (US-6's trailing-stop) remains open - deliberately deferred, meaningfully more complex (a continuously-
+  running per-position price watcher).**
+- **Aggregation window is cosmetic only.** Because `MasterOrderClassifier` can't report partial
+  fills (see above), the "5s aggregation window" from the architecture doc couldn't be built as
+  literally specified. It currently only tags a journal entry `IsFollowupBuildout: true`/`false` —
+  zero effect on order placement, quantity, or idempotency. If real partial-fill aggregation is
+  wanted later, both `MasterOrderClassifier` (US-3) and this bookkeeping need to be redesigned
+  together.
+- **No `CopyTrade.RealizedPnl` column.** Realized PnL and entry/exit slippage are only ever written
+  into `CopyJournalEntry.MessageJson` (JSON blob), not a queryable column. Chosen deliberately to
+  keep US-4 schema-neutral, but flagged at the time: a future "open/closed trades with live PnL"
+  dashboard (US-7) will need to either recompute unrealized PnL from `ChildEntryPrice` + current
+  price, or parse journal JSON for realized PnL history — awkward for a sortable/paged UI table. A
+  one-line model change + migration would fix this if it becomes a real pain point.
+- **Fill-price poll bound (5 attempts × 500ms ≈ 2.5s) is an arbitrary default**, not validated
+  against any real exchange's typical market-order fill latency. Configurable via
+  `Copytrading:FillPollAttempts`/`Copytrading:FillPollDelayMs`, but the defaults themselves are a
+  guess.
+- **Daily-limit counts *all* `CopyTrade` rows in the last 24h, including `Rejected` ones** (not just
+  executed/`Copied`). Deliberate simplification (confirmed with the user) — a link generating lots of
+  rejects still trips the safety brake, which was judged acceptable. Revisit if that turns out to be
+  too aggressive in practice (e.g. a link with a persistently-too-small factor pausing the whole
+  group after 50 harmless rejects).
+- **TP/SL child-order cleanup on exit is best-effort only.** `CopyTradeExecutor.HandleExitFilledAsync`
+  cancels `ChildTpOrderId`/`ChildSlOrderId` defensively (swallows errors) but nothing in US-4 ever
+  *sets* those fields in the first place — full TP/SL sync to children is US-6, not started.
+- **Sequential (not parallel) link fan-out within a single event.** `CopyEngineService.ProcessEventAsync`
+  processes each enabled link one at a time, not via `Task.WhenAll`. Chosen for v1
+  simplicity/determinism/testability; adds latency proportional to `(number of links) ×
+  (fill-poll time)` per event. Each link already runs in its own DI scope, so parallelizing later is
+  low-risk if this latency becomes a problem.
+- **No `/Copy/trades` read endpoints exist yet** (`GET /Copy/trades`, force-copy, manual close) —
+  useful for manually inspecting US-4's behavior via the UI/API, but explicitly scoped to US-2/US-7
+  in the architecture doc and not built here. Right now the only way to inspect `CopyTrade` rows is a
+  direct DB query.
+- **`VolumeCalculator`'s cache-expiry-after-TTL path is untested.** Cache-hit (no refetch within TTL)
+  and independent-cache-keys behavior are covered by tests; actual expiry after the TTL elapses is
+  not (would need either a real time delay or a clock abstraction — skipped for time).
+- **Live-exchange executor coverage now exists, but is narrow.** `CryptoManager.Net.Copytrading.LiveTests`
+  (new project, see its own section below) exercises real order placement against Bybit testnet, but
+  only the single-link, single-symbol, 1x-factor, full-fill happy path. The fake-exchange integration
+  tests (`FakeChildTradingClient`/`FakeExchangeState`) remain the only coverage for multi-link
+  fan-out, rejects, restart-idempotency, and the daily-limit brake.
+
+### Nice to have
+
+- **Copytrading's `MasterTrade.RealizedPnl`/`CopyTrade.RealizedPnl` are gross, not net of trading fees** -
+  `MasterTradeTracker.HandleExitFilledAsync`/`CopyTradeExecutor.HandleExitFilledAsync` both compute
+  `(exitPrice - entryPrice) * qty * direction` directly, with no fee subtraction at all, for any exchange.
+  Discovered while fixing a related-but-separate bug on the plain (non-Copytrading) Futures dashboard: Bitget's
+  closed-position API returns a `NetProfit` field distinct from the gross `ProfitAndLoss` one, and that
+  dashboard was reading the wrong one (see `CheckExchangeApiImplementation.md`'s 2026-08-08 resolved
+  incident) - fixed there since that dashboard sources PnL straight from the exchange's own closed-PnL
+  endpoint. Copytrading's numbers don't have that specific bug (they never call that endpoint at all, they
+  compute PnL themselves from tracked fill prices), but they share the same *end result*: what's displayed
+  isn't the real, fee-adjusted take-home profit. `CopyController.BuildReconciliationRow` already does a live
+  per-symbol fee lookup for the reconciliation table's separate "Fees" column - fully netting `RealizedPnl`
+  itself would mean subtracting that same fee data from the stored/displayed PnL number too, not just showing
+  it alongside. Not started.
+
+## Cross-cutting / pre-existing repo notes (not caused by this work, but discovered along the way)
+
+- **`ExchangeSymbol.PriceStep` is silently never populated.** `SymbolsProcessService`'s bulk-upsert
+  `PropertiesToInclude` list omits it even though the upstream `Symbol` model carries it. Pre-existing
+  bug, unrelated to Copytrading, but relevant because it's why `VolumeCalculator` couldn't reuse the
+  local `ExchangeSymbol` table and had to live-fetch its own symbol rules instead.
+- **No futures symbol pipeline exists anywhere in this repo.** `ExchangeSymbol` is populated by a
+  Spot-only path (`SymbolPublishService` → `GetSpotSymbolsAsync`). Not a problem for Copytrading
+  (`VolumeCalculator` fetches live), but worth knowing if anything else ever assumes `ExchangeSymbol`
+  covers futures.
+- **Two same-named `IBackgroundService` interfaces exist in different namespaces**
+  (`CryptoManager.Net.Publish.IBackgroundService`, the one actually driven by
+  `BackgroundServiceManager`, vs. an apparently-dead `CryptoExchange.Net.Tracker.Publish.IBackgroundService`
+  copy under `CryptoManager.Net.Process`). Easy to import the wrong one; worth deleting the dead one
+  or renaming to avoid future confusion.
+- **`AccountResolver.ResolveDefaultAsync` is built but still unused.** Added during US-1/US-2 work
+  for the "no explicit account → use exchange default" fallback, but never wired into
+  `OrdersController`/`BalancesController`/`TradesController`. Deferred intentionally, not forgotten.
+
+## Geschlossene Tasks
+
+## 🟢 Feature: Copy-rules evaluation engine (US-5) - MinProfitRatePct/MinProfitAmount/MaxSlPct + Force-Copy
+
+`CopyLink.MinProfitRatePct`/`MinProfitAmount`/`MaxSlPct` existed on the model, editable in `CopyLinkDialog.razor`,
+bounds-validated by `CopyLinkRuleValidator` on save - but were never evaluated at trade-execution time
+(confirmed by reading every reference before starting: only CRUD/DTO mapping and the save-time validator,
+no `RuleEvaluator`/`RuleCode` existed anywhere). Original rule semantics recovered from
+`doc/Feature Copytrading/FEATURE_Copytrading_Userstories.md` US-5/US-6/US-7 rather than guessed (direction-
+aware TP/SL-relative-to-entry percentages; missing Master TP/SL while a rule is set is itself a violation).
+`TrailingSlPct`/`CopyTradeSlMode.EngineManaged` (US-6's trailing-stop) is a separate, meaningfully more
+complex feature (a continuously-running per-position price watcher) - deliberately deferred, not built here.
+
+- **New `CopyRuleCalculator`** (`Copytrading/CopyRuleCalculator.cs`) - pure, direction-aware math
+  (`ProfitRatePct`/`ProfitAmount`/`RiskPct`/`CapSlPrice`), mirrors `CopySyncCalculator`'s style/location.
+- **New `RuleCode` enum + `RuleEvaluator`** (`Copytrading/RuleEvaluator.cs`) - evaluates a link's configured
+  rules against the Master's live TP/SL (fetched the same way `EvaluateAutomaticRecoveryAsync` already
+  resolves Master's live position - no new plumbing) at the moment of copying; first violation wins, no
+  rules configured always passes (today's unconditional-copy behavior, unchanged).
+- **Wired into `HandleEntryFilledAsync`/`HandleEntryOrderPlacedAsync`** via a new
+  `CheckAndApplyRuleEvaluationAsync`, called right after `CheckAndApplyDailyLimitBrakeAsync` - same
+  reject-and-save shape every other gate in these methods already uses.
+- **`MaxSlPct`'s ongoing half**: `HandleTpSlEventAsync` now caps the Child's SL at the configured maximum
+  (via `CopyRuleCalculator.CapSlPrice`) instead of following if the Master later moves its own SL further
+  away - per US-6 point 2 ("bleibt der Child-SL beim erlaubten Maximum stehen"), journalled as `Capped: true`.
+- **Force-Copy override**: `HandleEntryFilledAsync`'s order-placement tail was extracted into a new shared
+  `PlaceEntryOrderAsync` so the new `CopyTradeExecutor.ForceCopyRejectedTradeAsync` can re-attempt a
+  specific rule-rejected trade (reconstructing a minimal `MasterEvent` from the `CopyTrade` row's own
+  already-persisted fields - the original event was never itself persisted) without duplicating any
+  placement logic. Scoped specifically to rule-rejections (not a general "force any rejection" - `DailyLimit`/
+  `SymbolCopyingStopped` have their own separate resolution paths). New `POST
+  groups/{id}/copy-trades/{copyTradeId}/force-copy` (`CopyController.ForceCopyAsync`, ownership-checked
+  against the current user before delegating - `CopyTradeExecutor` has no per-request user context of its
+  own). UI: `ApiCopyPosition.ForceCopyableTradeId` (computed in `GetPositionsAsync` alongside `IsInSync`)
+  drives a new "Trotzdem kopieren" button on `CopytradingPositionsPage.razor`, shown only for a
+  rule-rejected row, same in-flight-feedback pattern the existing Sync button already has.
+- 35 new tests: `CopyRuleCalculatorTests.cs`/`RuleEvaluatorTests.cs` (pure math/logic, Long/Short, boundary-
+  exactly-at-threshold-passes), `CopyRuleEnforcementTests.cs` (end-to-end via `CopyTradeExecutor`: each rule
+  rejects correctly, rules passing/unconfigured copies normally, the `MaxSlPct` cap engages on a later
+  Master SL move but not when still within the cap, Force-Copy bypasses rules and places the order, Force-
+  Copy refuses a non-rule rejection reason). 459 tests passing (424 + 35 new).
+
+## 🟢 Incident — resolved: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
+
+Reported live: Master closed MASKUSDT at 11:15:32 (real, profitable) but nothing happened on the Child.
+Root-caused via journal + log, not a bug: `CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync` tripped at
+11:14:24 for link 7 (CT02-Demo) - 75 `CopyTrade` rows in the last 24h vs. the default
+`Copytrading:DailyLinkTradeLimit` of 50 (mostly from today's heavy manual Copy-button testing, which creates
+a row per click/retry same as automatic entries). The brake doesn't just reject the one triggering trade -
+it sets `group.Status = CopyGroupStatus.Paused` for the **whole group**, which `MasterTrackerService`'s
+config-watch loop picks up within seconds and fully stops Master-event tracking for that group
+(`Stopped master tracking session for group 6` at 11:14:51) - confirmed still stopped at the time of
+reporting, no `GroupResumed` since. Every Master trade from that point on (confirmed: the MASKUSDT close,
+and anything after) was never even observed by the app, let alone mirrored.
+
+**Concrete fallout found**: `CopyTrades` row 204 (MASKUSDT Long, `ChildQty=1573.5`) is still `Status=Copied`
+with no `ClosedAt` - the Child's real position was very likely never closed to match Master's exit. Not a
+real-money risk here specifically (this group's Child account is Bybit Demo Trading, virtual funds), but
+needs a manual Copy-button sync once the group is active again (`GetPositionsAsync` reads live exchange
+state, so the dashboard will correctly show the now-flat Master vs. the still-open Child and let a normal
+Copy click close it out - no special-casing needed).
+
+**Action taken (immediate mitigation)**: raised `Copytrading:DailyLinkTradeLimit` to `10000` in
+`appsettings.Development.json` (explicit user request, aimed at "practically disabled" for a dev/testing
+account) - server restart required to take effect. **Still needs the user to do manually, unaffected by the
+code fix below**: resume the group that was already paused by this specific incident (Pause/Resume are
+deliberately never auto-reversed) and re-check/re-sync the positions dashboard for anything that drifted out
+of sync during the pause window - the fix prevents this exact failure mode going forward, it doesn't
+retroactively fix this group's current `Paused` status or the stale MASKUSDT `CopyTrade` row.
+
+**Fixed (root cause, not just the config band-aid above)**: `CheckAndApplyDailyLimitBrakeAsync` no longer
+sets `group.Status = CopyGroupStatus.Paused` when it trips. It still rejects the one over-limit entry
+(`RejectReasonCode = "DailyLimit"`) and still logs the `DailyLimitExceeded` journal warning (which
+`CopyJournalTelegramDecorator` already forwards to Telegram - confirmed end-to-end, not just at the
+decorator-unit-test level). The safety purpose is unaffected: the same check re-runs on every future entry
+event and keeps rejecting them for as long as the rolling 24h count (which already counted Rejected rows)
+stays over the limit - a runaway link still can't place new/enlarging entries. What changes is that the
+group is never fully paused anymore, so `MasterTrackerService` keeps its tracking session alive and every
+other event type - exits, TP/SL, and every other link in the same group - keeps flowing normally, exactly
+matching the "exits/loss-avoidance always run" posture already established everywhere else in this file
+(`CopyingStopped`, `RequiresManualSync`). A real, profitable Master close like the MASKUSDT one in this
+incident is now mirrored immediately, even while the same link's entries are still being throttled.
+
+New tests (`DailyLimitBrakeTests.cs`): tripping the brake leaves the group `Active` (the core regression
+guard), a Telegram alert is still sent, and an already-open position on the same link still closes normally
+on the next Master exit even after the brake has tripped. 424 tests passing (421 + 3 new).
 
 ## 🟢 Bug — resolved: Automatic recovery could get permanently stuck on the first unfavorable price, even once conditions later turned favorable
 
@@ -438,34 +638,6 @@ its entry had silently vanished from the side menu.
   needed.
 
 Verified via UI build only.
-
-## 🟡 Incident: DailyLinkTradeLimit safety brake silently paused the whole group, Master trades went unmirrored
-
-Reported live: Master closed MASKUSDT at 11:15:32 (real, profitable) but nothing happened on the Child.
-Root-caused via journal + log, not a bug: `CopyTradeExecutor.CheckAndApplyDailyLimitBrakeAsync` tripped at
-11:14:24 for link 7 (CT02-Demo) - 75 `CopyTrade` rows in the last 24h vs. the default
-`Copytrading:DailyLinkTradeLimit` of 50 (mostly from today's heavy manual Copy-button testing, which creates
-a row per click/retry same as automatic entries). The brake doesn't just reject the one triggering trade -
-it sets `group.Status = CopyGroupStatus.Paused` for the **whole group**, which `MasterTrackerService`'s
-config-watch loop picks up within seconds and fully stops Master-event tracking for that group
-(`Stopped master tracking session for group 6` at 11:14:51) - confirmed still stopped at the time of
-reporting, no `GroupResumed` since. Every Master trade from that point on (confirmed: the MASKUSDT close,
-and anything after) was never even observed by the app, let alone mirrored.
-
-**Concrete fallout found**: `CopyTrades` row 204 (MASKUSDT Long, `ChildQty=1573.5`) is still `Status=Copied`
-with no `ClosedAt` - the Child's real position was very likely never closed to match Master's exit. Not a
-real-money risk here specifically (this group's Child account is Bybit Demo Trading, virtual funds), but
-needs a manual Copy-button sync once the group is active again (`GetPositionsAsync` reads live exchange
-state, so the dashboard will correctly show the now-flat Master vs. the still-open Child and let a normal
-Copy click close it out - no special-casing needed).
-
-**Action taken**: raised `Copytrading:DailyLinkTradeLimit` to `10000` in `appsettings.Development.json`
-(explicit user request, aimed at "practically disabled" for a dev/testing account) - server restart required
-to take effect. **Not done automatically and still needs the user to do manually**: resume the group itself
-(Pause/Resume are deliberately never auto-reversed) and re-check/re-sync the positions dashboard for anything
-that drifted out of sync during the pause window - raising the limit only prevents this from re-tripping
-going forward, it doesn't retroactively fix the group's current `Paused` status or the stale MASKUSDT
-CopyTrade row.
 
 ## 🟢 UX: Positions page polish - dialog widths, blank line, filter/sort, unified notification format
 
@@ -2031,80 +2203,6 @@ Price=0 Child TP/SL order attempt once US-6 lands, so worth having caught now.
   the equivalent REST client factory) actually forwards it before assuming the parameter name/value
   is wrong — several exchange branches silently drop it.
 
-## US-3 — MasterTrackerService
-
-- **Spot entry-price bootstrap gap (accepted, but still a real limitation).** A spot position bought
-  *before* tracking started (group activated late, or a service restart happens mid-position) has no
-  known entry price — `MasterOrderClassifier` can't classify any TP/SL trigger order for that symbol
-  until the master's *next* fresh entry. No REST-based bootstrap was built. Consider a
-  `GetSpotOpenOrdersAsync`/recent-fills lookup on session start if this turns out to matter in
-  practice.
-- **`ProcessedMasterEvents` has no retention/cleanup.** Grows forever, one row per classified event.
-  Not a practical problem yet (bounded by real trading volume), but no job exists to prune old rows.
-- **`MasterTradingMode` is restricted to `Spot`/`PerpetualLinear` only** in the API/UI validation
-  (`ApiErrors.UnsupportedTradingMode`). `DeliveryLinear` and inverse-contract variants are accepted
-  by the DB column (it's the raw SDK enum) but rejected at the controller. Revisit if inverse/delivery
-  futures support is ever needed.
-- **`SharedFuturesOrder.IsCloseOrder == null` is treated as "not a close"** (→ `EntryFilled`).
-  Documented caveat: an exchange integration that never populates this field on a genuine reduce-only
-  close would misclassify it as a new entry. No better native signal exists in the shared SDK model.
-- **The `"MKO-"` ClientOrderId prefix filter is speculative.** Nothing in this repo (or any known
-  external system) actually produces `MKO-`-prefixed orders — it's filtered defensively per the
-  original spec but has never been validated against a real "bot framework."
-- **`MasterOrderClassifier` only handles full fills** (`SharedOrderStatus.Filled`) — there is no
-  `PartiallyFilled` handling at all. This is the root cause of the US-4 aggregation-window
-  simplification below; if partial-fill tracking is ever wanted, it needs to be added here first (a
-  US-3-scoped change, not US-4).
-
-## US-4 — CopyEngineService
-
-- **Copy-rules (`MinProfitRatePct`, `MinProfitAmount`, `MaxSlPct`, `TrailingSlPct`) are stored on
-  `CopyLink` but never evaluated.** US-4 only implements volume rounding + quote-mismatch checks
-  (`VolumeCalculator`). The actual rule-evaluation engine (`RuleEvaluator`, `RuleCode` enum,
-  Force-Copy path) is explicitly US-5 scope per the docs and has not been started. Right now every
-  enabled link with `Factor > 0` copies unconditionally regardless of its configured rules.
-- **Aggregation window is cosmetic only.** Because `MasterOrderClassifier` can't report partial
-  fills (see above), the "5s aggregation window" from the architecture doc couldn't be built as
-  literally specified. It currently only tags a journal entry `IsFollowupBuildout: true`/`false` —
-  zero effect on order placement, quantity, or idempotency. If real partial-fill aggregation is
-  wanted later, both `MasterOrderClassifier` (US-3) and this bookkeeping need to be redesigned
-  together.
-- **No `CopyTrade.RealizedPnl` column.** Realized PnL and entry/exit slippage are only ever written
-  into `CopyJournalEntry.MessageJson` (JSON blob), not a queryable column. Chosen deliberately to
-  keep US-4 schema-neutral, but flagged at the time: a future "open/closed trades with live PnL"
-  dashboard (US-7) will need to either recompute unrealized PnL from `ChildEntryPrice` + current
-  price, or parse journal JSON for realized PnL history — awkward for a sortable/paged UI table. A
-  one-line model change + migration would fix this if it becomes a real pain point.
-- **Fill-price poll bound (5 attempts × 500ms ≈ 2.5s) is an arbitrary default**, not validated
-  against any real exchange's typical market-order fill latency. Configurable via
-  `Copytrading:FillPollAttempts`/`Copytrading:FillPollDelayMs`, but the defaults themselves are a
-  guess.
-- **Daily-limit counts *all* `CopyTrade` rows in the last 24h, including `Rejected` ones** (not just
-  executed/`Copied`). Deliberate simplification (confirmed with the user) — a link generating lots of
-  rejects still trips the safety brake, which was judged acceptable. Revisit if that turns out to be
-  too aggressive in practice (e.g. a link with a persistently-too-small factor pausing the whole
-  group after 50 harmless rejects).
-- **TP/SL child-order cleanup on exit is best-effort only.** `CopyTradeExecutor.HandleExitFilledAsync`
-  cancels `ChildTpOrderId`/`ChildSlOrderId` defensively (swallows errors) but nothing in US-4 ever
-  *sets* those fields in the first place — full TP/SL sync to children is US-6, not started.
-- **Sequential (not parallel) link fan-out within a single event.** `CopyEngineService.ProcessEventAsync`
-  processes each enabled link one at a time, not via `Task.WhenAll`. Chosen for v1
-  simplicity/determinism/testability; adds latency proportional to `(number of links) ×
-  (fill-poll time)` per event. Each link already runs in its own DI scope, so parallelizing later is
-  low-risk if this latency becomes a problem.
-- **No `/Copy/trades` read endpoints exist yet** (`GET /Copy/trades`, force-copy, manual close) —
-  useful for manually inspecting US-4's behavior via the UI/API, but explicitly scoped to US-2/US-7
-  in the architecture doc and not built here. Right now the only way to inspect `CopyTrade` rows is a
-  direct DB query.
-- **`VolumeCalculator`'s cache-expiry-after-TTL path is untested.** Cache-hit (no refetch within TTL)
-  and independent-cache-keys behavior are covered by tests; actual expiry after the TTL elapses is
-  not (would need either a real time delay or a clock abstraction — skipped for time).
-- **Live-exchange executor coverage now exists, but is narrow.** `CryptoManager.Net.Copytrading.LiveTests`
-  (new project, see its own section below) exercises real order placement against Bybit testnet, but
-  only the single-link, single-symbol, 1x-factor, full-fill happy path. The fake-exchange integration
-  tests (`FakeChildTradingClient`/`FakeExchangeState`) remain the only coverage for multi-link
-  fan-out, rejects, restart-idempotency, and the daily-limit brake.
-
 ## `CryptoManager.Net.Copytrading.LiveTests` — new live-exchange integration test
 
 Added `CryptoManager.Net.Copytrading.LiveTests` (mirrors `CryptoManager.Net.Bybit.LiveTests`'s
@@ -2131,21 +2229,3 @@ manually if this test ever fails. Not yet actually run against real credentials 
 available in this session) — compiles and is correctly skipped as `[Explicit]` under a credential-less
 `dotnet test`, but the real-exchange path itself is unverified.
 
-## Cross-cutting / pre-existing repo notes (not caused by this work, but discovered along the way)
-
-- **`ExchangeSymbol.PriceStep` is silently never populated.** `SymbolsProcessService`'s bulk-upsert
-  `PropertiesToInclude` list omits it even though the upstream `Symbol` model carries it. Pre-existing
-  bug, unrelated to Copytrading, but relevant because it's why `VolumeCalculator` couldn't reuse the
-  local `ExchangeSymbol` table and had to live-fetch its own symbol rules instead.
-- **No futures symbol pipeline exists anywhere in this repo.** `ExchangeSymbol` is populated by a
-  Spot-only path (`SymbolPublishService` → `GetSpotSymbolsAsync`). Not a problem for Copytrading
-  (`VolumeCalculator` fetches live), but worth knowing if anything else ever assumes `ExchangeSymbol`
-  covers futures.
-- **Two same-named `IBackgroundService` interfaces exist in different namespaces**
-  (`CryptoManager.Net.Publish.IBackgroundService`, the one actually driven by
-  `BackgroundServiceManager`, vs. an apparently-dead `CryptoExchange.Net.Tracker.Publish.IBackgroundService`
-  copy under `CryptoManager.Net.Process`). Easy to import the wrong one; worth deleting the dead one
-  or renaming to avoid future confusion.
-- **`AccountResolver.ResolveDefaultAsync` is built but still unused.** Added during US-1/US-2 work
-  for the "no explicit account → use exchange default" fallback, but never wired into
-  `OrdersController`/`BalancesController`/`TradesController`. Deferred intentionally, not forgotten.

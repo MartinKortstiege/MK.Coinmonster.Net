@@ -36,7 +36,9 @@
 
     <MudPaper Class="pa-3">
         <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
-            <MudText Typo="Typo.subtitle2">Performance</MudText>
+            <MudTooltip Text="@ChartPeriodTooltip()">
+                <MudText Typo="Typo.subtitle2" Style="cursor:help;">Performance</MudText>
+            </MudTooltip>
             <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
                 <MudButton Style="@SelectedButtonStyle(_chartPeriod == "7d")" OnClick="@(() => SetChartPeriodAsync("7d"))">7D</MudButton>
                 <MudButton Style="@SelectedButtonStyle(_chartPeriod == "30d")" OnClick="@(() => SetChartPeriodAsync("30d"))">30D</MudButton>
@@ -114,6 +116,17 @@
             _loadedForApiKeyId = ApiKeyId;
             await Task.WhenAll(LoadBalanceAsync(), LoadPerformanceAsync(), LoadChartAsync());
         }
+    }
+
+    // Explains the "Total Profit" tile (all-time) vs. this chart (rolling window, today excluded - see
+    // FuturesController.GetPerformanceChartAsync's own "Yesterday, not today" comment) not matching -
+    // reported live as a confusing discrepancy on an account with real history older than the chart's
+    // window. A tooltip rather than changing either number's own meaning - both are already correct for
+    // what they represent, they just cover different time spans.
+    private string ChartPeriodTooltip()
+    {
+        var days = _chartPeriod switch { "7d" => 7, "90d" => 90, _ => 30 };
+        return $"Profit der letzten {days} Tage (exklusive heute)";
     }
 
     private async Task SetChartPeriodAsync(string period)

@@ -36,5 +36,11 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
 
         /// <summary>True when copying is stopped just for this (symbol, side) - toggled via the "Stop copying" row button, independent of the whole link's Enabled/CopyingStopped state.</summary>
         public bool IsCopyingStopped { get; set; }
+
+        /// <summary>Set when the most recent copy attempt for this row was rejected by one of the link's
+        /// optional copy-rules and can still be force-copied via the "Trotzdem kopieren" button - null for
+        /// every other case (in sync, already open, or rejected for a different, non-rule reason).</summary>
+        public int? ForceCopyableTradeId { get; set; }
+        public string? ForceCopyReasonCode { get; set; }
     }
 }

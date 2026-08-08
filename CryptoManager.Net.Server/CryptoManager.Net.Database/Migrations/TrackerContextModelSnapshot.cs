@@ -176,6 +176,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("decimal(18,8)");
 
+                    b.Property<bool>("HideNonTradableSymbols")
+                        .HasColumnType("bit");
+
                     b.Property<decimal?>("MaxLeverage")
                         .HasPrecision(9, 2)
                         .HasColumnType("decimal(9,2)");
@@ -576,6 +579,10 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<decimal>("ExitPrice")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("Leverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
 
                     b.Property<decimal?>("OpenFee")
                         .HasPrecision(28, 8)
@@ -1034,6 +1041,10 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<string>("Exchange")
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal?>("ForeignFeePct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
 
                     b.Property<bool>("Invalid")
                         .HasColumnType("bit");
