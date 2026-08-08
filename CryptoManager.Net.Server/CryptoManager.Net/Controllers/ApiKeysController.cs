@@ -46,7 +46,8 @@ namespace CryptoManager.Net.Controllers
                 Exchange = x.Exchange,
                 Environment = x.Environment!,
                 Key = x.Key,
-                Invalid = x.Invalid
+                Invalid = x.Invalid,
+                ForeignFeePct = x.ForeignFeePct
             }));
         }
 
@@ -79,7 +80,8 @@ namespace CryptoManager.Net.Controllers
                 Environment = request.Environment ?? TradeEnvironmentNames.Live,
                 Key = request.Key,
                 Secret = secret,
-                Pass = request.Pass
+                Pass = request.Pass,
+                ForeignFeePct = request.ForeignFeePct
             };
             _dbContext.UserApiKeys.Add(newKey);
             await _dbContext.SaveChangesAsync();
@@ -286,6 +288,7 @@ namespace CryptoManager.Net.Controllers
             existingKey.Key = request.Key;
             existingKey.Secret = secret;
             existingKey.Pass = request.Pass;
+            existingKey.ForeignFeePct = request.ForeignFeePct;
             existingKey.Invalid = false; // Reset invalid flag when updating
 
             await _dbContext.SaveChangesAsync();

@@ -1127,22 +1127,40 @@ namespace CryptoManager.Net.Controllers
             var todayUtc = DateTime.UtcNow.Date;
             var groupAgeDays = Math.Max(1, (todayUtc - group.CreatedAt.Date).Days);
 
+            // Master is always exactly one account regardless of the childAccountId filter; Child can span
+            // every link in the group when no filter is given, so that side needs a per-link fee lookup -
+            // see ProfitFeeCalculator's own doc comment for why this must be applied per-trade, not to the
+            // final summed total.
+            var masterAccount = await _accountResolver.ResolveAsync(UserId, group.MasterAccountId);
+            var feeByLinkId = new Dictionary<int, decimal?>();
+            if (linkId != null)
+            {
+                var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId!.Value);
+                feeByLinkId[linkId.Value] = childAccount?.ForeignFeePct;
+            }
+            else
+            {
+                var feeByChildAccountId = await _accountResolver.GetForeignFeePctsAsync(UserId, group.Links.Select(x => x.ChildAccountId));
+                foreach (var l in group.Links)
+                    feeByLinkId[l.Id] = feeByChildAccountId.GetValueOrDefault(l.ChildAccountId);
+            }
+
             var childClosedQuery = _dbContext.CopyTrades
                 .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId && x.RealizedPnl != null);
             if (linkId != null)
                 childClosedQuery = childClosedQuery.Where(x => x.CopyLinkId == linkId.Value);
             var childClosed = await childClosedQuery
-                .Select(x => new { x.RealizedPnl, x.ChildEntryPrice, x.ChildQty, x.LastRealizedAt })
+                .Select(x => new { x.CopyLinkId, x.RealizedPnl, x.ChildEntryPrice, x.ChildQty, x.LastRealizedAt })
                 .ToListAsync();
             var (childSinceStartAbs, childSinceStartPct, childTodayAbs, childTodayPct) = SummarizePerformance(
-                childClosed.Select(x => (x.RealizedPnl!.Value, (x.ChildEntryPrice ?? 0m) * x.ChildQty, x.LastRealizedAt)), todayUtc);
+                childClosed.Select(x => (ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, feeByLinkId[x.CopyLinkId]), (x.ChildEntryPrice ?? 0m) * x.ChildQty, x.LastRealizedAt)), todayUtc);
 
             var masterClosed = await _dbContext.MasterTrades
                 .Where(x => x.CopyGroupId == id && x.RealizedPnl != null)
                 .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.LastRealizedAt })
                 .ToListAsync();
             var (masterSinceStartAbs, masterSinceStartPct, masterTodayAbs, masterTodayPct) = SummarizePerformance(
-                masterClosed.Select(x => (x.RealizedPnl!.Value, x.EntryPrice * x.Qty, x.LastRealizedAt)), todayUtc);
+                masterClosed.Select(x => (ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, masterAccount?.ForeignFeePct), x.EntryPrice * x.Qty, x.LastRealizedAt)), todayUtc);
 
             return ApiResult<ApiCopyGroupPerformance>.Ok(new ApiCopyGroupPerformance
             {
@@ -1224,27 +1242,45 @@ namespace CryptoManager.Net.Controllers
                     break;
             }
 
+            // Same Master-single/Child-per-link fee resolution as GetPerformanceAsync above.
+            var masterAccount = await _accountResolver.ResolveAsync(UserId, group.MasterAccountId);
+            var feeByLinkId = new Dictionary<int, decimal?>();
+            if (linkId != null)
+            {
+                var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId!.Value);
+                feeByLinkId[linkId.Value] = childAccount?.ForeignFeePct;
+            }
+            else
+            {
+                var feeByChildAccountId = await _accountResolver.GetForeignFeePctsAsync(UserId, group.Links.Select(x => x.ChildAccountId));
+                foreach (var l in group.Links)
+                    feeByLinkId[l.Id] = feeByChildAccountId.GetValueOrDefault(l.ChildAccountId);
+            }
+
             var childDailyQuery = _dbContext.CopyTrades
                 .Where(x => x.CopyLink.CopyGroupId == id && x.CopyLink.CopyGroup.UserId == UserId
                     && x.RealizedPnl != null && x.LastRealizedAt != null
                     && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate);
             if (linkId != null)
                 childDailyQuery = childDailyQuery.Where(x => x.CopyLinkId == linkId.Value);
-            var childDaily = await childDailyQuery
-                .GroupBy(x => x.LastRealizedAt!.Value.Date)
-                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl!.Value) })
+            // Materialized first (rather than summing inside the EF query) so the fee can be applied per
+            // trade before grouping - see ProfitFeeCalculator's own doc comment.
+            var childRows = await childDailyQuery
+                .Select(x => new { x.CopyLinkId, x.LastRealizedAt, x.RealizedPnl })
                 .ToListAsync();
+            var childByDate = childRows
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, feeByLinkId[x.CopyLinkId])));
 
-            var masterDaily = await _dbContext.MasterTrades
+            var masterRows = await _dbContext.MasterTrades
                 .Where(x => x.CopyGroupId == id
                     && x.RealizedPnl != null && x.LastRealizedAt != null
                     && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
-                .GroupBy(x => x.LastRealizedAt!.Value.Date)
-                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl!.Value) })
+                .Select(x => new { x.LastRealizedAt, x.RealizedPnl })
                 .ToListAsync();
-
-            var childByDate = childDaily.ToDictionary(x => x.Date, x => x.Total);
-            var masterByDate = masterDaily.ToDictionary(x => x.Date, x => x.Total);
+            var masterByDate = masterRows
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, masterAccount?.ForeignFeePct)));
 
             var dates = new List<DateTime>();
             var masterCumulative = new List<decimal>();
@@ -1328,12 +1364,16 @@ namespace CryptoManager.Net.Controllers
             var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var endDate = startDate.AddMonths(1).AddDays(-1);
 
-            var days = await _dbContext.CopyTrades
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            var rows = await _dbContext.CopyTrades
                 .Where(x => x.CopyLinkId == link!.Id && x.RealizedPnl != null && x.LastRealizedAt != null
                     && x.LastRealizedAt.Value.Date >= startDate && x.LastRealizedAt.Value.Date <= endDate)
-                .GroupBy(x => x.LastRealizedAt!.Value.Date)
-                .Select(g => new ApiCopyChildCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl!.Value) })
+                .Select(x => new { x.LastRealizedAt, x.RealizedPnl })
                 .ToListAsync();
+            var days = rows
+                .GroupBy(x => x.LastRealizedAt!.Value.Date)
+                .Select(g => new ApiCopyChildCalendarDay { Date = g.Key, RealizedPnl = g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, childAccount?.ForeignFeePct)) })
+                .ToList();
 
             return ApiResult<IEnumerable<ApiCopyChildCalendarDay>>.Ok(days);
         }
@@ -1360,10 +1400,12 @@ namespace CryptoManager.Net.Controllers
             if (startDate != null)
                 query = query.Where(x => x.LastRealizedAt!.Value.Date >= startDate.Value);
 
-            var bySymbol = await query
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            var rows = await query.Select(x => new { x.Symbol, x.RealizedPnl }).ToListAsync();
+            var bySymbol = rows
                 .GroupBy(x => x.Symbol)
-                .Select(g => new ApiCopyChildSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl!.Value) })
-                .ToListAsync();
+                .Select(g => new ApiCopyChildSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl!.Value, childAccount?.ForeignFeePct)) })
+                .ToList();
 
             return ApiResult<IEnumerable<ApiCopyChildSymbolPnl>>.Ok(bySymbol.OrderByDescending(x => Math.Abs(x.RealizedPnl)));
         }
@@ -1469,7 +1511,7 @@ namespace CryptoManager.Net.Controllers
                 }
             }
 
-            var items = pageRows.Select(x => BuildReconciliationRow(x.Master, x.Child, masterFeesBySymbol, childFeesBySymbol, link!.Factor)).ToList();
+            var items = pageRows.Select(x => BuildReconciliationRow(x.Master, x.Child, masterFeesBySymbol, childFeesBySymbol, link!.Factor, masterAccount?.ForeignFeePct, childAccount?.ForeignFeePct)).ToList();
 
             return ApiResult<ApiCopyReconciliationPage>.Ok(new ApiCopyReconciliationPage { Items = items, HasMore = hasMore });
         }
@@ -1533,12 +1575,20 @@ namespace CryptoManager.Net.Controllers
         }
 
         private static ApiCopyReconciliationRow BuildReconciliationRow(MasterTrade? master, CopyTrade? child,
-            Dictionary<string, IReadOnlyDictionary<string, decimal>> masterFeesBySymbol, Dictionary<string, IReadOnlyDictionary<string, decimal>> childFeesBySymbol, decimal factor)
+            Dictionary<string, IReadOnlyDictionary<string, decimal>> masterFeesBySymbol, Dictionary<string, IReadOnlyDictionary<string, decimal>> childFeesBySymbol, decimal factor,
+            decimal? masterFeePct, decimal? childFeePct)
         {
+            // Fee-adjusted (ProfitFeeCalculator.Apply) for what's actually displayed - Pct is derived from
+            // the adjusted Abs value too, so the two columns never disagree. The RAW master?.RealizedPnl/
+            // child?.RealizedPnl still goes into ComputeStatus below - that comparison exists to catch a
+            // genuine Master-vs-Child execution mismatch and must not be confused by an unrelated fee cut.
+            decimal? masterProfitAbs = master?.RealizedPnl != null ? ProfitFeeCalculator.Apply(master.RealizedPnl.Value, masterFeePct) : null;
+            decimal? childProfitAbs = child?.RealizedPnl != null ? ProfitFeeCalculator.Apply(child.RealizedPnl.Value, childFeePct) : null;
+
             decimal? masterValue = master?.ExitPrice != null ? master.Qty * master.ExitPrice.Value : null;
             var masterNotional = master != null ? master.EntryPrice * master.Qty : 0m;
-            decimal? masterProfitPct = master?.RealizedPnl != null && masterNotional != 0
-                ? master.RealizedPnl.Value / masterNotional * 100m
+            decimal? masterProfitPct = masterProfitAbs != null && masterNotional != 0
+                ? masterProfitAbs.Value / masterNotional * 100m
                 : null;
 
             decimal? masterFees = null;
@@ -1548,8 +1598,8 @@ namespace CryptoManager.Net.Controllers
 
             decimal? childValue = child?.ChildExitPrice != null ? child.ChildQty * child.ChildExitPrice.Value : null;
             var childNotional = child?.ChildEntryPrice != null ? child.ChildEntryPrice.Value * child.ChildQty : 0m;
-            decimal? childProfitPct = child?.RealizedPnl != null && childNotional != 0
-                ? child.RealizedPnl.Value / childNotional * 100m
+            decimal? childProfitPct = childProfitAbs != null && childNotional != 0
+                ? childProfitAbs.Value / childNotional * 100m
                 : null;
 
             decimal? childFees = null;
@@ -1567,7 +1617,7 @@ namespace CryptoManager.Net.Controllers
                 MasterStatus = master?.Status.ToString(),
                 MasterQty = master?.Qty,
                 MasterValue = masterValue,
-                MasterProfitAbs = master?.RealizedPnl,
+                MasterProfitAbs = masterProfitAbs,
                 MasterProfitPct = masterProfitPct,
                 MasterFeesUsdt = masterFees,
                 MasterFeesApproximate = masterFeesApproximate,
@@ -1578,7 +1628,7 @@ namespace CryptoManager.Net.Controllers
                 ChildStatus = child?.Status.ToString(),
                 ChildQty = child?.ChildQty,
                 ChildValue = childValue,
-                ChildProfitAbs = child?.RealizedPnl,
+                ChildProfitAbs = childProfitAbs,
                 ChildProfitPct = childProfitPct,
                 ChildFeesUsdt = childFees,
                 ChildClosedAt = child?.ClosedAt,

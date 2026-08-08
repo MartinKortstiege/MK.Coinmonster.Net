@@ -132,6 +132,49 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task GetPnlHistoryAsync_MasterForeignFeePct_ReducesMasterProfitAbsAndPctOnly_ChildAndStatusUnaffected()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link, masterAccountId, _) = await SeedGroupWithLinkAsync(db, userId: 1);
+            (await db.UserApiKeys.FindAsync(masterAccountId))!.ForeignFeePct = 20m;
+            await db.SaveChangesAsync();
+
+            // Entry 50000, Exit 51000, Qty 1 -> RealizedPnl 1000 on both sides (a real, matching close).
+            db.MasterTrades.Add(ClosedMaster(group.Id, "m1", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow));
+            db.CopyTrades.Add(ClosedChild(link.Id, "m1", "BTCUSDT", 1m, 50000m, 51000m, 1000m, DateTime.UtcNow));
+            await db.SaveChangesAsync();
+
+            var (controller, _) = CreateController(db, userId: 1);
+            var result = await controller.GetPnlHistoryAsync(group.Id, link.ChildAccountId);
+
+            var row = result.Data!.Items.Single();
+            Assert.That(row.MasterProfitAbs, Is.EqualTo(800m), "Master's own fee should cut its displayed profit");
+            Assert.That(row.MasterProfitPct, Is.EqualTo(800m / 50000m * 100m).Within(0.0001m), "Pct must be derived from the fee-adjusted Abs, not the raw one");
+            Assert.That(row.ChildProfitAbs, Is.EqualTo(1000m), "Child has no fee configured - must stay untouched");
+            // The fee is a display-only concern - Master and Child fills genuinely matched, so the
+            // reconciliation status must still read Green, not be confused by the unrelated fee cut.
+            Assert.That(row.Status, Is.EqualTo(CopyReconciliationStatus.Green));
+        }
+
+        [Test]
+        public async Task GetPnlHistoryAsync_MasterForeignFeePct_LosingTrade_ProfitAbsUnaffected()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link, masterAccountId, _) = await SeedGroupWithLinkAsync(db, userId: 1);
+            (await db.UserApiKeys.FindAsync(masterAccountId))!.ForeignFeePct = 20m;
+            await db.SaveChangesAsync();
+
+            db.MasterTrades.Add(ClosedMaster(group.Id, "m1", "BTCUSDT", 1m, 50000m, 49000m, -1000m, DateTime.UtcNow));
+            await db.SaveChangesAsync();
+
+            var (controller, _) = CreateController(db, userId: 1);
+            var result = await controller.GetPnlHistoryAsync(group.Id, link.ChildAccountId);
+
+            var row = result.Data!.Items.Single();
+            Assert.That(row.MasterProfitAbs, Is.EqualTo(-1000m));
+        }
+
+        [Test]
         public async Task GetPnlHistoryAsync_MasterTradeWithNoChildMirror_YellowRowWithChildSideAbsent()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();

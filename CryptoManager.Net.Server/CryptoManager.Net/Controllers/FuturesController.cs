@@ -170,12 +170,12 @@ namespace CryptoManager.Net.Controllers
                 .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.CloseTime })
                 .ToListAsync(ct);
 
-            var sinceStartAbs = closed.Sum(x => x.RealizedPnl);
+            var sinceStartAbs = closed.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, account!.ForeignFeePct));
             var sinceStartNotional = closed.Sum(x => x.EntryPrice * x.Qty);
             var sinceStartPct = sinceStartNotional > 0 ? sinceStartAbs / sinceStartNotional * 100m : (decimal?)null;
 
             var today = closed.Where(x => x.CloseTime >= todayUtc).ToList();
-            var todayAbs = today.Sum(x => x.RealizedPnl);
+            var todayAbs = today.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, account!.ForeignFeePct));
             var todayNotional = today.Sum(x => x.EntryPrice * x.Qty);
             var todayPct = todayNotional > 0 ? todayAbs / todayNotional * 100m : (decimal?)null;
 
@@ -237,7 +237,7 @@ namespace CryptoManager.Net.Controllers
                     break;
             }
 
-            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, account!.ForeignFeePct, ct);
 
             var dates = new List<DateTime>();
             var cumulative = new List<decimal>();
@@ -270,23 +270,28 @@ namespace CryptoManager.Net.Controllers
             var startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var endDate = startDate.AddMonths(1).AddDays(-1);
 
-            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, ct);
+            var byDate = await GetDailyRealizedPnlAsync(id, startDate, endDate, account!.ForeignFeePct, ct);
 
             return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(byDate.Select(x => new ApiFuturesCalendarDay { Date = x.Key, RealizedPnl = x.Value }));
         }
 
         // Single source of truth for "closed-trade PnL grouped by day" - both the Trading Calendar and the
         // Performance Chart's cumulative total (and the number displayed above it) are built from this exact
-        // query, so the two views can never again disagree on what a given day's PnL was.
-        private async Task<Dictionary<DateTime, decimal>> GetDailyRealizedPnlAsync(int id, DateTime startDate, DateTime endDate, CancellationToken ct)
+        // query, so the two views can never again disagree on what a given day's PnL was. Materializes the
+        // raw rows first (rather than summing inside the EF query) so ProfitFeeCalculator.Apply can be
+        // applied per-trade before grouping - matches GetPerformanceAsync's own established shape in this
+        // same file, and per-trade-then-sum is the only correct order once a fee is in play (see
+        // ProfitFeeCalculator's own doc comment).
+        private async Task<Dictionary<DateTime, decimal>> GetDailyRealizedPnlAsync(int id, DateTime startDate, DateTime endDate, decimal? feePct, CancellationToken ct)
         {
-            var days = await _dbContext.FuturesTrades
+            var rows = await _dbContext.FuturesTrades
                 .Where(x => x.UserApiKeyId == id && x.CloseTime.Date >= startDate && x.CloseTime.Date <= endDate)
-                .GroupBy(x => x.CloseTime.Date)
-                .Select(g => new { Date = g.Key, Total = g.Sum(x => x.RealizedPnl) })
+                .Select(x => new { x.CloseTime, x.RealizedPnl })
                 .ToListAsync(ct);
 
-            return days.ToDictionary(x => x.Date, x => x.Total);
+            return rows
+                .GroupBy(x => x.CloseTime.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, feePct)));
         }
 
         [HttpGet("apikeys/{id}/pnl-by-symbol")]
@@ -312,10 +317,13 @@ namespace CryptoManager.Net.Controllers
             if (startDate != null)
                 query = query.Where(x => x.CloseTime.Date >= startDate.Value);
 
-            var bySymbol = await query
+            // Materialized first, same reasoning as GetDailyRealizedPnlAsync - a fee has to be applied per
+            // trade before grouping, not to the already-summed total.
+            var rows = await query.Select(x => new { x.Symbol, x.RealizedPnl }).ToListAsync(ct);
+            var bySymbol = rows
                 .GroupBy(x => x.Symbol)
-                .Select(g => new ApiFuturesSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => x.RealizedPnl) })
-                .ToListAsync(ct);
+                .Select(g => new ApiFuturesSymbolPnl { Symbol = g.Key, RealizedPnl = g.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, account!.ForeignFeePct)) })
+                .ToList();
 
             return ApiResult<IEnumerable<ApiFuturesSymbolPnl>>.Ok(bySymbol.OrderByDescending(x => Math.Abs(x.RealizedPnl)));
         }
@@ -393,6 +401,7 @@ namespace CryptoManager.Net.Controllers
 
             var ids = accounts.Select(x => x.Id).ToList();
             var namesById = accounts.ToDictionary(x => x.Id, x => x.Name);
+            var feeByAccountId = accounts.ToDictionary(x => x.Id, x => x.ForeignFeePct);
 
             var closedQuery = _dbContext.FuturesTrades.Where(x => ids.Contains(x.UserApiKeyId));
             var totalClosed = await closedQuery.CountAsync(ct);
@@ -413,8 +422,8 @@ namespace CryptoManager.Net.Controllers
                 PositionSide = x.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long,
                 Qty = x.Qty,
                 Value = x.Qty * x.ExitPrice,
-                ProfitAbs = x.RealizedPnl,
-                ProfitPct = x.EntryPrice * x.Qty > 0 ? x.RealizedPnl / (x.EntryPrice * x.Qty) * 100m : null,
+                ProfitAbs = ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]),
+                ProfitPct = x.EntryPrice * x.Qty > 0 ? ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]) / (x.EntryPrice * x.Qty) * 100m : null,
                 OpenFee = x.OpenFee,
                 CloseFee = x.CloseFee,
                 OpenTime = x.OpenTime,

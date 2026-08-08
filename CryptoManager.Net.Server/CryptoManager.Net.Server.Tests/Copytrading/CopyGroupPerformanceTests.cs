@@ -130,6 +130,46 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task GetPerformanceAsync_MasterForeignFeePct_ReducesGainsOnly_ChildUnaffected()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link) = await SeedGroupWithLinkAsync(db, userId: 1);
+            (await db.UserApiKeys.FindAsync(group.MasterAccountId))!.ForeignFeePct = 20m;
+
+            db.MasterTrades.AddRange(
+                new MasterTrade { CopyGroupId = group.Id, ExchangeOrderId = "mo1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Side = SharedOrderSide.Buy, PositionSide = SharedPositionSide.Long, Qty = 1m, EntryPrice = 50000m, ExitPrice = 51000m, RealizedPnl = 1000m, LastRealizedAt = DateTime.UtcNow, Status = MasterTradeStatus.Closed, CreatedAt = DateTime.UtcNow.AddDays(-1), ClosedAt = DateTime.UtcNow },
+                new MasterTrade { CopyGroupId = group.Id, ExchangeOrderId = "mo2", Symbol = "ETHUSDT", BaseAsset = "ETH", QuoteAsset = "USDT", Side = SharedOrderSide.Sell, PositionSide = SharedPositionSide.Short, Qty = 1m, EntryPrice = 3000m, ExitPrice = 3500m, RealizedPnl = -500m, LastRealizedAt = DateTime.UtcNow, Status = MasterTradeStatus.Closed, CreatedAt = DateTime.UtcNow.AddDays(-1), ClosedAt = DateTime.UtcNow });
+            db.CopyTrades.Add(new CopyTrade { CopyLinkId = link.Id, MasterOrderId = "mo1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 1m, ChildQty = 1m, ChildEntryPrice = 50000m, Status = CopyTradeStatus.Closed, RealizedPnl = 1000m, LastRealizedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var controller = CreateController(db, userId: 1);
+            var result = await controller.GetPerformanceAsync(group.Id);
+
+            // Per-trade-before-sum: (1000 * 0.8) + (-500) = 300, NOT (1000-500)*0.8 = 400.
+            Assert.That(result.Data!.MasterSinceStartAbs, Is.EqualTo(300m));
+            Assert.That(result.Data!.ChildSinceStartAbs, Is.EqualTo(1000m), "Child has no fee configured - must stay untouched");
+        }
+
+        [Test]
+        public async Task GetPerformanceAsync_ChildForeignFeePct_ReducesGainsOnly_MasterUnaffected()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (group, link) = await SeedGroupWithLinkAsync(db, userId: 1);
+            (await db.UserApiKeys.FindAsync(link.ChildAccountId))!.ForeignFeePct = 25m;
+
+            db.CopyTrades.AddRange(
+                new CopyTrade { CopyLinkId = link.Id, MasterOrderId = "m1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 1m, ChildQty = 1m, ChildEntryPrice = 50000m, Status = CopyTradeStatus.Closed, RealizedPnl = 400m, LastRealizedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow },
+                new CopyTrade { CopyLinkId = link.Id, MasterOrderId = "m2", Symbol = "ETHUSDT", BaseAsset = "ETH", QuoteAsset = "USDT", Side = SharedOrderSide.Sell, MasterQty = 1m, MasterEntryPrice = 1m, ChildQty = 1m, ChildEntryPrice = 3000m, Status = CopyTradeStatus.Closed, RealizedPnl = -100m, LastRealizedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var controller = CreateController(db, userId: 1);
+            var result = await controller.GetPerformanceAsync(group.Id, childAccountId: link.ChildAccountId);
+
+            // 400 * 0.75 + (-100) = 200
+            Assert.That(result.Data!.ChildSinceStartAbs, Is.EqualTo(200m));
+        }
+
+        [Test]
         public async Task GetPerformanceChartAsync_SevenDay_ReturnsCumulativeGapFilledSeries()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();

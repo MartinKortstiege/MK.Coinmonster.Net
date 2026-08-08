@@ -100,6 +100,46 @@ namespace CryptoManager.Net.Server.Tests.Futures
         }
 
         [Test]
+        public async Task GetPerformanceAsync_ForeignFeePct_ReducesGainsOnly_AppliedPerTradeBeforeSumming()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var account = await SeedAccountAsync(db);
+            account.ForeignFeePct = 20m;
+            await db.SaveChangesAsync();
+            var (controller, state) = CreateController(db, userId: 1);
+            state.ClosedPnlByAccountId[account.Id] = new List<ClosedPnlEntry>
+            {
+                Entry("o1", "BTCUSDT", 100m, DateTime.UtcNow.AddDays(-5)), // gain -> reduced to 80
+                Entry("o2", "ETHUSDT", -50m, DateTime.UtcNow.AddDays(-5)) // loss -> untouched
+            };
+
+            var result = await controller.GetPerformanceAsync(account.Id);
+
+            // Per-trade-before-sum: 80 + (-50) = 30, NOT (100-50)*0.8 = 40.
+            Assert.That(result.Data!.SinceStartAbs, Is.EqualTo(30m));
+        }
+
+        [Test]
+        public async Task GetPnlBySymbolAsync_ForeignFeePct_ReducesGainsOnly()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var account = await SeedAccountAsync(db);
+            account.ForeignFeePct = 20m;
+            await db.SaveChangesAsync();
+            var (controller, state) = CreateController(db, userId: 1);
+            state.ClosedPnlByAccountId[account.Id] = new List<ClosedPnlEntry>
+            {
+                Entry("o1", "BTCUSDT", 100m, DateTime.UtcNow),
+                Entry("o2", "ETHUSDT", -50m, DateTime.UtcNow)
+            };
+
+            var result = await controller.GetPnlBySymbolAsync(account.Id, period: "all");
+
+            Assert.That(result.Data!.Single(x => x.Symbol == "BTCUSDT").RealizedPnl, Is.EqualTo(80m));
+            Assert.That(result.Data!.Single(x => x.Symbol == "ETHUSDT").RealizedPnl, Is.EqualTo(-50m));
+        }
+
+        [Test]
         public async Task GetPnlHistoryAsync_OnlyClosedRows_OrderHistoryAlsoIncludesOpenPosition()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
