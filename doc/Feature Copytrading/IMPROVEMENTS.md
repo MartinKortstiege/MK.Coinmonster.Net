@@ -139,6 +139,20 @@ they came up investigating the live case:
 
 ### Nice to have
 
+- **Copytrading's `MasterTrade.RealizedPnl`/`CopyTrade.RealizedPnl` are gross, not net of trading fees** -
+  `MasterTradeTracker.HandleExitFilledAsync`/`CopyTradeExecutor.HandleExitFilledAsync` both compute
+  `(exitPrice - entryPrice) * qty * direction` directly, with no fee subtraction at all, for any exchange.
+  Discovered while fixing a related-but-separate bug on the plain (non-Copytrading) Futures dashboard: Bitget's
+  closed-position API returns a `NetProfit` field distinct from the gross `ProfitAndLoss` one, and that
+  dashboard was reading the wrong one (see `CheckExchangeApiImplementation.md`'s 2026-08-08 resolved
+  incident) - fixed there since that dashboard sources PnL straight from the exchange's own closed-PnL
+  endpoint. Copytrading's numbers don't have that specific bug (they never call that endpoint at all, they
+  compute PnL themselves from tracked fill prices), but they share the same *end result*: what's displayed
+  isn't the real, fee-adjusted take-home profit. `CopyController.BuildReconciliationRow` already does a live
+  per-symbol fee lookup for the reconciliation table's separate "Fees" column - fully netting `RealizedPnl`
+  itself would mean subtracting that same fee data from the stored/displayed PnL number too, not just showing
+  it alongside. Not started.
+
 ## Cross-cutting / pre-existing repo notes (not caused by this work, but discovered along the way)
 
 - **`ExchangeSymbol.PriceStep` is silently never populated.** `SymbolsProcessService`'s bulk-upsert

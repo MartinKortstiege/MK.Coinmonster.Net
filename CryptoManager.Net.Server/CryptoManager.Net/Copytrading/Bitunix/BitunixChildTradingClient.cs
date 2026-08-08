@@ -342,7 +342,8 @@ namespace CryptoManager.Net.Copytrading.Bitunix
                 null,
                 x.Fee,
                 x.CreateTime ?? DateTime.UtcNow,
-                x.UpdateTime ?? DateTime.UtcNow)).ToList();
+                x.UpdateTime ?? DateTime.UtcNow,
+                x.Leverage)).ToList();
 
             var nextCursor = result.Data.Positions.Length >= limit ? (skip + limit).ToString() : null;
             return (items, nextCursor);

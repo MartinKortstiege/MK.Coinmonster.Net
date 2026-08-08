@@ -537,7 +537,8 @@ namespace CryptoManager.Net.Copytrading
                     x.OpenFee,
                     x.CloseFee,
                     x.CreateTime,
-                    x.UpdateTime)).ToList();
+                    x.UpdateTime,
+                    x.Leverage)).ToList();
 
                 return (items, result.Data.NextPageCursor);
             }
@@ -546,17 +547,20 @@ namespace CryptoManager.Net.Copytrading
             {
                 // Bitget-native closed-position history (FuturesApiV2.GetPositionHistoryAsync) - no shared
                 // "closed PnL history" concept exists in CryptoExchange.Net at all, same as Bybit.
-                // UNVERIFIED LIVE, two assumptions that must be confirmed against a real account before
-                // trusting this for the Futures Dashboard:
-                // 1. idLessThan is Bitget's own descending-ID pagination cursor - passed straight through as
-                //    this method's opaque `cursor` string. Unconfirmed whether repeatedly calling with the
-                //    returned EndId actually walks the full [startTime, endTime] range the same way Bybit's
-                //    NextPageCursor does, or whether Bitget's endpoint has its own version of Bybit's
-                //    silent-7-day-default quirk (see FuturesTradeSyncService's MaxQueryWindow comment).
-                // 2. ProfitAndLoss is assumed GROSS (matching this app's established gross-PnL convention -
-                //    see FuturesController) as opposed to NetProfit, which is likely already fee-netted.
-                //    Confirm this before trusting it - this is exactly the mistake already made and
-                //    reverted once for Bybit (see FuturesController.cs git history).
+                //
+                // CONFIRMED LIVE (2026-08-08, real Bitget Demo account, NEARUSDT/DOGEUSDT positions):
+                // unlike Bybit (where the raw ClosedPnl field already matches Bybit's own dashboard, see the
+                // comment on that branch above), Bitget's `ProfitAndLoss` is GROSS and does NOT match what
+                // Bitget's own UI shows - `NetProfit` (ProfitAndLoss minus OpenFee/CloseFee/funding) does.
+                // Reported live: our P&L table showed 6.024/3.339 for two trades where Bitget's own dashboard
+                // showed 4.0873/2.5811 - exactly ProfitAndLoss vs NetProfit for the same two positions.
+                // Using NetProfit here, not ProfitAndLoss.
+                //
+                // idLessThan pagination (Bitget's own descending-ID cursor, passed straight through as this
+                // method's opaque `cursor` string) is still UNVERIFIED - unconfirmed whether repeatedly
+                // calling with the returned EndId actually walks the full [startTime, endTime] range the same
+                // way Bybit's NextPageCursor does, or whether Bitget's endpoint has its own version of Bybit's
+                // silent-7-day-default quirk (see FuturesTradeSyncService's MaxQueryWindow comment).
                 var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionHistoryAsync(BitgetProductTypeV2.UsdtFutures, null, startTime, endTime, cursor, 100, ct);
                 if (!result.Success)
                 {
@@ -567,6 +571,33 @@ namespace CryptoManager.Net.Copytrading
                 _logger.LogInformation("GetClosedPnlAsync (Bitget) account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
                     _account.Id, startTime, endTime, cursor, result.Data.Entries.Length, result.Data.EndId);
 
+                // Bitget's closed-position history has no leverage field at all (confirmed live, see the
+                // comment above) - the account/leverage endpoint (FuturesApiV2.Account.GetBalanceAsync, one
+                // call per distinct symbol on THIS page) only reports the CURRENT configured leverage, not
+                // what was actually used at the time each position closed. Best-effort and approximate:
+                // wrong if leverage was changed for that symbol since the trade closed, but still far closer
+                // to reality than assuming 1x (today's pre-fix behavior, via ROI% falling back to notional
+                // when Leverage is null). Failures are swallowed per-symbol - a leverage lookup failing must
+                // not break the whole closed-PnL fetch. Only CrossMarginLeverage is used, confirmed live
+                // against real Cross-margin positions (NEARUSDT/DOGEUSDT, matched Bitget's own 5.08% ROI
+                // display exactly) - Isolated-margin positions fall back to null/notional-only below,
+                // IsolatedMarginLongLeverage/IsolatedMarginShortLeverage exist on the same model but are
+                // unverified against a real Isolated position.
+                var leverageBySymbol = new Dictionary<string, decimal?>(StringComparer.OrdinalIgnoreCase);
+                foreach (var symbol in result.Data.Entries.Select(x => x.Symbol).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var balanceResult = await _client.Bitget.FuturesApiV2.Account.GetBalanceAsync(BitgetProductTypeV2.UsdtFutures, symbol, "USDT", ct);
+                        leverageBySymbol[symbol] = balanceResult.Success ? balanceResult.Data.CrossMarginLeverage : null;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "GetClosedPnlAsync (Bitget) account {AccountId}: failed to fetch leverage for symbol {Symbol}", _account.Id, symbol);
+                        leverageBySymbol[symbol] = null;
+                    }
+                }
+
                 var items = result.Data.Entries.Select(x => new ClosedPnlEntry(
                     x.PositionId,
                     x.Symbol,
@@ -574,11 +605,12 @@ namespace CryptoManager.Net.Copytrading
                     x.CloseTotalPosition,
                     x.AverageOpenPrice,
                     x.AverageClosePrice,
-                    x.ProfitAndLoss,
+                    x.NetProfit,
                     x.OpenFee,
                     x.CloseFee,
                     x.CreateTime,
-                    x.UpdateTime)).ToList();
+                    x.UpdateTime,
+                    x.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? null : leverageBySymbol.GetValueOrDefault(x.Symbol))).ToList();
 
                 return (items, result.Data.EndId);
             }

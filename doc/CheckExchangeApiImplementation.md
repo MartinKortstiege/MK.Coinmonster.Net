@@ -177,3 +177,56 @@ from Bybit's own documented behavior, not something that transfers automatically
 Bitget's order-*placement* call but false for its order-*status*/*cancel* calls on the very same exchange.
 Live-test each call independently rather than extending a working exchange-parameter decision from one call
 to a "similar-looking" one.
+
+## 🟢 Resolved: Bitget P&L showed gross RealizedPnl/notional-based ROI% instead of Bitget's own net/margin-based numbers (2026-08-08)
+
+Reported as two separate mismatches against the real Bitget dashboard, same NEARUSDT/DOGEUSDT closed trades:
+first the absolute PnL (6.024/3.339 shown vs. Bitget's 4.0873/2.5811), then the ROI% (0.51% shown vs.
+Bitget's 5.08%).
+
+**Absolute PnL**: `SdkChildTradingClient.GetClosedPnlAsync`'s Bitget branch read `x.ProfitAndLoss` (gross -
+before open/close fees and funding) instead of `x.NetProfit` (same `BitgetPositionHistoryEntry`, already
+netted) - confirmed live via a raw-response diagnostic that `NetProfit` matches Bitget's own dashboard figure
+exactly for both trades. Fixed by switching to `NetProfit`.
+
+**ROI%**: `FuturesController`'s `SinceStartPct`/`TodayPct`/`ProfitPct` all divided RealizedPnl by full
+notional (`EntryPrice * Qty`), not margin (`Notional / Leverage`) - correct only at 1x. Off by exactly the
+leverage factor (10x on this account, 0.51% vs. 5.08% is a ~10:1 ratio). `FuturesTrade` had no `Leverage`
+column at all before this fix. Source availability differs sharply by exchange:
+- **Bybit**: `BybitClosedPnl.Leverage` already exists per-trade in the closed-PnL response - was simply never
+  read. Exact fix, no extra API calls.
+- **Bitunix**: same story, `BitunixPositionHistory.Leverage` exists per-trade already. Exact fix.
+- **Bitget**: confirmed live that `BitgetPositionHistoryEntry` (the closed-position-history model) has **no
+  leverage field at all**, and the SDK has no "get current leverage" endpoint either (only `SetLeverageAsync`).
+  The only available source is `FuturesApiV2.Account.GetBalanceAsync(productType, symbol, marginAsset)` - a
+  **per-symbol, per-request** call (`CrossMarginLeverage`) that reports the exchange's **current** configured
+  leverage, not what was actually in effect when a given historical trade closed. Approximate by necessity;
+  confirmed live it happened to match (NEARUSDT ROI landed on exactly 5.0857% vs. Bitget's 5.08%) since
+  leverage hadn't changed since. Only Cross-margin is wired up (confirmed live); `BitgetFuturesBalance` also
+  exposes `IsolatedMarginLongLeverage`/`IsolatedMarginShortLeverage` but these are unverified against a real
+  Isolated position, so Isolated-margin Bitget trades still fall back to notional-only for now.
+
+`Margin(entryPrice, qty, leverage)` (new `FuturesController` helper) falls back to notional-only whenever
+`Leverage` is null (pre-fix rows, or a branch/margin-mode that can't determine it) - never breaks, just less
+accurate, matching this app's existing tolerance for "approximate when the real number isn't available"
+elsewhere (see the Master-fee lookup in `CopyController.BuildReconciliationRow`).
+
+**Operational note**: fixing the read path doesn't retroactively fix already-persisted `FuturesTrade` rows -
+`FuturesTradeSyncService` dedups by `ExchangeOrderId` and never re-fetches a row it already has, so old rows
+keep their gross/no-leverage values forever unless deleted and re-synced. Deleting `FuturesTrades` for an
+account (safe - it's exchange-recoverable cache, not user-authored data) and re-hitting any dashboard endpoint
+re-populates it correctly. Discovered along the way: **a single transient failure mid-sync (e.g. a slow Bybit
+response tripping the `recv_window` check) discards the ENTIRE sync's progress**, not just that one chunk -
+`FuturesTradeSyncService.SyncAsync` accumulates all fetched rows in one local list and only writes to the DB
+after the full `[startTime, endTime]` loop completes without error. Wiping and resyncing 10 accounts live hit
+this repeatedly (two accounts needed several retries before a clean run got through uninterrupted) - worth
+hardening later (e.g. commit progress per-window instead of all-or-nothing) if a wide backfill like this needs
+to happen again. Also confirmed live: Bybit's closed-PnL endpoint hard-rejects `startTime` beyond 2 years back
+("Can't query order earlier than 2 years") - a deliberate lookback beyond that fails outright rather than
+silently truncating.
+
+**Lesson for future exchanges**: "gross vs. net" and "notional vs. margin" are two independent gaps that can
+each differ per exchange, and per field within the same exchange - Bitget needed a different fix for each
+(`NetProfit` field swap vs. a whole new per-symbol API call), while Bybit/Bitunix needed no new data source
+for either, just reading fields that were already there. Never assume a fix verified on one exchange (or even
+one field of one exchange) generalizes - check each number against that exchange's own UI independently.

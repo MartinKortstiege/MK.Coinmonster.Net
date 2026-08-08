@@ -88,6 +88,7 @@ namespace CryptoManager.Net.Futures
                                 RealizedPnl = item.RealizedPnl,
                                 OpenFee = item.OpenFee,
                                 CloseFee = item.CloseFee,
+                                Leverage = item.Leverage,
                                 OpenTime = item.OpenTime,
                                 CloseTime = item.CloseTime
                             });

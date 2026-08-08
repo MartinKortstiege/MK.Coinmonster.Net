@@ -167,17 +167,17 @@ namespace CryptoManager.Net.Controllers
 
             var closed = await _dbContext.FuturesTrades
                 .Where(x => x.UserApiKeyId == id)
-                .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.CloseTime })
+                .Select(x => new { x.RealizedPnl, x.EntryPrice, x.Qty, x.Leverage, x.CloseTime })
                 .ToListAsync(ct);
 
             var sinceStartAbs = closed.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, account!.ForeignFeePct));
-            var sinceStartNotional = closed.Sum(x => x.EntryPrice * x.Qty);
-            var sinceStartPct = sinceStartNotional > 0 ? sinceStartAbs / sinceStartNotional * 100m : (decimal?)null;
+            var sinceStartMargin = closed.Sum(x => Margin(x.EntryPrice, x.Qty, x.Leverage));
+            var sinceStartPct = sinceStartMargin > 0 ? sinceStartAbs / sinceStartMargin * 100m : (decimal?)null;
 
             var today = closed.Where(x => x.CloseTime >= todayUtc).ToList();
             var todayAbs = today.Sum(x => ProfitFeeCalculator.Apply(x.RealizedPnl, account!.ForeignFeePct));
-            var todayNotional = today.Sum(x => x.EntryPrice * x.Qty);
-            var todayPct = todayNotional > 0 ? todayAbs / todayNotional * 100m : (decimal?)null;
+            var todayMargin = today.Sum(x => Margin(x.EntryPrice, x.Qty, x.Leverage));
+            var todayPct = todayMargin > 0 ? todayAbs / todayMargin * 100m : (decimal?)null;
 
             return ApiResult<ApiFuturesPerformance>.Ok(new ApiFuturesPerformance
             {
@@ -274,6 +274,15 @@ namespace CryptoManager.Net.Controllers
 
             return ApiResult<IEnumerable<ApiFuturesCalendarDay>>.Ok(byDate.Select(x => new ApiFuturesCalendarDay { Date = x.Key, RealizedPnl = x.Value }));
         }
+
+        // ROI% is return-on-margin, not return-on-notional - a leveraged position's actual capital-at-risk is
+        // Notional/Leverage, not the full Notional. Confirmed live (2026-08-08, Bitget NEARUSDT at 10x): our
+        // ROI showed 0.51% (RealizedPnl/Notional) while Bitget's own dashboard showed 5.08%
+        // (RealizedPnl/Margin) for the exact same trade - off by precisely the leverage factor. Falls back to
+        // notional-only (today's pre-fix behavior) when Leverage is null/unknown/<=0, rather than showing no
+        // % at all - see FuturesTrade.Leverage's own doc comment for which exchanges/branches populate it.
+        private static decimal Margin(decimal entryPrice, decimal qty, decimal? leverage)
+            => leverage is > 0 ? entryPrice * qty / leverage.Value : entryPrice * qty;
 
         // Single source of truth for "closed-trade PnL grouped by day" - both the Trading Calendar and the
         // Performance Chart's cumulative total (and the number displayed above it) are built from this exact
@@ -423,7 +432,7 @@ namespace CryptoManager.Net.Controllers
                 Qty = x.Qty,
                 Value = x.Qty * x.ExitPrice,
                 ProfitAbs = ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]),
-                ProfitPct = x.EntryPrice * x.Qty > 0 ? ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]) / (x.EntryPrice * x.Qty) * 100m : null,
+                ProfitPct = Margin(x.EntryPrice, x.Qty, x.Leverage) > 0 ? ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]) / Margin(x.EntryPrice, x.Qty, x.Leverage) * 100m : null,
                 OpenFee = x.OpenFee,
                 CloseFee = x.CloseFee,
                 OpenTime = x.OpenTime,

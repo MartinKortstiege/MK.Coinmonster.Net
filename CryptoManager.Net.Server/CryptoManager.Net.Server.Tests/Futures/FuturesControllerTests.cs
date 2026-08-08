@@ -39,8 +39,8 @@ namespace CryptoManager.Net.Server.Tests.Futures
             return account;
         }
 
-        private static ClosedPnlEntry Entry(string orderId, string symbol, decimal pnl, DateTime closeTime)
-            => new ClosedPnlEntry(orderId, symbol, SharedOrderSide.Buy, 1m, 100m, 110m, pnl, 0.1m, 0.1m, closeTime.AddMinutes(-30), closeTime);
+        private static ClosedPnlEntry Entry(string orderId, string symbol, decimal pnl, DateTime closeTime, decimal? leverage = null)
+            => new ClosedPnlEntry(orderId, symbol, SharedOrderSide.Buy, 1m, 100m, 110m, pnl, 0.1m, 0.1m, closeTime.AddMinutes(-30), closeTime, leverage);
 
         [Test]
         public async Task ListAccountsAsync_ReturnsOnlyThisUsersNonInvalidKeys()
@@ -97,6 +97,35 @@ namespace CryptoManager.Net.Server.Tests.Futures
             Assert.That(result.Success, Is.True);
             Assert.That(result.Data!.SinceStartAbs, Is.EqualTo(15m));
             Assert.That(result.Data!.TodayAbs, Is.EqualTo(5m));
+        }
+
+        [Test]
+        public async Task GetPerformanceAsync_LeveragedTrade_PctIsReturnOnMarginNotNotional()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var account = await SeedAccountAsync(db);
+            var (controller, state) = CreateController(db, userId: 1);
+            // Entry 100, Qty 1 -> Notional 100. At 10x leverage, Margin = 10. PnL 10 -> 100% ROI on margin,
+            // not the 10% a notional-based calc would (wrongly) show - see Margin's own doc comment for the
+            // live case (Bitget NEARUSDT 10x) this was confirmed against.
+            state.ClosedPnlByAccountId[account.Id] = new List<ClosedPnlEntry> { Entry("o1", "BTCUSDT", 10m, DateTime.UtcNow, leverage: 10m) };
+
+            var result = await controller.GetPerformanceAsync(account.Id);
+
+            Assert.That(result.Data!.SinceStartPct, Is.EqualTo(100m));
+        }
+
+        [Test]
+        public async Task GetPerformanceAsync_NoLeverageKnown_FallsBackToNotionalBasedPct()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var account = await SeedAccountAsync(db);
+            var (controller, state) = CreateController(db, userId: 1);
+            state.ClosedPnlByAccountId[account.Id] = new List<ClosedPnlEntry> { Entry("o1", "BTCUSDT", 10m, DateTime.UtcNow) }; // leverage: null
+
+            var result = await controller.GetPerformanceAsync(account.Id);
+
+            Assert.That(result.Data!.SinceStartPct, Is.EqualTo(10m));
         }
 
         [Test]

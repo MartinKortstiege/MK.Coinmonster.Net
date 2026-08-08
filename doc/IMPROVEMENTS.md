@@ -37,6 +37,7 @@ Bitunix noch keine Copytrading-Anbindung hat — als Fakt festgehalten, aber (no
 
 ### Nice to have
 
+- [Copytrading PnL ist brutto, nicht netto](Feature%20Copytrading/IMPROVEMENTS.md#nice-to-have) *(Copytrading)* — `MasterTrade.RealizedPnl`/`CopyTrade.RealizedPnl` ziehen keine Trading-Gebühren ab (im Gegensatz zum bereits gefixten Futures-Dashboard). Betrifft alle Börsen, nicht nur Bitget.
 - [Cross-cutting / pre-existing repo notes](Feature%20Copytrading/IMPROVEMENTS.md#cross-cutting--pre-existing-repo-notes-not-caused-by-this-work-but-discovered-along-the-way) *(Copytrading)* — reine Code-Qualitäts-/Tech-Debt-Hinweise ohne Nutzerauswirkung (nicht befüllter `PriceStep`, doppelte `IBackgroundService`-Interfaces, ungenutzter `AccountResolver`).
 - [Navigation-Cleanup: versteckte, aber nicht gelöschte Seiten/Controller](Navigation-Cleanup-TODO.md) — alte Dashboard/Home, QuickView, Trading (Assets/Symbols/Exchanges), Open/Closed Orders + Backing-Controller warten auf einen finalen "bestätigt ungenutzt, dann löschen"-Durchgang.
 - [E-Mail-Bestätigung aktuell deaktiviert](Auth-Email-Confirmation-And-Password-Reset.md#status-email-confirmation-is-currently-off-requireemailconfirmation-false) — `RequireEmailConfirmation` wieder auf `true` stellen, sobald SendGrid in einer Umgebung mit echtem API-Key läuft (aktuell nirgends konfiguriert, E-Mails werden nur geloggt statt versendet).

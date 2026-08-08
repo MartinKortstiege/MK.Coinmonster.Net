@@ -580,6 +580,10 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
 
+                    b.Property<decimal?>("Leverage")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
+
                     b.Property<decimal?>("OpenFee")
                         .HasPrecision(28, 8)
                         .HasColumnType("decimal(28,8)");
