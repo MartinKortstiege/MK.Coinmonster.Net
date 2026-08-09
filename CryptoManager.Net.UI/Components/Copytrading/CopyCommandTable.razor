@@ -1,0 +1,107 @@
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject NavigationManager NavigationManager
+@inject CopyService CopyService
+
+<MudTable T="CopyGroupInsight" Items="_sorted" Dense="true" Hover="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true" RowClass="cursor-pointer" OnRowClick="@(x => { if (x.Item != null) OpenPositions(x.Item.Group); })">
+    <HeaderContent>
+        <MudTh><SortHeader TField="SortField" Label="Gruppe" Field="SortField.Name" Current="_sortField" Descending="_sortDescending" OnClick="SetSort" /></MudTh>
+        <MudTh>Börse</MudTh>
+        <MudTh Style="text-align:right"><SortHeader TField="SortField" Label="Heute" Field="SortField.Today" Current="_sortField" Descending="_sortDescending" OnClick="SetSort" /></MudTh>
+        <MudTh Style="text-align:right"><SortHeader TField="SortField" Label="Seit Start" Field="SortField.SinceStart" Current="_sortField" Descending="_sortDescending" OnClick="SetSort" /></MudTh>
+        <MudTh Style="text-align:right"><SortHeader TField="SortField" Label="Offen" Field="SortField.OpenRisk" Current="_sortField" Descending="_sortDescending" OnClick="SetSort" /></MudTh>
+        <MudTh>Sync</MudTh>
+        <MudTh>Fremdgeb.</MudTh>
+        <MudTh Style="text-align:right">Aktion</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Gruppe" Style="font-weight:600;">@context.Group.Name</MudTd>
+        <MudTd DataLabel="Börse" Class="mud-text-secondary">@context.Group.MasterAccountExchange</MudTd>
+        <MudTd DataLabel="Heute" Style="text-align:right;">
+            <ColorVal Value="@(context.Performance?.ChildTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+        </MudTd>
+        <MudTd DataLabel="Seit Start" Style="text-align:right;">@(context.Performance?.ChildSinceStartPct != null ? CopyGroupRatioDisplay.FormatPct(context.Performance.ChildSinceStartPct) : "-")</MudTd>
+        <MudTd DataLabel="Offen" Style="text-align:right;">@(context.Pnl?.ChildUnrealizedPnl != null ? context.Pnl.ChildUnrealizedPnl.Value.ToString("+0.#;-0.#;0") + " USDT" : "-")</MudTd>
+        <MudTd DataLabel="Sync">
+            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                <MudIcon Icon="@CopySyncStatusDisplay.StatusIcon(context.Group.SyncStatus)" Color="@CopySyncStatusDisplay.StatusColor(context.Group.SyncStatus)" Size="Size.Small" />
+                @if (context.Group.OutOfSyncLinksCount > 0)
+                {
+                    <MudText Typo="Typo.caption">@context.Group.OutOfSyncLinksCount offen</MudText>
+                }
+            </MudStack>
+        </MudTd>
+        <MudTd DataLabel="Fremdgeb.">
+            @if (context.MasterForeignFeePct is > 0)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Tertiary" Style="font-weight:600;">@context.MasterForeignFeePct.Value.ToString("0.#")%</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">-</MudText>
+            }
+        </MudTd>
+        <MudTd DataLabel="Aktion" Style="text-align:right;">
+            @if (context.Group.OutOfSyncLinksCount > 0)
+            {
+                <MudButton Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" OnClick="@(() => OpenPositions(context.Group))">Synchronisieren</MudButton>
+            }
+            else if (context.Group.Status == CopyGroupStatus.Paused)
+            {
+                <MudButton Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" OnClick="@(() => Resume(context.Group))">Reaktivieren</MudButton>
+            }
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>Keine Copy-Gruppen konfiguriert</MudText>
+    </NoRecordsContent>
+</MudTable>
+
+@code {
+    [Parameter, EditorRequired]
+    public List<CopyGroupInsight> Insights { get; set; } = new();
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    public enum SortField { Name, Today, SinceStart, OpenRisk }
+
+    private SortField _sortField = SortField.Today;
+    private bool _sortDescending = true;
+    private List<CopyGroupInsight> _sorted = new();
+
+    protected override void OnParametersSet() => Resort();
+
+    private void SetSort(SortField field)
+    {
+        if (_sortField == field)
+            _sortDescending = !_sortDescending;
+        else
+        {
+            _sortField = field;
+            _sortDescending = true;
+        }
+        Resort();
+    }
+
+    private void Resort()
+    {
+        IEnumerable<CopyGroupInsight> query = Insights;
+        query = _sortField switch
+        {
+            SortField.Name => _sortDescending ? query.OrderByDescending(x => x.Group.Name) : query.OrderBy(x => x.Group.Name),
+            SortField.SinceStart => _sortDescending ? query.OrderByDescending(x => x.Performance?.ChildSinceStartPct ?? 0m) : query.OrderBy(x => x.Performance?.ChildSinceStartPct ?? 0m),
+            SortField.OpenRisk => _sortDescending ? query.OrderByDescending(x => x.Pnl?.ChildUnrealizedPnl ?? 0m) : query.OrderBy(x => x.Pnl?.ChildUnrealizedPnl ?? 0m),
+            _ => _sortDescending ? query.OrderByDescending(x => x.Performance?.ChildTodayAbs ?? 0m) : query.OrderBy(x => x.Performance?.ChildTodayAbs ?? 0m),
+        };
+        _sorted = query.ToList();
+    }
+
+    private void OpenPositions(ApiCopyGroup group) => NavigationManager.NavigateTo($"copytrading/{group.Id}/positions");
+
+    private async Task Resume(ApiCopyGroup group)
+    {
+        await CopyService.ResumeCopyGroupAsync(async () => await OnChanged.InvokeAsync(), null, group.Id);
+    }
+}

@@ -1,0 +1,411 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@inject FuturesService FuturesService
+
+<MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="mb-3">
+    <MudText Typo="Typo.caption" Class="mud-text-secondary">Konten</MudText>
+    <MudChipSet T="string" SelectedValue="_scope" SelectedValueChanged="SetScopeAsync">
+        <MudChip T="string" Value="@("live")" Size="Size.Small" Color="Color.Primary">Live</MudChip>
+        <MudChip T="string" Value="@("demo")" Size="Size.Small" Color="Color.Primary">Demo</MudChip>
+        <MudChip T="string" Value="@("all")" Size="Size.Small" Color="Color.Primary">Alle</MudChip>
+    </MudChipSet>
+</MudStack>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else if (_accounts.Count == 0)
+{
+    <MudText>Keine Konten in diesem Bereich konfiguriert</MudText>
+}
+else
+{
+    <div style="display:grid; grid-template-columns:repeat(auto-fill, 150px); gap:8px;" class="mb-4">
+        <ChildStatTile Label="Gesamtvermögen" Value="@TotalEquity" />
+        <ChildStatTile Label="Unrealisiert" Value="@TotalUnrealized" Colored="true" />
+        <ChildStatTile Label="Realisiert (30T)" Value="@TotalRealized30d" Colored="true" />
+        <ChildStatTile Label="Ø Margin-Auslastung" DisplayText="@AvgMarginDisplay" />
+        <ChildStatTile Label="Aktive Konten" IntValue="@_accounts.Count" />
+        <ChildStatTile Label="Offene Positionen" IntValue="@_accounts.Sum(a => a.OpenPositions)" />
+    </div>
+
+    <MudPaper Class="pa-3 mb-4">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-3" Style="flex-wrap:wrap; gap:8px;">
+            <div>
+                <MudText Typo="Typo.subtitle1" Style="font-weight:600;">Verteilung</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Segmentgröße = Betrag &middot; Richtung steckt in der Farbe der Legenden-Zahl</MudText>
+            </div>
+            <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+                <MudButton Style="@SelectedButtonStyle(_metric == "vermoegen")" OnClick="@(() => _metric = "vermoegen")">Vermögen</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_metric == "realized")" OnClick="@(() => _metric = "realized")">Realisiert (30T)</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_metric == "unrealized")" OnClick="@(() => _metric = "unrealized")">Unrealisiert</MudButton>
+            </MudButtonGroup>
+        </MudStack>
+
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="4">
+                <PortfolioDonutCard Title="Nach Börse" Items="@ExchangeItems" AllPositive="@(_metric == "vermoegen")" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <PortfolioDonutCard Title="Nach Konto" Items="@AccountItems" AllPositive="@(_metric == "vermoegen")" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <PortfolioDonutCard Title="Nach Coin" Items="@CoinItems" AllPositive="@(_metric == "vermoegen")" />
+            </MudItem>
+        </MudGrid>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-3" Style="display:block;">
+            @(_metric == "vermoegen"
+                ? "Nach Coin: eingesetztes Kapital (Positionsgröße × Einstiegspreis) der offenen Positionen, nicht Wallet-Guthaben."
+                : _metric == "unrealized"
+                    ? "Nach Coin: unrealisierter Gewinn/Verlust der aktuell offenen Positionen je Symbol."
+                    : "Nach Coin: realisierter Gewinn/Verlust der letzten 30 Tage je Symbol, netto nach Fremdgebühr.")
+        </MudText>
+    </MudPaper>
+
+    <MudPaper Class="pa-3 mb-4">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2" Style="flex-wrap:wrap; gap:8px;">
+            <div>
+                <MudText Typo="Typo.subtitle1" Style="font-weight:600;">Tägliche Gewinne</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Gestapelt nach Konto &middot; Prozent = Tagesgewinn ÷ aktuelles Vermögen des Kontos (Näherung, keine historische Vermögenskurve gespeichert)</MudText>
+            </div>
+            <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+                <MudButton Style="@SelectedButtonStyle(_chartMode == "abs")" OnClick="@(() => _chartMode = "abs")">Absolut</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_chartMode == "pct")" OnClick="@(() => _chartMode = "pct")">Prozent</MudButton>
+            </MudButtonGroup>
+        </MudStack>
+
+        @{ var geo = DailyGeometry; }
+        @if (geo.Bars.Count == 0)
+        {
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Keine Daten im Zeitraum</MudText>
+        }
+        else
+        {
+            <div style="position:relative; width:100%;">
+                <svg viewBox="@($"0 0 {geo.WProp} {geo.HProp}")" style="width:100%; height:auto; display:block;">
+                    <line x1="@geo.PadLProp" y1="@geo.BaselineY" x2="@(geo.WProp - 16)" y2="@geo.BaselineY" stroke="var(--mud-palette-lines-default)" stroke-width="1" />
+                    @foreach (var bar in geo.Bars)
+                    {
+                        <rect x="@bar.X" y="@bar.Y" width="@bar.Width" height="@bar.Height" fill="@bar.Color" rx="2">
+                            <title>@bar.Tooltip</title>
+                        </rect>
+                    }
+                </svg>
+                @foreach (var tick in geo.YTicks)
+                {
+                    <div class="mud-text-secondary" style="position:absolute; pointer-events:none; left:@((geo.PadLProp - 8.0) / geo.WProp * 100)%; top:@(tick.Y / geo.HProp * 100)%; transform:translate(-100%,-50%); font-size:9px; white-space:nowrap;">@tick.Label</div>
+                }
+                @foreach (var label in geo.DayLabels)
+                {
+                    <div class="mud-text-secondary" style="position:absolute; pointer-events:none; left:@(label.X / geo.WProp * 100)%; top:@((geo.HProp - 8.0) / geo.HProp * 100)%; transform:translate(-50%,-50%); font-size:9px; white-space:nowrap;">@label.Label</div>
+                }
+            </div>
+
+            <MudStack Row="true" Spacing="3" Class="mt-2" Style="flex-wrap:wrap;">
+                @foreach (var a in _accounts)
+                {
+                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                        <div style="width:8px; height:8px; border-radius:50%; background:@AccountColor(a.ApiKeyId);"></div>
+                        <MudText Typo="Typo.caption">@a.Name</MudText>
+                    </MudStack>
+                }
+            </MudStack>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3">
+        <MudText Typo="Typo.subtitle1" Style="font-weight:600;" Class="mb-3">Risiko</MudText>
+
+        @{ var worst = RiskRows.FirstOrDefault(); }
+        @if (worst != null && worst.Level == "high")
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+                <b>@worst.Account.Name</b> hat mit @(worst.Account.MarginUsedPct?.ToString("0") ?? "-")% Margin-Auslastung
+                und @FormatSignedPct(worst.UnrealizedPctOfEquity)% unrealisiert im Verhältnis zum Vermögen aktuell das
+                höchste Risiko im Portfolio.
+            </MudAlert>
+        }
+
+        <MudStack Spacing="0" Style="border:1px solid var(--mud-palette-lines-default); border-radius:8px; overflow:hidden;">
+            @foreach (var row in RiskRows)
+            {
+                <div style="display:grid; grid-template-columns:1.4fr .9fr 1.1fr 1.4fr .8fr; gap:14px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--mud-palette-lines-default);">
+                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                        <MudChip T="string" Size="Size.Small" Style="@($"background:{ColorForExchange(row.Account.Exchange)}; color:#0b0d12; font-weight:700;")">@row.Account.Exchange</MudChip>
+                        <MudText Typo="Typo.body2" Style="font-weight:600;">@row.Account.Name</MudText>
+                    </MudStack>
+                    <MudText Typo="Typo.caption">Equity<br /><b style="font-variant-numeric:tabular-nums;">@((row.Account.Equity?.ToString("N2") ?? "-")) USDT</b></MudText>
+                    <MudText Typo="Typo.caption">
+                        Unrealisiert<br />
+                        <b class="@((row.Account.UnrealizedPnl ?? 0) >= 0 ? "val-pos" : "val-neg")" style="font-variant-numeric:tabular-nums;">@FormatSignedUsdt(row.Account.UnrealizedPnl ?? 0)</b>
+                        <span class="mud-text-secondary">(@FormatSignedPct(row.UnrealizedPctOfEquity)%)</span>
+                    </MudText>
+                    <div>
+                        <MudText Typo="Typo.caption" Class="mb-1">
+                            Margin-Auslastung <b>@(row.Account.MarginUsedPct?.ToString("0") ?? "-")%</b>@(row.Account.MaxLeverage != null ? $" · max {row.Account.MaxLeverage:0}x" : "")
+                        </MudText>
+                        <MudProgressLinear Value="@((double)Math.Clamp(row.Account.MarginUsedPct ?? 0m, 0m, 100m))" Color="@RiskColor(row.Level)" Style="height:6px; border-radius:4px;" />
+                    </div>
+                    <MudChip T="string" Size="Size.Small" Color="@RiskColor(row.Level)" Style="justify-self:end;">@RiskLabel(row.Level)</MudChip>
+                </div>
+            }
+        </MudStack>
+    </MudPaper>
+}
+
+@code {
+    [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> LiveAccounts { get; set; } = new();
+    [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> DemoAccounts { get; set; } = new();
+
+    private sealed record AccountAgg(
+        int ApiKeyId, string Name, string Exchange,
+        decimal? Equity, decimal? UnrealizedPnl, decimal Realized30d,
+        decimal? MarginUsedPct, decimal? MaxLeverage, int OpenPositions);
+
+    private sealed record RiskRow(AccountAgg Account, string Level, decimal UnrealizedPctOfEquity);
+
+    private static readonly Dictionary<string, string> ExchangeColors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Bybit"] = "#f7a600",
+        ["Bitget"] = "#00d4b8",
+        ["Bitunix"] = "#5b8def",
+    };
+    private static readonly string[] CategoricalPalette = { "#7c6cf0", "#f7a600", "#00d4b8", "#5b8def", "#ef7fb0", "#8ed081", "#e17b8a", "#b78ce0" };
+    private const string OtherColor = "#6b7284";
+    private const string OtherLabel = "Sonstige";
+
+    private string _scope = "live";
+    private string _metric = "vermoegen";
+    private string _chartMode = "abs";
+    private bool _loading = true;
+    private string? _loadedForKey;
+
+    private List<AccountAgg> _accounts = new();
+    private Dictionary<int, string> _accountColor = new();
+    private Dictionary<string, decimal> _coinVermoegen = new();
+    private Dictionary<string, decimal> _coinUnrealized = new();
+    private Dictionary<string, decimal> _coinRealized = new();
+    private Dictionary<int, Dictionary<DateTime, decimal>> _dailyByAccount = new();
+
+    private List<ApiFuturesAccountSummary> ScopedAccounts => _scope switch
+    {
+        "live" => LiveAccounts,
+        "demo" => DemoAccounts,
+        _ => LiveAccounts.Concat(DemoAccounts).ToList(),
+    };
+
+    protected override async Task OnParametersSetAsync() => await LoadIfNeededAsync();
+
+    private async Task SetScopeAsync(string scope)
+    {
+        _scope = scope;
+        _loadedForKey = null;
+        await LoadIfNeededAsync();
+    }
+
+    private async Task LoadIfNeededAsync()
+    {
+        var accounts = ScopedAccounts;
+        var key = _scope + ":" + string.Join(",", accounts.Select(x => x.ApiKeyId).OrderBy(x => x));
+        if (key == _loadedForKey)
+            return;
+
+        _loadedForKey = key;
+        _loading = true;
+        await InvokeAsync(StateHasChanged);
+
+        if (accounts.Count == 0)
+        {
+            _accounts = new();
+            _accountColor = new();
+            _coinVermoegen = _coinUnrealized = _coinRealized = new();
+            _dailyByAccount = new();
+            _loading = false;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        var balances = new ApiChildAccountBalance?[accounts.Count];
+        var positionsArr = new List<ApiFuturePosition>?[accounts.Count];
+        var symbolPnlArr = new List<ApiFuturesSymbolPnl>?[accounts.Count];
+        var calThisMonth = new List<ApiFuturesCalendarDay>?[accounts.Count];
+        var calPrevMonth = new List<ApiFuturesCalendarDay>?[accounts.Count];
+
+        var today = DateTime.UtcNow.Date;
+        var prevMonth = today.AddMonths(-1);
+
+        var tasks = new List<Task>();
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            var idx = i;
+            var apiKeyId = accounts[i].ApiKeyId;
+            tasks.Add(FuturesService.GetBalanceAsync(d => { balances[idx] = d; return Task.CompletedTask; }, e => Task.CompletedTask, apiKeyId));
+            tasks.Add(FuturesService.GetPositionsAsync(d => { positionsArr[idx] = d.ToList(); return Task.CompletedTask; }, e => Task.CompletedTask, apiKeyId));
+            tasks.Add(FuturesService.GetPnlBySymbolAsync(d => { symbolPnlArr[idx] = d.ToList(); return Task.CompletedTask; }, e => Task.CompletedTask, apiKeyId, "30d"));
+            tasks.Add(FuturesService.GetCalendarAsync(d => { calThisMonth[idx] = d.ToList(); return Task.CompletedTask; }, e => Task.CompletedTask, apiKeyId, today.Year, today.Month));
+            tasks.Add(FuturesService.GetCalendarAsync(d => { calPrevMonth[idx] = d.ToList(); return Task.CompletedTask; }, e => Task.CompletedTask, apiKeyId, prevMonth.Year, prevMonth.Month));
+        }
+        await Task.WhenAll(tasks);
+
+        var newAccounts = new List<AccountAgg>();
+        var coinVerm = new Dictionary<string, decimal>();
+        var coinUnreal = new Dictionary<string, decimal>();
+        var coinReal = new Dictionary<string, decimal>();
+        var daily = new Dictionary<int, Dictionary<DateTime, decimal>>();
+
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            var acc = accounts[i];
+            var bal = balances[i];
+            var positions = positionsArr[i] ?? new();
+            var symbolPnl = symbolPnlArr[i] ?? new();
+
+            var realized30d = symbolPnl.Sum(x => x.RealizedPnl);
+            decimal? marginUsedPct = bal?.Equity is > 0 && bal.AvailableMargin != null
+                ? (bal.Equity.Value - bal.AvailableMargin.Value) / bal.Equity.Value * 100m
+                : null;
+            var leverages = positions.Where(p => p.Leverage != null).Select(p => p.Leverage!.Value).ToList();
+            decimal? maxLeverage = leverages.Count > 0 ? leverages.Max() : null;
+
+            newAccounts.Add(new AccountAgg(
+                acc.ApiKeyId, acc.Name, acc.Exchange,
+                bal?.Equity, bal?.UnrealizedPnl, realized30d,
+                marginUsedPct, maxLeverage, positions.Count));
+
+            foreach (var p in positions)
+            {
+                var notional = p.PositionSize * (p.AverageOpenPrice ?? 0m);
+                coinVerm[p.PositionId] = coinVerm.GetValueOrDefault(p.PositionId) + notional;
+                coinUnreal[p.PositionId] = coinUnreal.GetValueOrDefault(p.PositionId) + (p.UnrealizedPnl ?? 0m);
+            }
+            foreach (var sp in symbolPnl)
+                coinReal[sp.Symbol] = coinReal.GetValueOrDefault(sp.Symbol) + sp.RealizedPnl;
+
+            var days = new Dictionary<DateTime, decimal>();
+            foreach (var day in (calThisMonth[i] ?? new()).Concat(calPrevMonth[i] ?? new()))
+                days[day.Date.Date] = day.RealizedPnl;
+            daily[acc.ApiKeyId] = days;
+        }
+
+        _accounts = newAccounts;
+        _accountColor = newAccounts.Select((a, i) => (a.ApiKeyId, Color: ColorForIndex(i))).ToDictionary(x => x.ApiKeyId, x => x.Color);
+        _coinVermoegen = coinVerm;
+        _coinUnrealized = coinUnreal;
+        _coinRealized = coinReal;
+        _dailyByAccount = daily;
+
+        _loading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private decimal TotalEquity => _accounts.Sum(a => a.Equity ?? 0m);
+    private decimal TotalUnrealized => _accounts.Sum(a => a.UnrealizedPnl ?? 0m);
+    private decimal TotalRealized30d => _accounts.Sum(a => a.Realized30d);
+
+    private string AvgMarginDisplay
+    {
+        get
+        {
+            var withEquity = _accounts.Where(a => a.Equity is > 0 && a.MarginUsedPct != null).ToList();
+            if (withEquity.Count == 0)
+                return "-";
+            var totalEquity = withEquity.Sum(a => a.Equity!.Value);
+            var weighted = withEquity.Sum(a => a.Equity!.Value * a.MarginUsedPct!.Value) / totalEquity;
+            return weighted.ToString("0") + "%";
+        }
+    }
+
+    private decimal MetricValue(AccountAgg a) => _metric switch
+    {
+        "unrealized" => a.UnrealizedPnl ?? 0m,
+        "realized" => a.Realized30d,
+        _ => a.Equity ?? 0m,
+    };
+
+    private string AccountColor(int apiKeyId) => _accountColor.GetValueOrDefault(apiKeyId, OtherColor);
+    private static string ColorForExchange(string exchange) => ExchangeColors.TryGetValue(exchange, out var c) ? c : OtherColor;
+    private static string ColorForIndex(int i) => CategoricalPalette[i % CategoricalPalette.Length];
+
+    private List<PortfolioDonutCard.DonutItem> ExchangeItems => _accounts
+        .GroupBy(a => a.Exchange)
+        .Select(g => new PortfolioDonutCard.DonutItem(g.Key, g.Sum(MetricValue), ColorForExchange(g.Key)))
+        .Where(x => x.Value != 0m)
+        .ToList();
+
+    private List<PortfolioDonutCard.DonutItem> AccountItems => _accounts
+        .Select(a => new PortfolioDonutCard.DonutItem(a.Name, MetricValue(a), AccountColor(a.ApiKeyId)))
+        .Where(x => x.Value != 0m)
+        .ToList();
+
+    private List<PortfolioDonutCard.DonutItem> CoinItems => TopNWithOther(_metric switch
+    {
+        "unrealized" => _coinUnrealized,
+        "realized" => _coinRealized,
+        _ => _coinVermoegen,
+    });
+
+    private static List<PortfolioDonutCard.DonutItem> TopNWithOther(Dictionary<string, decimal> dict, int topN = 7)
+    {
+        var ordered = dict.Where(x => x.Value != 0m).OrderByDescending(x => Math.Abs(x.Value)).ToList();
+        var top = ordered.Take(topN).Select((x, i) => new PortfolioDonutCard.DonutItem(x.Key, x.Value, ColorForIndex(i))).ToList();
+        var rest = ordered.Skip(topN).ToList();
+        if (rest.Count > 0)
+            top.Add(new PortfolioDonutCard.DonutItem(OtherLabel, rest.Sum(x => x.Value), OtherColor));
+        return top;
+    }
+
+    // Fixed 14-day trailing window, matching the approved mockup - no separate period selector for this
+    // chart (unlike the Copytrading performance dialog's 7D/30D/Month/All buttons).
+    private List<DateTime> DailyDates => Enumerable.Range(0, 14).Select(i => DateTime.UtcNow.Date.AddDays(-13 + i)).ToList();
+
+    private List<(string Name, string Color, double[] Values)> DailySeries(bool percent)
+    {
+        var dates = DailyDates;
+        return _accounts.Select(a =>
+        {
+            var days = _dailyByAccount.GetValueOrDefault(a.ApiKeyId) ?? new Dictionary<DateTime, decimal>();
+            var values = dates.Select(d =>
+            {
+                var v = days.GetValueOrDefault(d, 0m);
+                return percent && a.Equity is > 0 ? (double)(v / a.Equity.Value * 100m) : (double)v;
+            }).ToArray();
+            return (a.Name, AccountColor(a.ApiKeyId), values);
+        }).ToList();
+    }
+
+    private PortfolioDailyChartGeometry DailyGeometry =>
+        PortfolioDailyChartGeometry.Build(DailyDates, DailySeries(_chartMode == "pct"), _chartMode == "pct" ? "%" : " USDT");
+
+    private List<RiskRow> RiskRows
+    {
+        get
+        {
+            var rows = _accounts.Select(a =>
+            {
+                var pctOfEquity = a.Equity is > 0 ? (a.UnrealizedPnl ?? 0m) / a.Equity.Value * 100m : 0m;
+                var margin = a.MarginUsedPct ?? 0m;
+                var level = margin >= 60m || pctOfEquity <= -15m ? "high"
+                    : margin >= 30m || pctOfEquity <= -5m ? "medium"
+                    : "low";
+                return new RiskRow(a, level, pctOfEquity);
+            });
+            var order = new Dictionary<string, int> { ["high"] = 0, ["medium"] = 1, ["low"] = 2 };
+            return rows.OrderBy(r => order[r.Level]).ThenBy(r => r.UnrealizedPctOfEquity).ToList();
+        }
+    }
+
+    private static Color RiskColor(string level) => level switch { "high" => Color.Error, "medium" => Color.Warning, _ => Color.Success };
+    private static string RiskLabel(string level) => level switch { "high" => "Hoch", "medium" => "Mittel", _ => "Niedrig" };
+
+    private static string FormatSignedUsdt(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("N2") + " USDT";
+
+    // Matches FuturesAccountDashboard.razor's own period-button convention exactly (filled background on
+    // the active button) - a plain Color=Primary/Default switch on an Outlined MudButton only tints the
+    // border/text, which doesn't read as clearly "selected" as the rest of the Futures dashboard does.
+    private static string SelectedButtonStyle(bool selected) => selected
+        ? "background-color:var(--mud-palette-primary); color:var(--mud-palette-primary-text);"
+        : "";
+    private static string FormatSignedPct(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("0.0");
+}

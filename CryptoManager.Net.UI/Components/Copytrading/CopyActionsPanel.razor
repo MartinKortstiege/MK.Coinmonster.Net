@@ -1,0 +1,151 @@
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject CopyService CopyService
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+
+@if (_items.Count == 0)
+{
+    <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Class="mb-3">Alles im Rahmen - keine Gruppe braucht heute Aufmerksamkeit.</MudAlert>
+}
+else
+{
+    <MudStack Spacing="2" Class="mb-3">
+        @foreach (var item in _items)
+        {
+            <MudAlert Severity="item.Severity" Variant="Variant.Filled" Dense="true">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <div>
+                        <span style="font-weight:700;">@item.GroupName</span> &mdash; @item.Description
+                    </div>
+                    @if (item.Cta != null)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Surface" Disabled="@item.Busy" OnClick="@(() => RunAsync(item))">
+                            @item.Cta
+                        </MudButton>
+                    }
+                </MudStack>
+            </MudAlert>
+        }
+    </MudStack>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public List<CopyGroupInsight> Insights { get; set; } = new();
+
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    private class ActionItem
+    {
+        public required int GroupId { get; init; }
+        public required string GroupName { get; init; }
+        public required Severity Severity { get; init; }
+        public required string Description { get; init; }
+        public string? Cta { get; init; }
+        public Func<ActionItem, Task>? Run { get; init; }
+        public bool Busy { get; set; }
+    }
+
+    private List<ActionItem> _items = new();
+    private List<CopyGroupInsight>? _builtFrom;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_builtFrom, Insights))
+            return;
+
+        _builtFrom = Insights;
+        _items = Build(Insights);
+    }
+
+    // Ordered worst-first (Error, then Warning, then Info) so the thing most worth acting on today is always
+    // the first row - matches the "Copy-first" sort convention CopytradingPositionsPage.razor already uses
+    // for its own positions table.
+    private List<ActionItem> Build(List<CopyGroupInsight> insights)
+    {
+        var items = new List<ActionItem>();
+
+        foreach (var insight in insights)
+        {
+            var group = insight.Group;
+
+            if (group.OutOfSyncLinksCount > 0)
+            {
+                var manual = group.SyncStatus == CopyGroupSyncStatus.OutOfSyncManual;
+                items.Add(new ActionItem
+                {
+                    GroupId = group.Id,
+                    GroupName = group.Name,
+                    Severity = manual ? Severity.Error : Severity.Warning,
+                    Description = $"{group.OutOfSyncLinksCount} Position(en) nicht synchronisiert" + (manual ? " - manuelles Copy nötig" : " - wird automatisch synchronisiert, sobald der Preis günstig ist"),
+                    Cta = "Positionen öffnen",
+                    Run = _ => { NavigationManager.NavigateTo($"copytrading/{group.Id}/positions"); return Task.CompletedTask; }
+                });
+            }
+
+            if (group.Status == CopyGroupStatus.Paused)
+            {
+                items.Add(new ActionItem
+                {
+                    GroupId = group.Id,
+                    GroupName = group.Name,
+                    Severity = Severity.Warning,
+                    Description = "Gruppe pausiert - Master-Trades werden aktuell nicht gespiegelt",
+                    Cta = "Reaktivieren",
+                    Run = async item =>
+                    {
+                        item.Busy = true;
+                        StateHasChanged();
+                        await CopyService.ResumeCopyGroupAsync(async () => await OnChanged.InvokeAsync(), null, group.Id);
+                    }
+                });
+            }
+
+            if (insight.TodayVsAvgDayRatio is < 0 && CopyGroupRatioDisplay.RatioColor(insight.TodayVsAvgDayRatio) == Color.Error)
+            {
+                items.Add(new ActionItem
+                {
+                    GroupId = group.Id,
+                    GroupName = group.Name,
+                    Severity = Severity.Warning,
+                    Description = $"Performance heute {CopyGroupRatioDisplay.FormatRatio(insight.TodayVsAvgDayRatio)} unter Ø-Tag ({insight.Performance!.ChildTodayAbs:+0.##;-0.##;0} USDT)",
+                    Cta = "Chart ansehen",
+                    Run = _ => DialogService.ShowAsync<CopyGroupPerformanceChartDialog>(group.Name, new DialogParameters<CopyGroupPerformanceChartDialog>
+                    {
+                        { x => x.GroupId, group.Id },
+                        { x => x.GroupName, group.Name }
+                    })
+                });
+            }
+
+            if (insight.MasterForeignFeePct is > 0)
+            {
+                var netSinceStartPct = insight.Performance?.MasterSinceStartPct;
+                items.Add(new ActionItem
+                {
+                    GroupId = group.Id,
+                    GroupName = group.Name,
+                    Severity = Severity.Info,
+                    Description = $"Fremdgebühr {insight.MasterForeignFeePct:0.#}% aktiv - Netto-Performance seit Start {(netSinceStartPct != null ? CopyGroupRatioDisplay.FormatPct(netSinceStartPct) : "-")}"
+                });
+            }
+        }
+
+        return items
+            .OrderBy(i => i.Severity == Severity.Error ? 0 : i.Severity == Severity.Warning ? 1 : 2)
+            .ToList();
+    }
+
+    private async Task RunAsync(ActionItem item)
+    {
+        if (item.Run == null)
+            return;
+
+        await item.Run(item);
+        item.Busy = false;
+        StateHasChanged();
+    }
+}
