@@ -106,7 +106,7 @@ Executed step by step per explicit request, documentation + a commit after every
    applies everywhere (local, `dev`, `prod`) without a per-environment override - see
    `doc/Feature Copytrading/Deployment-Tasks.md`.
 
-### Remaining before go-live (2026-08-01) - all real-world actions, none of them run automatically
+### Remaining before go-live (2026-09-01) - all real-world actions, none of them run automatically
 
 - Create the Prod resource group and run the actual `az deployment group create` against the Prod
   subscription (`infra/README.md`, "Prod-Umgebung").

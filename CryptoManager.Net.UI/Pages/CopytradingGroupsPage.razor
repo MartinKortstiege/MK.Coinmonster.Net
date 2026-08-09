@@ -2,6 +2,7 @@
 @attribute [Authorize]
 
 @inject CopyService CopyService
+@inject ApiKeyService ApiKeyService
 @inject IDialogService DialogService
 @inject NavigationManager NavigationManager
 @using CryptoManager.Net.UI.Authorization
@@ -39,38 +40,81 @@ else if (_groups.Count == 0)
 }
 else
 {
-    <MudGrid Spacing="3">
-        @foreach (var group in _groups)
-        {
-            <MudItem xs="12" sm="6" md="4" @key="group.Id">
-                <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenPositions(group))">
-                    <CopyGroupStatsCard Group="group" />
-                </MudPaper>
-                <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1 mb-4">
-                    <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => OpenGroup(group))">Edit</MudButton>
-                    <MudStack Row="true" Spacing="0">
-                        @if (group.Status == CopyGroupStatus.Active)
-                        {
-                            <MudButton Size="Size.Small" OnClick="@(() => Pause(group))">Pause</MudButton>
-                        }
-                        else
-                        {
-                            <MudButton Size="Size.Small" OnClick="@(() => Resume(group))">Resume</MudButton>
-                        }
-                        <MudButton Size="Size.Small" OnClick="@(() => Delete(group))">Delete</MudButton>
-                    </MudStack>
-                </MudStack>
-            </MudItem>
-        }
-        <MudItem xs="12" sm="6" md="4">
-            <MudPaper Class="pa-3 d-flex align-center justify-center" Style="height:100%; min-height:168px; cursor:pointer; border-style:dashed;" Outlined="true" @onclick="Add">
-                <MudStack AlignItems="AlignItems.Center" Spacing="1">
-                    <MudIcon Icon="@Icons.Material.Filled.Add" />
-                    <MudText Typo="Typo.body2">New copy group</MudText>
-                </MudStack>
-            </MudPaper>
-        </MudItem>
-    </MudGrid>
+    <MudTabs Rounded="true" ApplyEffectsToContainer="true">
+        <MudTabPanel Text="@($"Gruppen ({_groups.Count})")">
+            <MudGrid Spacing="3" Class="mt-1">
+                @foreach (var group in _groups)
+                {
+                    <MudItem xs="12" sm="6" md="4" @key="group.Id">
+                        <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenPositions(group))">
+                            <CopyGroupStatsCard Group="group" />
+                        </MudPaper>
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1 mb-4">
+                            <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => OpenGroup(group))">Edit</MudButton>
+                            <MudStack Row="true" Spacing="0">
+                                @if (group.Status == CopyGroupStatus.Active)
+                                {
+                                    <MudButton Size="Size.Small" OnClick="@(() => Pause(group))">Pause</MudButton>
+                                }
+                                else
+                                {
+                                    <MudButton Size="Size.Small" OnClick="@(() => Resume(group))">Resume</MudButton>
+                                }
+                                <MudButton Size="Size.Small" OnClick="@(() => Delete(group))">Delete</MudButton>
+                            </MudStack>
+                        </MudStack>
+                    </MudItem>
+                }
+                <MudItem xs="12" sm="6" md="4">
+                    <MudPaper Class="pa-3 d-flex align-center justify-center" Style="height:100%; min-height:168px; cursor:pointer; border-style:dashed;" Outlined="true" @onclick="Add">
+                        <MudStack AlignItems="AlignItems.Center" Spacing="1">
+                            <MudIcon Icon="@Icons.Material.Filled.Add" />
+                            <MudText Typo="Typo.body2">New copy group</MudText>
+                        </MudStack>
+                    </MudPaper>
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+
+        <MudTabPanel Text="Aktionen">
+            @if (_loadingInsights)
+            {
+                <LoaderComponent />
+            }
+            else
+            {
+                <div class="mt-2">
+                    <CopyActionsPanel Insights="_insights" OnChanged="LoadAllAsync" />
+                </div>
+            }
+        </MudTabPanel>
+
+        <MudTabPanel Text="Performance">
+            @if (_loadingInsights)
+            {
+                <LoaderComponent />
+            }
+            else
+            {
+                <div class="mt-2">
+                    <CopyPerformancePanel Insights="_insights" />
+                </div>
+            }
+        </MudTabPanel>
+
+        <MudTabPanel Text="Kommando">
+            @if (_loadingInsights)
+            {
+                <LoaderComponent />
+            }
+            else
+            {
+                <div class="mt-2">
+                    <CopyCommandTable Insights="_insights" OnChanged="LoadAllAsync" />
+                </div>
+            }
+        </MudTabPanel>
+    </MudTabs>
 }
 
 @code {
@@ -83,9 +127,22 @@ else
         new BreadcrumbItem("Copytrading", href: "/Copytrading"),
     };
 
+    private bool _loadingInsights = true;
+    private List<CopyGroupInsight> _insights = new();
+
     protected override async Task OnInitializedAsync()
     {
+        await LoadAllAsync();
+    }
+
+    /// <summary>Reloads the group list, then (only once groups are known) the Aktionen/Performance/Kommando
+    /// tabs' shared data - called after every action that could change either (Pause/Resume/Add/Delete, or a
+    /// resume/re-sync triggered from inside one of the three new tabs themselves via their OnChanged
+    /// callback) so all four tabs stay consistent with each other, not just the one the user acted from.</summary>
+    private async Task LoadAllAsync()
+    {
         await LoadGroupsAsync();
+        await LoadInsightsAsync();
     }
 
     private async Task LoadGroupsAsync()
@@ -109,6 +166,74 @@ else
             pageSize: 100);
     }
 
+    /// <summary>
+    /// Fans out per-group Performance/Pnl calls (the same two calls CopyGroupStatsCard already makes
+    /// independently per card) plus one ApiKeys list call (ForeignFeePct lives on the account, not the
+    /// group), all in parallel, then combines them into one CopyGroupInsight per group for the three new
+    /// tabs to rank/flag against. Deliberately separate from LoadGroupsAsync/CopyGroupStatsCard's own
+    /// per-card fetches rather than a shared cache - the "Gruppen" tab's cards work standalone (e.g. when
+    /// only one group exists) and shouldn't depend on this page having fetched everything up front.
+    /// </summary>
+    private async Task LoadInsightsAsync()
+    {
+        if (_groups.Count == 0)
+        {
+            _insights = new();
+            _loadingInsights = false;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        _loadingInsights = true;
+        await InvokeAsync(StateHasChanged);
+
+        var feeByAccountId = new Dictionary<int, decimal?>();
+        await ApiKeyService.GetApiKeysAsync(
+            data =>
+            {
+                foreach (var key in data.Items)
+                    feeByAccountId[key.Id] = key.ForeignFeePct;
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask,
+            page: 1,
+            pageSize: 100);
+
+        var performanceByGroup = new Dictionary<int, ApiCopyGroupPerformance?>();
+        var pnlByGroup = new Dictionary<int, ApiCopyGroupPnl?>();
+
+        var tasks = _groups.Select(async group =>
+        {
+            var performanceTask = TryGetAsync<ApiCopyGroupPerformance>(onSuccess => CopyService.GetGroupPerformanceAsync(onSuccess, error => Task.CompletedTask, group.Id, null));
+            var pnlTask = TryGetAsync<ApiCopyGroupPnl>(onSuccess => CopyService.GetGroupPnlAsync(onSuccess, error => Task.CompletedTask, group.Id));
+            await Task.WhenAll(performanceTask, pnlTask);
+            performanceByGroup[group.Id] = await performanceTask;
+            pnlByGroup[group.Id] = await pnlTask;
+        });
+        await Task.WhenAll(tasks);
+
+        _insights = _groups.Select(group => new CopyGroupInsight
+        {
+            Group = group,
+            Performance = performanceByGroup.GetValueOrDefault(group.Id),
+            Pnl = pnlByGroup.GetValueOrDefault(group.Id),
+            MasterForeignFeePct = feeByAccountId.GetValueOrDefault(group.MasterAccountId)
+        }).ToList();
+
+        _loadingInsights = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Adapts this page's services' onSuccess/onError callback style to a plain awaitable that
+    /// yields null on failure - lets LoadInsightsAsync fan every group's calls out via a uniform Task.WhenAll
+    /// instead of hand-rolling a TaskCompletionSource per call site.</summary>
+    private static async Task<T?> TryGetAsync<T>(Func<Func<T, Task>, Task> call) where T : class
+    {
+        T? result = null;
+        await call(data => { result = data; return Task.CompletedTask; });
+        return result;
+    }
+
     private void OpenGroup(ApiCopyGroup group)
     {
         NavigationManager.NavigateTo($"copytrading/{group.Id}");
@@ -128,7 +253,7 @@ else
 
         var request = (AddCopyGroupRequest)data.Data!;
         await CopyService.AddCopyGroupAsync(
-            async id => await LoadGroupsAsync(),
+            async id => await LoadAllAsync(),
             null,
             request);
     }
@@ -136,7 +261,7 @@ else
     private async Task Pause(ApiCopyGroup group)
     {
         await CopyService.PauseCopyGroupAsync(
-            async () => await LoadGroupsAsync(),
+            async () => await LoadAllAsync(),
             null,
             group.Id);
     }
@@ -144,7 +269,7 @@ else
     private async Task Resume(ApiCopyGroup group)
     {
         await CopyService.ResumeCopyGroupAsync(
-            async () => await LoadGroupsAsync(),
+            async () => await LoadAllAsync(),
             null,
             group.Id);
     }
@@ -163,7 +288,7 @@ else
             return;
 
         await CopyService.DeleteCopyGroupAsync(
-            async () => await LoadGroupsAsync(),
+            async () => await LoadAllAsync(),
             null,
             group.Id);
     }
