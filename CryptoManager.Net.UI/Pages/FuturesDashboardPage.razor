@@ -38,6 +38,9 @@ else
         <MudTabPanel Text="@($"Demo Accounts ({DemoAccounts.Count})")">
             <FuturesAccountGrid Accounts="DemoAccounts" Environment="demo" EmptyText="No Demo accounts configured" />
         </MudTabPanel>
+        <MudTabPanel Text="Portfolio">
+            <FuturesPortfolioPanel LiveAccounts="LiveAccounts" DemoAccounts="DemoAccounts" />
+        </MudTabPanel>
     </MudTabs>
 }
 

@@ -1,0 +1,96 @@
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+
+<MudGrid Spacing="3">
+    @foreach (var insight in _sorted)
+    {
+        var group = insight.Group;
+        <MudItem xs="12" sm="6" md="4" @key="group.Id">
+            <MudPaper Class="pa-3" Style="@($"height:100%; border:1px solid {(insight.NeedsAttention ? "var(--mud-palette-warning)" : "var(--mud-palette-lines-default)")};")">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start">
+                    <MudStack Spacing="0">
+                        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                            <MudText Typo="Typo.subtitle1" Style="font-weight:600;">@group.Name</MudText>
+                            @if (insight.MasterForeignFeePct is > 0)
+                            {
+                                <MudTooltip Text="Fremdgebühr auf dem Master-Konto aktiv">
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Tertiary" Style="height:20px;">Bot @insight.MasterForeignFeePct.Value.ToString("0.#")%</MudChip>
+                                </MudTooltip>
+                            }
+                        </MudStack>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@group.MasterAccountExchange &middot; @group.MasterAccountLabel</MudText>
+                    </MudStack>
+                    <MudTooltip Text="@CopySyncStatusDisplay.StatusTooltip(group.SyncStatus)">
+                        <MudIcon Icon="@CopySyncStatusDisplay.StatusIcon(group.SyncStatus)" Color="@CopySyncStatusDisplay.StatusColor(group.SyncStatus)" Size="Size.Small" />
+                    </MudTooltip>
+                </MudStack>
+
+                <MudStack Row="true" AlignItems="AlignItems.Baseline" Spacing="2" Class="mt-3">
+                    <MudText Typo="Typo.h5" Style="font-weight:700;">
+                        <ColorVal Value="@(insight.Performance?.ChildTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+                    </MudText>
+                    @if (insight.Performance?.ChildTodayPct != null)
+                    {
+                        <MudText Typo="Typo.body2" Class="@(insight.Performance.ChildTodayAbs >= 0 ? "val-pos" : "val-neg")">@CopyGroupRatioDisplay.FormatPct(insight.Performance.ChildTodayPct)</MudText>
+                    }
+                </MudStack>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Profit heute (Child)</MudText>
+
+                <MudGrid Spacing="1" Class="mt-2">
+                    <MudItem xs="4">
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">Seit Start</MudText>
+                        <MudText Typo="Typo.body2" Style="font-weight:600;">@(insight.Performance?.ChildSinceStartPct != null ? CopyGroupRatioDisplay.FormatPct(insight.Performance.ChildSinceStartPct) : "-")</MudText>
+                    </MudItem>
+                    <MudItem xs="4">
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">&Oslash; Tag</MudText>
+                        <MudText Typo="Typo.body2" Style="font-weight:600;"><ColorVal Value="@(insight.Performance?.ChildAvgDailyProfit ?? 0m)" Suffix=" USDT" DecimalPlaces="1" /></MudText>
+                    </MudItem>
+                    <MudItem xs="4">
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">Offen</MudText>
+                        <MudText Typo="Typo.body2" Style="font-weight:600;">@(insight.Pnl?.ChildUnrealizedPnl != null ? insight.Pnl.ChildUnrealizedPnl.Value.ToString("+0.#;-0.#;0") + " USDT" : "-")</MudText>
+                    </MudItem>
+                </MudGrid>
+
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mt-3">
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">Heute vs &oslash; Tag</MudText>
+                    <MudText Typo="Typo.caption" Color="@CopyGroupRatioDisplay.RatioColor(insight.TodayVsAvgDayRatio)" Style="font-weight:600;">@CopyGroupRatioDisplay.FormatRatio(insight.TodayVsAvgDayRatio)</MudText>
+                </MudStack>
+                <MudProgressLinear Value="@RatioBarPct(insight.TodayVsAvgDayRatio)" Color="@CopyGroupRatioDisplay.RatioColor(insight.TodayVsAvgDayRatio)" Class="mt-1" Style="height:5px; border-radius:4px;" />
+
+                @if (group.OutOfSyncLinksCount > 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-2 d-block">&#9888; @group.OutOfSyncLinksCount Position(en) nicht synchronisiert</MudText>
+                }
+                else if (group.Status == CopyGroupStatus.Paused)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-2 d-block">&#9888; Gruppe pausiert</MudText>
+                }
+            </MudPaper>
+        </MudItem>
+    }
+</MudGrid>
+
+@code {
+    [Parameter, EditorRequired]
+    public List<CopyGroupInsight> Insights { get; set; } = new();
+
+    private List<CopyGroupInsight> _sorted = new();
+    private List<CopyGroupInsight>? _sortedFrom;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_sortedFrom, Insights))
+            return;
+
+        _sortedFrom = Insights;
+        _sorted = Insights
+            .OrderByDescending(i => i.NeedsAttention)
+            .ThenBy(i => i.TodayVsAvgDayRatio is < 0 ? i.TodayVsAvgDayRatio : 0)
+            .ToList();
+    }
+
+    // Ratio is unbounded (e.g. 4.2x) - clamp to a 0-100 bar where 0x sits at the left edge and >=2x fills the
+    // bar, so a merely-elevated ratio doesn't look identical to an extreme one but the bar never overflows.
+    private static double RatioBarPct(decimal? ratio)
+        => ratio == null ? 0 : (double)Math.Clamp(Math.Abs(ratio.Value) / 2m * 100m, 0m, 100m);
+}

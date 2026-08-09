@@ -16,6 +16,7 @@ destination host/port must be explicitly allowlisted in the terminal UI:
 2. Check **"Allow WebRequest for listed URL"** and add the bridge's own local endpoint (MtApi5 defaults to
    `http://localhost:8228` — confirm the actual port against whatever config the bridge/EA you're running
    uses; it's configurable on both sides and must match).
+   Localhost geht nicht nur 127.0.0.1 !!!
 3. If the bridge component also opens a raw TCP socket rather than WebRequest (check the specific bridge's
    own docs - MtApi5's client/server split has used both a WCF socket and, in the 2.0 rewrite, WebSocket
    depending on version), the same dialog's **"Allow DLL imports"** checkbox must also be enabled for any EA

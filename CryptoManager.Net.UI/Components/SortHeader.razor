@@ -1,0 +1,21 @@
+@typeparam TField
+
+<MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => OnClick.InvokeAsync(Field))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+    @Label
+    @if (EqualityComparer<TField>.Default.Equals(Current, Field))
+    {
+        <MudIcon Icon="@(Descending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+    }
+</MudLink>
+
+@code {
+    // Small shared column-header sort control - mirrors the inline MudLink+arrow-icon pattern
+    // CopytradingPositionsPage.razor's own table header already established, extracted here since
+    // CopyCommandTable.razor needs the same behavior on four columns and inlining it four times would just
+    // be copy-paste of the same six lines.
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public TField Field { get; set; } = default!;
+    [Parameter, EditorRequired] public TField Current { get; set; } = default!;
+    [Parameter] public bool Descending { get; set; }
+    [Parameter, EditorRequired] public EventCallback<TField> OnClick { get; set; }
+}

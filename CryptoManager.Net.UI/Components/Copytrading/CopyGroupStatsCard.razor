@@ -62,14 +62,14 @@
                         <ColorVal Value="@(_performance?.MasterSinceStartAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
                         @if (_performance?.MasterSinceStartPct != null)
                         {
-                            <span class="mud-text-secondary">(@FormatPct(_performance.MasterSinceStartPct))</span>
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.MasterSinceStartPct))</span>
                         }
                     </td>
                     <td style="text-align:right;">
                         <ColorVal Value="@(_performance?.ChildSinceStartAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
                         @if (_performance?.ChildSinceStartPct != null)
                         {
-                            <span class="mud-text-secondary">(@FormatPct(_performance.ChildSinceStartPct))</span>
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.ChildSinceStartPct))</span>
                         }
                     </td>
                 </tr>
@@ -79,14 +79,14 @@
                         <ColorVal Value="@(_performance?.MasterTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
                         @if (_performance?.MasterTodayPct != null)
                         {
-                            <span class="mud-text-secondary">(@FormatPct(_performance.MasterTodayPct))</span>
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.MasterTodayPct))</span>
                         }
                     </td>
                     <td style="text-align:right;">
                         <ColorVal Value="@(_performance?.ChildTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
                         @if (_performance?.ChildTodayPct != null)
                         {
-                            <span class="mud-text-secondary">(@FormatPct(_performance.ChildTodayPct))</span>
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.ChildTodayPct))</span>
                         }
                     </td>
                 </tr>
@@ -123,11 +123,11 @@
         <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-2">
             <MudStack Spacing="0">
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">Today vs &oslash; day</MudText>
-                <MudText Typo="Typo.body2" Color="@RatioColor(TodayVsAvgDayRatio)" Style="font-weight:600;">@FormatRatio(TodayVsAvgDayRatio)</MudText>
+                <MudText Typo="Typo.body2" Color="@CopyGroupRatioDisplay.RatioColor(TodayVsAvgDayRatio)" Style="font-weight:600;">@CopyGroupRatioDisplay.FormatRatio(TodayVsAvgDayRatio)</MudText>
             </MudStack>
             <MudStack Spacing="0" Style="text-align:right;">
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">Open risk vs &oslash; day</MudText>
-                <MudText Typo="Typo.body2" Color="@RatioColor(OpenRiskVsAvgDayRatio)" Style="font-weight:600;">@FormatRatio(OpenRiskVsAvgDayRatio)</MudText>
+                <MudText Typo="Typo.body2" Color="@CopyGroupRatioDisplay.RatioColor(OpenRiskVsAvgDayRatio)" Style="font-weight:600;">@CopyGroupRatioDisplay.FormatRatio(OpenRiskVsAvgDayRatio)</MudText>
             </MudStack>
         </MudStack>
     }
@@ -152,19 +152,6 @@
     private decimal? OpenRiskVsAvgDayRatio => _performance != null && _pnl?.ChildUnrealizedPnl != null && _performance.ChildAvgDailyProfit != 0
         ? _pnl.ChildUnrealizedPnl.Value / Math.Abs(_performance.ChildAvgDailyProfit)
         : null;
-
-    private static string FormatPct(decimal? pct) => pct == null ? string.Empty : pct.Value.ToString("+0.00;-0.00;0.00") + "%";
-
-    private static string FormatRatio(decimal? ratio) => ratio == null ? "-" : Math.Abs(ratio.Value).ToString("0.0") + "x";
-
-    private static Color RatioColor(decimal? ratio)
-    {
-        if (ratio == null)
-            return Color.Default;
-
-        var magnitude = Math.Abs(ratio.Value);
-        return magnitude < 1m ? Color.Success : magnitude < 3m ? Color.Warning : Color.Error;
-    }
 
     private async Task OpenChartAsync()
     {
