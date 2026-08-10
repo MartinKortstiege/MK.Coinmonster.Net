@@ -31,6 +31,9 @@
 
 @code {
     [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> Accounts { get; set; } = new();
+    // Bumped by the Futures Dashboard page's Refresh button / position-close poll - see
+    // FuturesDashboardPage.razor's own doc comment on _refreshSignal.
+    [Parameter] public int RefreshSignal { get; set; }
 
     private bool _loading = true;
     private decimal? _equity;
@@ -45,8 +48,9 @@
     protected override async Task OnParametersSetAsync()
     {
         // Keyed on the account id set, not just Count - LiveAccounts/DemoAccounts can change composition
-        // (an account moved between tabs) without the count itself changing.
-        var key = string.Join(",", Accounts.Select(x => x.ApiKeyId).OrderBy(x => x));
+        // (an account moved between tabs) without the count itself changing. RefreshSignal is folded into
+        // the same key so a bumped signal forces a reload even though the account-id set didn't change.
+        var key = string.Join(",", Accounts.Select(x => x.ApiKeyId).OrderBy(x => x)) + ":" + RefreshSignal;
         if (key == _loadedForKey)
             return;
 

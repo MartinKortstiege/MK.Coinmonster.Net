@@ -158,6 +158,9 @@ else
 @code {
     [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> LiveAccounts { get; set; } = new();
     [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> DemoAccounts { get; set; } = new();
+    // Bumped by the Futures Dashboard page's Refresh button / position-close poll - see
+    // FuturesDashboardPage.razor's own doc comment on _refreshSignal.
+    [Parameter] public int RefreshSignal { get; set; }
 
     private sealed record AccountAgg(
         int ApiKeyId, string Name, string Exchange,
@@ -208,7 +211,7 @@ else
     private async Task LoadIfNeededAsync()
     {
         var accounts = ScopedAccounts;
-        var key = _scope + ":" + string.Join(",", accounts.Select(x => x.ApiKeyId).OrderBy(x => x));
+        var key = _scope + ":" + string.Join(",", accounts.Select(x => x.ApiKeyId).OrderBy(x => x)) + ":" + RefreshSignal;
         if (key == _loadedForKey)
             return;
 

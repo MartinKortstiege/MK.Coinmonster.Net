@@ -31,18 +31,23 @@
 
 @code {
     [Parameter, EditorRequired] public ApiFuturesAccountSummary Account { get; set; } = default!;
+    // Bumped by the Futures Dashboard page's Refresh button / position-close poll - see
+    // FuturesDashboardPage.razor's own doc comment on _refreshSignal.
+    [Parameter] public int RefreshSignal { get; set; }
 
     private bool _loading = true;
     private ApiChildAccountBalance? _balance;
     private ApiFuturesPerformance? _performance;
     private int? _loadedForApiKeyId;
+    private int? _loadedForRefreshSignal;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_loadedForApiKeyId == Account.ApiKeyId)
+        if (_loadedForApiKeyId == Account.ApiKeyId && _loadedForRefreshSignal == RefreshSignal)
             return;
 
         _loadedForApiKeyId = Account.ApiKeyId;
+        _loadedForRefreshSignal = RefreshSignal;
         _loading = true;
         await InvokeAsync(StateHasChanged);
 

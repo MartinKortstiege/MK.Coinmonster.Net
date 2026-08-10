@@ -8,14 +8,14 @@
 else
 {
     <MudPaper Class="pa-0" Style="cursor:pointer;" @onclick="OpenTotal">
-        <FuturesTotalsCard Accounts="Accounts" />
+        <FuturesTotalsCard Accounts="Accounts" RefreshSignal="RefreshSignal" />
     </MudPaper>
     <MudGrid Spacing="3">
         @foreach (var account in Accounts)
         {
             <MudItem xs="12" sm="6" md="4" @key="account.ApiKeyId">
                 <MudPaper Class="pa-0" Style="height:100%; cursor:pointer;" @onclick="@(() => OpenAccount(account))">
-                    <FuturesAccountStatsCard Account="account" />
+                    <FuturesAccountStatsCard Account="account" RefreshSignal="RefreshSignal" />
                 </MudPaper>
             </MudItem>
         }
@@ -26,6 +26,7 @@ else
     [Parameter, EditorRequired] public List<ApiFuturesAccountSummary> Accounts { get; set; } = new();
     [Parameter, EditorRequired] public string Environment { get; set; } = "live";
     [Parameter] public string EmptyText { get; set; } = "No accounts configured";
+    [Parameter] public int RefreshSignal { get; set; }
 
     private void OpenAccount(ApiFuturesAccountSummary account)
         => NavigationManager.NavigateTo($"futures/{account.ApiKeyId}/dashboard");
