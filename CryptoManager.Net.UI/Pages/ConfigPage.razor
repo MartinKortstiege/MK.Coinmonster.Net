@@ -2,6 +2,7 @@
 @attribute [Authorize]
 
 @inject ApiKeyService ApiKeyService
+@inject SignalSourceService SignalSourceService
 @inject IDialogService DialogService
 @inject NavigationManager NavigationManager
 @inject LoginService LoginService
@@ -10,6 +11,7 @@
 @inject ISnackbar Snackbar
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Stream
 @using Microsoft.AspNetCore.WebUtilities
 @using CryptoManager.Net.UI.Models
@@ -25,60 +27,108 @@
     </MudItem>
 </MudGrid>
 
-<MudGrid>
-    <MudItem xs="12">
-        <MudTable T="ApiApiKey" ServerData="ServerReloadKeys" @ref="keysTable">
-            <ToolBarContent>
-                <MudText Typo="Typo.h6">API keys</MudText>
-                <MudSpacer />
-                <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="(x) => AddKey()" />
-            </ToolBarContent>
-            <HeaderContent>
-                <MudTh>Name</MudTh>
-                <MudTh>Exchange</MudTh>
-                <MudTh>Environment</MudTh>
-                <MudTh>Key</MudTh>
-                <MudTh>Status</MudTh>
-                <MudTh Style="text-align:right">Actions</MudTh>
-            </HeaderContent>
-            <RowTemplate>
-                <MudTd DataLabel="Name">@context.Name</MudTd>
-                <MudTd DataLabel="Exchange">@context.Exchange</MudTd>
-                <MudTd DataLabel="Environment">@context.Environment</MudTd>
-                <MudTd DataLabel="Key">@GetDisplayKey(context.Key)</MudTd>
-                <MudTd DataLabel="Status"><span style="@(context.Invalid ? "color: red" : "")">@(context.Invalid ? "invalid" : "ok")</span></MudTd>
-                <MudTd Style="text-align:right">
-                    <MudStack Row="true" Justify="Justify.FlexEnd">
-                        @if (string.Equals(context.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
+<MudTabs>
+    <MudTabPanel Text="API Keys">
+        <MudGrid>
+            <MudItem xs="12">
+                <MudTable T="ApiApiKey" ServerData="ServerReloadKeys" @ref="keysTable">
+                    <ToolBarContent>
+                        <MudText Typo="Typo.h6">API keys</MudText>
+                        <MudSpacer />
+                        <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="(x) => AddKey()" />
+                    </ToolBarContent>
+                    <HeaderContent>
+                        <MudTh>Name</MudTh>
+                        <MudTh>Exchange</MudTh>
+                        <MudTh>Environment</MudTh>
+                        <MudTh>Key</MudTh>
+                        <MudTh>Status</MudTh>
+                        <MudTh Style="text-align:right">Actions</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="Name">@context.Name</MudTd>
+                        <MudTd DataLabel="Exchange">@context.Exchange</MudTd>
+                        <MudTd DataLabel="Environment">@context.Environment</MudTd>
+                        <MudTd DataLabel="Key">@GetDisplayKey(context.Key)</MudTd>
+                        <MudTd DataLabel="Status"><span style="@(context.Invalid ? "color: red" : "")">@(context.Invalid ? "invalid" : "ok")</span></MudTd>
+                        <MudTd Style="text-align:right">
+                            <MudStack Row="true" Justify="Justify.FlexEnd">
+                                @if (string.Equals(context.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <MudButton OnClick="() => ImportAblaufplan(context)">Ablaufplan</MudButton>
+                                }
+                                <MudButton OnClick="() => Check(context)">Validate</MudButton>
+                                <MudButton OnClick="() => Edit(context)">Edit</MudButton>
+                                <MudButton OnClick="() => Delete(context)">Delete</MudButton>
+                            </MudStack>
+                        </MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        @if (_connectionIssues)
                         {
-                            <MudButton OnClick="() => ImportAblaufplan(context)">Ablaufplan</MudButton>
+                            <MudText>Failed to retrieve keys</MudText>
                         }
-                        <MudButton OnClick="() => Check(context)">Validate</MudButton>
-                        <MudButton OnClick="() => Edit(context)">Edit</MudButton>
-                        <MudButton OnClick="() => Delete(context)">Delete</MudButton>
-                    </MudStack>
-                </MudTd>
-            </RowTemplate>
-            <NoRecordsContent>
-                @if (_connectionIssues)
-                {
-                    <MudText>Failed to retrieve keys</MudText>
-                }
-                else
-                {
-                    <MudText>No API keys configured</MudText>
-                }
-            </NoRecordsContent>
-            <LoadingContent>
-                <LoaderComponent />
-            </LoadingContent>
-            <PagerContent>
-                <MudTablePager HideRowsPerPage="true" />
-            </PagerContent>
-        </MudTable>
-    </MudItem>
+                        else
+                        {
+                            <MudText>No API keys configured</MudText>
+                        }
+                    </NoRecordsContent>
+                    <LoadingContent>
+                        <LoaderComponent />
+                    </LoadingContent>
+                    <PagerContent>
+                        <MudTablePager HideRowsPerPage="true" />
+                    </PagerContent>
+                </MudTable>
+            </MudItem>
+        </MudGrid>
+    </MudTabPanel>
 
-</MudGrid>
+    <MudTabPanel Text="Signal Sources">
+        <MudGrid>
+            <MudItem xs="12">
+                <MudTable T="ApiSignalSource" Items="_signalSources" @ref="signalSourcesTable" Loading="_signalSourcesLoading">
+                    <ToolBarContent>
+                        <MudText Typo="Typo.h6">Signal Sources</MudText>
+                        <MudSpacer />
+                        <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="(x) => AddSignalSource()" />
+                    </ToolBarContent>
+                    <HeaderContent>
+                        <MudTh>Label</MudTh>
+                        <MudTh>Type</MudTh>
+                        <MudTh>Status</MudTh>
+                        <MudTh>Last Activity</MudTh>
+                        <MudTh Style="text-align:right">Actions</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="Label">@context.Label</MudTd>
+                        <MudTd DataLabel="Type">@context.SourceType</MudTd>
+                        <MudTd DataLabel="Status">
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@StatusColor(context.Status)" Size="Size.Small" />
+                                <MudText Typo="Typo.body2">@context.Status</MudText>
+                            </MudStack>
+                        </MudTd>
+                        <MudTd DataLabel="Last Activity">@(context.LastActivityAt?.ToLocalTime().ToString("g") ?? "-")</MudTd>
+                        <MudTd Style="text-align:right">
+                            <MudStack Row="true" Justify="Justify.FlexEnd">
+                                <MudButton OnClick="() => TestSignalSource(context)">Test</MudButton>
+                                <MudButton OnClick="() => EditSignalSource(context)">Edit</MudButton>
+                                <MudButton OnClick="() => DeleteSignalSource(context)">Delete</MudButton>
+                            </MudStack>
+                        </MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        <MudText>No signal sources configured</MudText>
+                    </NoRecordsContent>
+                    <LoadingContent>
+                        <LoaderComponent />
+                    </LoadingContent>
+                </MudTable>
+            </MudItem>
+        </MudGrid>
+    </MudTabPanel>
+</MudTabs>
 
 @code {
     [Parameter]
@@ -238,5 +288,119 @@
             return key;
 
         return key[0..5] + " ..... " + key[^5..];
+    }
+
+    private MudTable<ApiSignalSource>? signalSourcesTable;
+    private List<ApiSignalSource> _signalSources = new();
+    private bool _signalSourcesLoading;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSignalSourcesAsync();
+    }
+
+    private async Task LoadSignalSourcesAsync()
+    {
+        _signalSourcesLoading = true;
+        await SignalSourceService.GetSignalSourcesAsync(
+            data =>
+            {
+                _signalSources = data.ToList();
+                _signalSourcesLoading = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _signalSourcesLoading = false;
+                return Task.CompletedTask;
+            });
+    }
+
+    private Color StatusColor(string status) => status switch
+    {
+        "Ok" => Color.Success,
+        "Degraded" => Color.Warning,
+        "Error" => Color.Error,
+        _ => Color.Default
+    };
+
+    private async Task AddSignalSource()
+    {
+        var result = await DialogService.ShowAsync<SignalSourceDialog>("Add signal source");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (AddSignalSourceRequest)data.Data!;
+        await SignalSourceService.AddSignalSourceAsync(
+            async _ => await LoadSignalSourcesAsync(),
+            null,
+            request);
+    }
+
+    private async Task EditSignalSource(ApiSignalSource source)
+    {
+        var result = await DialogService.ShowAsync<SignalSourceDialog>("Edit signal source", parameters: new DialogParameters<SignalSourceDialog>
+        {
+            { x => x.ExistingSource, source }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateSignalSourceRequest)data.Data!;
+        await SignalSourceService.UpdateSignalSourceAsync(
+            LoadSignalSourcesAsync,
+            null,
+            source.Id,
+            request);
+    }
+
+    private async Task DeleteSignalSource(ApiSignalSource source)
+    {
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete signal source?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete signal source?" },
+            { x => x.Message, $"Do you want to remove the signal source '{source.Label}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await SignalSourceService.RemoveSignalSourceAsync(
+            LoadSignalSourcesAsync,
+            null,
+            source.Id);
+    }
+
+    private async Task TestSignalSource(ApiSignalSource source)
+    {
+        var loadingDialog = await DialogService.ShowAsync<LoadingDialog>();
+
+        await SignalSourceService.TestSignalSourceAsync(
+            async _ =>
+            {
+                await Task.Delay(500);
+                ((LoadingDialog)loadingDialog.Dialog!).SetText("OK");
+                await InvokeAsync(StateHasChanged);
+
+                await Task.Delay(2000);
+                loadingDialog.Close();
+            },
+            async error =>
+            {
+                await Task.Delay(500);
+                ((LoadingDialog)loadingDialog.Dialog!).SetText(error.Message ?? "Failed");
+                await InvokeAsync(StateHasChanged);
+
+                await Task.Delay(2000);
+                loadingDialog.Close();
+            },
+            source.Id);
+
+        await loadingDialog.Result;
+        await LoadSignalSourcesAsync();
     }
 }

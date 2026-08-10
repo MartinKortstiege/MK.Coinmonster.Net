@@ -1,0 +1,161 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject SignalSourceService SignalSourceService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit signal source" : "Add signal source")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 320px">
+            <MudTextField T="string" Label="Label" HelperText="Unique name for this source" @bind-Value="Label" Required="true" />
+            <MudSelect T="string" Label="Type" HelperText="Select source type" ValueChanged="SourceTypeChanged" Required="true" Disabled="@IsEditMode" Value="@SelectedSourceType">
+                @foreach (var descriptor in Descriptors)
+                {
+                    <MudSelectItem Value="@descriptor.SourceType">@descriptor.DisplayName</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSwitch T="bool" @bind-Value="Enabled" Color="Color.Primary" Label="Enabled" />
+
+            @if (SelectedDescriptor != null && SelectedDescriptor.ConfigFields.Count == 0)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">This source type has no configuration yet.</MudText>
+            }
+            @foreach (var field in SelectedDescriptor?.ConfigFields ?? new())
+            {
+                var key = field.Key;
+                @if (field.Type == "Bool")
+                {
+                    <MudSwitch T="bool" Color="Color.Primary" Label="@field.Label" Value="@GetBoolValue(key)" ValueChanged="@(v => SetValue(key, v ? "true" : "false"))" />
+                }
+                else if (field.Type == "Number")
+                {
+                    <MudNumericField T="decimal?" Label="@field.Label" Required="field.Required" Value="@GetNumberValue(key)" ValueChanged="@(v => SetValue(key, v?.ToString() ?? ""))" />
+                }
+                else
+                {
+                    <MudTextField T="string" Label="@field.Label" Required="field.Required"
+                                  InputType="@(field.IsSecret ? InputType.Password : InputType.Text)"
+                                  HelperText="@(field.IsSecret && IsEditMode ? SecretHelperText(key) : null)"
+                                  Value="@GetValue(key)" ValueChanged="@(v => SetValue(key, v))" />
+                }
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Disabled="@(_loading || !CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private bool _loading;
+    private List<ApiSignalSourceDescriptor> Descriptors { get; set; } = new();
+    private ApiSignalSourceDescriptor? SelectedDescriptor => Descriptors.FirstOrDefault(x => x.SourceType == SelectedSourceType);
+
+    public string Label { get; set; } = string.Empty;
+    public string SelectedSourceType { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public Dictionary<string, string> FieldValues { get; set; } = new();
+
+    [Parameter]
+    public ApiSignalSource? ExistingSource { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingSource != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await SignalSourceService.GetDescriptorsAsync(
+            data =>
+            {
+                Descriptors = data;
+                return Task.CompletedTask;
+            },
+            null);
+
+        if (IsEditMode && ExistingSource != null)
+        {
+            Label = ExistingSource.Label;
+            SelectedSourceType = ExistingSource.SourceType;
+            Enabled = ExistingSource.Enabled;
+
+            // Secret fields are never pre-filled from the (masked) response - leaving them blank means
+            // "keep the current value" (server-side "empty = unchanged" semantic). Non-secret fields ARE
+            // pre-filled since their response value is the real one.
+            foreach (var field in SelectedDescriptor?.ConfigFields ?? new())
+            {
+                if (!field.IsSecret && ExistingSource.Config.TryGetValue(field.Key, out var value))
+                    FieldValues[field.Key] = value;
+            }
+        }
+    }
+
+    private string SecretHelperText(string key)
+        => ExistingSource != null && ExistingSource.Config.TryGetValue(key, out var v) && !string.IsNullOrEmpty(v)
+            ? "Set - leave blank to keep the current value"
+            : "Not set";
+
+    private void SourceTypeChanged(string sourceType)
+    {
+        SelectedSourceType = sourceType;
+        FieldValues = new();
+    }
+
+    private string GetValue(string key) => FieldValues.TryGetValue(key, out var v) ? v : "";
+    private bool GetBoolValue(string key) => FieldValues.TryGetValue(key, out var v) && v == "true";
+    private decimal? GetNumberValue(string key) => FieldValues.TryGetValue(key, out var v) && decimal.TryParse(v, out var d) ? d : null;
+    private void SetValue(string key, string value) => FieldValues[key] = value;
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateSignalSourceRequest
+            {
+                Label = Label,
+                Enabled = Enabled,
+                Config = FieldValues
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddSignalSourceRequest
+            {
+                Label = Label,
+                SourceType = SelectedSourceType,
+                Enabled = Enabled,
+                Config = FieldValues
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    private bool CanSubmit()
+    {
+        if (string.IsNullOrWhiteSpace(Label) || string.IsNullOrWhiteSpace(SelectedSourceType))
+            return false;
+
+        if (SelectedDescriptor == null)
+            return false;
+
+        foreach (var field in SelectedDescriptor.ConfigFields)
+        {
+            if (!field.Required)
+                continue;
+
+            // A required secret field is only satisfiable via a fresh non-empty value in Add mode; in Edit
+            // mode a blank value is legitimate ("keep unchanged"), so it can't be required-checked here.
+            if (field.IsSecret && IsEditMode)
+                continue;
+
+            if (string.IsNullOrWhiteSpace(GetValue(field.Key)))
+                return false;
+        }
+
+        return true;
+    }
+}
