@@ -267,7 +267,7 @@ namespace CryptoManager.Net.Copytrading
             {
                 try
                 {
-                    await _emailSender.SendAsync(user.Email, $"CryptoManager.Net - {subject}", $"<p>{message}</p>", ct);
+                    await _emailSender.SendAsync(user.Email, $"CoinMonster.Net - {subject}", $"<p>{message}</p>", ct);
                 }
                 catch (Exception ex)
                 {

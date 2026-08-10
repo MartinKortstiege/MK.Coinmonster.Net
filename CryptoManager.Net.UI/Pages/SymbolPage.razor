@@ -19,12 +19,12 @@
 {
     @if (_symbol != null)
     {
-        <PageTitle>@(_symbol?.Exchange).@(_symbol?.BaseAsset)/@(_symbol?.QuoteAsset) | CryptoManager.Net</PageTitle>
+        <PageTitle>@(_symbol?.Exchange).@(_symbol?.BaseAsset)/@(_symbol?.QuoteAsset) | CoinMonster.Net</PageTitle>
     }
 }
 else
 {
-    <PageTitle>@_lastTradePrice.Value.Normalize() | @(_symbol?.Exchange).@(_symbol?.BaseAsset)/@(_symbol?.QuoteAsset) | CryptoManager.Net</PageTitle>
+    <PageTitle>@_lastTradePrice.Value.Normalize() | @(_symbol?.Exchange).@(_symbol?.BaseAsset)/@(_symbol?.QuoteAsset) | CoinMonster.Net</PageTitle>
 }
 
 <MudGrid Class="breadcrumbs" Spacing="0">

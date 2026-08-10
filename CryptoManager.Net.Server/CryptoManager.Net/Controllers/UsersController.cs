@@ -308,7 +308,7 @@ namespace CryptoManager.Net.Controllers
                 var link = $"{GetFrontendBaseUrl()}/reset-password?token={Uri.EscapeDataString(token.Token)}";
                 try
                 {
-                    await _emailSender.SendAsync(user.Email, "Reset your CryptoManager.Net password",
+                    await _emailSender.SendAsync(user.Email, "Reset your CoinMonster.Net password",
                         $"<p>Click the link below to reset your password. This link expires in {resetLifeTime} minutes.</p><p><a href=\"{link}\">{link}</a></p>", ct);
                 }
                 catch (Exception ex)
@@ -430,7 +430,7 @@ namespace CryptoManager.Net.Controllers
             var link = $"{GetFrontendBaseUrl()}/confirm-email?token={Uri.EscapeDataString(token.Token)}";
             try
             {
-                await _emailSender.SendAsync(user.Email, "Confirm your CryptoManager.Net account",
+                await _emailSender.SendAsync(user.Email, "Confirm your CoinMonster.Net account",
                     $"<p>Click the link below to confirm your account:</p><p><a href=\"{link}\">{link}</a></p>", ct);
                 return true;
             }
