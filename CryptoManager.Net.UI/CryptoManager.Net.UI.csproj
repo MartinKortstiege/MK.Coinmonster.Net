@@ -10,8 +10,8 @@
     <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
          bumped by hand whenever this component (the Blazor WASM client) changes, read on the About page
          via Assembly.GetExecutingAssembly().GetName().Version. -->
-    <Version>2026.8.10.0930</Version>
-    <AssemblyVersion>2026.8.10.0930</AssemblyVersion>
+    <Version>2026.8.10.1315</Version>
+    <AssemblyVersion>2026.8.10.1315</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
