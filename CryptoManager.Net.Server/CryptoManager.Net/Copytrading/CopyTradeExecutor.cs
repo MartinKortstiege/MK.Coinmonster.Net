@@ -377,7 +377,7 @@ namespace CryptoManager.Net.Copytrading
                 // therefore already protected - moments earlier in the same aggregation window) - see
                 // ApplyDefaultTpSlFallbackAsync's own doc comment for why Master's later TP/SL always wins.
                 if (!isFollowupBuildout)
-                    await ApplyDefaultTpSlFallbackAsync(group, link, trade, evt, childClient, orderPositionSide, fillPrice.Value, ct);
+                    await ApplyDefaultTpSlFallbackAsync(group, link, trade, evt, childClient, cacheKey, orderPositionSide, fillPrice.Value, ct);
             }
             else
             {
@@ -401,7 +401,7 @@ namespace CryptoManager.Net.Copytrading
         /// neither link field is configured. Best-effort: a failure here is logged but never fails the entry
         /// itself, matching HandleTpSlEventAsync's own failure handling.
         /// </summary>
-        private async Task ApplyDefaultTpSlFallbackAsync(CopyGroup group, CopyLink link, CopyTrade trade, MasterEvent evt, IChildTradingClient childClient, SharedPositionSide? orderPositionSide, decimal childEntryPrice, CancellationToken ct)
+        private async Task ApplyDefaultTpSlFallbackAsync(CopyGroup group, CopyLink link, CopyTrade trade, MasterEvent evt, IChildTradingClient childClient, string cacheKey, SharedPositionSide? orderPositionSide, decimal childEntryPrice, CancellationToken ct)
         {
             if (group.MasterTradingMode == TradingMode.Spot)
                 return;
@@ -414,7 +414,13 @@ namespace CryptoManager.Net.Copytrading
 
             if (link.DefaultTpPct != null)
             {
-                var tpPrice = childEntryPrice * (1 + (isLong ? 1 : -1) * link.DefaultTpPct.Value / 100m);
+                var rawTpPrice = childEntryPrice * (1 + (isLong ? 1 : -1) * link.DefaultTpPct.Value / 100m);
+                // Plain decimal percentage math preserves the combined operand scale rather than the symbol's
+                // real price precision (e.g. a 5-decimal entry price can produce a 7+-decimal result) - round
+                // to the Child exchange's own price step before sending, or some exchanges reject it outright
+                // (confirmed live against Bitget: "[40808] ... trigger price checkBDScale error" - see
+                // VolumeCalculator.RoundPriceToSymbolStepAsync's own doc comment for the full story).
+                var tpPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, evt.BaseAsset, evt.QuoteAsset, rawTpPrice, ct);
                 var result = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: true, tpPrice, positionMode, evt.PositionSide, ct);
                 if (result.Success)
                 {
@@ -431,7 +437,8 @@ namespace CryptoManager.Net.Copytrading
 
             if (link.DefaultSlPct != null)
             {
-                var slPrice = childEntryPrice * (1 - (isLong ? 1 : -1) * link.DefaultSlPct.Value / 100m);
+                var rawSlPrice = childEntryPrice * (1 - (isLong ? 1 : -1) * link.DefaultSlPct.Value / 100m);
+                var slPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, evt.BaseAsset, evt.QuoteAsset, rawSlPrice, ct);
                 var result = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit: false, slPrice, positionMode, evt.PositionSide, ct);
                 if (result.Success)
                 {
@@ -750,6 +757,7 @@ namespace CryptoManager.Net.Copytrading
             }
 
             var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
             var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
             var isTakeProfit = evt.Type is MasterEventType.TpSet or MasterEventType.TpMoved or MasterEventType.TpCancelled;
@@ -810,6 +818,12 @@ namespace CryptoManager.Net.Copytrading
                 wasCapped = cappedPrice != childTriggerPrice;
                 childTriggerPrice = cappedPrice;
             }
+
+            // Same rounding need as ApplyDefaultTpSlFallbackAsync's identical call - the percentage-offset
+            // translation above preserves decimal operand scale rather than the symbol's real price
+            // precision, which some exchanges (confirmed: Bitget) reject outright. Rounded last, after any
+            // MaxSlPct capping, so the cap math itself still operates on the true, unrounded value.
+            childTriggerPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, evt.BaseAsset, evt.QuoteAsset, childTriggerPrice, ct);
 
             var setResult = await childClient.SetPositionTpSlAsync(evt.BaseAsset, evt.QuoteAsset, isTakeProfit, childTriggerPrice, positionMode, evt.PositionSide, ct);
             if (!setResult.Success)
@@ -1389,7 +1403,16 @@ namespace CryptoManager.Net.Copytrading
             if (CopySyncCalculator.IsInSync(signedMasterQty, link.Factor, signedChildQty))
                 return (SyncOutcome.AlreadyInSync, null);
 
-            var cacheKey = $"{group.MasterAccountId}:{link.ChildAccountId}:{group.MasterTradingMode}";
+            // Same convention as every other VolumeCalculator cache key in this class (childAccount.Exchange:
+            // TradingMode) - this call site previously used a differently-shaped key (account ids instead of
+            // exchange name), which meant it could never hit the cache any other code path had already
+            // warmed and instead did its own fresh, uncached GetAllSymbolRulesAsync REST call on every single
+            // manual sync. Confirmed live: under load (many concurrent requests against the same Bitget
+            // account), that redundant fetch failed transiently, and RoundToSymbolStepAsync's documented
+            // "shouldn't normally happen" null-match fallback silently sent the raw, unrounded quantity (e.g.
+            // 14.4 XRP where Bitget requires whole-number contracts) to PlaceMarketOrderAsync - rejected
+            // outright ("40017 Parameter verification failed size"), leaving the manual sync a silent no-op.
+            var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             // Rounded as a magnitude (RoundToSymbolStepAsync/ExchangeHelpers.ApplyRules isn't guaranteed
             // correct for a negative input) - masterQty*factor is always >= 0, sign is reapplied after.
             var desiredChildQty = await _volumeCalculator.RoundToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, masterQty * link.Factor, ct);

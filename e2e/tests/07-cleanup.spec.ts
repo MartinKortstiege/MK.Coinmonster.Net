@@ -2,7 +2,8 @@ import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupDetail } from '../utils/nav';
 import { waitForSnackbar } from '../utils/mud';
-import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
+import { createMasterClient, IMasterTradingClient } from '../utils/master-client';
+import { loadScenario } from '../utils/scenario';
 import { COPY_GROUP_NAME, CHILD_KEY_NAME, MASTER_KEY_NAME, SYMBOL, SYMBOL_2, SYMBOL_3 } from '../utils/constants';
 
 test.describe.configure({ mode: 'serial' });
@@ -11,11 +12,11 @@ test.setTimeout(60_000);
 test.describe('07 - Cleanup', () => {
   let browser: Browser;
   let page: Page;
-  let master: BybitClient;
+  let master: IMasterTradingClient;
 
   test.beforeAll(async () => {
     ({ browser, page } = await openSharedPage(true));
-    master = createTest01MasterClient();
+    master = createMasterClient(loadScenario());
   });
 
   test.afterAll(async () => {

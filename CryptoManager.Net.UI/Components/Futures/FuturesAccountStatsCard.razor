@@ -21,10 +21,10 @@
             <ChildStatTile Label="Equity" Value="_balance?.Equity" />
             <ChildStatTile Label="Wallet Balance" Value="_balance?.WalletBalance" />
             <ChildStatTile Label="Unrealized P&amp;L" Value="_balance?.UnrealizedPnl" Colored="true" />
-            <ChildStatTile Label="Today" Value="_performance?.TodayAbs" Colored="true" />
+            <ChildStatTile Label="Today USDT / %" Value="_performance?.TodayAbs" PctValue="TodayPctOfWallet" Colored="true" />
             <ChildStatTile Label="Available Margin" Value="_balance?.AvailableMargin" />
             <ChildStatTile Label="Activated Coins" IntValue="_balance?.ActivatedCoins" />
-            <ChildStatTile Label="Total Profit" Value="_performance?.SinceStartAbs" Colored="true" ColSpan="2" />
+            <ChildStatTile Label="Total Profit USDT / %" Value="_performance?.SinceStartAbs" PctValue="TotalProfitPctOfWallet" Colored="true" ColSpan="2" />
         </div>
     }
 </MudPaper>
@@ -53,4 +53,15 @@
         _loading = false;
         await InvokeAsync(StateHasChanged);
     }
+
+    // Today/Total Profit as a share of the account's current live Wallet Balance - see FuturesAccountDashboard's
+    // identical helper for why this is computed client-side rather than reusing ApiFuturesPerformance's own
+    // (unused) return-on-margin TodayPct/SinceStartPct fields.
+    private decimal? TodayPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.TodayAbs / _balance.WalletBalance * 100m
+        : null;
+
+    private decimal? TotalProfitPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.SinceStartAbs / _balance.WalletBalance * 100m
+        : null;
 }

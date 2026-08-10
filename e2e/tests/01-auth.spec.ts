@@ -32,7 +32,9 @@ test.describe('01 - Registration, logout, login, password reset', () => {
 
     // RequireEmailConfirmation=false on this instance - Register returns a Jwt directly and the app
     // navigates straight to "/" (Register.razor:91-96), no confirmation step to wait for.
-    await expect(page).toHaveURL('/');
+    // Home.razor redirects "/" -> "/futures/dashboard" client-side (NavigateTo(..., replace: true)) - every
+    // post-login/register/reset NavigateTo("/") call site lands here, not on a literal "/".
+    await expect(page).toHaveURL('/futures/dashboard');
     saveState({ email, password });
   });
 
@@ -50,7 +52,7 @@ test.describe('01 - Registration, logout, login, password reset', () => {
     await page.locator('input[type="text"]').fill(email);
     await page.locator('input[type="password"]').fill(password);
     await page.getByRole('button', { name: 'Login' }).click();
-    await expect(page).toHaveURL('/');
+    await expect(page).toHaveURL('/futures/dashboard');
   });
 
   test('requests a password reset and reads the token from the database (no email access in this suite)', async () => {
@@ -73,7 +75,7 @@ test.describe('01 - Registration, logout, login, password reset', () => {
 
     // ResetPasswordPage navigates to "/" on success and the reset call itself logs the user back in with a
     // fresh Jwt (UsersController.cs's ResetPasswordAsync) - no separate login step needed here.
-    await expect(page).toHaveURL('/');
+    await expect(page).toHaveURL('/futures/dashboard');
   });
 
   test('old password no longer works, new password does', async () => {
@@ -92,7 +94,7 @@ test.describe('01 - Registration, logout, login, password reset', () => {
 
     await page.locator('input[type="password"]').fill(newPassword);
     await page.getByRole('button', { name: 'Login' }).click();
-    await expect(page).toHaveURL('/');
+    await expect(page).toHaveURL('/futures/dashboard');
 
     // email/password (the final, post-reset password) are already saved in state.ts from the earlier steps
     // in this file - every later spec file logs in fresh with them via utils/browser.ts's

@@ -574,6 +574,19 @@ namespace CryptoManager.Net.Controllers
             // rows (SQL-side, via the RuleCode names) rather than every Rejected row for the link, which
             // could otherwise be a very large set on a link that's tripped the daily-limit brake repeatedly.
             var ruleCodeNames = Enum.GetNames<RuleCode>();
+            // Fallback source for ChildTpPrice/ChildSlPrice below - some exchanges' position object never
+            // carries TP/SL at all (confirmed: Bitget's BitgetPosition model has no such field - TP/SL lives
+            // as a separate plan/trigger order there, not a position attribute the way Bybit's does), so
+            // c?.TakeProfitPrice/StopLossPrice from the live GetPositionsAsync call above is always null for
+            // those, even seconds after a real TP/SL was successfully set. CopyTrade.TpPrice/SlPrice is this
+            // app's own record of what was actually applied (see CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync/
+            // HandleTpSlEventAsync and PositionReconciliationService.ReconcileTpSlAsync, which now keeps it
+            // truthful even when nothing needs correcting).
+            var openCopyTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Copied)
+                .Select(x => new { x.Symbol, x.Side, x.TpPrice, x.SlPrice })
+                .AsNoTracking()
+                .ToListAsync();
             var forceCopyableTrades = await _dbContext.CopyTrades
                 .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Rejected && ruleCodeNames.Contains(x.RejectReasonCode!))
                 .AsNoTracking()
@@ -619,6 +632,8 @@ namespace CryptoManager.Net.Controllers
                     .OrderByDescending(x => x.CreatedAt)
                     .FirstOrDefault();
 
+                var openCopyTrade = openCopyTrades.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.Side == entrySideForRow);
+
                 // Only meaningful (and only checked) when the Child doesn't hold this position yet - a
                 // symbol that's already open on the Child obviously trades there. Reported live: MASKUSDT
                 // - sorry, FILUSDT couldn't be manually copied because it isn't (yet) listed for trading on
@@ -651,8 +666,8 @@ namespace CryptoManager.Net.Controllers
                     ChildQty = childQty,
                     ChildEntryPrice = c?.AverageOpenPrice,
                     ChildLeverage = c?.Leverage,
-                    ChildTpPrice = c?.TakeProfitPrice is > 0 ? c.TakeProfitPrice : null,
-                    ChildSlPrice = c?.StopLossPrice is > 0 ? c.StopLossPrice : null,
+                    ChildTpPrice = c?.TakeProfitPrice is > 0 ? c.TakeProfitPrice : openCopyTrade?.TpPrice,
+                    ChildSlPrice = c?.StopLossPrice is > 0 ? c.StopLossPrice : openCopyTrade?.SlPrice,
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
                     IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
                     ChildSymbolTradable = childSymbolTradable,

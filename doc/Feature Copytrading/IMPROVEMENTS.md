@@ -139,6 +139,19 @@ they came up investigating the live case:
 
 ### Nice to have
 
+- **No symbol-name translation between exchanges when Master and Child are on different exchanges.**
+  `CopyTradeExecutor.cs` passes `evt.Symbol` (the Master's own literal symbol string) straight through to
+  the Child order placement everywhere (e.g. lines constructing the `CopyTrade`/order request always use
+  `Symbol = evt.Symbol`) - there is no lookup translating a Master-exchange symbol to whatever the Child
+  exchange calls the same coin. Confirmed to matter in practice while setting up the e2e suite's
+  Bybit→Bitget scenario: Bybit lists some low-priced coins with a `1000`-multiplier prefix (`1000PEPEUSDT`,
+  `SHIB1000USDT`), while Bitget lists the same coins under their plain ticker (`PEPEUSDT`, `SHIBUSDT`,
+  scaled instead via `minTradeNum`) - a Master fill on `1000PEPEUSDT` would silently fail to mirror onto a
+  Bitget Child, since no symbol named `1000PEPEUSDT` exists there. Today this is worked around at the test
+  level (only using symbols with identical names on both exchanges, e.g. `DOGEUSDT`/`ADAUSDT`/`XRPUSDT`),
+  not fixed in the engine. A real fix would need a per-exchange symbol-mapping table (base/quote asset ->
+  each exchange's own ticker string), used wherever a Master event's symbol is translated into a Child
+  order. Not started.
 - **Copytrading's `MasterTrade.RealizedPnl`/`CopyTrade.RealizedPnl` are gross, not net of trading fees** -
   `MasterTradeTracker.HandleExitFilledAsync`/`CopyTradeExecutor.HandleExitFilledAsync` both compute
   `(exitPrice - entryPrice) * qty * direction` directly, with no fee subtraction at all, for any exchange.

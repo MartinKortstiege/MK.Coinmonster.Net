@@ -46,7 +46,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     new FakeChildTradingClientFactory(ExchangeState),
                     publishOutput,
                     new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance),
-                    HeartbeatTracker);
+                    HeartbeatTracker,
+                    new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance));
             }
 
             public TrackerContext CreateDbContext() => DbContextFactory.CreateDbContext();

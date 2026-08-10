@@ -1,16 +1,18 @@
 import * as crypto from 'crypto';
 
 /**
- * Minimal Bybit V5 REST client for the Master side of the E2E suite only (Test01) - places real orders on
- * Bybit's Demo Trading environment (virtual funds, see https://bybit-exchange.github.io/docs/v5/demo).
- * Deliberately hand-rolled rather than an npm SDK: the V5 signing scheme and endpoint shapes are small,
- * stable, and already proven correct in this repo's own
+ * Minimal Bybit V5 REST client, used by master-client.ts's createMasterClient() whenever a scenario's
+ * Master exchange is Bybit - places real orders on Bybit's Demo Trading environment (virtual funds, see
+ * https://bybit-exchange.github.io/docs/v5/demo). Deliberately hand-rolled rather than an npm SDK: the V5
+ * signing scheme and endpoint shapes are small, stable, and already proven correct in this repo's own
  * CryptoManager.Net.Copytrading.MasterSimulator/MasterSimulatorRunner.cs (Bybit.Net-based) - this mirrors
  * the exact same parameters/rounding logic in TypeScript instead of spawning a .NET subprocess.
  *
  * Only ever targets Bybit Demo Trading (api-demo.bybit.com) and only the Master account - Child-side state
- * is deliberately never read here; the whole point of this E2E suite is verifying the *app's* mirroring via
- * its own UI/API, not re-implementing that check with a second Bybit call.
+ * is deliberately never read here (regardless of which exchange the Child is on); the whole point of this
+ * E2E suite is verifying the *app's* mirroring via its own UI/API, not re-implementing that check with a
+ * second direct exchange call. See utils/master-client.ts's IMasterTradingClient for the exchange-agnostic
+ * seam spec files actually depend on.
  */
 
 const DEMO_TRADING_HOST = 'https://api-demo.bybit.com';
@@ -203,13 +205,4 @@ export class BybitClient {
     if (opts.stopLoss !== undefined) params.stopLoss = opts.stopLoss.toFixed(rules.priceScale);
     await this.request('POST', '/v5/position/trading-stop', params);
   }
-}
-
-export function createTest01MasterClient(): BybitClient {
-  const key = process.env.Bybit_API_KEY_TEST01_DEMO;
-  const secret = process.env.Bybit_API_SECRET_TEST01_DEMO;
-  if (!key || !secret) {
-    throw new Error('Bybit_API_KEY_TEST01_DEMO / Bybit_API_SECRET_TEST01_DEMO must be set (Windows User env vars or e2e/.env)');
-  }
-  return new BybitClient(key, secret);
 }

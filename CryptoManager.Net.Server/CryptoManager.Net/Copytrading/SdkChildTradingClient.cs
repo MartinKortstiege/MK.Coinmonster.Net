@@ -65,7 +65,7 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return [];
 
-                return result.Data.Select(x => new SymbolRules(x.BaseAsset, x.QuoteAsset, x.Trading, x.MinTradeQuantity, x.MinNotionalValue, x.QuantityStep, x.QuantityDecimals)).ToList();
+                return result.Data.Select(x => new SymbolRules(x.BaseAsset, x.QuoteAsset, x.Trading, x.MinTradeQuantity, x.MinNotionalValue, x.QuantityStep, x.QuantityDecimals, x.PriceStep, x.PriceDecimals)).ToList();
             }
             else
             {
@@ -73,7 +73,7 @@ namespace CryptoManager.Net.Copytrading
                 if (!result.Success)
                     return [];
 
-                return result.Data.Select(x => new SymbolRules(x.BaseAsset, x.QuoteAsset, x.Trading, x.MinTradeQuantity, x.MinNotionalValue, x.QuantityStep, x.QuantityDecimals)).ToList();
+                return result.Data.Select(x => new SymbolRules(x.BaseAsset, x.QuoteAsset, x.Trading, x.MinTradeQuantity, x.MinNotionalValue, x.QuantityStep, x.QuantityDecimals, x.PriceStep, x.PriceDecimals)).ToList();
             }
         }
 
@@ -136,7 +136,33 @@ namespace CryptoManager.Net.Copytrading
                 // doc comment) - null here for a OneWay account/symbol, the actual Long/Short side for a
                 // Hedge one (see GetPositionModeAsync/IChildTradingClient's doc comment on why this can't be
                 // hardcoded one way or the other).
-                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
+                var request = new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), futuresPrice, reduceOnly: reduceOnly, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) };
+                var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, request, ct);
+
+                // Confirmed live against Bitget (2026-08-10): a Market order can be rejected with "[45121]
+                // ... reasonable mark price deviates too much from the market, and your current leveraged
+                // position opening risk is high" even with no client-supplied price involved at all (futuresPrice
+                // stays null here - confirmed via reflection Bitget's shared PlaceFuturesOrderOptions never
+                // marks Price as required) and no unusual account exposure (confirmed live: plenty of free
+                // margin, symbol flat beforehand) - this is Bitget's own server-side mark-price/risk snapshot
+                // rejecting the order, unrelated to anything this client controls. Unlike Bybit (which exposes
+                // a native slippageTolerance override - see the Bybit branch above), Bitget's native
+                // PlaceOrderAsync has no equivalent parameter at all (confirmed via reflection) - there is
+                // nothing to loosen client-side, only retrying and waiting it out. Checked via Error.ErrorCode,
+                // not Error.Message - the raw "45121" only appears in the SDK's own internal debug-log line
+                // ("[ServerError.Unknown] 45121: ..."), not in the Message text an application actually
+                // receives on the result object. Up to 3 attempts total (1 original + 2 retries), 2s apart -
+                // confirmed live the rejection can persist across two consecutive attempts back to back (not
+                // always a single momentary blip), so one retry alone wasn't always enough; bounded to 3 so a
+                // sustained/non-transient case still fails within a few seconds rather than retrying forever.
+                // Reusing the same clientOrderId on each retry is safe - every prior attempt was rejected
+                // outright, never accepted by the exchange.
+                for (var attempt = 0; !result.Success && attempt < 2 && string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase) && result.Error?.ErrorCode == "45121"; attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                    result = await _client.PlaceFuturesOrderAsync(_account.Exchange, request, ct);
+                }
+
                 return result.As(result.Data?.Id!);
             }
         }

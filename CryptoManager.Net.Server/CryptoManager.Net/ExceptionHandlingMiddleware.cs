@@ -26,6 +26,17 @@ namespace CryptoManager.Net
             {
                 await next(context);
             }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                // The client gave up on this specific request (navigated away, or - confirmed live on the
+                // positions-refresh endpoint under sustained load - fired another request before this one
+                // finished, which browsers/the UI's own HttpClient can cancel the still-pending one for) -
+                // routine, expected behavior under load, not a bug. Previously fell through to the generic
+                // catch below and got logged as a full-stack-trace ERROR ("Unhandled exception processing
+                // GET /copy/groups/{id}/positions") for what's really just a discarded, never-deliverable
+                // response - there's no client left to write one to either way (context.Response.HasStarted
+                // is irrelevant here; the connection itself is gone), so nothing to do but let it drop.
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unhandled exception processing {Method} {Path}", context.Request.Method, context.Request.Path);

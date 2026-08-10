@@ -19,6 +19,10 @@
             {
                 <MudText Typo="Typo.body1" Class="mud-text-secondary">-</MudText>
             }
+            else if (Colored && PctValue != null)
+            {
+                <MudText Typo="Typo.body1" Style="font-weight:600;"><ColorVal Value="@Value.Value" Suffix="$" DecimalPlaces="2" /> / <ColorVal Value="@PctValue.Value" Suffix="%" DecimalPlaces="2" /></MudText>
+            }
             else if (Colored)
             {
                 <MudText Typo="Typo.body1" Style="font-weight:600;"><ColorVal Value="@Value.Value" Suffix=" USDT" DecimalPlaces="2" /></MudText>
@@ -34,6 +38,9 @@
 @code {
     [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
     [Parameter] public decimal? Value { get; set; }
+    /// <summary>Optional - when set alongside Colored, Value renders as "amount$ / pct%" (e.g. "232.13$ /
+    /// 2.21%") instead of the plain "amount USDT" form. Null (default) keeps the existing single-value display.</summary>
+    [Parameter] public decimal? PctValue { get; set; }
     [Parameter] public int? IntValue { get; set; }
     /// <summary>Overrides Value/IntValue with an arbitrary pre-formatted string (e.g. a ratio like "0,3x") -
     /// used together with TextColor for tiles that aren't a plain USDT amount.</summary>
