@@ -86,6 +86,8 @@ internal sealed class CopytradingLiveFixture : IAsyncDisposable
         services.AddSingleton<IMasterEventSourceFactory, SdkMasterEventSourceFactory>();
         services.AddSingleton<IChildTradingClientFactory, SdkChildTradingClientFactory>();
         services.AddSingleton<VolumeCalculator>();
+        services.AddSingleton<CryptoManager.Net.Email.IEmailSender, NoOpEmailSender>();
+        services.AddSingleton<ITelegramNotifier, NoOpTelegramNotifier>();
         services.AddScoped<CopyTradeExecutor>();
         services.AddScoped<IAccountResolver, AccountResolver>();
         services.AddScoped<ICopyJournal, CopyJournal>();

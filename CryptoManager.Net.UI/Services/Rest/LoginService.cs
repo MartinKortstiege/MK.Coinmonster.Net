@@ -211,7 +211,7 @@ namespace CryptoManager.Net.UI.Services.Rest
             }
         }
 
-        public async Task<ApiResult> UpdateNotificationPreferencesAsync(bool notifyInfoEmail, bool notifyInfoTelegram, bool notifyAlertEmail, bool notifyAlertTelegram)
+        public async Task<ApiResult> UpdateNotificationPreferencesAsync(bool notifyInfoEmail, bool notifyInfoTelegram, bool notifyAlertEmail, bool notifyAlertTelegram, bool notifyCloseEmail, bool notifyCloseTelegram)
         {
             try
             {
@@ -223,7 +223,9 @@ namespace CryptoManager.Net.UI.Services.Rest
                         NotifyInfoEmail = notifyInfoEmail,
                         NotifyInfoTelegram = notifyInfoTelegram,
                         NotifyAlertEmail = notifyAlertEmail,
-                        NotifyAlertTelegram = notifyAlertTelegram
+                        NotifyAlertTelegram = notifyAlertTelegram,
+                        NotifyCloseEmail = notifyCloseEmail,
+                        NotifyCloseTelegram = notifyCloseTelegram
                     })
                 };
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);

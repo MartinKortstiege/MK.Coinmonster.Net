@@ -13,5 +13,7 @@
         public bool NotifyInfoTelegram { get; set; }
         public bool NotifyAlertEmail { get; set; }
         public bool NotifyAlertTelegram { get; set; }
+        public bool NotifyCloseEmail { get; set; }
+        public bool NotifyCloseTelegram { get; set; }
     }
 }

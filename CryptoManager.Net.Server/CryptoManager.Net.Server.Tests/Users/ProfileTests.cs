@@ -39,6 +39,8 @@ namespace CryptoManager.Net.Server.Tests.Users
             }
 
             public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default) => Task.CompletedTask;
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
         private static (UsersController Controller, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext, int userId)

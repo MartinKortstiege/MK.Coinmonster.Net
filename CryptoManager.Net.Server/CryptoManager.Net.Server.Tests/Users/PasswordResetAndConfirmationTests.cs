@@ -61,6 +61,8 @@ namespace CryptoManager.Net.Server.Tests.Users
                 UserMessages.Add((chatId, $"{text} {url}"));
                 return Task.CompletedTask;
             }
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
         private static (UsersController Controller, FakeEmailSender EmailSender, FakeTelegramNotifier TelegramNotifier) CreateController(

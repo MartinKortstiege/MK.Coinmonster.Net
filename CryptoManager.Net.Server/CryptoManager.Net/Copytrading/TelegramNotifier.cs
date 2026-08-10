@@ -86,6 +86,32 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
+        public async Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(chatId) || string.IsNullOrEmpty(_botToken))
+                return;
+
+            try
+            {
+                using var response = await _httpClient.PostAsJsonAsync(
+                    $"https://api.telegram.org/bot{_botToken}/sendPhoto",
+                    new { chat_id = chatId, photo = photoUrl, caption },
+                    ct);
+
+                if (response.IsSuccessStatusCode)
+                    return;
+
+                var body = await response.Content.ReadAsStringAsync(ct);
+                _logger.LogWarning("TelegramNotifier: sendPhoto failed with status {Status}: {Body} - falling back to text-only", response.StatusCode, body);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "TelegramNotifier: sendPhoto failed - falling back to text-only");
+            }
+
+            await SendAsync(caption, chatId, ct);
+        }
+
         // Telegram's own error body shape: {"ok":false,"error_code":400,"description":"Bad Request: chat not found"}
         // - "description" is the only field worth surfacing to the user (error_code duplicates the HTTP status).
         private static string? TryExtractDescription(string body)

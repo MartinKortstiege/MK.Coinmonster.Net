@@ -104,6 +104,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 Messages.Add($"[{chatId}] {text} {url}");
                 return Task.CompletedTask;
             }
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
         [Test]

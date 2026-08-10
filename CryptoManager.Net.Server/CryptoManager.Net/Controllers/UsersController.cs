@@ -162,7 +162,9 @@ namespace CryptoManager.Net.Controllers
                 NotifyInfoEmail = user.NotifyInfoEmail,
                 NotifyInfoTelegram = user.NotifyInfoTelegram,
                 NotifyAlertEmail = user.NotifyAlertEmail,
-                NotifyAlertTelegram = user.NotifyAlertTelegram
+                NotifyAlertTelegram = user.NotifyAlertTelegram,
+                NotifyCloseEmail = user.NotifyCloseEmail,
+                NotifyCloseTelegram = user.NotifyCloseTelegram
             });
         }
 
@@ -416,6 +418,8 @@ namespace CryptoManager.Net.Controllers
             user.NotifyInfoTelegram = request.NotifyInfoTelegram;
             user.NotifyAlertEmail = request.NotifyAlertEmail;
             user.NotifyAlertTelegram = request.NotifyAlertTelegram;
+            user.NotifyCloseEmail = request.NotifyCloseEmail;
+            user.NotifyCloseTelegram = request.NotifyCloseTelegram;
             await _dbContext.SaveChangesAsync(ct);
             return ApiResult.Ok();
         }

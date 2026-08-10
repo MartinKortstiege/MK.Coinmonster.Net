@@ -1003,6 +1003,12 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<bool>("NotifyAlertTelegram")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("NotifyCloseEmail")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotifyCloseTelegram")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("NotifyInfoEmail")
                         .HasColumnType("bit");
 

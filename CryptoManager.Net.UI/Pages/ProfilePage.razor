@@ -84,6 +84,14 @@
                         <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyAlertEmail" Color="Color.Primary" /></td>
                         <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyAlertTelegram" Color="Color.Primary" /></td>
                     </tr>
+                    <tr>
+                        <td>
+                            <MudText Typo="Typo.body2">Position geschlossen</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">Copytrading-Position vollständig geschlossen (Symbol, Gewinn, ROI%)</MudText>
+                        </td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyCloseEmail" Color="Color.Primary" /></td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyCloseTelegram" Color="Color.Primary" /></td>
+                    </tr>
                 </tbody>
             </table>
             <MudButton OnClick="SaveNotificationPreferencesAsync" Color="Color.Primary" Style="margin-top:12px;">Save</MudButton>
@@ -104,6 +112,8 @@
     private bool _notifyInfoTelegram;
     private bool _notifyAlertEmail;
     private bool _notifyAlertTelegram;
+    private bool _notifyCloseEmail;
+    private bool _notifyCloseTelegram;
     private bool _sendingReset;
     private bool _sendingTestMessage;
 
@@ -117,6 +127,8 @@
         _notifyInfoTelegram = user?.NotifyInfoTelegram ?? false;
         _notifyAlertEmail = user?.NotifyAlertEmail ?? false;
         _notifyAlertTelegram = user?.NotifyAlertTelegram ?? false;
+        _notifyCloseEmail = user?.NotifyCloseEmail ?? false;
+        _notifyCloseTelegram = user?.NotifyCloseTelegram ?? false;
     }
 
     private async Task SaveProfileAsync()
@@ -157,7 +169,7 @@
 
     private async Task SaveNotificationPreferencesAsync()
     {
-        var result = await LoginService.UpdateNotificationPreferencesAsync(_notifyInfoEmail, _notifyInfoTelegram, _notifyAlertEmail, _notifyAlertTelegram);
+        var result = await LoginService.UpdateNotificationPreferencesAsync(_notifyInfoEmail, _notifyInfoTelegram, _notifyAlertEmail, _notifyAlertTelegram, _notifyCloseEmail, _notifyCloseTelegram);
         if (result.Success)
         {
             await LoginService.RefreshUserAsync();

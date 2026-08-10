@@ -45,6 +45,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 Sent.Add(($"{text} {url}", chatId));
                 return Task.CompletedTask;
             }
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
         private sealed class Fixture : IDisposable

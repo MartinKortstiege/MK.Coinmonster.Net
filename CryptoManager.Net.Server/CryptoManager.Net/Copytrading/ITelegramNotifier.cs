@@ -26,5 +26,13 @@ namespace CryptoManager.Net.Copytrading
         /// the user WHY their configured chat id/bot token doesn't work, unlike every other NotifyAsync
         /// caller (fire-and-forget alerting) which never checks.</summary>
         Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default);
+
+        /// <summary>Sends photoUrl (a public image URL - Telegram fetches it server-side, nothing is
+        /// downloaded/uploaded by this app) as a photo message with caption as its caption. Falls back to a
+        /// plain NotifyAsync(caption, chatId, ...) text message if the photo send fails for any reason (e.g.
+        /// no icon published for that symbol, transient network error) - the caption text must always get
+        /// through even when the icon can't, same fire-and-forget contract as every other NotifyAsync
+        /// overload. No-op if chatId is empty.</summary>
+        Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default);
     }
 }

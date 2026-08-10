@@ -23,6 +23,12 @@
         public bool NotifyAlertEmail { get; set; }
         public bool NotifyAlertTelegram { get; set; } = true;
 
+        // Copytrading position-close notifications ("DOGEUSDT wurde geschlossen / Gewinn: 10,23$ / 3%").
+        // Never sent before this feature existed, so both default false like NotifyInfo* - nobody gets
+        // opted in silently.
+        public bool NotifyCloseEmail { get; set; }
+        public bool NotifyCloseTelegram { get; set; }
+
         public DateTime CreateTime { get; set; }
         public DateTime UpdateTime { get; set; }
         public DateTime? DeleteTime { get; set; }

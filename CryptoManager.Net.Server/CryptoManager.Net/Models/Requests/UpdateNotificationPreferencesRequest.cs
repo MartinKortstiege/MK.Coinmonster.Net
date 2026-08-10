@@ -15,5 +15,11 @@ namespace CryptoManager.Net.ApiModels.Requests
 
         [JsonPropertyName("notifyAlertTelegram")]
         public bool NotifyAlertTelegram { get; set; }
+
+        [JsonPropertyName("notifyCloseEmail")]
+        public bool NotifyCloseEmail { get; set; }
+
+        [JsonPropertyName("notifyCloseTelegram")]
+        public bool NotifyCloseTelegram { get; set; }
     }
 }

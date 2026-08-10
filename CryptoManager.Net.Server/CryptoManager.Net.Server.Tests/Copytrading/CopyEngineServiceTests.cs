@@ -3,6 +3,7 @@ using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
+using CryptoManager.Net.Email;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
 using CryptoManager.Net.Services;
@@ -37,6 +38,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 services.AddScoped<ICopyJournal, CopyJournal>();
                 services.AddScoped<IAccountResolver, AccountResolver>();
                 services.AddSingleton<VolumeCalculator>();
+                services.AddSingleton<IEmailSender, NoOpEmailSender>();
+                services.AddSingleton<ITelegramNotifier, NoOpTelegramNotifier>();
                 services.AddScoped<CopyTradeExecutor>();
 
                 ExchangeState = exchangeState ?? new FakeExchangeState();

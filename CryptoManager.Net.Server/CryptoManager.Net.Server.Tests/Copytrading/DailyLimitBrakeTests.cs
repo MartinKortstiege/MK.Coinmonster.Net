@@ -35,6 +35,8 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default) => Task.CompletedTask;
 
             public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
         private sealed class Fixture
@@ -60,7 +62,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 var copyJournal = new CopyJournalTelegramDecorator(new CopyJournal(dbContext), TelegramNotifier);
                 var clientFactory = new FakeChildTradingClientFactory(ExchangeState);
                 var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
-                Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance);
+                Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new NoOpEmailSender(), new NoOpTelegramNotifier());
             }
         }
 
