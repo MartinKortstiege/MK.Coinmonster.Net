@@ -59,7 +59,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 // (already covered by TelegramAlertingTests.cs).
                 var copyJournal = new CopyJournalTelegramDecorator(new CopyJournal(dbContext), TelegramNotifier);
                 var clientFactory = new FakeChildTradingClientFactory(ExchangeState);
-                var volumeCalculator = new VolumeCalculator(configuration);
+                var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
                 Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance);
             }
         }

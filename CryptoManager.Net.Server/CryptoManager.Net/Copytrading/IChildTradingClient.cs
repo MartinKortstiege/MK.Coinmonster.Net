@@ -5,7 +5,7 @@ using CryptoManager.Net.Database.Models;
 
 namespace CryptoManager.Net.Copytrading
 {
-    public record SymbolRules(string BaseAsset, string QuoteAsset, bool Trading, decimal? MinTradeQuantity, decimal? MinNotionalValue, decimal? QuantityStep, int? QuantityDecimals);
+    public record SymbolRules(string BaseAsset, string QuoteAsset, bool Trading, decimal? MinTradeQuantity, decimal? MinNotionalValue, decimal? QuantityStep, int? QuantityDecimals, decimal? PriceStep = null, int? PriceDecimals = null);
 
     /// <summary>Account-level totals from a single Unified Trading Account wallet-balance call - see
     /// GetAccountBalanceSummaryAsync. All USD-denominated, per Bybit's own account-overview semantics.</summary>

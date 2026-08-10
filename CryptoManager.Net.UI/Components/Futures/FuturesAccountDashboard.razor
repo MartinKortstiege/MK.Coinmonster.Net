@@ -24,12 +24,12 @@
                 <ChildStatTile Label="Equity" Value="_balance?.Equity" />
                 <ChildStatTile Label="Wallet Balance" Value="_balance?.WalletBalance" />
                 <ChildStatTile Label="Unrealized P&amp;L" Value="_balance?.UnrealizedPnl" Colored="true" />
-                <ChildStatTile Label="Today" Value="_performance?.TodayAbs" Colored="true" />
+                <ChildStatTile Label="Today USDT / %" Value="_performance?.TodayAbs" PctValue="TodayPctOfWallet" Colored="true" />
                 <ChildStatTile Label="Available Margin" Value="_balance?.AvailableMargin" />
                 <ChildStatTile Label="Activated Coins" IntValue="_balance?.ActivatedCoins" />
                 <ChildStatTile Label="Today vs Profit &oslash; day" DisplayText="@FormatRatio(TodayVsAvgDayRatio)" TextColor="@RatioColor(TodayVsAvgDayRatio)" />
                 <ChildStatTile Label="Open risk vs Profit &oslash; day" DisplayText="@FormatRatio(OpenRiskVsAvgDayRatio)" TextColor="@RatioColor(OpenRiskVsAvgDayRatio)" />
-                <ChildStatTile Label="Total Profit" Value="_performance?.SinceStartAbs" Colored="true" ColSpan="2" />
+                <ChildStatTile Label="Total Profit USDT / %" Value="_performance?.SinceStartAbs" PctValue="TotalProfitPctOfWallet" Colored="true" ColSpan="2" />
             </div>
         }
     </MudPaper>
@@ -338,6 +338,17 @@
 
     private decimal? OpenRiskVsAvgDayRatio => _performance != null && _balance?.UnrealizedPnl != null && _performance.AvgDailyProfit != 0
         ? _balance.UnrealizedPnl.Value / Math.Abs(_performance.AvgDailyProfit)
+        : null;
+
+    // Today/Total Profit as a share of the account's current live Wallet Balance - a different, simpler
+    // baseline than ApiFuturesPerformance's own (unused) TodayPct/SinceStartPct, which are return-on-margin
+    // (see FuturesController.GetPerformanceAsync's Margin() helper) - computed client-side here instead.
+    private decimal? TodayPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.TodayAbs / _balance.WalletBalance * 100m
+        : null;
+
+    private decimal? TotalProfitPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.SinceStartAbs / _balance.WalletBalance * 100m
         : null;
 
     private static string FormatRatio(decimal? ratio) => ratio == null ? "-" : Math.Abs(ratio.Value).ToString("N1") + "x";

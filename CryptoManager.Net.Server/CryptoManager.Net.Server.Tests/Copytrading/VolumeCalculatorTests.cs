@@ -1,6 +1,7 @@
 using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Server.Tests.TestUtilities;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
 namespace CryptoManager.Net.Server.Tests.Copytrading
@@ -14,7 +15,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 settings["Copytrading:SymbolRulesCacheTtlMinutes"] = ttlMinutes.ToString();
 
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-            return new VolumeCalculator(configuration);
+            return new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
         }
 
         private static FakeExchangeState CreateState(params SymbolRules[] rules)

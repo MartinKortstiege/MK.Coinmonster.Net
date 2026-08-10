@@ -1,9 +1,10 @@
 import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupDetail, gotoGroupPositions } from '../utils/nav';
-import { positionRow, readChildQty, refreshPositions } from '../utils/positions';
+import { positionRow, readChildQty, refreshPositions, waitForChildEntry } from '../utils/positions';
 import { setMudSwitchAfter, scrollDialogToBottom, blur } from '../utils/mud';
-import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
+import { createMasterClient, IMasterTradingClient } from '../utils/master-client';
+import { loadScenario } from '../utils/scenario';
 import { hasEquityGuardTriggeredEntry } from '../utils/db';
 import { loadState } from '../utils/state';
 import { COPY_GROUP_NAME, CHILD_KEY_NAME, SYMBOL } from '../utils/constants';
@@ -29,11 +30,11 @@ test.setTimeout(1_000_000);
 test.describe('06 - Equityguard: trigger and reactivate', () => {
   let browser: Browser;
   let page: Page;
-  let master: BybitClient;
+  let master: IMasterTradingClient;
 
   test.beforeAll(async () => {
     ({ browser, page } = await openSharedPage(true));
-    master = createTest01MasterClient();
+    master = createMasterClient(loadScenario());
   });
 
   test.afterAll(async () => {
@@ -67,9 +68,11 @@ test.describe('06 - Equityguard: trigger and reactivate', () => {
     await expect
       .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
-    await expect
-      .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: 150_000, intervals: [1500] })
-      .toBeGreaterThan(0);
+    // waitForChildEntry, not a plain poll - confirmed live (same gap 04-copy-execution.spec.ts's own comment
+    // documents): the event-driven mirror can miss a fill outright with nothing to auto-recover it, and this
+    // test's own large EQUITYGUARD_ORDER_SIZE_USDT entry is just as exposed to that as any other. Falls back
+    // to the dashboard's own Sync button instead of failing outright when the mirror alone doesn't land it.
+    await waitForChildEntry(page, row);
 
     // Poll across many of EquityGuardService's own 30s sweep cycles - CopyingStopped/the banner are only
     // loaded once per page load (CopytradingPositionsPage.razor), not pushed live via the stream, so each

@@ -2,7 +2,8 @@ import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupPositions } from '../utils/nav';
 import { positionRow, readChildQty, readChildTpSl, withinTolerance, refreshPositions, waitForChildEntry } from '../utils/positions';
-import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
+import { createMasterClient, IMasterTradingClient } from '../utils/master-client';
+import { loadScenario } from '../utils/scenario';
 import { COPY_GROUP_NAME, SYMBOL, ORDER_SIZE_USDT } from '../utils/constants';
 
 test.describe.configure({ mode: 'serial' });
@@ -15,12 +16,12 @@ test.setTimeout(400_000); // real exchange fills + CopyEngine event processing t
 test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial close, full close', () => {
   let browser: Browser;
   let page: Page;
-  let master: BybitClient;
+  let master: IMasterTradingClient;
   let entryPrice: number;
 
   test.beforeAll(async () => {
     ({ browser, page } = await openSharedPage(true));
-    master = createTest01MasterClient();
+    master = createMasterClient(loadScenario());
     await gotoGroupPositions(page, COPY_GROUP_NAME);
   });
 
@@ -33,8 +34,8 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
     // (Copytrading:ConfigWatchIntervalSeconds - see that service's class doc comment), and 03-copytrading-
     // config.spec.ts finished creating this Copy Group/Link only moments ago. Firing the very first Master
     // fill before that session is actually live risks it being missed by the event-driven pipeline entirely
-    // (confirmed live) - waitForChildEntry's Copy-button fallback below would still eventually get the Child
-    // its position, but manual Copy does NOT apply the default TP/SL fallback (only HandleEntryFilledAsync's
+    // (confirmed live) - waitForChildEntry's Sync-button fallback below would still eventually get the Child
+    // its position, but manual Sync does NOT apply the default TP/SL fallback (only HandleEntryFilledAsync's
     // own event-driven path calls ApplyDefaultTpSlFallbackAsync), which would break this test's own next
     // assertion for an unrelated reason. Waiting out a full cycle here first is what keeps this a real test of
     // the normal event-driven path, not a workaround baked into the assertion.
@@ -57,7 +58,7 @@ test.describe('04 - Core copy mechanism: entry, TP/SL fallback override, partial
     // This is the very first Master fill right after 03-copytrading-config.spec.ts just created the Copy
     // Group/Link - confirmed live that the event-driven mirror can outright miss that fill (MasterTrackerService
     // only starts a just-created group's tracking session on its own ~30s config-watch cycle, and once missed,
-    // nothing auto-recovers it - see waitForChildEntry's own doc comment), so this needs the Copy-button
+    // nothing auto-recovers it - see waitForChildEntry's own doc comment), so this needs the Sync-button
     // fallback, not just a longer wait.
     await waitForChildEntry(page, row);
 

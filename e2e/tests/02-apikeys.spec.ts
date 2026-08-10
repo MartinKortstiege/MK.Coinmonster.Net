@@ -2,10 +2,11 @@ import { test, expect, Browser, Page } from '@playwright/test';
 import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { selectMudOption, blur } from '../utils/mud';
 import { MASTER_KEY_NAME, CHILD_KEY_NAME } from '../utils/constants';
+import { loadScenario, ExchangeCredentials } from '../utils/scenario';
 
 test.describe.configure({ mode: 'serial' });
 
-async function addBybitDemoKey(page: Page, name: string, apiKey: string, apiSecret: string) {
+async function addDemoKey(page: Page, name: string, creds: ExchangeCredentials) {
   await page.goto('/config');
   await page.locator('h6', { hasText: 'API keys' }).waitFor();
 
@@ -20,10 +21,13 @@ async function addBybitDemoKey(page: Page, name: string, apiKey: string, apiSecr
   const dialog = page.getByRole('dialog').filter({ hasText: 'Add API key' });
   await expect(dialog.getByText('Add API key')).toBeVisible();
   await dialog.getByLabel('Name', { exact: true }).fill(name);
-  await selectMudOption(dialog, 'Exchange', 'Bybit');
+  await selectMudOption(dialog, 'Exchange', creds.exchange);
   await selectMudOption(dialog, 'Environment', 'demo');
-  await dialog.getByLabel('API Key', { exact: true }).fill(apiKey);
-  await dialog.getByLabel('API Secret', { exact: true }).fill(apiSecret);
+  await dialog.getByLabel('API Key', { exact: true }).fill(creds.apiKey);
+  await dialog.getByLabel('API Secret', { exact: true }).fill(creds.apiSecret);
+  if (creds.passphrase) {
+    await dialog.getByLabel('Passphrase', { exact: true }).fill(creds.passphrase);
+  }
   // MudTextField's @bind-Value (without Immediate="true", which this dialog's fields don't set) commits on
   // blur/change, not on every keystroke - Playwright's fill() alone never blurs, so without this the last
   // field filled before a button-state check can still read as empty/stale.
@@ -40,7 +44,7 @@ async function addBybitDemoKey(page: Page, name: string, apiKey: string, apiSecr
   await expect(page.getByRole('cell', { name, exact: true })).toBeVisible();
 }
 
-test.describe('02 - API key configuration (Test01 Master, Test02 Child)', () => {
+test.describe('02 - API key configuration (Master, Child)', () => {
   let browser: Browser;
   let page: Page;
 
@@ -52,17 +56,13 @@ test.describe('02 - API key configuration (Test01 Master, Test02 Child)', () => 
     await closeSharedPage(browser);
   });
 
-  test('adds and validates the Test01 (Master) Bybit demo trading key', async () => {
-    const key = process.env.Bybit_API_KEY_TEST01_DEMO;
-    const secret = process.env.Bybit_API_SECRET_TEST01_DEMO;
-    if (!key || !secret) throw new Error('Bybit_API_KEY_TEST01_DEMO / Bybit_API_SECRET_TEST01_DEMO must be set');
-    await addBybitDemoKey(page, MASTER_KEY_NAME, key, secret);
+  test('adds and validates the Master demo trading key', async () => {
+    const scenario = loadScenario();
+    await addDemoKey(page, MASTER_KEY_NAME, scenario.master);
   });
 
-  test('adds and validates the Test02 (Child) Bybit demo trading key', async () => {
-    const key = process.env.Bybit_API_KEY_TEST02_DEMO;
-    const secret = process.env.Bybit_API_SECRET_TEST02_DEMO;
-    if (!key || !secret) throw new Error('Bybit_API_KEY_TEST02_DEMO / Bybit_API_SECRET_TEST02_DEMO must be set');
-    await addBybitDemoKey(page, CHILD_KEY_NAME, key, secret);
+  test('adds and validates the Child demo trading key', async () => {
+    const scenario = loadScenario();
+    await addDemoKey(page, CHILD_KEY_NAME, scenario.child);
   });
 });

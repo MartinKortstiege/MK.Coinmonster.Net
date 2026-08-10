@@ -28,9 +28,12 @@ test.describe('03 - Copytrading configuration (group, link, default TP/SL)', () 
     await selectMudOption(page, 'Trading mode', 'Futures');
     await page.getByRole('button', { name: 'Ok' }).click();
 
+    // The card body itself opens Positions (OpenPositions), not the Detail page - a separate "Edit" button
+    // beside the card opens Detail (OpenGroup). See utils/nav.ts's gotoGroupDetail for the same distinction.
     const groupCard = page.locator('.mud-paper', { hasText: COPY_GROUP_NAME }).first();
     await expect(groupCard).toBeVisible();
-    await groupCard.click();
+    const editButton = groupCard.locator('xpath=..').getByRole('button', { name: 'Edit' });
+    await editButton.click();
 
     await expect(page).toHaveURL(/\/copytrading\/\d+$/);
     const groupId = Number(page.url().match(/\/copytrading\/(\d+)$/)?.[1]);

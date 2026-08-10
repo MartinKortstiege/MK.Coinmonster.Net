@@ -52,6 +52,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly IPublishOutput<MasterEvent> _publishOutput;
         private readonly ITelegramNotifier _telegramNotifier;
         private readonly IServiceHeartbeatTracker _heartbeatTracker;
+        private readonly VolumeCalculator _volumeCalculator;
         private readonly TimeSpan _interval;
 
         // Bounded to 1 and DropWrite: this is a "please sweep soon" doorbell, not a work queue - a burst of
@@ -72,7 +73,8 @@ namespace CryptoManager.Net.Copytrading
             IChildTradingClientFactory clientFactory,
             IPublishOutput<MasterEvent> publishOutput,
             ITelegramNotifier telegramNotifier,
-            IServiceHeartbeatTracker heartbeatTracker)
+            IServiceHeartbeatTracker heartbeatTracker,
+            VolumeCalculator volumeCalculator)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
@@ -80,6 +82,7 @@ namespace CryptoManager.Net.Copytrading
             _publishOutput = publishOutput;
             _telegramNotifier = telegramNotifier;
             _heartbeatTracker = heartbeatTracker;
+            _volumeCalculator = volumeCalculator;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReconciliationIntervalSeconds") ?? 15);
         }
 
@@ -694,8 +697,34 @@ namespace CryptoManager.Net.Copytrading
                         continue;
                     }
 
-                    var desiredTpPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.TakeProfitPrice), desired.ChildEntryPrice.Value);
-                    var desiredSlPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.StopLossPrice), desired.ChildEntryPrice.Value);
+                    // Falls back to the link's own DefaultTpPct/DefaultSlPct (off the Child's own entry price -
+                    // same formula CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync used to set it originally)
+                    // whenever the Master itself has no TP/SL for this side. Without this fallback, "desired"
+                    // collapsed to null purely because the Master has none - which used to make this sweep
+                    // erase the DB's TpPrice/SlPrice (ReconcileOneSideAsync's "keep truthful" write below) and,
+                    // on any exchange whose GetPositionsAsync actually reports the Child's live TP/SL (Bybit -
+                    // Bitget's position model never carries one, see BitgetPosition), then read that mismatch as
+                    // "should have been cancelled" and CancelPositionTpSlAsync the Child's own independently-
+                    // configured fallback protection within one sweep interval (default 15s) of it being set -
+                    // confirmed live: a fresh DefaultTpPct/DefaultSlPct fallback was wiped from the DB (Bitget)
+                    // or actively cancelled on the exchange (Bybit) almost immediately after being applied,
+                    // defeating the whole feature. The Master's own TP/SL still always wins once it exists,
+                    // per ApplyDefaultTpSlFallbackAsync's original contract - this only fills the gap left by a
+                    // Master that never sets one at all, which the "always wins" comment never accounted for.
+                    var isLong = positionSide != SharedPositionSide.Short;
+                    var desiredTpPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.TakeProfitPrice), desired.ChildEntryPrice.Value)
+                        ?? ComputeDefaultFallbackPrice(link.DefaultTpPct, desired.ChildEntryPrice.Value, isLong, isTakeProfit: true);
+                    var desiredSlPrice = TranslateMasterPriceToChild(masterPosition, MasterOrderClassifier.NormalizePrice(masterPosition.StopLossPrice), desired.ChildEntryPrice.Value)
+                        ?? ComputeDefaultFallbackPrice(link.DefaultSlPct, desired.ChildEntryPrice.Value, isLong, isTakeProfit: false);
+
+                    // Same precision requirement as CopyTradeExecutor's identical calls (VolumeCalculator.
+                    // RoundPriceToSymbolStepAsync's doc comment) - a translated/percentage price can carry more
+                    // decimal scale than the Child symbol's real tick size, which some exchanges (Bitget) reject.
+                    var cacheKey = $"{link.ChildAccount.Exchange}:{group.MasterTradingMode}";
+                    if (desiredTpPrice != null)
+                        desiredTpPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, desiredTpPrice.Value, ct);
+                    if (desiredSlPrice != null)
+                        desiredSlPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, desiredSlPrice.Value, ct);
 
                     var childPositionMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
 
@@ -713,6 +742,18 @@ namespace CryptoManager.Net.Copytrading
 
             var ratio = (normalizedMasterPrice.Value - masterPosition.AverageOpenPrice!.Value) / masterPosition.AverageOpenPrice!.Value;
             return childEntryPrice * (1 + ratio);
+        }
+
+        /// <summary>Same "% of the Child's own entry price" formula CopyTradeExecutor.ApplyDefaultTpSlFallbackAsync
+        /// uses to set the fallback in the first place - Long: TP above entry/SL below, Short: reversed. Returns
+        /// null when the link doesn't have this side of the fallback configured at all.</summary>
+        private static decimal? ComputeDefaultFallbackPrice(decimal? pct, decimal childEntryPrice, bool isLong, bool isTakeProfit)
+        {
+            if (pct == null)
+                return null;
+
+            var sign = isTakeProfit == isLong ? 1 : -1;
+            return childEntryPrice * (1 + sign * pct.Value / 100m);
         }
 
         private async Task ReconcileOneSideAsync(CopyGroup group, CopyLink link, IEnumerable<CopyTrade> allTradesForSymbolEnumerable, decimal? desiredPrice, decimal? actualPrice, bool isTakeProfit, string baseAsset, string quoteAsset, SharedPositionMode positionMode, SharedPositionSide positionSide, TrackerContext db, CancellationToken ct)

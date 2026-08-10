@@ -3,7 +3,8 @@ import { openSharedPage, closeSharedPage } from '../utils/browser';
 import { gotoGroupPositions, gotoGroupDetail } from '../utils/nav';
 import { positionRow, readChildQty, refreshPositions, waitForChildEntry } from '../utils/positions';
 import { setMudSwitch } from '../utils/mud';
-import { createTest01MasterClient, BybitClient } from '../utils/bybit-client';
+import { createMasterClient, IMasterTradingClient } from '../utils/master-client';
+import { loadScenario } from '../utils/scenario';
 import { isSymbolCopyingStopped } from '../utils/db';
 import { loadState } from '../utils/state';
 import { COPY_GROUP_NAME, CHILD_KEY_NAME, SYMBOL, SYMBOL_2, SYMBOL_3, ORDER_SIZE_USDT } from '../utils/constants';
@@ -17,11 +18,11 @@ test.setTimeout(500_000); // observed mirror latency well over 90s under load in
 test.describe('05 - Stop-copying: per-position and link-wide', () => {
   let browser: Browser;
   let page: Page;
-  let master: BybitClient;
+  let master: IMasterTradingClient;
 
   test.beforeAll(async () => {
     ({ browser, page } = await openSharedPage(true));
-    master = createTest01MasterClient();
+    master = createMasterClient(loadScenario());
   });
 
   test.afterAll(async () => {
@@ -36,7 +37,7 @@ test.describe('05 - Stop-copying: per-position and link-wide', () => {
     await expect
       .poll(async () => { await refreshPositions(page); return row.count(); }, { timeout: 150_000, intervals: [1500] })
       .toBeGreaterThan(0);
-    // Falls back to the dashboard's own "Copy" button if the event-driven mirror doesn't land - this test
+    // Falls back to the dashboard's own "Sync" button if the event-driven mirror doesn't land - this test
     // doesn't depend on the default TP/SL fallback (unlike 04-copy-execution.spec.ts's own entry test), so
     // that fallback's one caveat (manual sync doesn't apply it) doesn't matter here.
     await waitForChildEntry(page, row);
@@ -78,15 +79,15 @@ test.describe('05 - Stop-copying: per-position and link-wide', () => {
     // entry event while that flag is set only mirrors if its fill price happens to be strictly better than
     // Master's current average entry price (CopyTradeExecutor.EvaluateAutomaticRecoveryAsync) - a real market
     // condition this test can't force deterministically (observed live to hang indefinitely waiting for a
-    // price move that may never come). The dashboard's own "Copy" button (CanCopy/SyncAsync in
+    // price move that may never come). The dashboard's own "Sync" button (CanCopy/SyncAsync in
     // CopytradingPositionsPage.razor) is the deterministic, price-independent way a real user resolves this -
     // use that instead of relying on timing/market luck.
     await row.locator('button').last().click();
     await page.waitForTimeout(1000);
     await refreshPositions(page);
-    const copyButton = row.getByRole('button', { name: 'Copy', exact: true });
-    await expect(copyButton).toBeEnabled({ timeout: 30_000 });
-    await copyButton.click();
+    const syncButton = row.getByRole('button', { name: 'Sync', exact: true });
+    await expect(syncButton).toBeEnabled({ timeout: 30_000 });
+    await syncButton.click();
     await expect
       .poll(async () => { await refreshPositions(page); return readChildQty(row); }, { timeout: 30_000, intervals: [1500] })
       .toBeGreaterThan(qtyAfterBlockedEnlarge);
@@ -133,15 +134,19 @@ test.describe('05 - Stop-copying: per-position and link-wide', () => {
     // lifted - and with OutOfSyncRecoveryMode=Automatic (03-copytrading-config.spec.ts), a further live entry
     // event only self-heals if its fill price happens to beat Master's current average price - not
     // deterministic (see the per-position test above's own note on this same mechanism). The dashboard's
-    // "Copy" button is the deterministic, price-independent way a real user resolves this gap - use that
+    // "Sync" button is the deterministic, price-independent way a real user resolves this gap - use that
     // instead of waiting on/forcing another live entry.
     const row3 = positionRow(page, SYMBOL_3);
     await expect.poll(async () => { await refreshPositions(page); return row3.count(); }, { timeout: 30_000, intervals: [1500] }).toBeGreaterThan(0);
-    const copyButton3 = row3.getByRole('button', { name: 'Copy', exact: true });
-    await expect(copyButton3).toBeEnabled({ timeout: 30_000 });
-    await copyButton3.click();
+    const syncButton3 = row3.getByRole('button', { name: 'Sync', exact: true });
+    await expect(syncButton3).toBeEnabled({ timeout: 30_000 });
+    await syncButton3.click();
+    // 60s, not 30s - matches waitForChildEntry's own fallback window elsewhere in this suite. A manual sync
+    // places a real order and waits for it to confirm-fill before the UI reflects it, which can take longer
+    // than 30s under load (confirmed live - see the VolumeCalculator.RoundToSymbolStepAsync cache-key fix in
+    // CopyTradeExecutor.SyncChildToMasterAsync for the real bug this window was also masking).
     await expect
-      .poll(async () => { await refreshPositions(page); return readChildQty(row3); }, { timeout: 30_000, intervals: [1500] })
+      .poll(async () => { await refreshPositions(page); return readChildQty(row3); }, { timeout: 60_000, intervals: [1500] })
       .toBeGreaterThan(0);
 
     await master.closeLong(SYMBOL_3);

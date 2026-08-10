@@ -71,7 +71,9 @@ namespace CryptoManager.Net.Copytrading.Bitunix
                 // field.
                 MinNotionalValue: null,
                 QuantityStep: PrecisionToStep(x.BasePrecision),
-                QuantityDecimals: x.BasePrecision)).ToList();
+                QuantityDecimals: x.BasePrecision,
+                PriceStep: PrecisionToStep(x.QuotePrecision),
+                PriceDecimals: x.QuotePrecision)).ToList();
         }
 
         // Bitunix only ever reports a digit-count precision (e.g. 4), not an explicit step size like
