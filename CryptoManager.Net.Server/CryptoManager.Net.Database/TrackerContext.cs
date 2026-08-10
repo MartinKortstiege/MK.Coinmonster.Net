@@ -34,6 +34,7 @@ namespace CryptoManager.Net.Database
         public DbSet<SimulatorPosition> SimulatorPositions { get; set; }
         public DbSet<SimulatorBalance> SimulatorBalances { get; set; }
         public DbSet<SimulatorOrder> SimulatorOrders { get; set; }
+        public DbSet<SignalSource> SignalSources { get; set; }
 
         protected TrackerContext()
         {
@@ -56,6 +57,8 @@ namespace CryptoManager.Net.Database
             modelBuilder.Entity<ExchangeAsset>().HasIndex(x => x.AssetType).IncludeProperties(x => new { x.Value, x.Volume, x.ChangePercentage, x.Asset });
 
             modelBuilder.Entity<UserApiKey>().HasIndex(x => new { x.UserId, x.Exchange }).IsUnique().HasFilter("[IsDefault] = 1");
+
+            modelBuilder.Entity<SignalSource>().HasIndex(x => new { x.UserId, x.Label }).IsUnique();
 
             modelBuilder.Entity<CopyGroup>()
                 .HasOne(x => x.MasterAccount)

@@ -4,6 +4,7 @@ using CryptoManager.Net.Analyzers;
 using CryptoManager.Net.Auth;
 using CryptoManager.Net.Caching;
 using CryptoManager.Net.Copytrading;
+using CryptoManager.Net.Signals;
 using CryptoManager.Net.Copytrading.Bitunix;
 using CryptoManager.Net.Copytrading.Simulator;
 using CryptoManager.Net.Futures;
@@ -166,6 +167,16 @@ builder.Services.AddSingleton<IEmailSender, SendGridEmailSender>();
 builder.Services.AddTransient<CachingMiddleware>();
 builder.Services.AddSingleton<ITrackerCache, TrackerCache>();
 builder.Services.AddTransient<ExceptionHandlingMiddleware>();
+
+// Signal-Trading (ST-1): registry of per-SourceType descriptors, resolved via IEnumerable<ISignalSourceDescriptor>
+// - same "concrete implementations registered individually, one small class does the lookup" shape as
+// DispatchingChildTradingClientFactory above, see SignalSourceDescriptorRegistry's doc comment.
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<ISignalSourceDescriptor, ManualSignalSourceDescriptor>();
+builder.Services.AddSingleton<ISignalSourceDescriptor, TelegramSignalSourceDescriptor>();
+builder.Services.AddSingleton<ISignalSourceDescriptor, TradingViewSignalSourceDescriptor>();
+builder.Services.AddSingleton<ISignalSourceDescriptorRegistry, SignalSourceDescriptorRegistry>();
+builder.Services.AddSingleton<SignalSourceConfigProtector>();
 
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();

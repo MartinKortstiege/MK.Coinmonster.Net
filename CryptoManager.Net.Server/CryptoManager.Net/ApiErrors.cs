@@ -37,6 +37,10 @@ namespace CryptoManager.Net
         public static ApiError CopyTradeNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 28).ToString(), "Copy trade not found");
         public static ApiError CopyTradeNotForceCopyable { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 29).ToString(), "Only a trade rejected by a copy-rule (MinProfitRatePct/MinProfitAmount/MaxSlPct) can be force-copied");
         public static ApiError ApiKeyHasWithdrawPermission(string exchange) => new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 30).ToString(), $"This {exchange} API key has withdraw permission - for security, create and use a key without withdraw rights instead");
+        public static ApiError SignalSourceNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 31).ToString(), "Signal source not found");
+        public static ApiError SignalSourceLabelInUse(string label) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 32).ToString(), $"A signal source named '{label}' already exists");
+        public static ApiError SignalSourceInvalidConfig(string reason) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 33).ToString(), $"Invalid configuration: {reason}");
+        public static ApiError SignalSourceInUse(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 34).ToString(), $"Source is in use by signal group '{groupName}' and cannot be deleted");
     }
 
 }
