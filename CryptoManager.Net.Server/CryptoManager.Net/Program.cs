@@ -272,7 +272,7 @@ app.MapControllers();
 app.Lifetime.ApplicationStarted.Register(() =>
 {
     var notifier = app.Services.GetRequiredService<ITelegramNotifier>();
-    _ = notifier.NotifyAsync($"✅ CryptoManager.Net gestartet ({app.Environment.EnvironmentName})");
+    _ = notifier.NotifyAsync($"✅ CoinMonster.Net auf {Environment.MachineName} gestartet ({app.Environment.EnvironmentName})");
 });
 
 app.Run();

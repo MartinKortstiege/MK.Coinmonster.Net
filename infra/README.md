@@ -74,6 +74,20 @@ az deployment group create `
 (liefert den Token), dem Bot einmal schreiben, dann `https://api.telegram.org/bot<token>/getUpdates`
 aufrufen, um die `chat.id` der eigenen Unterhaltung zu finden.
 
+Wichtig, zwei unterschiedliche Dinge:
+- `telegramBotToken` ist der **eine** Bot, den die ganze App für alle Nutzer verwendet, um Nachrichten
+  zu verschicken - landet als Key-Vault-Secret, App Setting `Telegram__BotToken`.
+- `telegramChatId` ist **nur** die Chat-ID für die systemweiten Admin-Alerts (Start-Benachrichtigung,
+  kritische Copytrading-Journal-Einträge) - also deine eigene Chat-ID als Betreiber, nicht die der
+  Nutzer. Landet als normaler (nicht geheimer) App Setting `Telegram__ChatId`.
+- Jeder einzelne Nutzer trägt seine **eigene** Chat-ID separat in seinem Profil ein (per
+  `@userinfobot`-Trick) und braucht dafür keine Server-Konfiguration - das läuft über den bereits
+  konfigurierten Bot. Verifizierbar über den "Send test message"-Button im Profil.
+
+Lokal (ohne Azure) landen beide stattdessen direkt in `appsettings.json` unter `Telegram:BotToken`/
+`Telegram:ChatId`; für den Token gibt es zusätzlich einen reinen Lokal-Fallback über die Umgebungsvariable
+`CRYPTOMANAGER_TELEGRAM_DEV_APIKEY`, falls `Telegram:BotToken` dort leer bleibt.
+
 `sendGridApiKey` ist ebenfalls optional - leer gelassen loggt `SendGridEmailSender` den fertigen
 Bestätigungs-/Reset-Link statt ihn zu verschicken (siehe
 `doc/Auth-Email-Confirmation-And-Password-Reset.md`). Landet als Key-Vault-Secret, App Setting
