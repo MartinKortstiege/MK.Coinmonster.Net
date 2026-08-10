@@ -23,7 +23,7 @@ namespace CryptoManager.Net.Server.Tests.Futures
             var state = new FakeExchangeState();
             var clientFactory = new FakeChildTradingClientFactory(state);
             var syncService = new FuturesTradeSyncService(db, clientFactory, NullLogger<FuturesTradeSyncService>.Instance);
-            var controller = new FuturesController(db, accountResolver, clientFactory, syncService)
+            var controller = new FuturesController(NullLogger<FuturesController>.Instance, db, accountResolver, clientFactory, syncService)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };

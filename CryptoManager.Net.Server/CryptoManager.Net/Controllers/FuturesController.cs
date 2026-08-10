@@ -26,12 +26,14 @@ namespace CryptoManager.Net.Controllers
         // already established throughout Copytrading (see CopyGroup.MasterTradingMode's own doc comments).
         private const TradingMode Mode = TradingMode.PerpetualLinear;
 
+        private readonly ILogger<FuturesController> _logger;
         private readonly IAccountResolver _accountResolver;
         private readonly IChildTradingClientFactory _clientFactory;
         private readonly FuturesTradeSyncService _syncService;
 
-        public FuturesController(TrackerContext dbContext, IAccountResolver accountResolver, IChildTradingClientFactory clientFactory, FuturesTradeSyncService syncService) : base(dbContext)
+        public FuturesController(ILogger<FuturesController> logger, TrackerContext dbContext, IAccountResolver accountResolver, IChildTradingClientFactory clientFactory, FuturesTradeSyncService syncService) : base(dbContext)
         {
+            _logger = logger;
             _accountResolver = accountResolver;
             _clientFactory = clientFactory;
             _syncService = syncService;
@@ -126,8 +128,14 @@ namespace CryptoManager.Net.Controllers
             {
                 positions = await client.GetPositionsAsync(ct);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // Previously silently returned an empty list - indistinguishable from "genuinely no open
+                // positions" both to the caller and in the UI (every FuturesService call swallows its own
+                // onError callback the same way), which made a real live-exchange failure here look exactly
+                // like "no positions" on the dashboard, with nothing in the log to tell them apart.
+                _logger.LogWarning(ex, "FuturesController: GetPositionsAsync failed for account {AccountId} ({AccountName}, {Exchange}, {Environment})",
+                    account!.Id, account.Name, account.Exchange, account.Environment);
                 return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(Array.Empty<ApiFuturePosition>());
             }
 
@@ -387,12 +395,30 @@ namespace CryptoManager.Net.Controllers
         private async Task<(List<UserApiKey> Accounts, ApiError? Error)> ResolveAccountsByEnvironmentAsync(string environment)
         {
             var isLive = string.Equals(environment, "live", StringComparison.OrdinalIgnoreCase);
-            var accounts = await _dbContext.UserApiKeys
-                .Where(x => x.UserId == UserId && !x.Invalid)
+            // Unfiltered read first (not folded into the query below) purely so a Invalid-caused exclusion is
+            // distinguishable in the log from "this user genuinely has no accounts at all" - see the
+            // logging below. WebsocketManager.cs can flip Invalid=true on a websocket auth failure that's
+            // unrelated to whether this account's REST calls (which is all this dashboard ever uses) still
+            // work - reported live: an account's open positions/P&L silently disappearing from every
+            // "Gesamt" (combined) view while its own single-account page - which never checks Invalid -
+            // kept working fine.
+            var allAccounts = await _dbContext.UserApiKeys
+                .Where(x => x.UserId == UserId)
                 .AsNoTracking()
                 .ToListAsync();
 
+            var accounts = allAccounts.Where(x => !x.Invalid).ToList();
+            var invalidExcluded = allAccounts.Where(x => x.Invalid).ToList();
+
             var matching = accounts.Where(x => string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase) == isLive).ToList();
+            var invalidExcludedMatching = invalidExcluded.Where(x => string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase) == isLive).ToList();
+
+            if (invalidExcludedMatching.Count > 0)
+            {
+                _logger.LogWarning("FuturesController: ResolveAccountsByEnvironmentAsync excluded {Count} Invalid account(s) from the \"{Environment}\" Gesamt group for user {UserId}: {Accounts}",
+                    invalidExcludedMatching.Count, environment, UserId, string.Join(", ", invalidExcludedMatching.Select(x => $"{x.Id}:{x.Name}({x.Exchange})")));
+            }
+
             if (matching.Count == 0)
                 return (matching, ApiErrors.NoApiKeyConfigured);
 
@@ -466,9 +492,15 @@ namespace CryptoManager.Net.Controllers
                         });
                         items = openRows.Concat(items).ToList();
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // Best-effort - closed history still renders even if one account's live positions call fails.
+                        // Best-effort - closed history still renders even if one account's live positions call
+                        // fails. Logged (previously silent) so a real per-account failure here - which makes
+                        // that account's open positions vanish specifically from the "Gesamt" combined view
+                        // while its own single-account page is unaffected - is distinguishable from "this
+                        // account genuinely has no open positions" instead of looking identical in the UI.
+                        _logger.LogWarning(ex, "FuturesController: GetTradePageAsync open-positions fetch failed for account {AccountId} ({AccountName}, {Exchange}, {Environment})",
+                            account.Id, account.Name, account.Exchange, account.Environment);
                     }
                 }
             }
