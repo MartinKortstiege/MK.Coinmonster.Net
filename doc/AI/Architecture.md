@@ -1,9 +1,13 @@
 # CryptoManager.Net — Technical Architecture
 
-> **Doc version: 2026.8.3.1510** (matches the app's own `<Version>`/`<AssemblyVersion>` at the time this was
+> **Doc version: 2026.8.10.1559** (matches the app's own `<Version>`/`<AssemblyVersion>` at the time this was
 > written — see `ReleaseBuild.Runtime.ps1`). Update this line whenever this document is revised for a new
 > release, so it stays traceable to the code state it describes. This file exists so the app's architecture
 > can be handed to an AI assistant (e.g. for planning a new feature) without uploading the whole solution.
+>
+> **Branding note**: the solution/namespace/repo are still `CryptoManager.Net` everywhere in code, but
+> user-facing UI text was renamed to **"CoinMonster.Net"** (page titles, app-bar label, footer, email
+> subjects) — don't be thrown by the mismatch when grepping for one name and finding the other.
 
 ## What this app is
 
@@ -85,9 +89,10 @@ Telegram); `FuturesTradeSyncService` (scoped); `CopyTradeExecutor` (scoped); `IE
 
 ## Database (`CryptoManager.Net.Database`)
 
-66 migrations, `20250423072244_Initial` → `20260803093723_AddFuturesTrade` (~15.5 months of history; a
-dense early cluster April–Sep 2025 = core tracker, then a second dense cluster from late July 2026 =
-Copytrading + Futures Dashboard, both recent additions on top of an older core app).
+73 migrations, `20250423072244_Initial` → `20260810134940_AddUserNotifyCloseFields` (~15.5 months of
+history; a dense early cluster April–Sep 2025 = core tracker, then a second dense cluster from late July
+2026 onward = Copytrading + Futures Dashboard + their ongoing hardening, both recent additions on top of an
+older core app).
 
 `TrackerContext` `DbSet<T>` inventory:
 
@@ -117,14 +122,19 @@ through `IExchangeRestClient`/`IExchangeSocketClient`/`IExchangeUserClientProvid
 `CryptoExchange.Net.SharedApis` (exchange-agnostic request/response shapes). **Bitunix** is a sibling
 in-house SDK, pulled in as a **project reference** (not NuGet) from `../../../Bitunix.Net/`.
 
-**Bybit is the only exchange with dedicated, exchange-specific code and live-tested hardening** —
-`SdkChildTradingClient`/`SdkMasterEventSource` (Copytrading), several native-Bybit-API bypasses where the
-generic `SharedApis` surface doesn't expose what's needed (position margin mode, max order quantity, account
-balance breakdown, closed-PnL history — see `SdkChildTradingClient.cs`'s own doc comments for the exact
-gaps and why each bypass exists), and the entire `CryptoManager.Net.Bybit.LiveTests` project. Other
-exchanges are generically wired through `SharedApis` but not comparably proven out — **treat "Bybit-only in
-practice" as a standing simplification** already baked into Copytrading and the Futures Dashboard (both
-assume `TradingMode.PerpetualLinear` and Bybit-specific behavior in several places).
+**Bybit and Bitget both have dedicated, exchange-specific code in `SdkChildTradingClient`/
+`SdkMasterEventSource`** — native bypasses wherever the generic `SharedApis` surface doesn't expose what's
+needed (position margin mode, max order quantity, account balance breakdown, closed-PnL history, order
+retry-on-rejection quirks — see `SdkChildTradingClient.cs`'s own doc comments for the exact gaps and why
+each bypass exists). Bybit's hardening is the more mature/battle-tested of the two (own `LiveTests` project,
+years of production use); **Bitget got real live-account testing in early August 2026** (group 12, "CT03 -
+Bitget Demo" — order placement, margin mode, leverage, TP/SL, reconciliation all confirmed live) but several
+Bitget-specific branches are still explicitly flagged `UNVERIFIED LIVE` in comments (e.g. the Futures balance
+approximation, margin-mode read path) — check the comment above any Bitget branch before trusting it
+blindly. **Bitunix** is wired in (`Copytrading/Bitunix/BitunixChildTradingClient.cs`) but explicitly marked
+untested (`ef0abab "Add Bitunix not tested"`) — treat it as scaffolding, not proven. Other exchanges are only
+generically wired through `SharedApis`. Copytrading and the Futures Dashboard both still assume
+`TradingMode.PerpetualLinear` throughout.
 
 ## Copytrading subsystem (`Copytrading/` + `CopyController`)
 
@@ -144,6 +154,15 @@ a live event pipeline (not sync-on-demand — contrast with the Futures Dashboar
   `Status = Closed`, `ChildQty = 0`, `RealizedPnl = null` (pure bookkeeping, no real fill) — these are
   filtered out of the P&L/Order-History display (`CopyController.GetReconciliationPageAsync`) since they
   carry no audit value and can vastly outnumber real trades on an account with a long history.
+- **Position-closed notification**: on a full close, `CopyTradeExecutor.NotifyPositionClosedAsync` sends
+  "SYMBOL wurde geschlossen / Gewinn: X$ / Y%" via Email/Telegram, gated per-user by
+  `User.NotifyCloseEmail`/`NotifyCloseTelegram` (Profile page toggle, both default off). ROI% is
+  return-on-**notional** (`realizedPnl / (entryPrice * qty) * 100`) — `CopyTrade` has no `Leverage` field, so
+  this is NOT the same basis as the Futures Dashboard's return-on-margin `Margin()` helper. Includes the
+  coin's icon (free `spothq/cryptocurrency-icons` set via jsdelivr) — inline `<img>` for email,
+  `ITelegramNotifier.NotifyWithPhotoAsync` (Telegram `sendPhoto`) for Telegram, both degrading to text-only
+  if the icon URL 404s for that symbol. Partial closes and the no-fill-data `AlreadyFlatOnChild` path never
+  notify.
 - UI: `CopytradingPositionsPage.razor` — three tabs (Positionen/P&L/Orderhistory) + a dashboard sidebar
   (`CopyChildDashboard.razor`: balance tiles, performance chart, trading calendar, P&L-per-coin).
 
@@ -171,6 +190,10 @@ for other analysis / bot development later, per explicit product intent, not jus
 UI: `FuturesDashboardPage.razor` (tile grid, Live/Demo tabs) → `FuturesAccountPage.razor` (three tabs +
 `FuturesAccountDashboard.razor` sidebar — same shape as Copytrading's, reusing the generic
 `ChildStatTile.razor`/`CopyPerformanceChartGeometry.cs` components across both features).
+`FuturesDashboardPage.razor` also has a manual refresh button plus a smart auto-refresh: a 60s
+`System.Threading.Timer` polls positions and only triggers a full tile reload (`RefreshSignal` parameter
+threaded down to the child grid/cards) when a position actually closed — not on a fixed interval regardless
+of change.
 
 ## Frontend (`CryptoManager.Net.UI/`)
 
@@ -183,11 +206,20 @@ every server response DTO, see "Conventions" below).
 **Route map**:
 - Core: `/` (Home), `/quick` (QuickView), `/assets`, `/assets/{AssetName}`, `/symbols`, `/symbol/{SymbolId}`,
   `/exchanges`, `/exchanges/{ExchangeName}`, `/balances`, `/orders/open`, `/orders/closed`
+- Public/anonymous: `/` doubles as a public landing page when logged out (welcome text + Registrieren/
+  Anmelden buttons), `/guide` (renders `wwwroot/guide/Quickstart.md` client-side via Markdig — note the
+  Markdown's own images live at `wwwroot/Quickstart-images/` at **site root**, not under `guide/`, because
+  Blazor's `<base href="/">` resolves an `<img>` injected via `MarkupString` against the root, not the
+  current route), `/impressum` (Swiss-law legal notice, `[AllowAnonymous]`)
 - Config/Account (reached via the user-avatar menu, not the sidebar): `/config` (API keys), `/profile`,
   `/about`
 - Auth: `/login`, `/Register`, `/logout`, `/forgot-password`, `/reset-password`, `/confirm-email`
 - Futures: `/futures/dashboard`, `/futures/{ApiKeyId:int}/dashboard`
 - Copytrading: `/copytrading`, `/copytrading/{GroupId:int}`, `/copytrading/{GroupId:int}/positions`
+
+Pages are `[Authorize]`/`[AllowAnonymous]` opt-in **per page**, not globally gated — `Home.razor` checks
+`AuthStateProvider.User` itself (via `LoginService.RefreshUserAsync()`) and redirects to `/futures/dashboard`
+only if actually logged in, rather than relying on a route-level guard.
 
 **No Admin/Settings nav section exists.** `NavMenu.razor` only has: Dashboard, QuickView, Trading (Assets/
 Symbols/Exchanges), Futures (Dashboard), Copytrading (dynamic per-group links).
@@ -229,10 +261,27 @@ events (`OnBalanceChanged`, `OnOrderChanged`, `OnUserTradeChanged`).
 - **Mobile-responsive dashboard pages**: `MudBreakpointProvider` + `Breakpoint.Xs` check, table/dashboard
   side-by-side on desktop, single full-width view + toggle button on mobile (both Copytrading Positions and
   Futures Account pages follow this exact pattern).
+- **Per-user notification toggles**: `User` has an Email × Telegram grid of `bool Notify{Category}{Channel}`
+  flags (`Info`/`Alert`/`Close` categories so far), edited as one table on `ProfilePage.razor` with a single
+  Save button → `UsersController.UpdateNotificationPreferencesAsync`. New flags default `false` unless the
+  behavior already fired unconditionally before the toggle existed (e.g. `NotifyAlertTelegram` defaults
+  `true` — see its doc comment on `User.cs`) — never silently opt existing users into a brand-new
+  notification. The actual send is a small per-caller private helper mirroring
+  `EquityGuardService.NotifyAsync`: check the two flags, `IEmailSender.SendAsync`/
+  `ITelegramNotifier.NotifyAsync(msg, user.TelegramChatId, ct)` each independently try/caught, fire-and-forget
+  (a notification failure must never affect the real state change it's reporting on). Adding both
+  `IEmailSender`/`ITelegramNotifier` to a class's constructor (as done for `CopyTradeExecutor`) touches every
+  direct `new` call site across the test suite — grep for the type name first, not just the production
+  registration in `Program.cs`.
+- **API key validation also enforces a security policy**, not just "do these credentials work":
+  `ApiKeysController`'s validate endpoints reject (and mark `Invalid`) any Bybit/Bitget key with wallet-level
+  withdraw permission enabled (`ApiErrors.ApiKeyHasWithdrawPermission`, code `-10030`) — Bitunix has no
+  permissions-query endpoint so this can't be enforced there. Neither exchange has a distinct "deposit"
+  permission scope to check.
 
 ## Deployment / versioning
 
-- Version scheme: `Year.Month.Day.HourMinute` (e.g. `2026.8.3.1510`), stamped into the `Server`, `UI`, and
+- Version scheme: `Year.Month.Day.HourMinute` (e.g. `2026.8.10.1559`), stamped into the `Server`, `UI`, and
   `Database` `.csproj` files together by `ReleaseBuild.Runtime.ps1`.
 - `ReleaseBuild.Runtime.ps1`: bumps version (unless `-NoNewVersion`, which reuses whatever's already in the
   Server `.csproj`) → Release-builds Server+UI as a fail-fast sanity gate → runs
