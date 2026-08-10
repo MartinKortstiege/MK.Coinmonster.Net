@@ -5,9 +5,12 @@ $resourceGroup = "rg-cryptomanager-dev-chc"
 $webAppName = "app-cryptomanager-api-dev-chc"
 
 $root = $PSScriptRoot
-$serverProj = Join-Path $root "CryptoManager.Net.Server\CryptoManager.Net\CryptoManager.Net.csproj"
-$publishDir = Join-Path $root "artifacts\server"
-$zipPath = Join-Path $root "artifacts\server.zip"
+# Forward slashes (not backslashes) so this script runs unchanged on both Windows (manual/local use) and
+# Linux GitHub Actions runners (CI/CD deploy job) - PowerShell/.NET path APIs accept '/' on both platforms,
+# but a literal '\' is only a valid separator on Windows and gets treated as part of the filename on Linux.
+$serverProj = Join-Path $root "CryptoManager.Net.Server/CryptoManager.Net/CryptoManager.Net.csproj"
+$publishDir = Join-Path $root "artifacts/server"
+$zipPath = Join-Path $root "artifacts/server.zip"
 
 if (-not (Test-Path $serverProj)) { Write-Error "Server project not found: $serverProj"; exit 1 }
 

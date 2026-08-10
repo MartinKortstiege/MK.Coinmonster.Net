@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "baseName": {
+      "value": "cryptomanager"
+    },
+    "environment": {
+      "value": "prod"
+    },
+    "suffix": {
+      "value": "chc"
+    },
+    "location": {
+      "value": "switzerlandnorth"
+    },
+    "sqlAdminLogin": {
+      "value": "sqladmin"
+    },
+    "appServicePlanSkuName": {
+      "value": "B1"
+    },
+    "appServicePlanSkuTier": {
+      "value": "Basic"
+    },
+    "alwaysOn": {
+      "value": true
+    },
+    "sqlAutoPauseDelay": {
+      "value": -1
+    },
+    "sqlUseFreeLimit": {
+      "value": false
+    }
+  }
+}

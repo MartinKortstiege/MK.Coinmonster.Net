@@ -1,0 +1,291 @@
+@page "/copytrading/{GroupId:int}"
+@attribute [Authorize]
+
+@inject CopyService CopyService
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>@(_group?.Name ?? "Copy group") | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+@if (_group != null)
+{
+    <MudPaper Class="pa-4">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+            <MudStack>
+                <MudText Typo="Typo.h6">@_group.Name</MudText>
+                <MudText Typo="Typo.body2">Master: @_group.MasterAccountLabel</MudText>
+            </MudStack>
+            <MudStack Row="true" AlignItems="AlignItems.Center">
+                <MudChip T="string" Color="@(_group.Status == CopyGroupStatus.Active ? Color.Success : Color.Warning)">@_group.Status</MudChip>
+                @if (_group.Status == CopyGroupStatus.Active)
+                {
+                    <MudButton OnClick="Pause">Pause</MudButton>
+                }
+                else
+                {
+                    <MudButton OnClick="Resume">Resume</MudButton>
+                }
+                <MudButton OnClick="EditGroup">Edit</MudButton>
+                <MudButton OnClick="DeleteGroup">Delete</MudButton>
+            </MudStack>
+        </MudStack>
+    </MudPaper>
+
+    <MudTable T="ApiCopyLink" Items="_group.Links" Class="mt-4">
+        <ToolBarContent>
+            <MudText Typo="Typo.h6">Child links</MudText>
+            <MudSpacer />
+            <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="AddLink" />
+        </ToolBarContent>
+        <HeaderContent>
+            <MudTh>Child</MudTh>
+            <MudTh>Factor</MudTh>
+            <MudTh>Rules</MudTh>
+            <MudTh>Enabled</MudTh>
+            <MudTh>Out-of-sync recovery</MudTh>
+            <MudTh Style="text-align:right">Actions</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="Child">@context.ChildAccountLabel</MudTd>
+            <MudTd DataLabel="Factor">@context.Factor.ToString("0.########")x</MudTd>
+            <MudTd DataLabel="Rules">@RuleSummary(context)</MudTd>
+            <MudTd DataLabel="Enabled">@(context.Enabled ? "Yes" : "No")</MudTd>
+            <MudTd DataLabel="Out-of-sync recovery">@context.OutOfSyncRecoveryMode</MudTd>
+            <MudTd Style="text-align:right">
+                <MudStack Row="true" Justify="Justify.FlexEnd">
+                    <MudButton OnClick="@(() => EditLink(context))">Edit</MudButton>
+                    <MudButton OnClick="@(() => DeleteLink(context))">Delete</MudButton>
+                </MudStack>
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText>No child links configured</MudText>
+        </NoRecordsContent>
+    </MudTable>
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve copy group</MudText>
+}
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+
+    private ApiCopyGroupDetails? _group;
+    private bool _connectionIssues;
+    private List<BreadcrumbItem> breadcrumbs = new List<BreadcrumbItem>();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadAsync();
+
+        breadcrumbs = new List<BreadcrumbItem>
+        {
+            new BreadcrumbItem("Copytrading", href: "/Copytrading"),
+            new BreadcrumbItem(_group?.Name ?? GroupId.ToString(), href: $"/Copytrading/{GroupId}"),
+        };
+    }
+
+    private async Task LoadAsync()
+    {
+        await CopyService.GetCopyGroupAsync(
+            data =>
+            {
+                _group = data;
+                _connectionIssues = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                return Task.CompletedTask;
+            },
+            GroupId);
+    }
+
+    private static string RuleSummary(ApiCopyLink link)
+    {
+        if (link.MinProfitRatePct == null && link.MinProfitAmount == null && link.MaxSlPct == null && link.TrailingSlPct == null)
+            return "1:1 kopieren";
+
+        var parts = new List<string>();
+        if (link.MinProfitRatePct != null)
+            parts.Add($"Min. profit {link.MinProfitRatePct}%");
+        if (link.MinProfitAmount != null)
+            parts.Add($"Min. amount {link.MinProfitAmount}");
+        if (link.MaxSlPct != null)
+            parts.Add($"Max. SL {link.MaxSlPct}%");
+        if (link.TrailingSlPct != null)
+            parts.Add($"Trailing SL {link.TrailingSlPct}%");
+
+        return string.Join(", ", parts);
+    }
+
+    private async Task Pause()
+    {
+        await CopyService.PauseCopyGroupAsync(LoadAsync, null, GroupId);
+    }
+
+    private async Task Resume()
+    {
+        await CopyService.ResumeCopyGroupAsync(LoadAsync, null, GroupId);
+    }
+
+    private async Task EditGroup()
+    {
+        if (_group == null)
+            return;
+
+        var result = await DialogService.ShowAsync<CopyGroupDialog>("Edit copy group", parameters: new DialogParameters<CopyGroupDialog>
+        {
+            { x => x.ExistingGroup, _group }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateCopyGroupRequest)data.Data!;
+        await CopyService.UpdateCopyGroupAsync(LoadAsync, null, GroupId, request);
+    }
+
+    // Backend catalog codes for ApiErrors.CopyGroupHasOpenTrades/CopyLinkHasOpenTrades - detected here so a
+    // blocked delete can offer the "delete anyway" escalation instead of just showing the error and
+    // stopping (explicit ask: allow deleting a configuration even with open trades).
+    private const string CopyGroupHasOpenTradesCode = "-10015";
+    private const string CopyLinkHasOpenTradesCode = "-10016";
+
+    private async Task DeleteGroup()
+    {
+        if (_group == null)
+            return;
+
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete copy group?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete copy group?" },
+            { x => x.Message, $"Do you want to remove the copy group '{_group.Name}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await CopyService.DeleteCopyGroupAsync(
+            () =>
+            {
+                NavigationManager.NavigateTo("/copytrading");
+                return Task.CompletedTask;
+            },
+            async error =>
+            {
+                if (error.Code != CopyGroupHasOpenTradesCode)
+                {
+                    await CopyService.NotifyError("Delete Copy Group", error);
+                    return;
+                }
+
+                var forceDialog = await DialogService.ShowAsync<MessageDialog>("Delete anyway?", parameters: new DialogParameters<MessageDialog>
+                {
+                    { x => x.Title, "Delete anyway?" },
+                    { x => x.Message, $"'{_group.Name}' still has open copy trades. Deleting it stops this app from tracking them - any real position on the exchange stays open and needs closing separately. Delete anyway?" },
+                    { x => x.ShowCancel, true }
+                });
+                var forceResult = await forceDialog.Result;
+                if ((bool?)forceResult?.Data != true)
+                    return;
+
+                await CopyService.DeleteCopyGroupAsync(
+                    () =>
+                    {
+                        NavigationManager.NavigateTo("/copytrading");
+                        return Task.CompletedTask;
+                    },
+                    null,
+                    GroupId,
+                    force: true);
+            },
+            GroupId);
+    }
+
+    private async Task AddLink()
+    {
+        if (_group == null)
+            return;
+
+        var result = await DialogService.ShowAsync<CopyLinkDialog>("Add copy link", parameters: new DialogParameters<CopyLinkDialog>
+        {
+            { x => x.MasterAccountId, _group.MasterAccountId }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (AddCopyLinkRequest)data.Data!;
+        await CopyService.AddCopyLinkAsync(async id => await LoadAsync(), null, GroupId, request);
+    }
+
+    private async Task EditLink(ApiCopyLink link)
+    {
+        if (_group == null)
+            return;
+
+        var result = await DialogService.ShowAsync<CopyLinkDialog>("Edit copy link", parameters: new DialogParameters<CopyLinkDialog>
+        {
+            { x => x.MasterAccountId, _group.MasterAccountId },
+            { x => x.ExistingLink, link }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateCopyLinkRequest)data.Data!;
+        await CopyService.UpdateCopyLinkAsync(LoadAsync, null, GroupId, link.Id, request);
+    }
+
+    private async Task DeleteLink(ApiCopyLink link)
+    {
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete copy link?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete copy link?" },
+            { x => x.Message, $"Do you want to remove the child link for '{link.ChildAccountLabel}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await CopyService.DeleteCopyLinkAsync(LoadAsync, async error =>
+        {
+            if (error.Code != CopyLinkHasOpenTradesCode)
+            {
+                await CopyService.NotifyError("Delete Copy Link", error);
+                return;
+            }
+
+            var forceDialog = await DialogService.ShowAsync<MessageDialog>("Delete anyway?", parameters: new DialogParameters<MessageDialog>
+            {
+                { x => x.Title, "Delete anyway?" },
+                { x => x.Message, $"The link to '{link.ChildAccountLabel}' still has open copy trades. Deleting it stops this app from tracking them - any real position on the exchange stays open and needs closing separately. Delete anyway?" },
+                { x => x.ShowCancel, true }
+            });
+            var forceResult = await forceDialog.Result;
+            if ((bool?)forceResult?.Data != true)
+                return;
+
+            await CopyService.DeleteCopyLinkAsync(LoadAsync, null, GroupId, link.Id, force: true);
+        }, GroupId, link.Id);
+    }
+}

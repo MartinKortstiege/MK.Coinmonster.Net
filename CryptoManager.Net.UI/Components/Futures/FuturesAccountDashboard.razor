@@ -1,0 +1,368 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@inject FuturesService FuturesService
+
+<MudStack Spacing="3">
+    <MudPaper Class="pa-3">
+        @if (_loadingBalance || _loadingPerformance)
+        {
+            <LoaderComponent />
+        }
+        else
+        {
+            @if (_balance?.Available == false)
+            {
+                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="mb-2">
+                    <MudText Typo="Typo.caption" Color="Color.Warning">Live-Kontodaten aktuell nicht verf&uuml;gbar</MudText>
+                    <MudTooltip Text="Erneut versuchen">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Sync" OnClick="LoadBalanceAsync" />
+                    </MudTooltip>
+                </MudStack>
+            }
+            <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;">
+                <ChildStatTile Label="Equity" Value="_balance?.Equity" />
+                <ChildStatTile Label="Wallet Balance" Value="_balance?.WalletBalance" />
+                <ChildStatTile Label="Unrealized P&amp;L" Value="_balance?.UnrealizedPnl" Colored="true" />
+                <ChildStatTile Label="Today USDT / %" Value="_performance?.TodayAbs" PctValue="TodayPctOfWallet" Colored="true" />
+                <ChildStatTile Label="Available Margin" Value="_balance?.AvailableMargin" />
+                <ChildStatTile Label="Activated Coins" IntValue="_balance?.ActivatedCoins" />
+                <ChildStatTile Label="Today vs Profit &oslash; day" DisplayText="@FormatRatio(TodayVsAvgDayRatio)" TextColor="@RatioColor(TodayVsAvgDayRatio)" />
+                <ChildStatTile Label="Open risk vs Profit &oslash; day" DisplayText="@FormatRatio(OpenRiskVsAvgDayRatio)" TextColor="@RatioColor(OpenRiskVsAvgDayRatio)" />
+                <ChildStatTile Label="Total Profit USDT / %" Value="_performance?.SinceStartAbs" PctValue="TotalProfitPctOfWallet" Colored="true" ColSpan="2" />
+            </div>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+            <MudTooltip Text="@ChartPeriodTooltip()">
+                <MudText Typo="Typo.subtitle2" Style="cursor:help;">Performance</MudText>
+            </MudTooltip>
+            <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "7d")" OnClick="@(() => SetChartPeriodAsync("7d"))">7D</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "30d")" OnClick="@(() => SetChartPeriodAsync("30d"))">30D</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "90d")" OnClick="@(() => SetChartPeriodAsync("90d"))">90D</MudButton>
+            </MudButtonGroup>
+        </MudStack>
+
+        @if (_loadingChart)
+        {
+            <LoaderComponent />
+        }
+        else if (_geometry == null || _geometry.Dates.Length == 0)
+        {
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Keine geschlossenen Trades in diesem Zeitraum</MudText>
+        }
+        else
+        {
+            <MudText Typo="Typo.h5" Color="@(_geometry.ChildValues[^1] >= 0 ? Color.Success : Color.Error)">@FormatSigned(_geometry.ChildValues[^1])</MudText>
+            <svg viewBox="0 0 640 230" style="width:100%; height:auto; display:block;">
+                @foreach (var line in _geometry.GridLines)
+                {
+                    <line x1="@_geometry.PadLProp" y1="@line.Y" x2="@(_geometry.WProp - _geometry.PadRProp)" y2="@line.Y" stroke="var(--mud-palette-lines-default)" stroke-width="1" />
+                }
+                @if (_geometry.ZeroY != null)
+                {
+                    <line x1="@_geometry.PadLProp" y1="@_geometry.ZeroY" x2="@(_geometry.WProp - _geometry.PadRProp)" y2="@_geometry.ZeroY" stroke="var(--mud-palette-text-disabled)" stroke-width="1" stroke-dasharray="3 3" />
+                }
+                <path d="@_geometry.AreaPathD" fill="var(--mud-palette-primary)" opacity="0.12" />
+                <path d="@_geometry.ChildPathD" fill="none" stroke="var(--mud-palette-primary)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+                <circle cx="@_geometry.EndChildX" cy="@_geometry.EndChildY" r="4" fill="var(--mud-palette-primary)" stroke="var(--mud-palette-surface)" stroke-width="2" />
+            </svg>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3">
+        <FuturesTradingCalendar ApiKeyId="ApiKeyId" ApiKeyIds="ApiKeyIds" Active="true" />
+    </MudPaper>
+
+    <MudPaper Class="pa-3">
+        <FuturesPnlBySymbol ApiKeyId="ApiKeyId" ApiKeyIds="ApiKeyIds" Active="true" />
+    </MudPaper>
+</MudStack>
+
+@code {
+    [Parameter] public int? ApiKeyId { get; set; }
+    // Set (instead of ApiKeyId) for the "Gesamt" page - stat tiles/chart are fanned out and summed
+    // client-side per account (same proven pattern FuturesTotalsCard.razor already uses for the overview
+    // page's own Gesamt card), fed into this component's own existing tile grid/ratio calculations so the
+    // Gesamt page shows the exact same tile set a single account's page does, not a reduced summary.
+    [Parameter] public List<int>? ApiKeyIds { get; set; }
+
+    private bool _loadingBalance;
+    private bool _loadingPerformance;
+    private bool _loadingChart;
+    private string _chartPeriod = "30d";
+    private ApiChildAccountBalance? _balance;
+    private ApiFuturesPerformance? _performance;
+    private CopyPerformanceChartGeometry? _geometry;
+    private int? _loadedForApiKeyId;
+    private string? _loadedForApiKeyIds;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ApiKeyIds != null)
+        {
+            var key = string.Join(",", ApiKeyIds.OrderBy(x => x));
+            if (key != _loadedForApiKeyIds)
+            {
+                _loadedForApiKeyIds = key;
+                await Task.WhenAll(LoadBalanceTotalAsync(), LoadPerformanceTotalAsync(), LoadChartTotalAsync());
+            }
+        }
+        else if (ApiKeyId != null && ApiKeyId != _loadedForApiKeyId)
+        {
+            _loadedForApiKeyId = ApiKeyId;
+            await Task.WhenAll(LoadBalanceAsync(), LoadPerformanceAsync(), LoadChartAsync());
+        }
+    }
+
+    // Explains the "Total Profit" tile (all-time) vs. this chart (rolling window, today excluded - see
+    // FuturesController.GetPerformanceChartAsync's own "Yesterday, not today" comment) not matching -
+    // reported live as a confusing discrepancy on an account with real history older than the chart's
+    // window. A tooltip rather than changing either number's own meaning - both are already correct for
+    // what they represent, they just cover different time spans.
+    private string ChartPeriodTooltip()
+    {
+        var days = _chartPeriod switch { "7d" => 7, "90d" => 90, _ => 30 };
+        return $"Profit der letzten {days} Tage (exklusive heute)";
+    }
+
+    private async Task SetChartPeriodAsync(string period)
+    {
+        _chartPeriod = period;
+        if (ApiKeyIds != null)
+            await LoadChartTotalAsync();
+        else
+            await LoadChartAsync();
+    }
+
+    private async Task LoadBalanceAsync()
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loadingBalance = true;
+        await InvokeAsync(StateHasChanged);
+
+        await FuturesService.GetBalanceAsync(
+            data => { _balance = data; return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            ApiKeyId.Value);
+
+        _loadingBalance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadPerformanceAsync()
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loadingPerformance = true;
+        await InvokeAsync(StateHasChanged);
+
+        await FuturesService.GetPerformanceAsync(
+            data => { _performance = data; return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            ApiKeyId.Value);
+
+        _loadingPerformance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadChartAsync()
+    {
+        if (ApiKeyId == null)
+            return;
+
+        _loadingChart = true;
+        await InvokeAsync(StateHasChanged);
+
+        await FuturesService.GetPerformanceChartAsync(
+            data =>
+            {
+                _geometry = CopyPerformanceChartGeometry.Build(data.Dates, data.CumulativeAbs);
+                return Task.CompletedTask;
+            },
+            error => { _geometry = null; return Task.CompletedTask; },
+            ApiKeyId.Value, _chartPeriod);
+
+        _loadingChart = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadBalanceTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _balance = null;
+            return;
+        }
+
+        _loadingBalance = true;
+        await InvokeAsync(StateHasChanged);
+
+        var balances = new ApiChildAccountBalance?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetBalanceAsync(data => { balances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, ApiKeyIds[index]));
+        }
+        await Task.WhenAll(tasks);
+
+        _balance = new ApiChildAccountBalance
+        {
+            // "Best effort" for the combined view - available if at least one account's own balance came
+            // through, rather than hiding everything just because one account's live call failed.
+            Available = balances.Any(x => x?.Available == true),
+            Equity = SumOrNull(balances.Select(x => x?.Equity)),
+            WalletBalance = SumOrNull(balances.Select(x => x?.WalletBalance)),
+            UnrealizedPnl = SumOrNull(balances.Select(x => x?.UnrealizedPnl)),
+            AvailableMargin = SumOrNull(balances.Select(x => x?.AvailableMargin)),
+            ActivatedCoins = balances.Sum(x => x?.ActivatedCoins ?? 0)
+        };
+
+        _loadingBalance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadPerformanceTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _performance = null;
+            return;
+        }
+
+        _loadingPerformance = true;
+        await InvokeAsync(StateHasChanged);
+
+        var performances = new ApiFuturesPerformance?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPerformanceAsync(data => { performances[index] = data; return Task.CompletedTask; }, error => Task.CompletedTask, ApiKeyIds[index]));
+        }
+        await Task.WhenAll(tasks);
+
+        _performance = new ApiFuturesPerformance
+        {
+            SinceStartAbs = performances.Sum(x => x?.SinceStartAbs ?? 0m),
+            TodayAbs = performances.Sum(x => x?.TodayAbs ?? 0m),
+            // Average daily profit doesn't sum meaningfully across accounts of different ages/sizes the way
+            // absolute PnL does - sum is still the least-surprising choice here (matches "combined average
+            // daily run-rate across every account"), used only by the two ratio tiles below.
+            AvgDailyProfit = performances.Sum(x => x?.AvgDailyProfit ?? 0m)
+        };
+
+        _loadingPerformance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadChartTotalAsync()
+    {
+        if (ApiKeyIds == null || ApiKeyIds.Count == 0)
+        {
+            _geometry = null;
+            return;
+        }
+
+        _loadingChart = true;
+        await InvokeAsync(StateHasChanged);
+
+        var series = new (DateTime[] Dates, decimal[] Values)?[ApiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < ApiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPerformanceChartAsync(
+                data => { series[index] = (data.Dates, data.CumulativeAbs); return Task.CompletedTask; },
+                error => Task.CompletedTask,
+                ApiKeyIds[index], _chartPeriod));
+        }
+        await Task.WhenAll(tasks);
+
+        var (dates, values) = MergeChartSeries(series.Where(x => x != null).Select(x => x!.Value).ToList());
+        _geometry = dates.Length == 0 ? null : CopyPerformanceChartGeometry.Build(dates, values);
+
+        _loadingChart = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // Cumulative PnL curves, one per account, don't necessarily share the same date coverage (a newer
+    // account has less history) - union every date actually seen across accounts, forward-fill each
+    // account's own last-known cumulative value onto that shared axis (a date with no entry for an account
+    // means "no trade that day," not "back to zero"), then sum per date.
+    private static (DateTime[] Dates, decimal[] Values) MergeChartSeries(List<(DateTime[] Dates, decimal[] Values)> series)
+    {
+        var allDates = series.SelectMany(s => s.Dates).Distinct().OrderBy(d => d).ToArray();
+        if (allDates.Length == 0)
+            return (Array.Empty<DateTime>(), Array.Empty<decimal>());
+
+        var merged = new decimal[allDates.Length];
+        foreach (var (dates, values) in series)
+        {
+            var lastValue = 0m;
+            var seriesIndex = 0;
+            for (var i = 0; i < allDates.Length; i++)
+            {
+                while (seriesIndex < dates.Length && dates[seriesIndex] <= allDates[i])
+                {
+                    lastValue = values[seriesIndex];
+                    seriesIndex++;
+                }
+                merged[i] += lastValue;
+            }
+        }
+        return (allDates, merged);
+    }
+
+    // A tile with no data available anywhere should still show "-" (Value == null), not a misleading 0 -
+    // same "can't evaluate right now" contract IChildTradingClient's balance methods already use (mirrors
+    // FuturesTotalsCard.razor's identical helper).
+    private static decimal? SumOrNull(IEnumerable<decimal?> values)
+    {
+        var list = values.ToList();
+        return list.All(x => x == null) ? null : list.Sum(x => x ?? 0m);
+    }
+
+    private static string FormatSigned(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("N2") + " USDT";
+
+    private decimal? TodayVsAvgDayRatio => _performance != null && _performance.AvgDailyProfit != 0
+        ? _performance.TodayAbs / Math.Abs(_performance.AvgDailyProfit)
+        : null;
+
+    private decimal? OpenRiskVsAvgDayRatio => _performance != null && _balance?.UnrealizedPnl != null && _performance.AvgDailyProfit != 0
+        ? _balance.UnrealizedPnl.Value / Math.Abs(_performance.AvgDailyProfit)
+        : null;
+
+    // Today/Total Profit as a share of the account's current live Wallet Balance - a different, simpler
+    // baseline than ApiFuturesPerformance's own (unused) TodayPct/SinceStartPct, which are return-on-margin
+    // (see FuturesController.GetPerformanceAsync's Margin() helper) - computed client-side here instead.
+    private decimal? TodayPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.TodayAbs / _balance.WalletBalance * 100m
+        : null;
+
+    private decimal? TotalProfitPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.SinceStartAbs / _balance.WalletBalance * 100m
+        : null;
+
+    private static string FormatRatio(decimal? ratio) => ratio == null ? "-" : Math.Abs(ratio.Value).ToString("N1") + "x";
+
+    private static Color RatioColor(decimal? ratio)
+    {
+        if (ratio == null)
+            return Color.Default;
+
+        var magnitude = Math.Abs(ratio.Value);
+        return magnitude < 1m ? Color.Success : magnitude < 3m ? Color.Warning : Color.Error;
+    }
+
+    private static string SelectedButtonStyle(bool selected) => selected
+        ? "background-color:var(--mud-palette-primary); color:var(--mud-palette-primary-text);"
+        : "";
+}

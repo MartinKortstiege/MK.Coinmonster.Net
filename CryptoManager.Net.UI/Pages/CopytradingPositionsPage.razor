@@ -1,0 +1,920 @@
+@page "/copytrading/{GroupId:int}/positions"
+@attribute [Authorize]
+@implements IAsyncDisposable
+
+@inject CopyService CopyService
+@inject StreamService StreamService
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Copytrading
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.Models.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Services.Stream
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoExchange.Net.SharedApis
+
+<PageTitle>@(_group?.Name ?? "Copytrading") | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+@if (_group != null)
+{
+    @* Flex, not MudGrid's percentage columns - explicit ask: as the window narrows, the table should shrink
+       (its own HorizontalScrollbar handles overflow) while the stats card keeps a constant width instead of
+       shrinking proportionally too. min-width:0 is required for a flex child to actually shrink below its
+       content's natural width; overflow-x:auto is then needed too, since the toolbar row (search field +
+       child selector, both with their own min-width) still doesn't fit at narrow widths - without it, that
+       content doesn't get clipped/scrolled, it visually spills out past the shrunk container into the
+       stats card next to it. *@
+    <MudBreakpointProvider @ref="_breakpointProvider">
+    <div style="display:flex; gap:24px; align-items:flex-start;">
+    @if (!IsMobile || _mobileView == MobileView.Positions)
+    {
+    <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
+    <MudPaper>
+        <MudToolBar>
+            <MudTooltip Text="Vorherige Gruppe">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_groupsIndex <= 0)" OnClick="@(() => NavigateToGroupIndex(_groupsIndex - 1))" />
+            </MudTooltip>
+            <MudMenu>
+                <ActivatorContent>
+                    <MudText Typo="Typo.h6" Class="cursor-pointer">@_group.Name</MudText>
+                </ActivatorContent>
+                <ChildContent>
+                    @foreach (var group in _allGroups)
+                    {
+                        <MudMenuItem OnClick="@(() => NavigateToGroup(group.Id))" Disabled="@(group.Id == GroupId)">@group.Name</MudMenuItem>
+                    }
+                </ChildContent>
+            </MudMenu>
+            <MudTooltip Text="Nächste Gruppe">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_groupsIndex < 0 || _groupsIndex >= _allGroups.Count - 1)" OnClick="@(() => NavigateToGroupIndex(_groupsIndex + 1))" />
+            </MudTooltip>
+            <MudSpacer />
+            <MudTextField T="string" Value="_symbolFilter" ValueChanged="@((string v) => _symbolFilter = v)" Placeholder="Filter Symbol" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="min-width:180px;" />
+            <MudSelect T="int?" Value="_selectedChildAccountId" ValueChanged="OnChildChangedAsync" Placeholder="Child" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0" Style="min-width:260px;">
+                @foreach (var link in _group.Links)
+                {
+                    <MudSelectItem Value="@((int?)link.ChildAccountId)" T="int?">@link.ChildAccountLabel</MudSelectItem>
+                }
+            </MudSelect>
+            @if (IsMobile)
+            {
+                <MudTooltip Text="Dashboard anzeigen">
+                    <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Dashboard" OnClick="@(() => _mobileView = MobileView.Dashboard)" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
+                    <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
+                </MudTooltip>
+            }
+            <MudTooltip Text="@(SelectedLink?.HideNonTradableSymbols == true ? "Nicht handelbare Coins einblenden" : "Nicht handelbare Coins ausblenden")">
+                <MudIconButton Size="Size.Medium" Icon="@(SelectedLink?.HideNonTradableSymbols == true ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)" Color="@(SelectedLink?.HideNonTradableSymbols == true ? Color.Warning : Color.Default)" OnClick="ToggleHideNonTradableAsync" />
+            </MudTooltip>
+            <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
+        </MudToolBar>
+
+        @if (_group.Status == CopyGroupStatus.Paused)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Square="true" Icon="@Icons.Material.Filled.WarningAmber" Class="pa-4">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Typo="Typo.h6"><b>Synchronisation ist pausiert</b> - Master-Trades werden aktuell nicht auf den Child übertragen</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Disabled="_resuming" OnClick="ResumeGroupAsync">Neu starten</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+
+        @if (SelectedLink?.CopyingStopped == true)
+        {
+            <MudAlert Severity="Severity.Warning" Variant="Variant.Filled" Square="true" Icon="@Icons.Material.Filled.PauseCircle" Class="pa-4">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Typo="Typo.h6"><b>Copying gestoppt</b> - für diesen Child werden keine neuen Positionen mehr eröffnet (Equityguard oder manuell gestoppt)</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Disabled="_reactivatingLink" OnClick="ReactivateLinkAsync">Reaktivieren</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+
+        <MudTabs @bind-ActivePanelIndex="_activeTabIndex" Rounded="true" ApplyEffectsToContainer="true">
+            <MudTabPanel Text="@($"Positionen ({_rows.Count})")">
+        <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+                  FixedHeader="true" Height="calc(100vh - 380px)">
+            <HeaderContent>
+                <MudTh Style="width:1%">
+                    <MudTooltip Text="@(_copyFirst ? "Showing Copy-needed rows first - click to disable" : "Click to show Copy-needed rows first")">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.PublishedWithChanges" Color="@(_copyFirst ? Color.Warning : Color.Default)" OnClick="@(() => _copyFirst = !_copyFirst)" />
+                    </MudTooltip>
+                </MudTh>
+                <MudTh>
+                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Symbol))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                        Symbol
+                        @if (_sortField == SortField.Symbol)
+                        {
+                            <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                        }
+                    </MudLink>
+                </MudTh>
+                <MudTh>Quantity</MudTh>
+                <MudTh>
+                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Value))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                        Value
+                        @if (_sortField == SortField.Value)
+                        {
+                            <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                        }
+                    </MudLink>
+                </MudTh>
+                <MudTh>TP/SL</MudTh>
+                <MudTh>
+                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                        <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Pnl))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                            PnL
+                            @if (_sortField == SortField.Pnl)
+                            {
+                                <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
+                            }
+                        </MudLink>
+                        <MudTooltip Text="@(_pnlUsePercent ? "Sorting by % - click for absolute" : "Sorting by absolute - click for %")">
+                            <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => _pnlUsePercent = !_pnlUsePercent)" Style="cursor:pointer;">
+                                <MudText Typo="Typo.caption">(@(_pnlUsePercent ? "%" : "€"))</MudText>
+                            </MudLink>
+                        </MudTooltip>
+                    </MudStack>
+                </MudTh>
+                <MudTh>Child qty</MudTh>
+                <MudTh>Child value</MudTh>
+                <MudTh>Child TP/SL</MudTh>
+                <MudTh>Child PnL</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Status">
+                    @if (!context.Data.ChildSymbolTradable)
+                    {
+                        <MudTooltip Text="@($"{context.Data.Symbol} ist auf der Child-Börse nicht handelbar")">
+                            <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />
+                        </MudTooltip>
+                    }
+                    else
+                    {
+                        <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
+                            <MudIcon Icon="@StatusIcon" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
+                        </MudTooltip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="Symbol">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.body2">@context.Data.Symbol</MudText>
+                        <MudText Typo="Typo.caption" Color="@SideColor(context.Data.PositionSide)">@context.Data.PositionSide @(context.Data.MasterLeverage != null ? $"{context.Data.MasterLeverage}x" : "") @context.Data.MasterMarginMode</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="Quantity">
+                    <MudText Typo="Typo.body2">@context.Data.MasterQty.ToString("0.########")</MudText>
+                </MudTd>
+                <MudTd DataLabel="Value">
+                    <MudText Typo="Typo.body2">@FormatMoney(context.MasterValue) @context.Data.QuoteAsset</MudText>
+                </MudTd>
+                <MudTd DataLabel="TP/SL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.caption">TP @(context.Data.MasterTpPrice?.ToString("0.####") ?? "-")</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.Data.MasterSlPrice?.ToString("0.####") ?? "-")</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="PnL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.body2" Color="@PnlColor(context.MasterPnl)">@FormatMoney(context.MasterPnl)</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(context.MasterPnlPct)</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="Child qty">
+                    <MudText Typo="Typo.body2">@context.Data.ChildQty.ToString("0.########")</MudText>
+                </MudTd>
+                <MudTd DataLabel="Child value">
+                    <MudText Typo="Typo.body2">@FormatMoney(context.ChildValue)</MudText>
+                </MudTd>
+                <MudTd DataLabel="Child TP/SL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.caption">TP @(context.Data.ChildTpPrice?.ToString("0.####") ?? "-")</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.Data.ChildSlPrice?.ToString("0.####") ?? "-")</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="Child PnL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.body2" Color="@PnlColor(context.ChildPnl)">@FormatMoney(context.ChildPnl)</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(context.ChildPnlPct)</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd Style="text-align:right">
+                    <MudStack Row="true" Justify="Justify.FlexEnd" AlignItems="AlignItems.Center">
+                        <MudButton Size="Size.Small" Disabled="@(context.Data.MasterQty == 0 && context.Data.ChildQty == 0)" OnClick="@(() => CloseAsync(context))">Close</MudButton>
+                        <MudTooltip Text="@(!context.Data.ChildSymbolTradable ? $"{context.Data.Symbol} is not tradable on the Child exchange - see Detail history" : "")" Disabled="@context.Data.ChildSymbolTradable">
+                            <MudButton Size="Size.Small" Color="Color.Warning" Disabled="@(!CanCopy(context))" OnClick="@(() => SyncAsync(context))">
+                                @if (context.IsSyncing)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                }
+                                else
+                                {
+                                    @:Sync
+                                }
+                            </MudButton>
+                        </MudTooltip>
+                        @if (context.Data.ForceCopyableTradeId != null)
+                        {
+                            <MudTooltip Text="@($"Wurde durch eine Copy-Regel abgelehnt ({context.Data.ForceCopyReasonCode}) - trotzdem kopieren?")">
+                                <MudButton Size="Size.Small" Color="Color.Error" Disabled="@context.IsForceCopying" OnClick="@(() => ForceCopyAsync(context))">
+                                    @if (context.IsForceCopying)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                    }
+                                    else
+                                    {
+                                        @:Trotzdem kopieren
+                                    }
+                                </MudButton>
+                            </MudTooltip>
+                        }
+                        <MudTooltip Text="History">
+                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => ShowHistoryAsync(context))" />
+                        </MudTooltip>
+                        <MudTooltip Text="@(context.Data.IsCopyingStopped ? "Resume copying this coin" : "Stop copying this coin")">
+                            <MudIconButton Size="Size.Small" Icon="@(context.Data.IsCopyingStopped ? Icons.Material.Filled.PlayCircle : Icons.Material.Filled.PauseCircle)"
+                                           Color="@(context.Data.IsCopyingStopped ? Color.Warning : Color.Default)" OnClick="@(() => ToggleSymbolStoppedAsync(context))" />
+                        </MudTooltip>
+                    </MudStack>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>No open positions</MudText>
+            </NoRecordsContent>
+        </MudTable>
+            </MudTabPanel>
+            <MudTabPanel Text="P&amp;L">
+                @if (_selectedChildAccountId != null)
+                {
+                    <CopyGroupPnlHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 1)" />
+                }
+            </MudTabPanel>
+            <MudTabPanel Text="Orderhistory">
+                @if (_selectedChildAccountId != null)
+                {
+                    <CopyGroupOrderHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 2)" />
+                }
+            </MudTabPanel>
+        </MudTabs>
+    </MudPaper>
+    </div>
+    }
+    @if (IsMobile ? _mobileView == MobileView.Dashboard : _showStats)
+    {
+        <div style="@(IsMobile ? "flex:1 1 100%;" : "flex:0 0 360px;")">
+            @if (IsMobile)
+            {
+                <MudStack Row="true" Justify="Justify.FlexEnd" Class="mb-2">
+                    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.List" OnClick="@(() => _mobileView = MobileView.Positions)">Positionen anzeigen</MudButton>
+                </MudStack>
+            }
+            <CopyChildDashboard GroupId="GroupId" ChildAccountId="_selectedChildAccountId" />
+        </div>
+    }
+    </div>
+    </MudBreakpointProvider>
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve copy group</MudText>
+}
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+
+    private bool _showStats = true;
+    private int _activeTabIndex;
+
+    private MudBreakpointProvider? _breakpointProvider;
+    private bool IsMobile => _breakpointProvider?.Breakpoint == Breakpoint.Xs;
+
+    private enum MobileView { Positions, Dashboard }
+    // Explicit ask: on a phone/very narrow window, the Dashboard is what shows by default, not the
+    // positions table - a button lets the user switch to the table.
+    private MobileView _mobileView = MobileView.Dashboard;
+
+    private class PositionRow
+    {
+        public ApiCopyPosition Data { get; set; } = null!;
+
+        // Only ever set by an actual incoming ticker tick (OnTicker) - stays null until then. Previously
+        // this field was pre-seeded with the entry price on load so a "Value" could be shown immediately,
+        // but that made every PnL calculation below evaluate to (EntryPrice - EntryPrice) = 0 for every
+        // row until the first tick arrived, silently hiding the real, already-known PnL the server sends
+        // in Data.Master/ChildUnrealizedPnl (reported live: master accounts with existing, already
+        // profitable/lossy positions showed 0 PnL across the board). Keeping it null until a real tick
+        // arrives lets the PnL getters below fall back to the server-reported live PnL immediately.
+        public decimal? LivePrice { get; set; }
+
+        // True from the moment Copy is clicked until the request resolves - disables the button and shows
+        // a spinner immediately so a click always gives visible feedback, instead of the button appearing
+        // to do nothing until the REST round-trip completes. Lives on the row instance (not a page-level
+        // set) because SyncAsync's own reference to `row` is the only thing that needs to see it change; a
+        // successful sync replaces this row entirely via LoadPositionsAsync, so the field never needs
+        // resetting on success - only on failure, where the same row instance is kept and re-enabled.
+        public bool IsSyncing { get; set; }
+
+        /// <summary>Same in-flight-feedback purpose as IsSyncing, for the separate "Trotzdem kopieren"
+        /// (Force Copy) button shown only when Data.ForceCopyableTradeId is set.</summary>
+        public bool IsForceCopying { get; set; }
+
+        private static int SideSign(string side) => side == "Short" ? -1 : 1;
+
+        private decimal? DisplayPrice => LivePrice ?? Data.MasterEntryPrice ?? Data.ChildEntryPrice;
+
+        public decimal MasterValue => Data.MasterQty * (DisplayPrice ?? 0m);
+        public decimal? MasterPnl => LivePrice != null && Data.MasterEntryPrice != null ? (LivePrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
+        public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0 ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
+
+        public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
+        public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
+        public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
+
+        /// <summary>Realized PnL a Copy-sync would lock in right now, scoped to only the portion that would
+        /// actually be closed (Child qty above Master*Factor) - not the whole position's PnL. Null when this
+        /// isn't a reduction at all (Child undersized/flat - Copy would enlarge, nothing gets realized) or
+        /// price/entry data isn't available yet. Positive = sync would realize a gain, negative = a loss.</summary>
+        public decimal? ProjectedReducePnl(decimal factor)
+        {
+            var desiredQty = Data.MasterQty * factor;
+            var reduceQty = Data.ChildQty - desiredQty;
+            if (reduceQty <= 0m || Data.ChildEntryPrice == null || DisplayPrice == null)
+                return null;
+
+            return (DisplayPrice.Value - Data.ChildEntryPrice.Value) * reduceQty * SideSign(Data.ChildSide);
+        }
+    }
+
+    private ApiCopyGroupDetails? _group;
+    private bool _connectionIssues;
+    private bool _loading;
+    private int? _loadedGroupId;
+    private int? _selectedChildAccountId;
+
+    // Every one of the user's Copy Groups, in whatever order GetCopyGroupsAsync returns (matches
+    // CopytradingGroupsPage's own overview order) - drives the heading dropdown and prev/next paging arrows
+    // for jumping between groups (distinct from _selectedChildAccountId, which switches the Child *within*
+    // the currently open group). Loaded once (independent of GroupId), _groupsIndex recomputed every time
+    // GroupId changes.
+    private List<ApiCopyGroup> _allGroups = new();
+    private bool _allGroupsLoaded;
+    private int _groupsIndex = -1;
+    private List<PositionRow> _rows = new();
+    // A symbol can map to two rows now (Master and Child both run Hedge mode - independent, simultaneous
+    // Long AND Short rows for the same symbol) - both share the same ticker price, so both must be updated
+    // on each tick, not just whichever row happened to be set last for this symbolId.
+    private readonly Dictionary<string, List<PositionRow>> _rowsBySymbolId = new();
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    private enum SortField { Symbol, Value, Pnl }
+
+    private string _symbolFilter = "";
+    private SortField _sortField = SortField.Symbol;
+    private bool _sortDescending;
+    // Only relevant while _sortField == Pnl - whether the sort key is the absolute PnL or the percentage
+    // one, independent of which of the two is currently displayed (both are always shown side by side).
+    private bool _pnlUsePercent;
+    // Additive to whichever of Symbol/Value/Pnl is active, not an alternative to it (explicit requirement):
+    // rows needing a Copy are grouped to the top first, then ordered by the selected field within each group.
+    // Defaults to on (combined with the default Symbol-ascending sort below) - explicit ask: positions
+    // needing attention should be on top as soon as the page loads, not only after the user toggles it.
+    private bool _copyFirst = true;
+
+    // Mirrors the Copy button's own Disabled condition exactly (RowTemplate below) - kept as one shared
+    // predicate so "needs Copy" always means the same thing for both the button and the Copy-first sort.
+    private static bool CanCopy(PositionRow row) => !row.Data.IsInSync && row.Data.MasterQty != 0 && row.Data.ChildSymbolTradable && !row.IsSyncing;
+
+    // The page only ever shows one child/link at a time (_selectedChildAccountId), so the status dot's
+    // yellow-vs-red distinction is derived client-side from that single link's already-loaded
+    // OutOfSyncRecoveryMode - no server/API change needed for this.
+    private CopyLinkRecoveryMode SelectedLinkRecoveryMode =>
+        _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.OutOfSyncRecoveryMode ?? CopyLinkRecoveryMode.Manual;
+
+    private ApiCopyLink? SelectedLink => _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId);
+
+    private Color StatusColor(bool isInSync) => isInSync
+        ? Color.Success
+        : SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
+
+    // Shape signals mode (checkmark = Automatic recovery is on, plain dot = Manual), color signals current
+    // state (in/out of sync) - same split as the NavMenu's 5-state group icon, kept consistent across both
+    // places rather than only showing the checkmark for one specific combination.
+    private string StatusIcon => SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+        ? Icons.Material.Filled.CheckCircle
+        : Icons.Material.Filled.Circle;
+
+    private string StatusTooltip(bool isInSync)
+    {
+        if (isInSync)
+            return "In sync";
+        return SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+            ? "Out of sync - wird automatisch synchronisiert, sobald der Preis günstig ist"
+            : "Out of sync - manual Copy required";
+    }
+
+    private void SetSort(SortField field)
+    {
+        if (_sortField == field)
+            _sortDescending = !_sortDescending;
+        else
+        {
+            _sortField = field;
+            _sortDescending = false;
+        }
+    }
+
+    private IEnumerable<PositionRow> DisplayedRows
+    {
+        get
+        {
+            IEnumerable<PositionRow> query = _rows;
+            if (SelectedLink?.HideNonTradableSymbols == true)
+                query = query.Where(x => x.Data.ChildSymbolTradable);
+            if (!string.IsNullOrWhiteSpace(_symbolFilter))
+                query = query.Where(x => x.Data.Symbol.Contains(_symbolFilter, StringComparison.OrdinalIgnoreCase));
+
+            var ordered = _copyFirst ? query.OrderByDescending(CanCopy) : query.OrderBy(x => 0);
+
+            // Symbol sort always keeps Long before Short within the same symbol (explicit requirement),
+            // regardless of ascending/descending direction on the symbol itself.
+            ordered = _sortField switch
+            {
+                SortField.Symbol => _sortDescending
+                    ? ordered.ThenByDescending(x => x.Data.Symbol).ThenBy(SideSortKey)
+                    : ordered.ThenBy(x => x.Data.Symbol).ThenBy(SideSortKey),
+                SortField.Value => _sortDescending
+                    ? ordered.ThenByDescending(x => x.MasterValue)
+                    : ordered.ThenBy(x => x.MasterValue),
+                SortField.Pnl => _sortDescending
+                    ? ordered.ThenByDescending(PnlSortKey)
+                    : ordered.ThenBy(PnlSortKey),
+                _ => ordered
+            };
+
+            return ordered;
+        }
+    }
+
+    private static int SideSortKey(PositionRow row) => row.Data.PositionSide == SharedPositionSide.Long ? 0 : 1;
+    private decimal PnlSortKey(PositionRow row) => _pnlUsePercent ? (row.MasterPnlPct ?? 0m) : (row.MasterPnl ?? 0m);
+
+    // With up to ~68 real positions each holding their own live ticker subscription, calling
+    // StateHasChanged() on every single tick (as before) meant a full MudTable re-render on every price
+    // update across every symbol - dozens per second under normal market activity. Blazor WASM is
+    // single-threaded, so that pinned the UI thread continuously and starved everything else (clicks,
+    // resize/layout) for as long as the page was open - reported live as a 2-minute-unresponsive freeze.
+    // OnTicker now only flips this flag (cheap); a fixed-cadence timer is the sole thing calling
+    // StateHasChanged, decoupling render frequency from tick frequency regardless of how volatile the
+    // market gets.
+    private bool _renderPending;
+    private System.Threading.Timer? _renderTimer;
+
+    protected override void OnInitialized()
+    {
+        _renderTimer = new System.Threading.Timer(async _ =>
+        {
+            if (!_renderPending)
+                return;
+
+            _renderPending = false;
+            await InvokeAsync(StateHasChanged);
+        }, null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedGroupId != GroupId)
+        {
+            // Switched to a different group (e.g. via the side menu) - the Router reuses this same page
+            // instance rather than recreating it, so without this reset, the previously selected child
+            // account id (and its already-loaded rows) would leak into the new group: LoadPositionsAsync
+            // would silently query the new group for a child id that isn't even one of its links, the
+            // request would fail server-side, and the table would just keep showing the old group's data.
+            _loadedGroupId = GroupId;
+            _selectedChildAccountId = null;
+            _rows = new();
+        }
+
+        if (!_allGroupsLoaded)
+        {
+            _allGroupsLoaded = true;
+            await LoadAllGroupsAsync();
+        }
+        _groupsIndex = _allGroups.FindIndex(x => x.Id == GroupId);
+
+        await LoadGroupAsync();
+
+        _breadcrumbs = new List<BreadcrumbItem>
+        {
+            new BreadcrumbItem("Copytrading", href: "/copytrading"),
+            new BreadcrumbItem(_group?.Name ?? GroupId.ToString(), href: $"/copytrading/{GroupId}/positions"),
+        };
+
+        if (_group != null && _selectedChildAccountId == null && _group.Links.Count > 0)
+            _selectedChildAccountId = _group.Links[0].ChildAccountId;
+
+        await LoadPositionsAsync();
+    }
+
+    private async Task LoadGroupAsync()
+    {
+        await CopyService.GetCopyGroupAsync(
+            data =>
+            {
+                _group = data;
+                _connectionIssues = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                return Task.CompletedTask;
+            },
+            GroupId);
+    }
+
+    private async Task LoadAllGroupsAsync()
+    {
+        // No page/pageSize passed - same convention CopytradingGroupsPage.razor's own LoadGroupsAsync already
+        // uses to get "all" groups from this paginated endpoint.
+        await CopyService.GetCopyGroupsAsync(
+            data =>
+            {
+                _allGroups = data.Items.ToList();
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask);
+    }
+
+    private void NavigateToGroupIndex(int index)
+    {
+        if (index < 0 || index >= _allGroups.Count)
+            return;
+        NavigateToGroup(_allGroups[index].Id);
+    }
+
+    private void NavigateToGroup(int groupId) => NavigationManager.NavigateTo($"copytrading/{groupId}/positions");
+
+    private bool _resuming;
+
+    private async Task ResumeGroupAsync()
+    {
+        _resuming = true;
+        StateHasChanged();
+
+        await CopyService.ResumeCopyGroupAsync(
+            async () =>
+            {
+                Snackbar.Add($"{_group!.Name}: Synchronisation gestartet", Severity.Success);
+                // Refreshes _group.Status so the warning banner disappears, and CopyService.GroupsChanged
+                // (fired by ResumeCopyGroupAsync itself) updates the NavMenu's status icon to match.
+                await LoadGroupAsync();
+            },
+            error =>
+            {
+                Snackbar.Add($"{_group!.Name}: Synchronisation starten / fehlgeschlagen", Severity.Warning);
+                return Task.CompletedTask;
+            },
+            GroupId);
+
+        _resuming = false;
+        StateHasChanged();
+    }
+
+    private bool _reactivatingLink;
+
+    private async Task ReactivateLinkAsync()
+    {
+        var link = SelectedLink;
+        if (link == null)
+            return;
+
+        _reactivatingLink = true;
+        StateHasChanged();
+
+        await CopyService.ReactivateCopyLinkAsync(
+            async () =>
+            {
+                Snackbar.Add($"{link.ChildAccountLabel}: Copying reaktiviert", Severity.Success);
+                await LoadGroupAsync();
+            },
+            error =>
+            {
+                Snackbar.Add($"{link.ChildAccountLabel}: Reaktivieren fehlgeschlagen", Severity.Warning);
+                return Task.CompletedTask;
+            },
+            GroupId,
+            link.Id);
+
+        _reactivatingLink = false;
+        StateHasChanged();
+    }
+
+    private async Task OnChildChangedAsync(int? childAccountId)
+    {
+        _selectedChildAccountId = childAccountId;
+        await LoadPositionsAsync();
+    }
+
+    /// <summary>Optimistic flip (immediate UI feedback, matching the rest of this page's button conventions)
+    /// with a revert-on-failure - CopyLink.HideNonTradableSymbols is a plain persisted field, not something
+    /// LoadPositionsAsync/LoadGroupAsync would otherwise refresh on its own after this call.</summary>
+    private async Task ToggleHideNonTradableAsync()
+    {
+        var link = SelectedLink;
+        if (link == null)
+            return;
+
+        var newValue = !link.HideNonTradableSymbols;
+        link.HideNonTradableSymbols = newValue;
+        StateHasChanged();
+
+        await CopyService.SetHideNonTradableSymbolsAsync(
+            () => Task.CompletedTask,
+            error =>
+            {
+                link.HideNonTradableSymbols = !newValue;
+                StateHasChanged();
+                return Task.CompletedTask;
+            },
+            GroupId,
+            link.Id,
+            newValue);
+    }
+
+    private async Task LoadPositionsAsync()
+    {
+        if (_group == null || _selectedChildAccountId == null)
+            return;
+
+        _loading = true;
+        await CopyService.GetCopyPositionsAsync(
+            async data =>
+            {
+                var childExchange = _group.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.ChildAccountExchange ?? _group.MasterAccountExchange;
+                var newRows = data.Select(x => new PositionRow { Data = x }).ToList();
+                _rows = newRows;
+                await ResubscribeTickersAsync(childExchange);
+            },
+            error => Task.CompletedTask,
+            GroupId,
+            _selectedChildAccountId.Value);
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private async Task ResubscribeTickersAsync(string exchange)
+    {
+        var desiredSymbolIds = _rows.Select(x => $"{exchange}-{x.Data.BaseAsset}-{x.Data.QuoteAsset}").ToHashSet();
+
+        var toRemove = _rowsBySymbolId.Keys.Where(x => !desiredSymbolIds.Contains(x)).ToList();
+        foreach (var symbolId in toRemove)
+        {
+            await StreamService.UnsubscribeToTickerAsync(symbolId);
+            _rowsBySymbolId.Remove(symbolId);
+        }
+
+        // Reset every symbol still in view so stale row references (from before this reload) don't keep
+        // accumulating alongside the freshly loaded ones below.
+        foreach (var symbolId in desiredSymbolIds)
+            _rowsBySymbolId[symbolId] = new List<PositionRow>();
+
+        foreach (var row in _rows)
+        {
+            var symbolId = $"{exchange}-{row.Data.BaseAsset}-{row.Data.QuoteAsset}";
+            _rowsBySymbolId[symbolId].Add(row);
+
+            if (toRemove.Contains(symbolId) || !_subscribedSymbolIds.Contains(symbolId))
+            {
+                _subscribedSymbolIds.Add(symbolId);
+                await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+            }
+        }
+    }
+
+    private readonly HashSet<string> _subscribedSymbolIds = new();
+
+    private void OnTicker(ApiTicker ticker)
+    {
+        if (ticker.LastPrice == null || !_rowsBySymbolId.TryGetValue(ticker.SymbolId, out var rowsForSymbol))
+            return;
+
+        foreach (var row in rowsForSymbol)
+            row.LivePrice = ticker.LastPrice;
+        _renderPending = true;
+    }
+
+    private async Task CloseAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        await CopyService.CloseCopyPositionAsync(
+            async () =>
+            {
+                NotifyAction(row.Data.Symbol, "Close", true);
+                await LoadPositionsAsync();
+            },
+            error =>
+            {
+                NotifyAction(row.Data.Symbol, "Close", false);
+                return Task.CompletedTask;
+            },
+            GroupId,
+            row.Data.Symbol,
+            _selectedChildAccountId.Value,
+            row.Data.PositionSide);
+    }
+
+    // Bybit's price-band rejection for a Market order (30208 buy-side / 30209 sell-side - "order price
+    // higher/lower than the maximum/minimum buying/selling price") - the raw code is embedded in the
+    // ApiError message as "[30208]"/"[30209]" (CopyTradeExecutor.SyncChildToMasterAsync) specifically so
+    // this can be detected reliably instead of matching on the human-readable text, which could change.
+    private static bool IsPriceToleranceError(ApiError error) => error.Message != null && (error.Message.Contains("[30208]") || error.Message.Contains("[30209]"));
+
+    // "{Symbol}: {Aktion} / {erfolgreich|fehlgeschlagen}" - uniform action-outcome header for both Copy and
+    // Close toasts (mirrored in PositionHistoryDialog.HeaderText for the same entries' Detail history).
+    // Deliberately no error detail appended here anymore - that's what the Detail-history popup is for now;
+    // keeps the toast itself short and consistent regardless of failure reason.
+    private void NotifyAction(string symbol, string action, bool success)
+        => Snackbar.Add($"{symbol}: {action} / {(success ? "erfolgreich" : "fehlgeschlagen")}", success ? Severity.Success : Severity.Warning);
+
+    // Bybit's max allowed slippageTolerance is 10% - the default (used on every first attempt) is 5%, see
+    // SdkChildTradingClient.PlaceMarketOrderAsync.
+    private const decimal RetrySlippageTolerancePct = 10m;
+
+    private async Task SyncAsync(PositionRow row, decimal? slippageTolerancePct = null)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        // Only gate the initial click, not the price-tolerance retry re-entry (slippageTolerancePct != null)
+        // - the user already confirmed the loss once for this sync attempt.
+        if (slippageTolerancePct == null)
+        {
+            var link = _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId);
+            var projectedPnl = link != null ? row.ProjectedReducePnl(link.Factor) : null;
+            if (projectedPnl is < 0m)
+            {
+                var lossDialog = await DialogService.ShowAsync<MessageDialog>("Verlust realisieren?", parameters: new DialogParameters<MessageDialog>
+                {
+                    { x => x.Title, "Verlust realisieren?" },
+                    { x => x.Message, $"Sie realisieren mit dem Sync Verluste von {Math.Abs(projectedPnl.Value):0.##} {row.Data.QuoteAsset}. Wollen Sie wirklich synchronisieren?" },
+                    { x => x.ShowCancel, true }
+                });
+                var lossResult = await lossDialog.Result;
+                if ((bool?)lossResult?.Data != true)
+                    return;
+            }
+        }
+
+        // Only the initial click (slippageTolerancePct == null) needs to flip this on - a retry re-enters
+        // this method with the same row instance, already mid-flight.
+        if (slippageTolerancePct == null)
+        {
+            row.IsSyncing = true;
+            StateHasChanged();
+        }
+
+        await CopyService.SyncCopyPositionAsync(
+            async () =>
+            {
+                NotifyAction(row.Data.Symbol, "Copy to Child", true);
+                // Leaves row.IsSyncing = true deliberately - LoadPositionsAsync replaces _rows with fresh
+                // PositionRow instances below, so this row (and its flag) is discarded, not reused. Keeping
+                // the button disabled/spinner-hidden across that gap is exactly the "stays disabled on
+                // success" behavior asked for.
+                await LoadPositionsAsync();
+            },
+            async error =>
+            {
+                // Only offer the retry prompt on the *first* attempt - a retry that fails again for the
+                // same reason gets the normal error snackbar instead of looping the dialog.
+                if (slippageTolerancePct == null && IsPriceToleranceError(error))
+                {
+                    var dialog = await DialogService.ShowAsync<MessageDialog>("Preisfehler beim Kopieren", parameters: new DialogParameters<MessageDialog>
+                    {
+                        { x => x.Title, "Preisfehler beim Kopieren" },
+                        { x => x.Message, $"{row.Data.Symbol} ({row.Data.PositionSide}): {error.Message}\n\nErneut versuchen mit größerer Preistoleranz ({RetrySlippageTolerancePct:0}%)?" },
+                        { x => x.ShowCancel, true }
+                    });
+                    var result = await dialog.Result;
+                    if ((bool?)result?.Data == true)
+                    {
+                        await SyncAsync(row, RetrySlippageTolerancePct);
+                    }
+                    else
+                    {
+                        await CopyService.LogSyncRetryDeclinedAsync(() => Task.CompletedTask, null, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+                        row.IsSyncing = false;
+                        StateHasChanged();
+                        NotifyAction(row.Data.Symbol, "Copy to Child", false);
+                    }
+                    return;
+                }
+
+                row.IsSyncing = false;
+                StateHasChanged();
+                NotifyAction(row.Data.Symbol, "Copy to Child", false);
+            },
+            GroupId,
+            row.Data.Symbol,
+            _selectedChildAccountId.Value,
+            row.Data.PositionSide,
+            slippageTolerancePct);
+    }
+
+    private async Task ForceCopyAsync(PositionRow row)
+    {
+        if (row.Data.ForceCopyableTradeId == null)
+            return;
+
+        row.IsForceCopying = true;
+        StateHasChanged();
+
+        await CopyService.ForceCopyPositionAsync(
+            async () =>
+            {
+                NotifyAction(row.Data.Symbol, "Force Copy", true);
+                // Leaves row.IsForceCopying = true deliberately - same reasoning as SyncAsync's IsSyncing:
+                // LoadPositionsAsync replaces _rows with fresh PositionRow instances, discarding this one.
+                await LoadPositionsAsync();
+            },
+            async error =>
+            {
+                row.IsForceCopying = false;
+                StateHasChanged();
+                NotifyAction(row.Data.Symbol, "Force Copy", false);
+            },
+            GroupId,
+            row.Data.ForceCopyableTradeId.Value);
+    }
+
+    private async Task ToggleSymbolStoppedAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        var wasStopped = row.Data.IsCopyingStopped;
+        Func<Task> onSuccess = async () =>
+        {
+            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", true);
+            await LoadPositionsAsync();
+        };
+        Func<ApiError, Task> onError = error =>
+        {
+            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", false);
+            return Task.CompletedTask;
+        };
+
+        if (wasStopped)
+            await CopyService.ResumeCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+        else
+            await CopyService.StopCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+    }
+
+    private async Task ShowHistoryAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        await DialogService.ShowAsync<PositionHistoryDialog>($"History - {row.Data.Symbol}", parameters: new DialogParameters<PositionHistoryDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, _selectedChildAccountId.Value },
+            { x => x.Side, row.Data.PositionSide }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+    }
+
+    private static string FormatMoney(decimal? value) => value == null ? "-" : value.Value.ToString("0.##");
+    private static string FormatPct(decimal? value) => value == null ? "-" : $"{value.Value:0.##}%";
+    private static Color PnlColor(decimal? value) => value == null ? Color.Default : value.Value >= 0 ? Color.Success : Color.Error;
+    private static Color SideColor(SharedPositionSide side) => side == SharedPositionSide.Long ? Color.Success : Color.Error;
+
+    public async ValueTask DisposeAsync()
+    {
+        _renderTimer?.Dispose();
+
+        foreach (var symbolId in _subscribedSymbolIds)
+        {
+            try { await StreamService.UnsubscribeToTickerAsync(symbolId); }
+            catch { /* best-effort on page teardown */ }
+        }
+    }
+}

@@ -1,0 +1,244 @@
+@using CryptoManager.Net.UI.Components.Copytrading
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject CopyService CopyService
+@inject IDialogService DialogService
+
+<MudPaper Class="pa-3" Style="height:100%;">
+    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start">
+        <MudText Typo="Typo.subtitle1" Style="font-weight:600;">@Group.Name</MudText>
+        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+            <MudTooltip Text="Performance chart">
+                <MudIconButton Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" OnClick="OpenChartAsync" />
+            </MudTooltip>
+            <MudTooltip Text="@CopySyncStatusDisplay.StatusTooltip(Group.SyncStatus)">
+                <MudIcon Icon="@CopySyncStatusDisplay.StatusIcon(Group.SyncStatus)" Color="@CopySyncStatusDisplay.StatusColor(Group.SyncStatus)" Size="Size.Small" Style="vertical-align:middle;" />
+            </MudTooltip>
+        </MudStack>
+    </MudStack>
+    <MudText Typo="Typo.caption" Class="mud-text-secondary">@Group.MasterAccountExchange &middot; @Group.MasterAccountLabel &middot; @Group.MasterTradingMode</MudText>
+
+    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="mt-2 mb-2">
+        <MudChip T="string" Color="@(Group.Status == CopyGroupStatus.Active ? Color.Success : Color.Warning)" Size="Size.Small">@Group.Status</MudChip>
+        <MudText Typo="Typo.caption">@Group.ChildCount Children</MudText>
+        @if (Group.OutOfSyncLinksCount > 0)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning">@Group.OutOfSyncLinksCount out of sync</MudText>
+        }
+    </MudStack>
+
+    <MudDivider Class="my-2" />
+
+    @if (_loadingTradesToday || _loadingPnl || _loadingPerformance)
+    {
+        <LoaderComponent />
+    }
+    else
+    {
+        <table style="width:100%; font-size:0.8rem; border-collapse:collapse;">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th style="text-align:right; font-weight:600;">Master</th>
+                    <th style="text-align:right; font-weight:600;">Child</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="mud-text-secondary">Trades today</td>
+                    <td style="text-align:right;">
+                        @(_tradesToday?.MasterTotal ?? 0)
+                        <span class="mud-text-secondary">(@(_tradesToday?.MasterLong ?? 0)L/@(_tradesToday?.MasterShort ?? 0)S)</span>
+                    </td>
+                    <td style="text-align:right;">
+                        @(_tradesToday?.ChildTotal ?? 0)
+                        <span class="mud-text-secondary">(@(_tradesToday?.ChildLong ?? 0)L/@(_tradesToday?.ChildShort ?? 0)S)</span>
+                    </td>
+                </tr>
+                <tr>
+                    <td class="mud-text-secondary">Since sync start</td>
+                    <td style="text-align:right;">
+                        <ColorVal Value="@(_performance?.MasterSinceStartAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+                        @if (_performance?.MasterSinceStartPct != null)
+                        {
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.MasterSinceStartPct))</span>
+                        }
+                    </td>
+                    <td style="text-align:right;">
+                        <ColorVal Value="@(_performance?.ChildSinceStartAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+                        @if (_performance?.ChildSinceStartPct != null)
+                        {
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.ChildSinceStartPct))</span>
+                        }
+                    </td>
+                </tr>
+                <tr>
+                    <td class="mud-text-secondary">Today</td>
+                    <td style="text-align:right;">
+                        <ColorVal Value="@(_performance?.MasterTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+                        @if (_performance?.MasterTodayPct != null)
+                        {
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.MasterTodayPct))</span>
+                        }
+                    </td>
+                    <td style="text-align:right;">
+                        <ColorVal Value="@(_performance?.ChildTodayAbs ?? 0m)" Suffix=" USDT" DecimalPlaces="2" />
+                        @if (_performance?.ChildTodayPct != null)
+                        {
+                            <span class="mud-text-secondary">(@CopyGroupRatioDisplay.FormatPct(_performance.ChildTodayPct))</span>
+                        }
+                    </td>
+                </tr>
+                <tr>
+                    <td class="mud-text-secondary">Unrealized</td>
+                    <td style="text-align:right;">
+                        @if (_pnl?.MasterUnrealizedPnl != null)
+                        {
+                            <ColorVal Value="@_pnl.MasterUnrealizedPnl.Value" Suffix=" USDT" DecimalPlaces="2" />
+                        }
+                        else
+                        {
+                            <span class="mud-text-secondary">-</span>
+                        }
+                    </td>
+                    <td style="text-align:right;">
+                        @if (_pnl?.ChildUnrealizedPnl != null)
+                        {
+                            <ColorVal Value="@_pnl.ChildUnrealizedPnl.Value" Suffix=" USDT" DecimalPlaces="2" />
+                        }
+                        else
+                        {
+                            <span class="mud-text-secondary">-</span>
+                        }
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+        @if (_pnl?.PartialFailure == true)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-1">Nicht alle Accounts erreichbar - Werte unvollständig</MudText>
+        }
+
+        <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-2">
+            <MudStack Spacing="0">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Today vs &oslash; day</MudText>
+                <MudText Typo="Typo.body2" Color="@CopyGroupRatioDisplay.RatioColor(TodayVsAvgDayRatio)" Style="font-weight:600;">@CopyGroupRatioDisplay.FormatRatio(TodayVsAvgDayRatio)</MudText>
+            </MudStack>
+            <MudStack Spacing="0" Style="text-align:right;">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Open risk vs &oslash; day</MudText>
+                <MudText Typo="Typo.body2" Color="@CopyGroupRatioDisplay.RatioColor(OpenRiskVsAvgDayRatio)" Style="font-weight:600;">@CopyGroupRatioDisplay.FormatRatio(OpenRiskVsAvgDayRatio)</MudText>
+            </MudStack>
+        </MudStack>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired]
+    public ICopyGroupSummary Group { get; set; } = default!;
+
+    private int? _loadedGroupId;
+    private bool _loadingTradesToday;
+    private bool _loadingPnl;
+    private bool _loadingPerformance;
+    private ApiCopyGroupTradesToday? _tradesToday;
+    private ApiCopyGroupPnl? _pnl;
+    private ApiCopyGroupPerformance? _performance;
+
+    private decimal? TodayVsAvgDayRatio => _performance != null && _performance.ChildAvgDailyProfit != 0
+        ? _performance.ChildTodayAbs / Math.Abs(_performance.ChildAvgDailyProfit)
+        : null;
+
+    private decimal? OpenRiskVsAvgDayRatio => _performance != null && _pnl?.ChildUnrealizedPnl != null && _performance.ChildAvgDailyProfit != 0
+        ? _pnl.ChildUnrealizedPnl.Value / Math.Abs(_performance.ChildAvgDailyProfit)
+        : null;
+
+    private async Task OpenChartAsync()
+    {
+        await DialogService.ShowAsync<CopyGroupPerformanceChartDialog>(Group.Name, new DialogParameters<CopyGroupPerformanceChartDialog>
+        {
+            { x => x.GroupId, Group.Id },
+            { x => x.GroupName, Group.Name }
+        });
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedGroupId == Group.Id)
+            return;
+
+        _loadedGroupId = Group.Id;
+        _tradesToday = null;
+        _pnl = null;
+        _performance = null;
+        _ = LoadTradesTodayAsync(Group.Id);
+        _ = LoadPnlAsync(Group.Id);
+        _ = LoadPerformanceAsync(Group.Id);
+    }
+
+    private async Task LoadPerformanceAsync(int groupId)
+    {
+        _loadingPerformance = true;
+        await InvokeAsync(StateHasChanged);
+        await CopyService.GetGroupPerformanceAsync(async data =>
+        {
+            if (groupId != _loadedGroupId)
+                return;
+
+            _performance = data;
+            _loadingPerformance = false;
+            await InvokeAsync(StateHasChanged);
+        }, async error =>
+        {
+            if (groupId != _loadedGroupId)
+                return;
+
+            _loadingPerformance = false;
+            await InvokeAsync(StateHasChanged);
+        }, groupId);
+    }
+
+    private async Task LoadTradesTodayAsync(int groupId)
+    {
+        _loadingTradesToday = true;
+        await InvokeAsync(StateHasChanged);
+        await CopyService.GetGroupTradesTodayAsync(async data =>
+        {
+            if (groupId != _loadedGroupId)
+                return; // stale response for a card instance Blazor has since reused for a different group
+
+            _tradesToday = data;
+            _loadingTradesToday = false;
+            await InvokeAsync(StateHasChanged);
+        }, async error =>
+        {
+            if (groupId != _loadedGroupId)
+                return;
+
+            _loadingTradesToday = false;
+            await InvokeAsync(StateHasChanged);
+        }, groupId);
+    }
+
+    private async Task LoadPnlAsync(int groupId)
+    {
+        _loadingPnl = true;
+        await InvokeAsync(StateHasChanged);
+        await CopyService.GetGroupPnlAsync(async data =>
+        {
+            if (groupId != _loadedGroupId)
+                return;
+
+            _pnl = data;
+            _loadingPnl = false;
+            await InvokeAsync(StateHasChanged);
+        }, async error =>
+        {
+            if (groupId != _loadedGroupId)
+                return;
+
+            _loadingPnl = false;
+            await InvokeAsync(StateHasChanged);
+        }, groupId);
+    }
+}

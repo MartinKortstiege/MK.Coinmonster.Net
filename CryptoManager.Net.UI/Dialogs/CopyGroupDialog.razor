@@ -1,0 +1,95 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject ApiKeyService ApiKeyService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit copy group" : "Add copy group")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 350px">
+            <MudTextField T="string" Label="Name" @bind-Value="Name" Required="true" Immediate="true" />
+            <MudSelect T="int?" Label="Master account" HelperText="The account whose trades get copied to the children" @bind-Value="MasterAccountId" Required="true">
+                @foreach (var account in Accounts)
+                {
+                    <MudSelectItem Value="@((int?)account.Key)">@account.Value</MudSelectItem>
+                }
+            </MudSelect>
+            @if (IsEditMode)
+            {
+                <MudField Label="Trading mode">@(MasterTradingMode == TradingMode.Spot ? "Spot" : "Futures")</MudField>
+            }
+            else
+            {
+                <MudSelect T="TradingMode" Label="Trading mode" HelperText="Cannot be changed after the group is created" @bind-Value="MasterTradingMode" Required="true">
+                    <MudSelectItem Value="TradingMode.Spot">Spot</MudSelectItem>
+                    <MudSelectItem Value="TradingMode.PerpetualLinear">Futures</MudSelectItem>
+                </MudSelect>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private Dictionary<int, string> Accounts { get; set; } = new();
+
+    public string Name { get; set; } = string.Empty;
+    public int? MasterAccountId { get; set; }
+    public TradingMode MasterTradingMode { get; set; } = TradingMode.Spot;
+
+    [Parameter]
+    public ApiCopyGroupDetails? ExistingGroup { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingGroup != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(
+            data =>
+            {
+                Accounts = data;
+                return Task.CompletedTask;
+            },
+            null);
+
+        if (IsEditMode && ExistingGroup != null)
+        {
+            Name = ExistingGroup.Name;
+            MasterAccountId = ExistingGroup.MasterAccountId;
+            MasterTradingMode = ExistingGroup.MasterTradingMode;
+        }
+    }
+
+    private bool CanSubmit() => !string.IsNullOrWhiteSpace(Name) && MasterAccountId != null;
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateCopyGroupRequest
+            {
+                Name = Name,
+                MasterAccountId = MasterAccountId!.Value
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddCopyGroupRequest
+            {
+                Name = Name,
+                MasterAccountId = MasterAccountId!.Value,
+                MasterTradingMode = MasterTradingMode
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+}

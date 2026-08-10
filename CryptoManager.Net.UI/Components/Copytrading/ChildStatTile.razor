@@ -1,0 +1,51 @@
+<div style="@($"grid-column:span {ColSpan};")">
+    @* Fixed min-height + nowrap/ellipsis on both lines - every tile must render as exactly two lines
+       (label, value) regardless of content length, so the grid's rows stay visually even instead of some
+       tiles growing taller when a value/label happens to be long enough to wrap. *@
+    <MudPaper Class="pa-2" Outlined="true" Style="min-height:56px; overflow:hidden;">
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">@((MarkupString)Label)</MudText>
+        </div>
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            @if (DisplayText != null)
+            {
+                <MudText Typo="Typo.body1" Color="TextColor" Style="font-weight:600;">@DisplayText</MudText>
+            }
+            else if (IntValue != null)
+            {
+                <MudText Typo="Typo.body1" Style="font-weight:600;">@IntValue</MudText>
+            }
+            else if (Value == null)
+            {
+                <MudText Typo="Typo.body1" Class="mud-text-secondary">-</MudText>
+            }
+            else if (Colored && PctValue != null)
+            {
+                <MudText Typo="Typo.body1" Style="font-weight:600;"><ColorVal Value="@Value.Value" Suffix="$" DecimalPlaces="2" /> / <ColorVal Value="@PctValue.Value" Suffix="%" DecimalPlaces="2" /></MudText>
+            }
+            else if (Colored)
+            {
+                <MudText Typo="Typo.body1" Style="font-weight:600;"><ColorVal Value="@Value.Value" Suffix=" USDT" DecimalPlaces="2" /></MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body1" Style="font-weight:600;">@Value.Value.ToString("N2") USDT</MudText>
+            }
+        </div>
+    </MudPaper>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter] public decimal? Value { get; set; }
+    /// <summary>Optional - when set alongside Colored, Value renders as "amount$ / pct%" (e.g. "232.13$ /
+    /// 2.21%") instead of the plain "amount USDT" form. Null (default) keeps the existing single-value display.</summary>
+    [Parameter] public decimal? PctValue { get; set; }
+    [Parameter] public int? IntValue { get; set; }
+    /// <summary>Overrides Value/IntValue with an arbitrary pre-formatted string (e.g. a ratio like "0,3x") -
+    /// used together with TextColor for tiles that aren't a plain USDT amount.</summary>
+    [Parameter] public string? DisplayText { get; set; }
+    [Parameter] public Color TextColor { get; set; } = Color.Default;
+    [Parameter] public bool Colored { get; set; }
+    [Parameter] public int ColSpan { get; set; } = 1;
+}

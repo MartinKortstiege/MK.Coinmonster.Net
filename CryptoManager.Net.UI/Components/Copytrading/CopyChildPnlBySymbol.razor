@@ -1,0 +1,95 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject CopyService CopyService
+
+<MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+    <MudText Typo="Typo.subtitle2" Style="line-height:1.2;">P&amp;L<br />(per Coin)</MudText>
+    <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+        <MudButton Style="@SelectedButtonStyle(_period == "1d")" OnClick="@(() => SetPeriodAsync("1d"))">1D</MudButton>
+        <MudButton Style="@SelectedButtonStyle(_period == "7d")" OnClick="@(() => SetPeriodAsync("7d"))">7D</MudButton>
+        <MudButton Style="@SelectedButtonStyle(_period == "30d")" OnClick="@(() => SetPeriodAsync("30d"))">30D</MudButton>
+        <MudButton Style="@SelectedButtonStyle(_period == "all")" OnClick="@(() => SetPeriodAsync("all"))">All</MudButton>
+    </MudButtonGroup>
+</MudStack>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else if (_rows.Count == 0)
+{
+    <MudText Typo="Typo.caption" Class="mud-text-secondary">Keine geschlossenen Trades in diesem Zeitraum</MudText>
+}
+else
+{
+    var maxAbs = _rows.Max(x => Math.Abs(x.RealizedPnl));
+    <MudStack Spacing="2">
+        @foreach (var row in _rows)
+        {
+            var widthPct = maxAbs == 0 ? 0 : (double)(Math.Abs(row.RealizedPnl) / maxAbs) * 100.0;
+            <div>
+                <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mb-1">
+                    <MudText Typo="Typo.caption">@row.Symbol</MudText>
+                    <MudText Typo="Typo.caption" Class="@(row.RealizedPnl >= 0 ? "val-pos" : "val-neg")">@(row.RealizedPnl >= 0 ? "+" : "")@row.RealizedPnl.ToString("N2")</MudText>
+                </MudStack>
+                <div style="height:6px; border-radius:3px; background:var(--mud-palette-lines-default);">
+                    <div style="@BarStyle(widthPct, row.RealizedPnl >= 0)"></div>
+                </div>
+            </div>
+        }
+    </MudStack>
+}
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public int? ChildAccountId { get; set; }
+    [Parameter] public bool Active { get; set; }
+
+    private string _period = "7d";
+    private bool _loading;
+    private List<ApiCopyChildSymbolPnl> _rows = new();
+    private int? _loadedForChildAccountId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Active && ChildAccountId != null && ChildAccountId != _loadedForChildAccountId)
+        {
+            _loadedForChildAccountId = ChildAccountId;
+            await LoadAsync();
+        }
+    }
+
+    private async Task SetPeriodAsync(string period)
+    {
+        _period = period;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (ChildAccountId == null)
+            return;
+
+        _loading = true;
+        StateHasChanged();
+
+        await CopyService.GetChildPnlBySymbolAsync(
+            data =>
+            {
+                _rows = data.ToList();
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask,
+            GroupId, ChildAccountId.Value, _period);
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private static string BarStyle(double widthPct, bool positive) =>
+        $"height:100%; border-radius:3px; width:{widthPct.ToString(System.Globalization.CultureInfo.InvariantCulture)}%; background:var(--mud-palette-{(positive ? "success" : "error")});";
+
+    private static string SelectedButtonStyle(bool selected) => selected
+        ? "background-color:var(--mud-palette-primary); color:var(--mud-palette-primary-text);"
+        : "";
+}

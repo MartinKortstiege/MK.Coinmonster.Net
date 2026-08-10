@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
 
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
@@ -7,6 +7,11 @@
 	  <PublishTrimmed>false</PublishTrimmed>
 	  <BlazorCacheBootResources>false</BlazorCacheBootResources>
 	  <BlazorWebAssemblyLoadAllGlobalizationData>true</BlazorWebAssemblyLoadAllGlobalizationData>
+    <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
+         bumped by hand whenever this component (the Blazor WASM client) changes, read on the About page
+         via Assembly.GetExecutingAssembly().GetName().Version. -->
+    <Version>2026.8.10.1559</Version>
+    <AssemblyVersion>2026.8.10.1559</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +20,7 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="9.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="9.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="9.0.0" PrivateAssets="all" />
+    <PackageReference Include="Markdig" Version="0.41.3" />
     <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="9.0.0" />
     <PackageReference Include="MudBlazor" Version="8.14.0" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.3.0" />

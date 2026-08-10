@@ -1,0 +1,174 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject ApiKeyService ApiKeyService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit copy link" : "Add copy link")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 400px">
+            <MudSelect T="int?" Label="Child account" @bind-Value="ChildAccountId" Required="true" Disabled="@IsEditMode">
+                @foreach (var account in Accounts.Where(x => x.Key != MasterAccountId))
+                {
+                    <MudSelectItem Value="@((int?)account.Key)">@account.Value</MudSelectItem>
+                }
+            </MudSelect>
+            <MudNumericField T="decimal" Label="Factor" HelperText="Volume multiplier applied to the master's trade size" @bind-Value="Factor" Min="0.00000001m" Required="true" Immediate="true" />
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Copy rules (optional)</MudText>
+            <MudText Typo="Typo.caption">Leave all fields empty to copy 1:1 (no filtering).</MudText>
+            <MudNumericField T="decimal?" Label="Min. profit rate %" HelperText="Reject the trade if the master's TP distance is below this %" @bind-Value="MinProfitRatePct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Min. profit amount" HelperText="Reject the trade if the expected profit at the child's volume is below this amount" @bind-Value="MinProfitAmount" Min="0.00000001m" />
+            <MudNumericField T="decimal?" Label="Max. SL %" HelperText="Reject the trade if the master's SL distance exceeds this %" @bind-Value="MaxSlPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Trailing SL %" HelperText="Trail the child's stop loss behind the price by this %" @bind-Value="TrailingSlPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Max leverage" HelperText="Leave empty to never touch leverage. When set, the child copies the master's own leverage unless it exceeds this value, in which case this cap is used instead." @bind-Value="MaxLeverage" Min="1m" />
+
+            <MudSwitch T="bool" @bind-Value="Enabled" Label="Enabled" Color="Color.Primary" />
+
+            <MudSelect T="CopyLinkRecoveryMode" Label="Out-of-sync recovery" @bind-Value="OutOfSyncRecoveryMode"
+                       HelperText="@(OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic
+                           ? "Out-of-sync positions self-heal on the next favorable-price Master trade (yellow dot) instead of waiting for a manual Copy click"
+                           : "Out-of-sync positions stay blocked until you manually click Copy (red dot)")">
+                <MudSelectItem Value="CopyLinkRecoveryMode.Manual">Manual</MudSelectItem>
+                <MudSelectItem Value="CopyLinkRecoveryMode.Automatic">Automatic</MudSelectItem>
+            </MudSelect>
+
+            @if (IsEditMode)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-4">Stop copying</MudText>
+                <MudText Typo="Typo.caption">No new/enlarging positions are opened on this child while stopped - already-open positions still wind down naturally via the master's own future exits.</MudText>
+                <MudSwitch T="bool" @bind-Value="CopyingStopped" Label="Copying stopped" Color="Color.Warning" />
+            }
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Equityguard</MudText>
+            <MudText Typo="Typo.caption">Closes all open positions on this child and permanently stops copying (no auto-resume) once the unrealized loss reaches either threshold below.</MudText>
+            <MudSwitch T="bool" @bind-Value="EquityGuardEnabled" Label="Enabled" Color="Color.Primary" />
+            <MudNumericField T="decimal?" Label="Max. loss % of equity" HelperText="Triggers once the unrealized loss reaches this % of the child account's total equity" @bind-Value="EquityGuardMaxLossPct" Min="0.0001m" Disabled="@(!EquityGuardEnabled)" />
+            <MudNumericField T="decimal?" Label="Max. loss (USDT)" HelperText="Triggers once the unrealized loss reaches this absolute amount" @bind-Value="EquityGuardMaxLossAbs" Min="0.00000001m" Disabled="@(!EquityGuardEnabled)" />
+            @if (IsEditMode && ExistingLink?.CopyingStopped == true && !CopyingStopped)
+            {
+                <MudAlert Severity="Severity.Info" Class="mt-2">Turning "Copying stopped" off above and saving reactivates this link - the same as the Reactivate button on the positions page.</MudAlert>
+            }
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4">Default TP/SL (optional)</MudText>
+            <MudText Typo="Typo.caption">Applied immediately to the child's own entry price as soon as its position opens, protecting it before/unless the master sets its own TP/SL - a later master TP/SL always overrides this.</MudText>
+            <MudNumericField T="decimal?" Label="Default TP %" HelperText="Take profit distance from the child's entry price" @bind-Value="DefaultTpPct" Min="0.0001m" />
+            <MudNumericField T="decimal?" Label="Default SL %" HelperText="Stop loss distance from the child's entry price" @bind-Value="DefaultSlPct" Min="0.0001m" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private Dictionary<int, string> Accounts { get; set; } = new();
+
+    public int? ChildAccountId { get; set; }
+    public decimal Factor { get; set; } = 1.0m;
+    public decimal? MinProfitRatePct { get; set; }
+    public decimal? MinProfitAmount { get; set; }
+    public decimal? MaxSlPct { get; set; }
+    public decimal? TrailingSlPct { get; set; }
+    public decimal? MaxLeverage { get; set; }
+    public bool Enabled { get; set; } = true;
+    public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;
+    public bool EquityGuardEnabled { get; set; }
+    public decimal? EquityGuardMaxLossPct { get; set; }
+    public decimal? EquityGuardMaxLossAbs { get; set; }
+    public decimal? DefaultTpPct { get; set; }
+    public decimal? DefaultSlPct { get; set; }
+    public bool CopyingStopped { get; set; }
+
+    [Parameter]
+    public int? MasterAccountId { get; set; }
+
+    [Parameter]
+    public ApiCopyLink? ExistingLink { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingLink != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(
+            data =>
+            {
+                Accounts = data;
+                return Task.CompletedTask;
+            },
+            null);
+
+        if (IsEditMode && ExistingLink != null)
+        {
+            ChildAccountId = ExistingLink.ChildAccountId;
+            Factor = ExistingLink.Factor;
+            MinProfitRatePct = ExistingLink.MinProfitRatePct;
+            MinProfitAmount = ExistingLink.MinProfitAmount;
+            MaxSlPct = ExistingLink.MaxSlPct;
+            TrailingSlPct = ExistingLink.TrailingSlPct;
+            MaxLeverage = ExistingLink.MaxLeverage;
+            Enabled = ExistingLink.Enabled;
+            OutOfSyncRecoveryMode = ExistingLink.OutOfSyncRecoveryMode;
+            EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
+            EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
+            EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
+            DefaultTpPct = ExistingLink.DefaultTpPct;
+            DefaultSlPct = ExistingLink.DefaultSlPct;
+            CopyingStopped = ExistingLink.CopyingStopped;
+        }
+    }
+
+    private bool CanSubmit() => ChildAccountId != null && Factor > 0;
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateCopyLinkRequest
+            {
+                Factor = Factor,
+                MinProfitRatePct = MinProfitRatePct,
+                MinProfitAmount = MinProfitAmount,
+                MaxSlPct = MaxSlPct,
+                TrailingSlPct = TrailingSlPct,
+                Enabled = Enabled,
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                DefaultTpPct = DefaultTpPct,
+                DefaultSlPct = DefaultSlPct,
+                MaxLeverage = MaxLeverage,
+                CopyingStopped = CopyingStopped
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddCopyLinkRequest
+            {
+                ChildAccountId = ChildAccountId!.Value,
+                Factor = Factor,
+                MinProfitRatePct = MinProfitRatePct,
+                MinProfitAmount = MinProfitAmount,
+                MaxSlPct = MaxSlPct,
+                TrailingSlPct = TrailingSlPct,
+                Enabled = Enabled,
+                OutOfSyncRecoveryMode = OutOfSyncRecoveryMode,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                DefaultTpPct = DefaultTpPct,
+                DefaultSlPct = DefaultSlPct,
+                MaxLeverage = MaxLeverage
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+}

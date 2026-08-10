@@ -1,0 +1,152 @@
+@page "/futures/total/{Environment}/dashboard"
+@attribute [Authorize]
+
+@inject FuturesService FuturesService
+@inject NavigationManager NavigationManager
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Futures
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>@_title | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+@if (_loaded)
+{
+    <MudBreakpointProvider @ref="_breakpointProvider">
+    <div style="display:flex; gap:24px; align-items:flex-start;">
+    @if (!IsMobile || _mobileView == MobileView.Positions)
+    {
+    <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
+    <MudPaper>
+        <MudToolBar>
+            <MudTooltip Text="Erster Account">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronLeft" Disabled="true" />
+            </MudTooltip>
+            <MudMenu>
+                <ActivatorContent>
+                    <MudText Typo="Typo.h6" Class="cursor-pointer">@_title</MudText>
+                </ActivatorContent>
+                <ChildContent>
+                    <MudMenuItem Disabled="true">Gesamt</MudMenuItem>
+                    @foreach (var account in _groupAccounts)
+                    {
+                        <MudMenuItem OnClick="@(() => NavigateToAccount(account.ApiKeyId))">@account.Name</MudMenuItem>
+                    }
+                </ChildContent>
+            </MudMenu>
+            <MudTooltip Text="Nächster Account">
+                <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_groupAccounts.Count == 0)" OnClick="@(() => NavigateToAccount(_groupAccounts.FirstOrDefault()?.ApiKeyId ?? 0))" />
+            </MudTooltip>
+            <MudSpacer />
+            @if (IsMobile)
+            {
+                <MudTooltip Text="Dashboard anzeigen">
+                    <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Dashboard" OnClick="@(() => _mobileView = MobileView.Dashboard)" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
+                    <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
+                </MudTooltip>
+            }
+        </MudToolBar>
+
+        <MudTabs Rounded="true" ApplyEffectsToContainer="true">
+            <MudTabPanel Text="@($"Positionen ({_positionsCount})")">
+                <FuturesPositionsTable ApiKeyIds="_apiKeyIds" Active="true" CountChanged="@(count => _positionsCount = count)" />
+            </MudTabPanel>
+            <MudTabPanel Text="P&amp;L">
+                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="false" />
+            </MudTabPanel>
+            <MudTabPanel Text="Orderhistory">
+                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="true" />
+            </MudTabPanel>
+        </MudTabs>
+    </MudPaper>
+    </div>
+    }
+    @if (IsMobile ? _mobileView == MobileView.Dashboard : _showStats)
+    {
+        <div style="@(IsMobile ? "flex:1 1 100%;" : "flex:0 0 360px;")">
+            @if (IsMobile)
+            {
+                <MudStack Row="true" Justify="Justify.FlexEnd" Class="mb-2">
+                    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.List" OnClick="@(() => _mobileView = MobileView.Positions)">Positionen anzeigen</MudButton>
+                </MudStack>
+            }
+            <FuturesAccountDashboard ApiKeyIds="_apiKeyIds" />
+        </div>
+    }
+    </div>
+    </MudBreakpointProvider>
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve API keys</MudText>
+}
+
+@code {
+    [Parameter]
+    public string Environment { get; set; } = "live";
+
+    private bool _loaded;
+    private bool _connectionIssues;
+    private string? _loadedEnvironment;
+    private int _positionsCount;
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    // Same Live/Demo group FuturesAccountPage.razor's own switcher uses, in GetAccountsAsync order - Gesamt
+    // never mixes Live and Demo accounts together.
+    private List<ApiFuturesAccountSummary> _groupAccounts = new();
+    private List<int> _apiKeyIds = new();
+
+    private bool _showStats = true;
+    private string _title => $"Gesamt ({(IsLive(Environment) ? "Live" : "Demo")})";
+
+    private MudBreakpointProvider? _breakpointProvider;
+    private bool IsMobile => _breakpointProvider?.Breakpoint == Breakpoint.Xs;
+
+    private enum MobileView { Positions, Dashboard }
+    private MobileView _mobileView = MobileView.Dashboard;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedEnvironment == Environment)
+            return;
+
+        _loadedEnvironment = Environment;
+
+        await FuturesService.GetAccountsAsync(
+            data =>
+            {
+                _groupAccounts = data.Where(x => IsLive(x.Environment) == IsLive(Environment)).ToList();
+                _apiKeyIds = _groupAccounts.Select(x => x.ApiKeyId).ToList();
+                _connectionIssues = false;
+                _loaded = true;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                _loaded = false;
+                return Task.CompletedTask;
+            });
+
+        _breadcrumbs = new List<BreadcrumbItem>
+        {
+            new BreadcrumbItem("Futures", href: "/futures/dashboard"),
+            new BreadcrumbItem(_title, href: $"/futures/total/{Environment}/dashboard"),
+        };
+    }
+
+    private static bool IsLive(string? environment) => string.Equals(environment, "live", StringComparison.OrdinalIgnoreCase);
+
+    private void NavigateToAccount(int apiKeyId) => NavigationManager.NavigateTo($"futures/{apiKeyId}/dashboard");
+}

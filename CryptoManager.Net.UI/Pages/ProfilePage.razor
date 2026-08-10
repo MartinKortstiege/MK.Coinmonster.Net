@@ -1,0 +1,193 @@
+@page "/profile"
+@attribute [Authorize]
+
+@inject LoginService LoginService
+@inject AuthStateProvider AuthProvider
+@inject ISnackbar Snackbar
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Profile | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudGrid>
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4">
+            <MudText Typo="Typo.h6" Class="mb-2">Account</MudText>
+            <MudStack Spacing="3">
+                <MudTextField T="string" Label="Username" @bind-Value="_username" HelperText="Shown instead of your email in the top-right menu." />
+                <MudTextField T="string" Label="Email" Value="@AuthProvider.User?.Email" ReadOnly="true" />
+                <MudTextField T="string" Label="Avatar URL" @bind-Value="_avatarUrl" HelperText="Link to an image (e.g. Gravatar) - shown as your account icon top-right." />
+                @if (!string.IsNullOrWhiteSpace(_avatarUrl))
+                {
+                    <MudAvatar Size="Size.Large">
+                        <img src="@_avatarUrl" style="width:100%; height:100%; object-fit:cover;" />
+                    </MudAvatar>
+                }
+                <MudButton OnClick="SaveProfileAsync" Color="Color.Primary" Style="align-self:flex-start;">Save</MudButton>
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4">
+            <MudText Typo="Typo.h6" Class="mb-2">Password</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">Sends a password-reset link to your own email address.</MudText>
+            <MudButton OnClick="SendPasswordResetAsync" Color="Color.Primary" Disabled="_sendingReset">Send reset link</MudButton>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4">
+            <MudText Typo="Typo.h6" Class="mb-2">Telegram</MudText>
+            <MudTextField T="string" Label="Telegram chat id" @bind-Value="_telegramChatId"
+                          HelperText="Optional - password reset links and notifications are also sent here if set. Message any 'get my chat id' bot on Telegram to find yours." />
+            <MudStack Row="true" Spacing="2" Style="margin-top:12px;">
+                <MudButton OnClick="SaveTelegramChatIdAsync" Color="Color.Primary">Save</MudButton>
+                <MudButton OnClick="SendTelegramTestMessageAsync" Color="Color.Primary" Disabled="@(_sendingTestMessage || string.IsNullOrEmpty(AuthProvider.User?.TelegramChatId))">
+                    @(_sendingTestMessage ? "Sending..." : "Send test message")
+                </MudButton>
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4">
+            <MudText Typo="Typo.h6" Class="mb-2">Notifications</MudText>
+            <table style="width:100%;">
+                <thead>
+                    <tr>
+                        <th></th>
+                        <th style="text-align:center;">Email</th>
+                        <th style="text-align:center;">Telegram</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>
+                            <MudText Typo="Typo.body2">Info</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">Routine events (e.g. sync completed)</MudText>
+                        </td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyInfoEmail" Color="Color.Primary" /></td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyInfoTelegram" Color="Color.Primary" /></td>
+                    </tr>
+                    <tr>
+                        <td>
+                            <MudText Typo="Typo.body2">Alerts</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">Needs attention (e.g. Equityguard)</MudText>
+                        </td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyAlertEmail" Color="Color.Primary" /></td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyAlertTelegram" Color="Color.Primary" /></td>
+                    </tr>
+                    <tr>
+                        <td>
+                            <MudText Typo="Typo.body2">Position geschlossen</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">Copytrading-Position vollständig geschlossen (Symbol, Gewinn, ROI%)</MudText>
+                        </td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyCloseEmail" Color="Color.Primary" /></td>
+                        <td style="text-align:center;"><MudSwitch T="bool" @bind-Value="_notifyCloseTelegram" Color="Color.Primary" /></td>
+                    </tr>
+                </tbody>
+            </table>
+            <MudButton OnClick="SaveNotificationPreferencesAsync" Color="Color.Primary" Style="margin-top:12px;">Save</MudButton>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private List<BreadcrumbItem> _breadcrumbs = new()
+    {
+        new BreadcrumbItem("Profile", href: "/profile"),
+    };
+
+    private string _username = string.Empty;
+    private string _avatarUrl = string.Empty;
+    private string _telegramChatId = string.Empty;
+    private bool _notifyInfoEmail;
+    private bool _notifyInfoTelegram;
+    private bool _notifyAlertEmail;
+    private bool _notifyAlertTelegram;
+    private bool _notifyCloseEmail;
+    private bool _notifyCloseTelegram;
+    private bool _sendingReset;
+    private bool _sendingTestMessage;
+
+    protected override void OnInitialized()
+    {
+        var user = AuthProvider.User;
+        _username = user?.Username ?? string.Empty;
+        _avatarUrl = user?.AvatarUrl ?? string.Empty;
+        _telegramChatId = user?.TelegramChatId ?? string.Empty;
+        _notifyInfoEmail = user?.NotifyInfoEmail ?? false;
+        _notifyInfoTelegram = user?.NotifyInfoTelegram ?? false;
+        _notifyAlertEmail = user?.NotifyAlertEmail ?? false;
+        _notifyAlertTelegram = user?.NotifyAlertTelegram ?? false;
+        _notifyCloseEmail = user?.NotifyCloseEmail ?? false;
+        _notifyCloseTelegram = user?.NotifyCloseTelegram ?? false;
+    }
+
+    private async Task SaveProfileAsync()
+    {
+        var result = await LoginService.UpdateProfileAsync(_username, _avatarUrl);
+        if (result.Success)
+        {
+            await LoginService.RefreshUserAsync();
+            Snackbar.Add("Saved", Severity.Success);
+        }
+        else
+            Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task SaveTelegramChatIdAsync()
+    {
+        var result = await LoginService.UpdateTelegramChatIdAsync(_telegramChatId);
+        if (result.Success)
+        {
+            await LoginService.RefreshUserAsync();
+            Snackbar.Add("Saved", Severity.Success);
+        }
+        else
+            Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task SendTelegramTestMessageAsync()
+    {
+        _sendingTestMessage = true;
+        var result = await LoginService.SendTelegramTestMessageAsync();
+        _sendingTestMessage = false;
+
+        if (result.Success)
+            Snackbar.Add("Test message sent", Severity.Success);
+        else
+            Snackbar.Add(result.Errors?.FirstOrDefault()?.Message ?? "Failed to send test message", Severity.Warning);
+    }
+
+    private async Task SaveNotificationPreferencesAsync()
+    {
+        var result = await LoginService.UpdateNotificationPreferencesAsync(_notifyInfoEmail, _notifyInfoTelegram, _notifyAlertEmail, _notifyAlertTelegram, _notifyCloseEmail, _notifyCloseTelegram);
+        if (result.Success)
+        {
+            await LoginService.RefreshUserAsync();
+            Snackbar.Add("Saved", Severity.Success);
+        }
+        else
+            Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task SendPasswordResetAsync()
+    {
+        var email = AuthProvider.User?.Email;
+        if (string.IsNullOrWhiteSpace(email))
+            return;
+
+        _sendingReset = true;
+        var result = await LoginService.ForgotPasswordAsync(email);
+        _sendingReset = false;
+        Snackbar.Add(result.Success ? "Reset link sent to your email" : "Failed to send reset link", result.Success ? Severity.Success : Severity.Warning);
+    }
+}

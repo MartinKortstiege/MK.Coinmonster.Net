@@ -1,37 +1,56 @@
 ﻿@page "/about"
+@using CryptoManager.Net.UI.Services.Rest
+@using System.Reflection
+@inject SystemService SystemService
 
-<PageTitle> About | CryptoManager.Net</PageTitle>
+<PageTitle> About | CoinMonster.Net</PageTitle>
 
 <MudPaper Style="padding: 20px;" MaxWidth="1024px">
-    <h1>CryptoManager.Net</h1>
-    <p style="margin-top: 12px;">
-        CryptoManager.Net is mainly intended as a demo project for the open source, free to use dotnet CryptoExchange.Net cryptocurrency API client libraries. The application is free to use as is at your own risk.
-    </p>
+    <h1>CoinMonster.Net</h1>
+
+    <ul style="margin-top: 12px;">
+        <li>Erstellt von Martin Kortstiege (<a style="text-decoration: underline" href="mailto:martink1702@gmail.com">martink1702@gmail.com</a>)</li>
+        <li>Benutzung auf eigenes Risiko</li>
+        <li>Keine Finanzberatung</li>
+        <li>Trading birgt immer ein Verlustrisiko</li>
+    </ul>
+
     <p style="margin-top: 5px;">
-        <b>More info about the libraries:</b><br />
+        <b>Mehr Infos zu den verwendeten Bibliotheken:</b><br />
         <a style="text-decoration: underline" href="https://cryptoexchange.jkorf.dev/">https://cryptoexchange.jkorf.dev/</a>
     </p>
-    <p style="margin-top: 5px;">
-        <b>Application source code</b><br />
-        <a style="text-decoration: underline" href="https://github.com/JKorf/CryptoManager.Net">https://github.com/JKorf/CryptoManager.Net</a>
+
+    <p style="margin-top: 20px;">
+        <b>Version</b><br />
+        Client: @_clientVersion<br />
+        Server: @(_serverVersion ?? "...")<br />
+        Database: @(_databaseVersion ?? "...")
     </p>
 
     <p style="margin-top: 20px;">
-        If you have feedback, questions or want to report a bug feel free to open a GitHub issue or send me an email at <a style="text-decoration: underline" href="mailto:contact@jkorf.dev">contact@jkorf.dev</a>.
+        Dank an <a style="text-decoration: underline" href="https://github.com/JKorf">Jan Korf</a>, auf dessen Open-Source-Projekt
+        <a style="text-decoration: underline" href="https://github.com/JKorf/CryptoManager.Net">CoinMonster.Net</a> (für die dotnet CryptoExchange.Net-Client-Bibliotheken) diese Anwendung aufbaut.
     </p>
-
-    <p style="margin-top: 20px;">
-        No responsibility is assumed for losses for any reason using this application.
-    </p>
-
-    <p style="margin-top: 20px;text-align:right">Created by Jan Korf</p>
 </MudPaper>
 
 
 @code{
 
-    protected override void OnInitialized()
+    private readonly string _clientVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "-";
+    private string? _serverVersion;
+    private string? _databaseVersion;
+
+    protected override async Task OnInitializedAsync()
     {
+        await SystemService.GetVersionAsync(
+            data =>
+            {
+                _serverVersion = data.ServerVersion;
+                _databaseVersion = data.DatabaseVersion;
+                StateHasChanged();
+                return Task.CompletedTask;
+            },
+            _ => Task.CompletedTask);
     }
 
 }

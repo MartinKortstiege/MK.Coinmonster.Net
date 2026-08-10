@@ -1,36 +1,89 @@
 ﻿@inject AuthStateProvider AuthProvider
+@inject CopyService CopyService
 @using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Models
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
 @implements IDisposable
 
 <MudNavMenu>
-    <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
-    <MudNavLink Href="/Quick" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalanceWallet">QuickView</MudNavLink>
-    <MudNavGroup Title="Trading" Icon="@Icons.Material.Filled.CurrencyExchange" Expanded="true">
-        <MudNavLink Href="/Assets" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.CurrencyBitcoin">Assets</MudNavLink>
-        <MudNavLink Href="/Symbols" Match="NavLinkMatch.Prefix" Icon="@CustomSvgs.SymbolIcon">Symbols</MudNavLink>
-        <MudNavLink Href="/Exchanges" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Web">Exchanges</MudNavLink>
-    </MudNavGroup>
-    <MudNavGroup Title="Futures" Icon="@Icons.Material.Filled.ShowChart" Expanded="true">
-        <MudNavLink Href="/futurebalances" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AccountBalance">Balances</MudNavLink>
-        <MudNavLink Href="/trades" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ListAlt">Trades</MudNavLink>
-    </MudNavGroup>
+    @* The Futures dashboard is the app's landing page ("/" redirects here, see Home.razor) - promoted out
+       of its own "Futures" group (which had no other children left after Trading/QuickView were hidden) to
+       a plain top-level link, first in the menu. *@
+    <MudNavLink Href="/futures/dashboard" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
+    @* MudNavGroup has no Href - its whole header is only ever an expand/collapse toggle, with no way to
+       also make it a link. The dashboard now lives at the group's own root ("/copytrading"), so the header
+       needs to navigate there directly (explicit ask) while still expanding/collapsing the per-group list -
+       built as a MudNavLink + a separate expand icon button instead of MudNavGroup, matching its header
+       row visually but splitting the two click targets apart (nesting a button inside the NavLink's own
+       anchor would be invalid HTML and unreliable to stop-propagate). *@
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="px-2" Style="gap:0;">
+        <MudNavLink Href="/copytrading" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.ContentCopy" Style="flex:1; min-width:0;">Copytrading</MudNavLink>
+        <MudIconButton Icon="@(_copytradingExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" OnClick="@(() => _copytradingExpanded = !_copytradingExpanded)" />
+    </MudStack>
+    <MudCollapse Expanded="_copytradingExpanded">
+        @foreach (var group in _groups)
+        {
+            <MudNavLink Href="@($"/copytrading/{group.Id}/positions")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Class="ma-0">@group.Name</MudText>
+                    <MudTooltip Text="@CopySyncStatusDisplay.StatusTooltip(group.SyncStatus)">
+                        <MudIcon Icon="@CopySyncStatusDisplay.StatusIcon(group.SyncStatus)" Color="@CopySyncStatusDisplay.StatusColor(group.SyncStatus)" Size="Size.Small" Style="vertical-align:middle;" />
+                    </MudTooltip>
+                </MudStack>
+            </MudNavLink>
+        }
+    </MudCollapse>
 </MudNavMenu>
 
 @code{
+    // All groups now, not just Active - a Paused config previously vanished from the menu entirely with no
+    // other indication (reported live: after a server restart landed the user back on a paused group's
+    // positions page via a deep link/refresh, with no visible clue in the UI that it was paused at all
+    // except the missing menu entry). Status is now shown explicitly per group instead.
+    private List<ApiCopyGroup> _groups = new();
+    private bool _copytradingExpanded = true;
+
+    // Icon/color/tooltip switch expressions now live in CopySyncStatusDisplay (Models/) so
+    // CopyGroupStatsCard's tiles render the exact same 5-state scheme instead of a second copy - see
+    // ApiCopyGroup.CopyGroupSyncStatus's doc comment (server-side) for the full priority/aggregation rules.
+
     protected override async Task OnInitializedAsync()
     {
         AuthProvider.AuthenticationStateChanged += OnAuthStateChange;
+        CopyService.GroupsChanged += OnGroupsChanged;
         await AuthProvider.GetAuthenticationStateAsync();
+        await LoadGroupsAsync();
+    }
+
+    private async Task LoadGroupsAsync()
+    {
+        if (AuthProvider.User == null)
+            return;
+
+        await CopyService.GetCopyGroupsAsync(async page =>
+        {
+            _groups = page.Items.ToList();
+            await InvokeAsync(StateHasChanged);
+        }, x => Task.CompletedTask, pageSize: 100);
     }
 
     private async void OnAuthStateChange(Task<AuthenticationState> authState)
     {
         await authState;
+        await LoadGroupsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async void OnGroupsChanged()
+    {
+        await LoadGroupsAsync();
         await InvokeAsync(StateHasChanged);
     }
 
     public void Dispose()
     {
         AuthProvider.AuthenticationStateChanged -= OnAuthStateChange;
+        CopyService.GroupsChanged -= OnGroupsChanged;
     }
 }

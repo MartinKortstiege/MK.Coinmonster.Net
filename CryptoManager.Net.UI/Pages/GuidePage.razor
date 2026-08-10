@@ -1,0 +1,50 @@
+@page "/guide"
+@using Markdig
+@inject NavigationManager NavigationManager
+
+<PageTitle>Anleitung | CoinMonster.Net</PageTitle>
+
+<MudPaper Style="padding: 24px 32px;" MaxWidth="900px" Class="markdown-guide">
+    @if (_loading)
+    {
+        <LoaderComponent />
+    }
+    else if (_html == null)
+    {
+        <MudText>Die Anleitung konnte nicht geladen werden.</MudText>
+    }
+    else
+    {
+        @((MarkupString)_html)
+    }
+</MudPaper>
+
+@code {
+    private bool _loading = true;
+    private string? _html;
+
+    // Rendered from doc/Quickstart.md (copied to wwwroot/guide/ - not linked/read from the repo's doc/
+    // folder directly, since that's not shipped as part of the published WASM app). Keep both copies in
+    // sync by hand when Quickstart.md changes - there's no build step wiring them together.
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            // Not the app's own injected HttpClient (that one's BaseAddress points at the API server, not
+            // this WASM host's own static files - see Program.cs) - a fresh client against the page's own
+            // origin instead, purely to fetch the static Markdown file from wwwroot.
+            using var client = new HttpClient { BaseAddress = new Uri(NavigationManager.BaseUri) };
+            var markdown = await client.GetStringAsync("guide/Quickstart.md");
+            _html = Markdown.ToHtml(markdown);
+        }
+        catch
+        {
+            _html = null;
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+}

@@ -27,6 +27,7 @@ public class ExchangesController : ApiController
     private readonly IExchangeUserClientProvider _clientProvider;
     private readonly string[]? _enabledExchanges;
     private static readonly string _bitunixName = BitunixExchange.ExchangeName;
+    private const string SimulatorName = "Simulator";
 
     public ExchangesController(
         ILogger<ExchangesController> logger,
@@ -48,6 +49,8 @@ public class ExchangesController : ApiController
         var names = _enabledExchanges ?? Exchange.All;
         if (!names.Contains(_bitunixName, StringComparer.OrdinalIgnoreCase))
             names = [.. names, _bitunixName];
+        if (!names.Contains(SimulatorName, StringComparer.OrdinalIgnoreCase))
+            names = [.. names, SimulatorName];
 
         return ApiResult<string[]>.Ok(names);
     }
@@ -60,6 +63,12 @@ public class ExchangesController : ApiController
     {
         if (string.Equals(exchange, _bitunixName, StringComparison.OrdinalIgnoreCase))
             return ApiResult<string[]>.Ok([BitunixEnvironment.Live.Name]);
+
+        // Simulator carries no live/demo distinction of its own at the exchange-environment level - it's
+        // inherently risk-free regardless of what's picked here. The real risk boundary is the CHILD
+        // account's own environment, enforced by SimulatorMasterEventSource's hard safety guard.
+        if (string.Equals(exchange, SimulatorName, StringComparison.OrdinalIgnoreCase))
+            return ApiResult<string[]>.Ok([SimulatorName]);
 
         var exchangeInfo = Exchanges.All.SingleOrDefault(x => x.Name == exchange);
         if (exchangeInfo == null)

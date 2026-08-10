@@ -1,0 +1,10 @@
+namespace CryptoManager.Net.Models.Response
+{
+    public record ApiCopySyncStatus
+    {
+        public int GroupId { get; set; }
+        public string GroupName { get; set; } = string.Empty;
+        public int LinkId { get; set; }
+        public string ChildAccountLabel { get; set; } = string.Empty;
+    }
+}

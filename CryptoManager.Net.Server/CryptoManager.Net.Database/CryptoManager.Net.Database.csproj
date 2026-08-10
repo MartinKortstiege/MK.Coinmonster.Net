@@ -1,9 +1,14 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
+         bumped by hand whenever the DB schema (a new EF Core migration) changes, shown on the About page
+         via GET /system/version. -->
+    <Version>2026.8.10.1559</Version>
+    <AssemblyVersion>2026.8.10.1559</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>

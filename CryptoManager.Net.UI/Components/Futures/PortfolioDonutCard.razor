@@ -1,0 +1,62 @@
+<MudPaper Class="pa-3" Style="height:100%;">
+    <MudText Typo="Typo.body2" Style="font-weight:700;" Class="mb-3">@Title</MudText>
+
+    @if (_sumAbs == 0)
+    {
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">Keine Daten</MudText>
+    }
+    else
+    {
+        <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+            <MudChart ChartType="ChartType.Donut" InputData="@_data" InputLabels="@_labels" Width="130px" Height="130px" ChartOptions="@_options" />
+            <div style="flex:1; min-width:150px; display:flex; flex-direction:column; gap:6px;">
+                @foreach (var item in Sorted)
+                {
+                    var pct = Math.Abs(item.Value) / _sumAbs * 100;
+                    <div style="display:flex; align-items:center; gap:8px; font-size:12px;">
+                        <span style="width:9px; height:9px; border-radius:2px; flex:0 0 auto; background:@item.Color;"></span>
+                        <span style="flex:1; min-width:0; color:var(--mud-palette-text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">@item.Name</span>
+                        <span class="@(item.Value >= 0 ? "val-pos" : "val-neg")" style="font-variant-numeric:tabular-nums; font-weight:600; white-space:nowrap;">@FormatSigned(item.Value)</span>
+                        <span style="width:38px; text-align:right; color:var(--mud-palette-text-disabled); font-variant-numeric:tabular-nums;">@pct.ToString("0.0")%</span>
+                    </div>
+                }
+            </div>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-3" Style="display:block;">
+            Gesamt: <span class="@(_total >= 0 ? "val-pos" : "val-neg")" style="font-weight:600;">@FormatSigned(_total)</span>
+        </MudText>
+    }
+</MudPaper>
+
+@code {
+    // Reused for the three "Verteilung" donuts (Börse/Konto/Coin), so gains and losses can share one
+    // segment (segment size = |value|, color = fixed category color) instead of losing the loss entirely -
+    // MudChart's Donut normalizes via Math.Abs(x)/InputData.Sum(), which breaks for a negative total, so
+    // direction/sign lives only in this component's own legend text (val-pos/val-neg), never in the ring.
+    public sealed record DonutItem(string Name, decimal Value, string Color);
+
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public List<DonutItem> Items { get; set; } = new();
+    /// <summary>True for the Vermögen metric (always non-negative) - suppresses the leading "+" that would
+    /// look odd on a plain capital amount.</summary>
+    [Parameter] public bool AllPositive { get; set; }
+
+    private double[] _data = Array.Empty<double>();
+    private string[] _labels = Array.Empty<string>();
+    private ChartOptions _options = new();
+    private decimal _sumAbs;
+    private decimal _total;
+    private List<DonutItem> Sorted = new();
+
+    protected override void OnParametersSet()
+    {
+        Sorted = Items.OrderByDescending(x => Math.Abs(x.Value)).ToList();
+        _data = Sorted.Select(x => (double)Math.Abs(x.Value)).ToArray();
+        _labels = Sorted.Select(x => x.Name).ToArray();
+        _options = new ChartOptions { ShowLegend = false, ChartPalette = Sorted.Select(x => x.Color).ToArray() };
+        _sumAbs = Sorted.Sum(x => Math.Abs(x.Value));
+        _total = Sorted.Sum(x => x.Value);
+    }
+
+    private string FormatSigned(decimal v) => (AllPositive ? "" : (v >= 0 ? "+" : "-")) + Math.Abs(v).ToString("N2") + " USDT";
+}

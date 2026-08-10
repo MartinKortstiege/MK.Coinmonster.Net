@@ -1,0 +1,65 @@
+using CryptoExchange.Net.SharedApis;
+
+namespace CryptoManager.Net.Models.Response
+{
+    public record ApiCopyPosition
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string BaseAsset { get; set; } = string.Empty;
+        public string QuoteAsset { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The Long/Short slot this row represents - Master and Child both run Hedge mode, so a symbol can
+        /// have two independent rows (one per side) open at once. Required by the Close/Sync endpoints to
+        /// disambiguate which side to act on; MasterSide/ChildSide below are display-only strings that can
+        /// each be empty when only one side of the pair holds a position.
+        /// </summary>
+        public SharedPositionSide PositionSide { get; set; }
+
+        public string MasterSide { get; set; } = string.Empty;
+        public decimal MasterQty { get; set; }
+        public decimal? MasterEntryPrice { get; set; }
+        public decimal? MasterLeverage { get; set; }
+        /// <summary>
+        /// Cross/Isolated - not part of CryptoExchange.Net's exchange-agnostic SharedPosition at all (the
+        /// shared GetPositionsAsync call silently drops Bybit's own TradeMode field during mapping), fetched
+        /// separately via IChildTradingClient.GetPositionMarginModesAsync (Bybit-native call). Null if that
+        /// call failed or returned nothing for this (symbol, side).
+        /// </summary>
+        public SharedMarginMode? MasterMarginMode { get; set; }
+        public decimal? MasterTpPrice { get; set; }
+        public decimal? MasterSlPrice { get; set; }
+        public decimal? MasterUnrealizedPnl { get; set; }
+
+        public string ChildSide { get; set; } = string.Empty;
+        public decimal ChildQty { get; set; }
+        public decimal? ChildEntryPrice { get; set; }
+        public decimal? ChildLeverage { get; set; }
+        public decimal? ChildTpPrice { get; set; }
+        public decimal? ChildSlPrice { get; set; }
+        public decimal? ChildUnrealizedPnl { get; set; }
+
+        public bool IsInSync { get; set; }
+
+        /// <summary>
+        /// False only when the Child doesn't hold this position yet AND the symbol isn't (or isn't
+        /// currently) tradable on the Child exchange at all - reported live: FILUSDT couldn't be manually
+        /// copied because it wasn't listed there, which otherwise only surfaced as an opaque order-placement
+        /// failure after clicking Copy. Always true once the Child already holds the position (a symbol
+        /// with an open position obviously trades there).
+        /// </summary>
+        public bool ChildSymbolTradable { get; set; } = true;
+
+        /// <summary>True when a CopyLinkSymbolBlock row exists for this exact (link, symbol, side) - new/
+        /// enlarging entries are blocked (see CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped"
+        /// check), independent of CopyLink.CopyingStopped which does the same link-wide.</summary>
+        public bool IsCopyingStopped { get; set; }
+
+        /// <summary>Set when the most recent CopyTrade for this (link, symbol, side) was rejected by one of
+        /// the link's optional copy-rules (RuleEvaluator/RuleCode) and is still eligible for the "Trotzdem
+        /// kopieren" (Force Copy) override - CopyController.ForceCopyAsync's id parameter. Null otherwise
+        /// (including for every other rejection reason, e.g. DailyLimit - those aren't force-copyable).</summary>
+        public int? ForceCopyableTradeId { get; set; }
+        public string? ForceCopyReasonCode { get; set; }
+    }
+}

@@ -1,0 +1,428 @@
+================================================================================
+PROBLEM-ANALYSE: Positionen werden manchmal nicht geschlossen (TP/SL-Close)
+================================================================================
+
+Betroffene Projekte:
+- CryptoManager.Net/Copytrading/ (MasterTrackerService, CopyEngineService,
+  CopyTradeExecutor, MasterOrderClassifier, SdkMasterEventSource, MasterGroupSession)
+- JKorf/CryptoExchange.Net (Sockets, Trackers.UserData, SharedApis)
+- JKorf/Bybit.Net (V5 Private WebSocket + REST)
+
+--------------------------------------------------------------------------------
+ROOT CAUSE
+--------------------------------------------------------------------------------
+
+Es ist NICHT primär "Events werden von Bybit verschluckt und CryptoExchange.Net
+wirft sie weg". Es ist eine Kombination aus drei Architekturlücken im eigenen
+Copytrading-Code:
+
+1. Ein einziger Erkennungspfad für "Exit"
+   CopyEngineService schließt eine Child-Position AUSSCHLIESSLICH, wenn
+   MasterOrderClassifier.ClassifyFuturesOrder (MasterOrderClassifier.cs:100-119)
+   ein ExitFilled liefert - das passiert nur, wenn im Futures-ORDER-Update-Stream
+   eine Order mit ReduceOnly/IsCloseOrder als Filled durchkommt.
+   Der POSITION-Update-Stream wird für die Schließ-Erkennung komplett ignoriert:
+   ClassifyPositionDiff (MasterOrderClassifier.cs:127-138) prüft nur die
+   TP/SL-Preisfelder (TakeProfitPrice/StopLossPrice), nie PositionSize.
+   -> Es gibt keinen zweiten Weg, der einspringt, wenn der erste Weg versagt.
+
+2. Kein Backup-Polling für Orders, solange die Verbindung "connected" ist
+   Der SDK-User-Data-Tracker (CryptoExchange.Net.Trackers.UserData) hat pro
+   Datentyp ein Polling-Intervall als Fallback. In
+   SdkMasterEventSource.BuildFuturesTrackerConfig (SdkMasterEventSource.cs:93-97)
+   wurde das für PositionConfig auf 30s gesetzt - für OrdersConfig aber NICHT,
+   dort bleibt der SDK-Default PollIntervalConnected = TimeSpan.Zero.
+   Laut (dekompiliertem) UserDataItemTracker.GetNextPollDelay():
+     if (Connected) { if (_pollIntervalConnected == TimeSpan.Zero) return null; ... }
+   D.h. solange die Bibliothek glaubt, die WS-Verbindung stehe, wird der
+   Order-Zustand NIE erneut abgefragt. Ein einzelnes verlorenes WebSocket-Frame
+   (stiller Verbindungsabbruch, den CheckTimeoutAsync erst nach bis zu ~30s
+   Timeout bemerkt; oder ein Race zwischen Bybits trading-stop-Trigger und dem
+   Order-Push) wird dann NIEMALS nachgeholt. Nur bei einem ECHTEN, erkannten
+   Disconnect greift alle 30s ein Backup-Poll (der GetClosedFuturesOrdersAsync
+   abfragt und die verpasste Fill-Order fände) - aber eben nur im
+   disconnected-Zustand.
+
+3. Selbst mit Position-Stream hilft es bei Bybit nicht automatisch
+   BybitUserFuturesDataTracker.WebsocketPositionUpdatesAreFullSnapshots = false
+   -> der SDK-Tracker synthetisiert für Bybit nie ein "Position=0"-Ereignis aus
+   dem Positionsstream (PositionTracker.HandleUpdateAsync tut das nur bei
+   WebsocketPositionUpdatesAreFullSnapshots == true). Man müsste "size == 0" aus
+   den rohen Position-Updates selbst auswerten. Es gibt ohnehin kein explizites
+   Boolean-Feld "geschlossen" in BybitPosition - PositionStatus ist nur ein
+   Risiko-/Liquidations-Flag (Normal/Liquidation/AutoDeleverage/Inactive), KEINE
+   "closed"-Info. Schließen erkennt man nur über Quantity (size) == 0 bzw.
+   Side == PositionSide.None.
+
+4. Keine Reconciliation - weder beim Start noch periodisch
+   MasterTrackerService.ReconcileSessionsAsync (MasterTrackerService.cs:80-118)
+   gleicht nur die CONFIG ab (welche Copy-Gruppe ist aktiv -> Session starten/
+   stoppen), NICHT den tatsächlichen Positionsbestand. Es existieren nur zwei
+   IBackgroundService-Implementierungen im ganzen Copytrading-Bereich
+   (MasterTrackerService, CopyEngineService, siehe Program.cs:74-75) - keine
+   dritte "StartupReconciliation" o.ä.
+   IMasterEventSource.ConnectedChanged (IBybitMasterEventSource.cs:15,
+   SdkMasterEventSource.cs:123) wird vom SDK-Tracker gefeuert, aber NIRGENDWO
+   abonniert - kein Logging, kein Resync-Trigger beim Reconnect.
+   Ebenso werden die von CryptoExchange.Net gelieferten Events
+   ConnectionLost/ConnectionRestored/ResubscribingFailed (auf dem
+   UpdateSubscription-Objekt, SocketConnection.cs:86-114) im Anwendungscode
+   nicht konsumiert.
+
+5. TP/SL-Kopie ist noch gar nicht gebaut (bewusst als "US-6" zurückgestellt,
+   siehe CopyEngineService.cs:33-35 und CopytradingLiveTests.cs:17-18/34-41).
+   Das DB-Modell CopyTrade (CryptoManager.Net.Database/Models/CopyTrade.cs:28-39)
+   hat zwar schon die Felder ChildTpOrderId, ChildSlOrderId, TpPrice, SlPrice,
+   SlMode (Native/EngineManaged) - aber nichts im Repo befüllt sie.
+   -> Der Child hat KEIN eigenes Sicherheitsnetz (keine eigene TP/SL-Order) und
+   hängt zu 100% am fehlerfreien Empfang des einen Exit-Events.
+
+Zusätzlicher Befund (Hedge-Mode):
+Im Hedge-Mode kann es pro Symbol ZWEI gleichzeitige Positionen geben
+(PositionIdx: BuyHedgeMode=1, SellHedgeMode=2, vs. OneWayMode=0). Wenn Master
+und Child unterschiedliche Position-Modi fahren, oder wenn Position-Updates nur
+über Symbol (statt Symbol+PositionIdx/Side) gematcht werden, kann ein Update
+der falschen internen Position zugeordnet werden (oder gar nicht zugeordnet
+werden) - eine plausible Zusatzursache dafür, dass ein Master-Close im Child
+"verloren" geht.
+
+Streams sind zudem unabhängig und ohne Reihenfolge-Garantie: Order-Update
+(Topic "order"), Execution-Update (Topic "execution") und Position-Update
+(Topic "position") sind drei getrennte WebSocket-Subscriptions
+(BybitSocketClientPrivateApi.cs:103-200). Ein System, das nur auf eine einzige
+dieser drei Quellen wartet, hat keinen strukturellen Schutz, falls genau diese
+eine Quelle im Einzelfall ausfällt/verzögert ankommt.
+
+--------------------------------------------------------------------------------
+BEANTWORTUNG DER URSPRÜNGLICHEN FRAGEN
+--------------------------------------------------------------------------------
+
+- "Wartet der Trackingservice auf Events von Bybit und werden diese in
+  CryptoExchange.Net verschluckt?"
+  -> Ja im Kern: Es besteht ein Single-Point-of-Failure auf den Order-Update-
+  Stream für die Exit-Erkennung, ohne Fallback. CryptoExchange.Net selbst
+  "verschluckt" nichts aktiv, aber es bietet für Order/Position-Streams (im
+  Gegensatz zum SymbolOrderBook mit Sequenznummern-Resync) keinen eingebauten
+  Gap-Recovery-Mechanismus - Hooks (ConnectionLost/ConnectionRestored/
+  ResubscribingFailed) sind vorhanden, wurden aber im Anwendungscode nicht
+  genutzt.
+
+- "Wäre eine Alternative Strategie, alle 30s offene Orders/Positionen
+  abzurufen und mit den Child-Positionen zu vergleichen?"
+  -> Ja, das ist genau der richtige Ansatz und sollte nicht nur "Alternative",
+  sondern die PRIMÄRE Quelle der Wahrheit werden (Events nur noch als
+  Latenz-Optimierung, nicht als einzige Wahrheit). Siehe Plan unten.
+
+--------------------------------------------------------------------------------
+PLAN: 100%ige Zuverlässigkeit, exchange-agnostisch
+--------------------------------------------------------------------------------
+
+Zentrale Design-Entscheidung: RECONCILIATION-FIRST statt EVENT-FIRST.
+
+Statt "ein Event kommt rein -> interpretiere es -> handle danach" wird die
+Architektur umgedreht: Der tatsächliche Zustand (offene Positionen + offene
+Orders bei Master und Child) ist immer die Wahrheit. Events (WebSocket) lösen
+lediglich eine SOFORTIGE Reconciliation aus (niedrige Latenz), aber ein
+PERIODISCHER Timer (z.B. alle 10-15s) macht denselben Abgleich als Fallback -
+unabhängig davon, ob überhaupt ein Event kam. Damit ist es strukturell
+unmöglich, dass ein verlorenes Event zu einer dauerhaft offenen Position
+führt: spätestens beim nächsten Tick wird der Unterschied erkannt und
+korrigiert. Das löst "sauberer Restart" automatisch mit, weil der erste
+Reconciliation-Lauf nach dem Start dieselbe Logik anwendet wie jeder
+folgende Lauf.
+
+Warum das OHNE Änderungen an Bybit.Net/CryptoExchange.Net funktioniert und
+exchange-agnostisch bleibt:
+CryptoExchange.Net hat dafür bereits eine fertige, exchange-unabhängige
+Abstraktionsschicht: CryptoExchange.Net.SharedApis
+(Interfaces wie IFuturesOrderRestClient.GetPositionsAsync/GetOpenOrdersAsync
+ -> SharedPosition[]/SharedFuturesOrder[], IFuturesTpSlRestClient,
+ IPositionSocketClient, IFuturesOrderSocketClient).
+Das ist exakt das JKorf-Muster "eine API für alle Börsen", das Bybit.Net
+bereits implementiert (verifiziert: IFuturesOrderRestClient.GetPositionsAsync
+gibt SharedPosition[] zurück; IPositionSocketClient.SubscribeToPositionUpdates
+Async ebenfalls). Wenn die Reconciliation- und Copy-Logik gegen diese
+Shared*-Interfaces statt gegen bybit-spezifische Typen (IBybitRestClientApi
+Trading, BybitPositionUpdate, ...) geschrieben wird, läuft dieselbe Logik
+unverändert gegen jede Börse, die dieselben ISharedClient-Interfaces
+implementiert (Binance.Net tut das bereits; Bitunix.Net müsste die
+Interfaces ggf. nach demselben bekannten Muster implementieren - das ist
+Arbeit IN Bitunix.Net, nicht in CryptoExchange.Net selbst).
+
+Bausteine:
+
+1. PositionReconciliationService (neuer IBackgroundService, analog zu
+   MasterTrackerService/CopyEngineService): holt per SharedApis-REST-Snapshot
+   (GetPositionsAsync, GetOpenOrdersAsync) für Master und jeden Child,
+   vergleicht gegen die DB (CopyTrade-Tabelle als Soll-Zustand), und stößt
+   Korrekturen über den BESTEHENDEN CopyTradeExecutor an (keine zweite
+   Order-Placement-Logik).
+
+2. Trigger:
+   a) beim Start des Service, bevor CopyEngineService neue Live-Events
+      verarbeitet
+   b) danach per Timer alle N Sekunden (konfigurierbar)
+   c) sofort bei ConnectionRestored/ResubscribingFailed/einem WS-Event als
+      Latenz-Optimierung - aber niemals als einzige Quelle
+
+3. Matching-Key: Symbol + PositionSide/PositionIdx (nicht nur Symbol!), um
+   den Hedge-Mode-vs-One-Way-Bug zu vermeiden.
+
+4. TP/SL: Master-TP/SL (aus SharedPosition/IFuturesTpSlRestClient) wird auf
+   demselben SharedApis-Weg zum Child gespiegelt; die bereits vorhandenen,
+   aber ungenutzten DB-Felder (ChildTpOrderId, ChildSlOrderId, TpPrice,
+   SlPrice, SlMode) werden dafür endlich befüllt.
+
+5. Offene Limit-Orders (Entry-Anpassungen/Löschungen): Reconciliation
+   vergleicht auch die offene-Order-Liste (nicht nur Positionen) zwischen
+   Master und Child, erkennt geänderte/stornierte Master-Orders und
+   amended/cancelt die Child-Order entsprechend.
+
+Realitätscheck zu "100% sichergestellt": Reconciliation macht Verluste
+SELBSTHEILEND statt PERMANENT - das ist das erreichbare Maximum an
+Zuverlässigkeit bei einem netzwerkbasierten System (sofortige 100%-Konsistenz
+gibt es nicht, aber "spätestens nach einem Reconciliation-Intervall
+garantiert korrekt" ist praktisch gleichwertig und das übliche Muster in
+professionellen Copy-Trading-Systemen). Das Reconciliation-Intervall sollte
+konfigurierbar sein (Latenz vs. API-Rate-Limits).
+
+--------------------------------------------------------------------------------
+PROMPTS FÜR DIE IMPLEMENTIERUNG
+--------------------------------------------------------------------------------
+
+Reihenfolge: 2.1 -> 2.2 -> 2.3 -> 2.4 -> 2.5 (spätere Prompts bauen auf der
+Reconciliation-Infrastruktur aus 2.1 auf). Jeder Prompt ist eigenständig
+nutzbar, z.B. in separaten Claude-Code-Sessions.
+
+--------------------------------------------------------------------------------
+PROMPT 2.1 - Reconciliation-Infrastruktur + sauberer Restart
+--------------------------------------------------------------------------------
+
+Kontext: CryptoManager.Net.Server (CryptoManager.Net/Copytrading/) kopiert
+Trades von einem Bybit-Master-Account auf Child-Accounts. Aktuell hängt das
+Schließen einer Child-Position ausschließlich vom Empfang eines
+ExitFilled-Events (MasterOrderClassifier.cs) ab, das aus dem
+Futures-Order-WebSocket-Stream abgeleitet wird. Es gibt keine Reconciliation:
+weder beim Server-Start noch periodisch wird der tatsächliche
+Positionsbestand von Master und Child verglichen. Bestehende Bausteine:
+MasterTrackerService.cs, CopyEngineService.cs, CopyTradeExecutor.cs,
+SdkMasterEventSource.cs, MasterOrderClassifier.cs, MasterGroupSession.cs,
+CopyTrade.cs (DB-Modell), Program.cs (DI-Registrierung der
+IBackgroundServices).
+
+Aufgabe: Implementiere einen neuen IBackgroundService
+"PositionReconciliationService" der:
+1. Für jede aktive Copy-Gruppe (Master-Link) per CryptoExchange.Net.SharedApis
+   (IFuturesOrderRestClient.GetPositionsAsync / GetOpenOrdersAsync ->
+   SharedPosition[] / SharedFuturesOrder[]) einen REST-Snapshot von Master-
+   UND Child-Account holt.
+   WICHTIG: Nutze ausschließlich die Shared*-Interfaces/Modelle aus
+   CryptoExchange.Net.SharedApis, NICHT bybit-spezifische Typen
+   (BybitPosition etc.) - das muss unverändert für andere Börsen
+   funktionieren, die dieselben ISharedClient-Interfaces implementieren.
+2. Den Snapshot mit dem in der CopyTrade-Tabelle gespeicherten Soll-Zustand
+   abgleicht (Matching-Key: Symbol + PositionSide/PositionIdx, NICHT nur
+   Symbol - Grund: Hedge-Mode kann zwei gleichzeitige Positionen je Symbol
+   haben).
+3. Divergenzen über den bestehenden CopyTradeExecutor korrigiert (nicht neu
+   implementieren):
+   - Child hat offene Position, aber Master nicht (mehr) -> Child-Position
+     schließen.
+   - Master hat offene Position, Child nicht (z.B. verpasster Entry) ->
+     nachträglich öffnen (nur falls das Produktdesign das vorsieht - sonst
+     nur loggen/alarmieren, mit dir abklären falls unklar).
+4. Läuft: (a) einmal beim Start des Service BEVOR CopyEngineService neue
+   Live-Events verarbeitet, (b) danach per Timer alle 15 Sekunden
+   (konfigurierbar über Options), (c) zusätzlich sofort getriggert, wenn
+   IMasterEventSource.ConnectedChanged / eine SharedApis-Subscription
+   ConnectionRestored/ResubscribingFailed meldet (aktuell wird dieses Event
+   in SdkMasterEventSource.cs nirgendwo abonniert - das nachholen).
+5. Ist idempotent gegenüber dem bestehenden Event-Pfad: Wenn
+   CopyEngineService eine Position parallel schon schließt, darf die
+   Reconciliation keine doppelte Close-Order auslösen (nutze denselben
+   Dedup-/Lock-Mechanismus wie ProcessedMasterEvents, oder ein
+   Distributed-Lock pro CopyTrade-Datensatz).
+
+Schreibe Unit-Tests (Projekt CryptoManager.Net.Server.Tests) für:
+Divergenz-Erkennung, Matching mit PositionIdx/PositionSide, Idempotenz bei
+parallelem Event+Reconciliation. Ändere KEINEN Code in JKorf/Bybit.Net oder
+JKorf/CryptoExchange.Net.
+
+--------------------------------------------------------------------------------
+PROMPT 2.2 - Schließen unabhängig von der Schließ-Ursache
+--------------------------------------------------------------------------------
+
+Kontext: Baustein aus 2.1 (PositionReconciliationService) existiert bereits
+und ist die Fallback-Quelle der Wahrheit. Das Problem in
+MasterOrderClassifier.cs bleibt aber bestehen: ClassifyPositionDiff (Zeile
+~127-138) wertet PositionSize nie aus und erzeugt nie ein ExitFilled aus dem
+Position-Stream; ClassifyFuturesOrder erkennt Exits nur über
+ReduceOnly/IsCloseOrder im Order-Stream. Das ist ein Single-Point-of-Failure,
+unabhängig davon, WARUM die Position geschlossen wurde (TP, SL,
+Trailing-Stop, manuelles Schließen, Liquidation, ADL).
+
+Aufgabe:
+1. Erweitere die Event-Klassifikation so, dass JEDE der folgenden Quellen
+   unabhängig voneinander ein "Position ist jetzt flat"-Signal auslösen
+   kann, nicht nur der Order-Fill:
+   - Order-Update mit ReduceOnly/IsCloseOrder = Filled (bestehend)
+   - Position-Update (SharedApis IPositionSocketClient / SharedPosition),
+     bei dem die Quantity auf 0 fällt bzw. die Position aus der offenen
+     Liste verschwindet
+   - Der periodische/getriggerte Reconciliation-Check aus 2.1 als letzte
+     Instanz
+2. Alle drei Quellen münden in denselben Idempotenz-geschützten
+   "ClosePosition"-Pfad in CopyTradeExecutor - egal welche Quelle zuerst
+   meldet, gewinnt genau einmal.
+3. Berücksichtige Liquidation/ADL als Sonderfall: hier kann es sein, dass
+   gar kein normales Order-Update kommt - stelle sicher, dass die
+   Position-Update-Quelle und/oder Reconciliation das trotzdem fängt.
+4. Nutze für das Matching konsequent Symbol + PositionSide/PositionIdx (wie
+   in 2.1 etabliert).
+
+Erweitere die bestehenden Unit-Tests um Szenarien: Exit über Order-Fill,
+Exit über Position-Update ohne begleitendes Order-Event, Exit nur über
+Reconciliation erkannt (simulierter Event-Verlust), Liquidation/ADL-Fall.
+Keine Änderungen an Bybit.Net/CryptoExchange.Net.
+
+--------------------------------------------------------------------------------
+PROMPT 2.3 - Kopieren von TP/SL-Orders
+--------------------------------------------------------------------------------
+
+Kontext: TP/SL-Kopie ist im Code bewusst noch nicht gebaut ("US-6"). Die
+DB-Entität CopyTrade (CryptoManager.Net.Database/Models/CopyTrade.cs) hat
+bereits die Felder ChildTpOrderId, ChildSlOrderId, TpPrice, SlPrice, SlMode
+(Native/EngineManaged), die aber nirgendwo befüllt werden.
+CopyEngineService.ProcessEventAsync ignoriert aktuell explizit
+TpSet/TpMoved/TpCancelled/SlSet/SlMoved/SlCancelled-Events aus
+MasterOrderClassifier.
+
+Aufgabe:
+1. Verdrahte die bereits klassifizierten
+   TpSet/TpMoved/TpCancelled/SlSet/SlMoved/SlCancelled-Events in
+   CopyEngineService, statt sie zu verwerfen.
+2. Lies TP/SL des Masters ausschließlich über CryptoExchange.Net.SharedApis
+   (IFuturesTpSlRestClient / TP-SL-Felder aus SharedPosition), NICHT über
+   bybit-spezifische SetTradingStopAsync/BybitPosition-Felder direkt, damit
+   es exchange-agnostisch bleibt.
+3. Spiegle die TP/SL-Preise auf den Child (gleiche Interfaces, ggf. Preis
+   proportional anpassen, falls Child-Positionsgröße vom Master abweicht -
+   kläre mit mir, ob 1:1-Preise oder proportionale Skalierung gewünscht ist,
+   falls aus dem Code nicht eindeutig hervorgeht).
+4. Befülle ChildTpOrderId/ChildSlOrderId/TpPrice/SlPrice/SlMode in CopyTrade
+   bei jeder Änderung, damit spätere Reconciliation (2.1/2.4) den
+   TP/SL-Zustand ebenfalls abgleichen kann.
+5. Berücksichtige den in der Recherche gefundenen Fall: Bybit triggert
+   TP/SL, das intern trotzdem eine Order erzeugt (StopOrderType =
+   TakeProfit/StopLoss/PartialTakeProfit/PartialStopLoss) - stelle sicher,
+   dass so ein Order-Fill NICHT als normaler "Exit über separate Order"
+   doppelt verarbeitet wird, sondern konsistent mit dem Close-Pfad aus 2.2
+   zusammenläuft (ein Trigger, eine Aktion).
+
+Ergänze die PositionReconciliationService-Logik aus 2.1 um einen
+TP/SL-Abgleich (Soll: CopyTrade.TpPrice/SlPrice vs. Ist: aktuelle
+Position-TP/SL beim Child) als Sicherheitsnetz. Schreibe Unit-Tests für: TP
+setzen, TP verschieben, TP/SL löschen, TP-Trigger schließt Position sauber
+(Integration mit 2.2).
+
+--------------------------------------------------------------------------------
+PROMPT 2.4 - Anpassung/Löschung von (Nicht-TP/SL-)Orders
+--------------------------------------------------------------------------------
+
+Kontext: Baustein aus 2.1/2.3 existieren. Neben TP/SL kann der Master auch
+offene Limit-/Conditional-Entry-Orders ändern (Preis/Menge) oder stornieren,
+bevor sie gefüllt werden. Aktuell gibt es dafür keine Kopier-Logik.
+
+Aufgabe:
+1. Ergänze PositionReconciliationService (2.1) um einen Abgleich der offenen
+   Orders (nicht nur Positionen): IFuturesOrderRestClient.GetOpenOrdersAsync
+   (SharedApis) für Master und Child, gematcht über eine
+   Master-Order-Id <-> Child-Order-Id-Zuordnung (in CopyTrade oder einer
+   neuen Tabelle persistiert).
+2. Erkenne und behandle:
+   - Master-Order Preis/Menge geändert -> Child-Order amenden (falls
+     Börsen-API das unterstützt, sonst cancel+replace) über SharedApis.
+   - Master-Order storniert (inkl. CancelType-Äquivalent "wegen
+     TP/SL/TS geändert") -> entsprechende Child-Order stornieren.
+   - Bereits gefüllte Master-Order, die im Child noch offen ist (Race
+     Condition) -> mit der Entry/Exit-Logik aus 2.1/2.2 konsistent auflösen,
+     keine doppelte Ausführung.
+3. Nutze ausschließlich SharedApis-Interfaces, keine bybit-spezifischen
+   Order-Modelle.
+4. Stelle sicher, dass dieser Order-Abgleich denselben
+   Idempotenz-/Lock-Mechanismus wie der Event-Pfad nutzt, damit
+   Event-getriebene und Reconciliation-getriebene Aktionen sich nicht
+   überschneiden.
+
+Unit-Tests für: Preisänderung kopieren, Mengenänderung kopieren,
+Stornierung kopieren, Race Condition (Order wurde zwischen Event und
+Reconciliation gefüllt).
+
+--------------------------------------------------------------------------------
+Zusammenfassung Prompt 2.4
+--------------------------------------------------------------------------------
+Wichtiger Befund vor der Umsetzung: Das System kopierte bisher ausschließlich bereits gefüllte Master-Orders (als Market-Order beim Child). Eine noch offene Master-Limit-Order wurde gar nicht erst gespiegelt — es gab also nichts, was man hätte "anpassen" oder "stornieren" können. Mit deiner Entscheidung habe ich das Basis-Feature zuerst gebaut (offene Limit-Entry-Orders spiegeln) und darauf die eigentliche 2.4-Logik aufgesetzt.
+
+Kernentscheidungen (bestätigt im Code recherchiert):
+
+Kein Amend/Edit-Order-Konzept existiert irgendwo in CryptoExchange.Net.SharedApis — Bybit hat zwar ein natives Amend, aber nicht über SharedApis verfügbar. Daher: Cancel+Replace ist der einzige exchange-agnostische Weg, keine Fallback-Notlösung.
+Scope: nur Limit-Orders (nicht Conditional/Trigger — eigene SharedApis-Schnittstelle, deutlich mehr Aufwand), nur Futures (konsistent mit 2.1–2.3).
+Neu gebaut:
+
+MasterOrderClassifier: klassifiziert jetzt auch offene/stornierte Limit-Entry-Orders (EntryOrderPlaced/Moved/Cancelled), mit eigenem Tracking-State.
+CopyTradeExecutor: drei neue Handler fürs Spiegeln/Anpassen/Stornieren, plus ein gezielter Fix in HandleEntryFilledAsync für die Race Condition (Master füllt, Childs gespiegelte Limit-Order ist noch offen → wird storniert und durch eine Market-Order ersetzt — abgesichert per Order-Typ-Check, damit der bestehende, bewusst konservative Markt-Order-Crash-Restart-Pfad unangetastet bleibt).
+PositionReconciliationService: neuer Open-Order-Abgleich als Sicherheitsnetz (Master vs. Child offene Orders), der bei fehlenden Amend/Cancel/Fill-Events die passenden synthetischen Events nachliefert — über denselben Kanal wie die bestehenden Passes, keine neue Sperrlogik.
+Schema: CopyTradeStatus.Cancelled, CopyTrade.EntryAmendCount, CopyTrade.BaseAsset/QuoteAsset (behebt ein wiederkehrendes Problem: Base/Quote aus einem reinen Symbol-String war nicht sicher rekonstruierbar) — zwei EF-Migrationen erzeugt.
+CopyOrderIds.Build um optionalen revision-Parameter erweitert (Format bei revision=0 unverändert) für kollisionsfreie ClientOrderIds beim Replace.
+ChildOrderSnapshot um Type, Price, Quantity, SharedSymbol erweitert; neue PlaceLimitOrderAsync/GetAllOpenOrdersAsync.
+Nebenbei gefunden und mit-synchronisiert: Die UI-seitige Spiegel-Enum (CryptoManager.Net.UI) war schon vor dieser Änderung unvollständig (fehlende Master-Tp/Sl/Entry-Werte aus 2.2/2.3) — nicht rückwirkend repariert (out of scope), aber meine neuen Werte wurden dort mit ergänzt, damit ich das Problem nicht vergrößere.
+
+Tests: 16 neue (8 Classifier, 4 CopyEngineService-Integration inkl. Race-Condition, 4 Reconciliation) — dabei zwei eigene Testfehler gefunden und behoben (SingleAsync statt CountAsync in Poll-Loops, das erste Objekt existiert ja noch nicht).
+
+Build grün, 132/132 Tests grün (116 vorher + 16 neu), UI-Projekt baut ebenfalls sauber. Keine Änderungen an Bybit.Net/CryptoExchange.Net. Nächster Schritt: Prompt 2.5 (Live-Tests gegen Bybit Test01/Test02).
+
+
+--------------------------------------------------------------------------------
+PROMPT 2.5 - Live-Tests gegen Bybit Test01 (Master) / Test02 (Child)
+--------------------------------------------------------------------------------
+
+Kontext: CryptoManager.Net.Bybit.LiveTests existiert bereits mit einem Test,
+der das Schließen der Master-Position über eine MANUELL platzierte
+reduce-only Market-Order simuliert - NICHT über einen echten TP/SL-Trigger.
+Der eigentliche Produktionsfall ("Master schließt via TP oder SL") wird
+aktuell nirgendwo end-to-end getestet. Testaccounts: Bybit Testnet "Test01" =
+Master, "Test02" = Child (Zugangsdaten wie im bestehenden LiveTests-Projekt
+konfiguriert, siehe dortige appsettings/Secrets).
+
+Aufgabe: Erweitere CryptoManager.Net.Bybit.LiveTests um folgende
+End-to-End-Szenarien, die den echten Copy-Trading-Server (nicht nur
+isolierte Klassen) gegen die Bybit-Testnet-Accounts laufen lassen:
+
+1. TP-Trigger schließt Position: Position auf Test01 öffnen, TP knapp
+   über/unter aktuellem Preis setzen (Full-Modus über trading-stop, damit
+   ein echter Bybit-getriggerter Close entsteht statt einer manuellen
+   Order), warten bis Bybit den TP triggert (oder Preis künstlich durch eine
+   Gegenorder bewegen, falls Marktbewegung nicht kontrollierbar ist), assert:
+   Test02-Position ist innerhalb der Reconciliation-Latenz (siehe
+   2.1-Konfiguration) ebenfalls geschlossen.
+2. SL-Trigger schließt Position: analog mit Stop-Loss.
+3. Sauberer Restart: Position auf Test01 UND künstlich eine "verwaiste"
+   Position auf Test02 erzeugen (die auf Master nicht mehr existiert),
+   Server-Prozess neu starten, assert: nach dem Start wird die verwaiste
+   Test02-Position automatisch geschlossen (2.1).
+4. TP/SL-Anpassung wird kopiert: TP-Preis auf Test01 nach Öffnen ändern,
+   assert: Test02 übernimmt den neuen TP-Preis (2.3).
+5. Offene Order wird angepasst/gelöscht: Limit-Entry-Order auf Test01
+   platzieren, Preis ändern, assert Test02-Order folgt; danach auf Test01
+   stornieren, assert Test02-Order wird ebenfalls storniert (2.4).
+6. Verlorenes Event / simulierter Disconnect: WebSocket-Verbindung des
+   Master-Trackings künstlich kappen (z.B. Netzwerk-Interferenz simulieren
+   oder internen Reconnect erzwingen) während eine Position auf Test01 per
+   TP schließt, assert: Reconciliation (2.1) schließt die Test02-Position
+   trotzdem innerhalb einer definierten Zeitgrenze (z.B. 2x
+   Reconciliation-Intervall).
+
+Alle Tests müssen zuverlässig grün laufen (inkl. Aufräumen/Teardown offener
+Positionen und Orders auf beiden Testaccounts nach jedem Testlauf, auch bei
+Testfehlern). Definition of Done: alle sechs Szenarien grün, keine
+verwaisten Positionen/Orders auf Test01/Test02 nach Testlauf.

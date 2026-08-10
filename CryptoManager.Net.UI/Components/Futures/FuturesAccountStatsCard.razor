@@ -1,0 +1,72 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@inject FuturesService FuturesService
+
+<MudPaper Class="pa-3" Style="height:100%;">
+    <div style="display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:baseline; gap:8px; overflow:hidden;" class="mb-2">
+        <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">
+            <MudText Typo="Typo.subtitle1" Style="font-weight:600;">@Account.Name</MudText>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap; flex-shrink:0;">@Account.Exchange &middot; @Account.Environment</MudText>
+    </div>
+
+    @if (_loading)
+    {
+        <LoaderComponent />
+    }
+    else
+    {
+        <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;" class="mt-2">
+            <ChildStatTile Label="Equity" Value="_balance?.Equity" />
+            <ChildStatTile Label="Wallet Balance" Value="_balance?.WalletBalance" />
+            <ChildStatTile Label="Unrealized P&amp;L" Value="_balance?.UnrealizedPnl" Colored="true" />
+            <ChildStatTile Label="Today USDT / %" Value="_performance?.TodayAbs" PctValue="TodayPctOfWallet" Colored="true" />
+            <ChildStatTile Label="Available Margin" Value="_balance?.AvailableMargin" />
+            <ChildStatTile Label="Activated Coins" IntValue="_balance?.ActivatedCoins" />
+            <ChildStatTile Label="Total Profit USDT / %" Value="_performance?.SinceStartAbs" PctValue="TotalProfitPctOfWallet" Colored="true" ColSpan="2" />
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public ApiFuturesAccountSummary Account { get; set; } = default!;
+    // Bumped by the Futures Dashboard page's Refresh button / position-close poll - see
+    // FuturesDashboardPage.razor's own doc comment on _refreshSignal.
+    [Parameter] public int RefreshSignal { get; set; }
+
+    private bool _loading = true;
+    private ApiChildAccountBalance? _balance;
+    private ApiFuturesPerformance? _performance;
+    private int? _loadedForApiKeyId;
+    private int? _loadedForRefreshSignal;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedForApiKeyId == Account.ApiKeyId && _loadedForRefreshSignal == RefreshSignal)
+            return;
+
+        _loadedForApiKeyId = Account.ApiKeyId;
+        _loadedForRefreshSignal = RefreshSignal;
+        _loading = true;
+        await InvokeAsync(StateHasChanged);
+
+        await Task.WhenAll(
+            FuturesService.GetBalanceAsync(data => { _balance = data; return Task.CompletedTask; }, error => Task.CompletedTask, Account.ApiKeyId),
+            FuturesService.GetPerformanceAsync(data => { _performance = data; return Task.CompletedTask; }, error => Task.CompletedTask, Account.ApiKeyId));
+
+        _loading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    // Today/Total Profit as a share of the account's current live Wallet Balance - see FuturesAccountDashboard's
+    // identical helper for why this is computed client-side rather than reusing ApiFuturesPerformance's own
+    // (unused) return-on-margin TodayPct/SinceStartPct fields.
+    private decimal? TodayPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.TodayAbs / _balance.WalletBalance * 100m
+        : null;
+
+    private decimal? TotalProfitPctOfWallet => _balance?.WalletBalance is > 0
+        ? _performance?.SinceStartAbs / _balance.WalletBalance * 100m
+        : null;
+}

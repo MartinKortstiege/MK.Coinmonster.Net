@@ -8,6 +8,7 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.ApiModels.Requests;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
+using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
 using Microsoft.AspNetCore.Mvc;
@@ -22,11 +23,13 @@ namespace CryptoManager.Net.Controllers
     {
         private readonly ILogger _logger;
         private readonly IExchangeUserClientProvider _clientProvider;
+        private readonly IAccountResolver _accountResolver;
 
-        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider) : base(dbContext)
+        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver) : base(dbContext)
         {
             _logger = logger;
             _clientProvider = clientProvider;
+            _accountResolver = accountResolver;
         }
 
         [HttpGet]
@@ -43,7 +46,8 @@ namespace CryptoManager.Net.Controllers
                 Exchange = x.Exchange,
                 Environment = x.Environment!,
                 Key = x.Key,
-                Invalid = x.Invalid
+                Invalid = x.Invalid,
+                ForeignFeePct = x.ForeignFeePct
             }));
         }
 
@@ -76,7 +80,8 @@ namespace CryptoManager.Net.Controllers
                 Environment = request.Environment ?? TradeEnvironmentNames.Live,
                 Key = request.Key,
                 Secret = secret,
-                Pass = request.Pass
+                Pass = request.Pass,
+                ForeignFeePct = request.ForeignFeePct
             };
             _dbContext.UserApiKeys.Add(newKey);
             await _dbContext.SaveChangesAsync();
@@ -120,6 +125,11 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Ok(true);
             }
 
+            // No real exchange to call - Simulator credentials are never used to authenticate anywhere,
+            // so there's nothing to fail here.
+            if (IsSimulator(existingKey.Exchange))
+                return ApiResult<bool>.Ok(true);
+
             var environments = new Dictionary<string, string?> { { existingKey.Exchange, existingKey.Environment } };
             var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
             client.SetApiCredentials(existingKey.Exchange, existingKey.Key, existingKey.Secret, existingKey.Pass);
@@ -147,6 +157,16 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
+            var withdrawViolation = await CheckWithdrawPermissionAsync(client, existingKey.Exchange, HttpContext.RequestAborted);
+            if (withdrawViolation != null)
+            {
+                _logger.LogWarning("Validate rejected for key {id} user {User} exchange {Exchange}: {Reason}", id, UserId, existingKey.Exchange, withdrawViolation);
+
+                existingKey.Invalid = true;
+                await _dbContext.SaveChangesAsync();
+                return ApiResult<bool>.Error(ApiErrors.ApiKeyHasWithdrawPermission(existingKey.Exchange));
+            }
+
             return ApiResult<bool>.Ok(result.Success);
         }
 
@@ -168,6 +188,9 @@ namespace CryptoManager.Net.Controllers
 
                 return ApiResult<bool>.Ok(true);
             }
+
+            if (IsSimulator(exchange))
+                return ApiResult<bool>.Ok(true);
 
             var client = new ExchangeRestClient(options => options.ApiEnvironments = new Dictionary<string, string?> { { exchange, environment } });
             try
@@ -208,6 +231,13 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
+            var withdrawViolation = await CheckWithdrawPermissionAsync(client, exchange, HttpContext.RequestAborted);
+            if (withdrawViolation != null)
+            {
+                _logger.LogWarning("Validate rejected for user {User} exchange {Exchange}: {Reason}", UserId, exchange, withdrawViolation);
+                return ApiResult<bool>.Error(ApiErrors.ApiKeyHasWithdrawPermission(exchange));
+            }
+
             return ApiResult<bool>.Ok(result.Success);
         }
 
@@ -218,8 +248,25 @@ namespace CryptoManager.Net.Controllers
             if (existingKey == null)
                 return ApiResult.Ok();
 
+            var blockingGroupName = await _accountResolver.FindBlockingCopyGroupNameAsync(UserId, id);
+            if (blockingGroupName != null)
+                return ApiResult.Error(ApiErrors.ApiKeyInUse(blockingGroupName));
+
             _dbContext.UserApiKeys.Remove(existingKey);
-            await _dbContext.SaveChangesAsync();
+            try
+            {
+                await _dbContext.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex)
+            {
+                // Confirmed live (E2E suite): any key that's ever had a balance snapshot recorded - which
+                // happens for essentially every connected account via the routine background balance polling,
+                // completely independent of Copytrading - trips FK_UserBalances_UserApiKeys_ApiKeyId and would
+                // otherwise surface as an unhandled 500 with a raw EF/SqlException message. Graceful, typed
+                // error instead, mirroring the ApiKeyInUse check just above for the Copytrading case.
+                _logger.LogWarning(ex, "ApiKeysController: delete blocked for key {Id} by a database reference (likely recorded balance/trade history)", id);
+                return ApiResult.Error(ApiErrors.ApiKeyHasHistory);
+            }
 
             return ApiResult.Ok();
         }
@@ -258,6 +305,7 @@ namespace CryptoManager.Net.Controllers
             existingKey.Key = request.Key;
             existingKey.Secret = secret;
             existingKey.Pass = request.Pass;
+            existingKey.ForeignFeePct = request.ForeignFeePct;
             existingKey.Invalid = false; // Reset invalid flag when updating
 
             await _dbContext.SaveChangesAsync();
@@ -265,6 +313,9 @@ namespace CryptoManager.Net.Controllers
             _clientProvider.ClearUserClients(UserId.ToString(), existingKey.Exchange);
             return ApiResult.Ok();
         }
+
+        private static bool IsSimulator(string exchange)
+            => exchange.Equals("Simulator", StringComparison.OrdinalIgnoreCase);
 
         private static bool IsBitunix(string exchange)
             => exchange.Equals(BitunixExchange.ExchangeName, StringComparison.OrdinalIgnoreCase);
@@ -288,6 +339,43 @@ namespace CryptoManager.Net.Controllers
                 return (true, null);
 
             return (false, btcResult.Error?.Message ?? ethResult.Error?.Message ?? "Unknown validation error");
+        }
+
+        /// <summary>
+        /// Rejects an API key that has withdraw permission - for security, a compromised app/server should
+        /// only ever be able to trade, never drain funds via withdrawal. Exchange-specific since
+        /// CryptoExchange.Net's shared SharedApis has no generic "get this key's own permissions" interface
+        /// (confirmed via SDK reflection against 11.2.1 - no IApiKeyRestClient or similar exists). Bybit and
+        /// Bitget both expose a native call that reports this; Bitunix's SDK has no permissions-query
+        /// endpoint at all (only the withdraw/transfer action endpoints themselves), so Bitunix keys pass
+        /// through unchecked here, same as Simulator (no real exchange to ask). Neither Bybit nor Bitget has
+        /// a distinct "deposit" permission scope - confirmed live via their API docs, deposits are
+        /// inbound-only and not something an API key can be restricted from - "withdraw" is the only real
+        /// risk this needs to catch. Returns null when no violation was found OR the permissions call itself
+        /// couldn't be completed (fails open on the check, not on a confirmed violation - the primary
+        /// balance-based validation already proved the credentials themselves work).
+        /// </summary>
+        private static async Task<string?> CheckWithdrawPermissionAsync(ExchangeRestClient client, string exchange, CancellationToken ct)
+        {
+            if (exchange.Equals("Bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = await client.Bybit.V5Api.Account.GetApiKeyInfoAsync(ct);
+                if (result.Success && result.Data.Permissions.Wallet.Any(x => x.Equals("Withdraw", StringComparison.OrdinalIgnoreCase)))
+                    return "Wallet permission \"Withdraw\" is enabled";
+
+                return null;
+            }
+
+            if (exchange.Equals("Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = await client.Bitget.SpotApiV2.Account.GetAccountInfoAsync(ct);
+                if (result.Success && result.Data.Permissions.Any(x => x.Contains("withdraw", StringComparison.OrdinalIgnoreCase)))
+                    return "Account authority \"withdraw\" is enabled";
+
+                return null;
+            }
+
+            return null;
         }
     }
 }

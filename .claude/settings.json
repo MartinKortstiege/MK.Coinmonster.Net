@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//c/dev/Privat/CryptoTools/CryptoManager-Runtime/server/logs/**)",
+      "Bash(xargs ls -la)",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT Id, CopyingStopped, RequiresManualSync FROM CopyLinks WHERE CopyGroupId = 7\")",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -Q \"SET NOCOUNT ON; SELECT TOP 10 Id, Timestamp, EventType, MessageJson FROM CopyJournalEntries WHERE CopyGroupId = 7 ORDER BY Id DESC\" -y 0)",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -Q \"SET NOCOUNT ON; SELECT TOP 5 Id, Timestamp, EventType, MessageJson FROM CopyJournalEntries WHERE CopyGroupId = 7 AND EventType IN \\(9,19,36\\) ORDER BY Id DESC\" -y 0)",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM CopyGroups WHERE Id = 7\")",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM ApiKeys WHERE Id IN \\(12,13\\)\")",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME LIKE '%Key%' OR TABLE_NAME LIKE '%Account%'\")",
+      "Bash(sqlcmd -S . -d CryptoManager-Runtime -E -C -h -1 -Q \"SET NOCOUNT ON; SELECT COUNT\\(*\\) FROM UserApiKeys WHERE Id IN \\(12,13\\)\")",
+      "Bash(dotnet build *)",
+      "Bash(dotnet test *)",
+      "Bash(dotnet vstest *)"
+    ]
+  }
+}

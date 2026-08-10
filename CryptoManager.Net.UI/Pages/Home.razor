@@ -1,66 +1,63 @@
-﻿@page "/"
-@using CryptoManager.Net.UI.Authorization
-@using CryptoManager.Net.UI.Components.Widgets
-@using CryptoManager.Net.UI.Services.Stream
+@page "/"
+@inject NavigationManager NavigationManager
+@inject CryptoManager.Net.UI.Authorization.AuthStateProvider UserState
+@inject CryptoManager.Net.UI.Services.Rest.LoginService LoginService
 
-@inject AuthStateProvider AuthProvider
-@inject StreamService StreamService
+@if (!_checked)
+{
+    <LoaderComponent />
+}
+else if (!_loggedIn)
+{
+    <PageTitle>CoinMonster.Net</PageTitle>
 
-<PageTitle>Dashboard | CryptoManager.Net</PageTitle>
+    <MudPaper Style="padding: 40px 32px; text-align: center;" MaxWidth="700px" Class="mx-auto mt-8">
+        <MudText Typo="Typo.h4" Class="mb-3">Willkommen bei CoinMonster.Net</MudText>
+        <MudText Typo="Typo.body1" Class="mb-6" Style="color: var(--mud-palette-text-secondary);">
+            Copytrading und Portfolio-Verwaltung für deine Krypto-Börsenkonten - Trades eines Master-Kontos
+            automatisch auf beliebig viele Child-Konten spiegeln, inklusive Equityguard, Default-TP/SL und
+            weiterer Sicherheitsfunktionen.
+        </MudText>
 
-<MudGrid>
-    @if (AuthProvider.User != null)
+        <MudStack Row="true" Justify="Justify.Center" Spacing="3" Class="mb-6" Wrap="Wrap.Wrap">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" Href="/register">Registrieren</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Large" Href="/login">Anmelden</MudButton>
+        </MudStack>
+
+        <MudDivider Class="mb-4" />
+
+        <MudStack Row="true" Justify="Justify.Center" Spacing="4" Wrap="Wrap.Wrap">
+            <MudLink Href="/guide">Anleitung</MudLink>
+            <MudLink Href="/impressum">Impressum</MudLink>
+        </MudStack>
+    </MudPaper>
+}
+
+@code {
+    // The Futures dashboard is the app's landing page for logged-in users (explicit ask) - the old generic
+    // Dashboard this page used to render is hidden from navigation (see NavMenu.razor) and slated for
+    // removal, see doc/Navigation-Cleanup-TODO.md. For a NOT-logged-in visitor, "/" now shows a public
+    // welcome page instead of bouncing straight through to /login (previously: "/" -> /futures/dashboard's
+    // own [Authorize] gate -> RedirectToLogin -> /login, with no real public landing page at all).
+    private bool _checked;
+    private bool _loggedIn;
+
+    protected override async Task OnInitializedAsync()
     {
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <BalanceWidget />
-                <BalanceHistoryWidget />
-                <BalanceAssetsWidget />
-            </MudStack>
-        </MudItem>
+        // This page has no [Authorize] attribute, so it renders immediately without waiting for
+        // MainLayout's own auth-state refresh - refresh here too so a genuinely logged-in visitor (valid JWT
+        // in localStorage, just not resolved into UserState.User yet) doesn't flash the welcome page before
+        // being redirected. Safe/cheap to call a second time - see LoginService.RefreshUserAsync's own
+        // "no-op if no token stored" early return.
+        await LoginService.RefreshUserAsync();
 
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <AssetsVolumeWidget />
-                <AssetsUpWidget />
-                <AssetsDownWidget />
-            </MudStack>
-        </MudItem>
+        if (UserState.User != null)
+        {
+            _loggedIn = true;
+            NavigationManager.NavigateTo("/futures/dashboard", replace: true);
+            return;
+        }
 
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <ExchangesWidget />
-            </MudStack>
-        </MudItem>
+        _checked = true;
     }
-    else
-    {
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <AssetsVolumeWidget />
-                <AssetsUpWidget />
-                <AssetsDownWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-            <MudStack>
-                <ExchangesWidget />
-            </MudStack>
-        </MudItem>
-
-        <MudItem xxl="4" xl="4" lg="6" md="6" sm="12" xs="12">
-        </MudItem>
-    }   
-
-</MudGrid>
-
-@code{
-
-    protected override void OnInitialized()
-    {
-        AuthProvider.AuthenticationStateChanged += (x) => InvokeAsync(StateHasChanged);
-        StreamService.OnStatusChanged += () => InvokeAsync(StateHasChanged);
-    }
-
 }

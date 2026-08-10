@@ -6,6 +6,7 @@
 @inject BalanceService BalanceService
 @inject OrderService OrderService
 @inject LoginService LoginService
+@inject CopyService CopyService
 @inject IDialogService DialogService
 @using CryptoExchange.Net.SharedApis
 @using CryptoManager.Net.UI.Dialogs
@@ -25,7 +26,7 @@
     <MudLayout Style="overflow-x: hidden;">
         <MudAppBar Dense="true">
             <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="@((e) => DrawerToggle())" />
-            <MudElement Class="d-none d-sm-flex">CryptoManager.Net</MudElement>
+            <MudElement Class="d-none d-sm-flex">CoinMonster.Net</MudElement>
             <MudSpacer />
             @if (UserState.User == null)
             {
@@ -39,16 +40,24 @@
                 FullWidth="true"
                 AriaLabel="Open user menu">
                     <ActivatorContent>
-                        <MudStack Row="true">
-                            <MudText Style="line-height: 40px;">@UserState.User.Email</MudText>
-                            <MudIconButton Variant="Variant.Filled" Icon="@Icons.Material.Filled.AccountCircle" />
+                        <MudStack Row="true" AlignItems="AlignItems.Center">
+                            <MudText Style="line-height: 40px;">@(string.IsNullOrWhiteSpace(UserState.User.Username) ? UserState.User.Email : UserState.User.Username)</MudText>
+                            @if (!string.IsNullOrWhiteSpace(UserState.User.AvatarUrl))
+                            {
+                                <MudAvatar Size="Size.Medium">
+                                    <img src="@UserState.User.AvatarUrl" style="width:100%; height:100%; object-fit:cover;" />
+                                </MudAvatar>
+                            }
+                            else
+                            {
+                                <MudIconButton Variant="Variant.Filled" Icon="@Icons.Material.Filled.AccountCircle" />
+                            }
                         </MudStack>
                     </ActivatorContent>
                     <ChildContent>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Balances"))">Balances</MudMenuItem>
-                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Orders/Open"))">Open Orders</MudMenuItem>
-                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Orders/Closed"))">Closed Orders</MudMenuItem>
-                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Config"))">Configuration</MudMenuItem>
+                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Profile"))">Profile</MudMenuItem>
+                        <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Config"))">API Configuration</MudMenuItem>
                         <MudMenuItem OnClick="@(x => NavigationManager.NavigateTo("Logout"))">Logout</MudMenuItem>
                     </ChildContent>
                 </MudMenu>
@@ -61,9 +70,12 @@
                    Style="@("padding-top: 30px;transition:margin-top 0.2s;" + (_breakpointProvider!.Breakpoint != Breakpoint.Xs ? "margin-top:30px;" : "margin-top: 50px;"))">
             <NavMenu />
         </MudDrawer>
-        <MudContainer Gutters="false" MaxWidth="MaxWidth.ExtraExtraLarge" Style="@("background: #161a1c; transition:margin-left 0.3s;margin-top: 48px; position: fixed; z-index: 10")" >
-            <SymbolScollerComponent  />
-        </MudContainer>
+        @if (!IsCopytradingPage())
+        {
+            <MudContainer Gutters="false" MaxWidth="MaxWidth.ExtraExtraLarge" Style="@("background: #161a1c; transition:margin-left 0.3s;margin-top: 48px; position: fixed; z-index: 10")" >
+                <SymbolScollerComponent  />
+            </MudContainer>
+        }
         <MudContainer
             MaxWidth="@(FullWidth() ? MaxWidth.ExtraExtraLarge : MaxWidth.Large)"
                       Style="@("transition:margin-left 0.3s;margin-top: 100px; margin-bottom: 60px;" + (_breakpointProvider.Breakpoint != Breakpoint.Xs ? (_drawerOpen ? "margin-left: 240px; width: calc(100% - 240px);" : "margin-left: 0px;") : ""))">
@@ -71,8 +83,9 @@
         </MudContainer>
         <MudContainer Gutters="false" MaxWidth="MaxWidth.ExtraExtraLarge" class="footer">
             <MudStack Row="true" Justify="Justify.FlexEnd" Spacing="0" Class="footer-container">
-                <div class="footer-item">Created by Jan Korf</div>
+                <div class="footer-item">Created by Martin Kortstiege</div>
                 <div class="footer-item"><a href="/about">About</a></div>
+                <div class="footer-item"><a href="/impressum">Impressum</a></div>
             </MudStack>
         </MudContainer>
     </MudLayout>
@@ -111,6 +124,20 @@
         StreamService.Start();
 
         _ = BalanceService.UpdateBalancesAsync(() => Task.CompletedTask, null);
+        _ = LoadCopySyncStatusAsync();
+    }
+
+    private async Task LoadCopySyncStatusAsync()
+    {
+        if (UserState.User == null)
+            return;
+
+        await CopyService.GetCopySyncStatusAsync(items =>
+        {
+            foreach (var item in items)
+                Snackbar.Add($"Copytrading '{item.GroupName}' ({item.ChildAccountLabel}) nicht in sync. Bitte manuell synchronisieren.", Severity.Warning);
+            return Task.CompletedTask;
+        }, null);
     }
 
     private Task OnAuthSubChanged(string exchange, string info, SubscriptionStatus status)
@@ -207,7 +234,18 @@
     bool FullWidth()
     {
         var path = new Uri(NavigationManager.Uri).AbsolutePath;
-        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/";
+        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/"
+            || path.EndsWith("/positions", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/copytrading/", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/dashboard", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/futures/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The scrolling symbol-price ticker is irrelevant on the Copytrading pages and, more importantly, adds
+    // an unconditional REST poll + re-render every 30s on top of the Positions page's own already-heavy
+    // ticker-driven re-render load (see CopytradingPositionsPage) - not the main cost, but free to cut.
+    bool IsCopytradingPage()
+    {
+        var path = new Uri(NavigationManager.Uri).AbsolutePath;
+        return path.StartsWith("/copytrading", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

@@ -8,5 +8,6 @@
         public string Environment { get; set; } = string.Empty;
         public string Key { get; set; } = string.Empty;
         public bool Invalid { get; set; }
+        public decimal? ForeignFeePct { get; set; }
     }
 }

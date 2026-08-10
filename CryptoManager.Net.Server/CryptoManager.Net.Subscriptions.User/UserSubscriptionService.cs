@@ -30,6 +30,16 @@ namespace CryptoManager.Net.Subscriptions.User
         private readonly IExchangeUserClientProvider _clientProvider;
         private readonly IExchangeTrackerFactory _trackerFactory;
         private readonly string[]? _enabledExchanges;
+        // Tracks how many of an exchange's data-type trackers (Balance/Order/Trade) are currently
+        // disconnected, per (userId, exchange). Each tracker type reports its own connect/disconnect
+        // independently via OnConnectedChange, so a single socket blip fires this 3x - without aggregating
+        // here, the UI (MainLayout's "Websocket auth subscription restored/interrupted" Snackbar) got 3
+        // near-simultaneous, indistinguishable toasts per blip (the SubscriptionEvent sent to the client
+        // doesn't even carry `type`, so they'd look like plain duplicates anyway). Reported live: with a
+        // flaky exchange connection and the browser's own socket periodically reconnecting (which tears
+        // down and rebuilds every tracker from scratch), this flooded the Snackbar queue faster than the
+        // user could dismiss them. Only the 0-to-1 and 1-to-0 transitions are user-relevant.
+        private readonly ConcurrentDictionary<(int UserId, string Exchange), int> _disconnectedTypeCounts = new();
 
         public UserSubscriptionService(
             ILogger<UserSubscriptionService> logger,
@@ -112,6 +122,23 @@ namespace CryptoManager.Net.Subscriptions.User
 
         private void ProcessConnectedChange(int userId, string exchange, UserDataType type, bool connected)
         {
+            var key = (userId, exchange);
+            // Interlocked-style CAS loop instead of a plain Increment/Decrement so the "did this cross the
+            // 0 <-> >0 boundary" check and the update happen atomically together - two types flipping at
+            // once must not both (or neither) conclude they caused the transition.
+            while (true)
+            {
+                var before = _disconnectedTypeCounts.GetOrAdd(key, 0);
+                var after = connected ? Math.Max(0, before - 1) : before + 1;
+                if (!_disconnectedTypeCounts.TryUpdate(key, after, before))
+                    continue;
+
+                var crossedBoundary = connected ? (before > 0 && after == 0) : (before == 0 && after > 0);
+                if (!crossedBoundary)
+                    return;
+                break;
+            }
+
             var evnt = new SubscriptionEvent(connected ? StreamStatus.Restored : StreamStatus.Interrupted) { Exchange = exchange };
             if (_subscriptions.TryGetValue(userId, out var subscription))
                 subscription.Invoke(evnt);

@@ -345,8 +345,11 @@ namespace CryptoManager.Net.Controllers
                             var settleResult = await orderClient.GetPositionsAsync(request);
                             if (!settleResult.Success)
                             {
-                                _logger.LogDebug("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId}, mode {Mode}, settleAsset {SettleAsset}: {Error}",
-                                    UserId, key.Exchange, key.Id, mode, settleAsset, settleResult.Error?.Message);
+                                // Warning, not Debug - this used to be silently invisible at the default log
+                                // level, turning a real auth/permission/IP-whitelist failure into "positions
+                                // just don't show up, no error anywhere" for whoever hit it.
+                                _logger.LogWarning("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId} ({KeyName}), environment {Environment}, mode {Mode}, settleAsset {SettleAsset}: {ErrorCode} {Error}",
+                                    UserId, key.Exchange, key.Id, key.Name, key.Environment, mode, settleAsset, settleResult.Error?.ErrorCode, settleResult.Error?.Message);
                                 continue;
                             }
 
@@ -362,8 +365,8 @@ namespace CryptoManager.Net.Controllers
                     ])));
                     if (!result.Success)
                     {
-                        _logger.LogDebug("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId}, mode {Mode}: {Error}",
-                            UserId, key.Exchange, key.Id, mode, result.Error?.Message);
+                        _logger.LogWarning("Failed to get futures positions for user {UserId}, exchange {Exchange}, key {ApiKeyId} ({KeyName}), environment {Environment}, mode {Mode}: {ErrorCode} {Error}",
+                            UserId, key.Exchange, key.Id, key.Name, key.Environment, mode, result.Error?.ErrorCode, result.Error?.Message);
                         continue;
                     }
 
@@ -388,7 +391,9 @@ namespace CryptoManager.Net.Controllers
             return ApiResultPaged<IEnumerable<ApiFuturePosition>>.Ok(1, total, total, pageData);
         }
 
-        private static string GetPositionSide(SharedPosition position)
+        // internal, not private - reused by FuturesController.GetPositionsAsync for the same
+        // SharedPosition -> ApiFuturePosition mapping, so both use the same exchange-agnostic field extraction.
+        internal static string GetPositionSide(SharedPosition position)
         {
             var side = position.PositionSide.ToString();
 
@@ -403,7 +408,7 @@ namespace CryptoManager.Net.Controllers
             return position.PositionSize < 0 ? "Short" : "Long";
         }
 
-        private static string GetPositionSymbol(SharedPosition position)
+        internal static string GetPositionSymbol(SharedPosition position)
         {
             if (!string.IsNullOrWhiteSpace(position.Id) && position.Id != "0")
                 return position.Id;
@@ -424,7 +429,7 @@ namespace CryptoManager.Net.Controllers
             return "N/A";
         }
 
-        private static decimal? GetLiquidationPrice(SharedPosition position)
+        internal static decimal? GetLiquidationPrice(SharedPosition position)
         {
             if (position.LiquidationPrice.HasValue)
                 return position.LiquidationPrice.Value;
@@ -445,7 +450,7 @@ namespace CryptoManager.Net.Controllers
             return null;
         }
 
-        private static string GetMarginMode(SharedPosition position)
+        internal static string GetMarginMode(SharedPosition position)
         {
             var type = position.GetType();
 

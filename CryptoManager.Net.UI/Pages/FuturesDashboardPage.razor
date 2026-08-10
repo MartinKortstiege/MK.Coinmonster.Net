@@ -1,0 +1,190 @@
+@page "/futures/dashboard"
+@attribute [Authorize]
+@implements IAsyncDisposable
+
+@inject FuturesService FuturesService
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Futures
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Futures Dashboard | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-4">
+    <MudText Typo="Typo.h6">Futures Dashboard</MudText>
+    <MudTooltip Text="Alle Kacheln neu laden">
+        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" OnClick="RefreshAsync" Disabled="_loading" />
+    </MudTooltip>
+</MudStack>
+
+@if (_loading)
+{
+    <LoaderComponent />
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve API keys</MudText>
+}
+else if (_accounts.Count == 0)
+{
+    <MudText>No API keys configured</MudText>
+}
+else
+{
+    <MudTabs Rounded="true" ApplyEffectsToContainer="true">
+        <MudTabPanel Text="@($"Live Accounts ({LiveAccounts.Count})")">
+            <FuturesAccountGrid Accounts="LiveAccounts" Environment="live" EmptyText="No Live accounts configured" RefreshSignal="_refreshSignal" />
+        </MudTabPanel>
+        <MudTabPanel Text="@($"Demo Accounts ({DemoAccounts.Count})")">
+            <FuturesAccountGrid Accounts="DemoAccounts" Environment="demo" EmptyText="No Demo accounts configured" RefreshSignal="_refreshSignal" />
+        </MudTabPanel>
+        <MudTabPanel Text="Portfolio">
+            <FuturesPortfolioPanel LiveAccounts="LiveAccounts" DemoAccounts="DemoAccounts" RefreshSignal="_refreshSignal" />
+        </MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    private List<ApiFuturesAccountSummary> _accounts = new();
+    private bool _loading = true;
+    private bool _connectionIssues;
+
+    // Bumped by the Refresh button and by the position-close poll below - every tile-grid child treats a
+    // change to this (not just its own account-id key) as a reason to reload, bypassing its own
+    // "already loaded for this key" guard. See FuturesAccountGrid/FuturesTotalsCard/FuturesAccountStatsCard/
+    // FuturesPortfolioPanel's own RefreshSignal parameter.
+    private int _refreshSignal;
+
+    private List<BreadcrumbItem> _breadcrumbs = new()
+    {
+        new BreadcrumbItem("Futures", href: "/futures/dashboard"),
+    };
+
+    // "live" is the exact Environment value the ApiKey dialog stores for a real-money Bybit account (vs
+    // "demo"/"testnet") - everything not live is grouped under Demo, per the explicit ask ("Alle anderen
+    // Accounts"). MudTabs' first panel (Live) is active by default, matching the ask.
+    private List<ApiFuturesAccountSummary> LiveAccounts => _accounts.Where(x => string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase)).ToList();
+    private List<ApiFuturesAccountSummary> DemoAccounts => _accounts.Where(x => !string.Equals(x.Environment, "live", StringComparison.OrdinalIgnoreCase)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await FuturesService.GetAccountsAsync(
+            async data =>
+            {
+                _accounts = data.ToList();
+                _connectionIssues = false;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            async error =>
+            {
+                _connectionIssues = true;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            });
+
+        StartPositionPoll();
+    }
+
+    private Task RefreshAsync()
+    {
+        _refreshSignal++;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    // Auto-refresh: instead of blindly reloading every tile every 60s (which would mean a full Balance +
+    // Performance live-exchange round-trip per account, every 60s, forever - most of it wasted since
+    // positions close far less often than that), this polls only the cheap, no-DB-write positions-list
+    // endpoint per account and diffs it against the previous poll. Only when a position actually
+    // disappeared/appeared/changed size does it bump _refreshSignal to trigger the real (expensive) tile
+    // reload - the common "nothing changed" poll costs ~1-2 live exchange calls per account and no DB
+    // writes at all, vs. ~3-4 calls + DB sync/writes for a full tile refresh (see FuturesController.
+    // GetPositionsAsync vs. GetBalanceAsync/GetPerformanceAsync).
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(60);
+    private System.Threading.Timer? _positionPollTimer;
+    private Dictionary<string, decimal> _lastPositionSnapshot = new();
+    private bool _pollInFlight;
+
+    private void StartPositionPoll()
+    {
+        _positionPollTimer = new System.Threading.Timer(async _ => await PollPositionsAsync(), null, PollInterval, PollInterval);
+    }
+
+    private async Task PollPositionsAsync()
+    {
+        // A single poll cycle fans out one request per account (no batched multi-account endpoint exists -
+        // see FuturesController.cs) - if a previous cycle is still running (many accounts + a slow
+        // exchange), skip this tick rather than piling up overlapping polls.
+        if (_pollInFlight || _accounts.Count == 0)
+            return;
+
+        _pollInFlight = true;
+        try
+        {
+            var snapshot = new Dictionary<string, decimal>();
+            foreach (var account in _accounts)
+            {
+                await FuturesService.GetPositionsAsync(
+                    data =>
+                    {
+                        foreach (var p in data)
+                        {
+                            // (ApiKeyId, PositionId, PositionSide) - PositionId alone can collide for a
+                            // Hedge-mode account holding both a Long and Short on the same symbol when the
+                            // exchange doesn't return a native position id (see ApiFuturePosition's own
+                            // PositionId doc comment / BalancesController.GetPositionSymbol's fallback).
+                            var key = $"{account.ApiKeyId}|{p.PositionId}|{p.PositionSide}";
+                            snapshot[key] = p.PositionSize;
+                        }
+                        return Task.CompletedTask;
+                    },
+                    // Silent on failure - a single account's transient connectivity hiccup shouldn't spam a
+                    // Snackbar every 60s in the background; the next poll (or the manual Refresh button)
+                    // will pick it up once the exchange call succeeds again.
+                    error => Task.CompletedTask,
+                    account.ApiKeyId);
+            }
+
+            // First poll after page load has nothing to diff against yet - it establishes the baseline
+            // instead of firing a spurious refresh (every key would otherwise look "new").
+            var changed = _lastPositionSnapshot.Count > 0 && !PositionSnapshotsEqual(_lastPositionSnapshot, snapshot);
+            _lastPositionSnapshot = snapshot;
+
+            if (changed)
+            {
+                _refreshSignal++;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        finally
+        {
+            _pollInFlight = false;
+        }
+    }
+
+    private static bool PositionSnapshotsEqual(Dictionary<string, decimal> a, Dictionary<string, decimal> b)
+    {
+        if (a.Count != b.Count)
+            return false;
+
+        foreach (var (key, size) in a)
+        {
+            if (!b.TryGetValue(key, out var otherSize) || otherSize != size)
+                return false;
+        }
+
+        return true;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _positionPollTimer?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

@@ -3,7 +3,10 @@
         @Title
     </TitleContent>
     <DialogContent>
-        @Message
+        @* white-space: pre-line makes \n in Message render as an actual line break (e.g. the blank line
+           the price-tolerance-retry prompt puts between the error and the question) instead of collapsing
+           to a single space like normal HTML text flow. *@
+        <MudText Style="white-space: pre-line;">@Message</MudText>
     </DialogContent>
     <DialogActions>
         <MudStack Row="true">
