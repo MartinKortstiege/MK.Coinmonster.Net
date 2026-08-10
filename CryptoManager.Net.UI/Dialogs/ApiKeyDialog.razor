@@ -115,10 +115,13 @@
             {
                 _valid = false;
                 _loading = false;
+                // -10002/-10030 - see ApiErrors.PassphraseRequired/ApiKeyHasWithdrawPermission. Matched by
+                // code, not error.Message, since the message text can change without breaking this branch.
                 var passRequired = error.Code == "-10002";
+                var withdrawPermission = error.Code == "-10030";
 
                 await Task.Delay(500);
-                ((LoadingDialog)loadingDialog.Dialog!).SetText(passRequired ? "Passphrase required" : "Invalid");
+                ((LoadingDialog)loadingDialog.Dialog!).SetText(passRequired ? "Passphrase required" : withdrawPermission ? "Withdraw permission not allowed" : "Invalid");
                 await InvokeAsync(StateHasChanged);
 
                 await Task.Delay(2000);

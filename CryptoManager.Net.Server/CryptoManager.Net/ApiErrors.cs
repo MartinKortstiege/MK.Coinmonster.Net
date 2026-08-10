@@ -36,6 +36,7 @@ namespace CryptoManager.Net
         public static ApiError TelegramTestMessageFailed(string? reason) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 27).ToString(), $"Failed to send the test message: {reason ?? "unknown error"}");
         public static ApiError CopyTradeNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 28).ToString(), "Copy trade not found");
         public static ApiError CopyTradeNotForceCopyable { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 29).ToString(), "Only a trade rejected by a copy-rule (MinProfitRatePct/MinProfitAmount/MaxSlPct) can be force-copied");
+        public static ApiError ApiKeyHasWithdrawPermission(string exchange) => new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 30).ToString(), $"This {exchange} API key has withdraw permission - for security, create and use a key without withdraw rights instead");
     }
 
 }

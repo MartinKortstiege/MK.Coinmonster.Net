@@ -157,6 +157,16 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
+            var withdrawViolation = await CheckWithdrawPermissionAsync(client, existingKey.Exchange, HttpContext.RequestAborted);
+            if (withdrawViolation != null)
+            {
+                _logger.LogWarning("Validate rejected for key {id} user {User} exchange {Exchange}: {Reason}", id, UserId, existingKey.Exchange, withdrawViolation);
+
+                existingKey.Invalid = true;
+                await _dbContext.SaveChangesAsync();
+                return ApiResult<bool>.Error(ApiErrors.ApiKeyHasWithdrawPermission(existingKey.Exchange));
+            }
+
             return ApiResult<bool>.Ok(result.Success);
         }
 
@@ -219,6 +229,13 @@ namespace CryptoManager.Net.Controllers
                     result.Error?.Message);
 
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
+            }
+
+            var withdrawViolation = await CheckWithdrawPermissionAsync(client, exchange, HttpContext.RequestAborted);
+            if (withdrawViolation != null)
+            {
+                _logger.LogWarning("Validate rejected for user {User} exchange {Exchange}: {Reason}", UserId, exchange, withdrawViolation);
+                return ApiResult<bool>.Error(ApiErrors.ApiKeyHasWithdrawPermission(exchange));
             }
 
             return ApiResult<bool>.Ok(result.Success);
@@ -322,6 +339,43 @@ namespace CryptoManager.Net.Controllers
                 return (true, null);
 
             return (false, btcResult.Error?.Message ?? ethResult.Error?.Message ?? "Unknown validation error");
+        }
+
+        /// <summary>
+        /// Rejects an API key that has withdraw permission - for security, a compromised app/server should
+        /// only ever be able to trade, never drain funds via withdrawal. Exchange-specific since
+        /// CryptoExchange.Net's shared SharedApis has no generic "get this key's own permissions" interface
+        /// (confirmed via SDK reflection against 11.2.1 - no IApiKeyRestClient or similar exists). Bybit and
+        /// Bitget both expose a native call that reports this; Bitunix's SDK has no permissions-query
+        /// endpoint at all (only the withdraw/transfer action endpoints themselves), so Bitunix keys pass
+        /// through unchecked here, same as Simulator (no real exchange to ask). Neither Bybit nor Bitget has
+        /// a distinct "deposit" permission scope - confirmed live via their API docs, deposits are
+        /// inbound-only and not something an API key can be restricted from - "withdraw" is the only real
+        /// risk this needs to catch. Returns null when no violation was found OR the permissions call itself
+        /// couldn't be completed (fails open on the check, not on a confirmed violation - the primary
+        /// balance-based validation already proved the credentials themselves work).
+        /// </summary>
+        private static async Task<string?> CheckWithdrawPermissionAsync(ExchangeRestClient client, string exchange, CancellationToken ct)
+        {
+            if (exchange.Equals("Bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = await client.Bybit.V5Api.Account.GetApiKeyInfoAsync(ct);
+                if (result.Success && result.Data.Permissions.Wallet.Any(x => x.Equals("Withdraw", StringComparison.OrdinalIgnoreCase)))
+                    return "Wallet permission \"Withdraw\" is enabled";
+
+                return null;
+            }
+
+            if (exchange.Equals("Bitget", StringComparison.OrdinalIgnoreCase))
+            {
+                var result = await client.Bitget.SpotApiV2.Account.GetAccountInfoAsync(ct);
+                if (result.Success && result.Data.Permissions.Any(x => x.Contains("withdraw", StringComparison.OrdinalIgnoreCase)))
+                    return "Account authority \"withdraw\" is enabled";
+
+                return null;
+            }
+
+            return null;
         }
     }
 }

@@ -132,10 +132,14 @@
                 await Task.Delay(2000);
                 loadingDialog.Close();
             }, 
-            async data =>
+            async error =>
             {
+                // -10030 - see ApiErrors.ApiKeyHasWithdrawPermission. Matched by code, not error.Message,
+                // since the message text can change without breaking this branch.
+                var withdrawPermission = error.Code == "-10030";
+
                 await Task.Delay(500);
-                ((LoadingDialog)loadingDialog.Dialog!).SetText("Invalid");
+                ((LoadingDialog)loadingDialog.Dialog!).SetText(withdrawPermission ? "Withdraw permission not allowed" : "Invalid");
                 await InvokeAsync(StateHasChanged);
 
                 await Task.Delay(2000);
