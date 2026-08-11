@@ -144,6 +144,7 @@ builder.Services.AddSingleton<BitunixChildTradingClientFactory>();
 builder.Services.AddSingleton<IChildTradingClientFactory, DispatchingChildTradingClientFactory>();
 builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
+builder.Services.AddScoped<PositionCloseNotifier>();
 builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddScoped<FuturesTradeSyncService>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
@@ -180,12 +181,19 @@ builder.Services.AddSingleton<SignalSourceConfigProtector>();
 
 // Signal-Trading (ST-2): ingest pipeline - mirrors the MasterEvent channel/journal wiring above one-to-one
 // (ChannelSignalPublishOutput/SignalJournal/SignalJournalTelegramDecorator), plus the per-source lifecycle
-// host service. No consumer registered yet - SignalEngineService (ST-4) reads ChannelRegistrations.SignalChannel.
+// host service. The consumer side (ST-4) is SignalEngineService, reading via ChannelSignalProcessInput below.
 builder.Services.AddSingleton<IPublishOutput<Signal>, ChannelSignalPublishOutput>(x => new ChannelSignalPublishOutput(ChannelRegistrations.SignalChannel.Writer));
+builder.Services.AddSingleton<IProcessInput<Signal>, ChannelSignalProcessInput>(x => new ChannelSignalProcessInput(ChannelRegistrations.SignalChannel.Reader, x.GetRequiredService<ILogger<ChannelSignalProcessInput>>()));
 builder.Services.AddScoped<SignalJournal>();
 builder.Services.AddScoped<ISignalJournal>(x => new SignalJournalTelegramDecorator(x.GetRequiredService<SignalJournal>(), x.GetRequiredService<ITelegramNotifier>()));
 builder.Services.AddScoped<SignalIngestGate>();
 builder.Services.AddAsSingletonAndBackgroundService<SignalSourceHostService>();
+
+// Signal-Trading (ST-4): execution engine - mirrors the CopyTradeExecutor/CopyEngineService registrations
+// above one-to-one (SignalTradeExecutor reuses VolumeCalculator/IAccountResolver/IChildTradingClientFactory/
+// PositionCloseNotifier already registered there).
+builder.Services.AddScoped<SignalTradeExecutor>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalEngineService>();
 
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();

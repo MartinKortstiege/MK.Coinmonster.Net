@@ -44,7 +44,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var copyJournal = new CopyJournal(db);
             var clientFactory = new FakeChildTradingClientFactory(state);
             var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
-            return new CopyTradeExecutor(db, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new NoOpEmailSender(), new NoOpTelegramNotifier());
+            return new CopyTradeExecutor(db, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new PositionCloseNotifier(db, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance));
         }
 
         [Test]

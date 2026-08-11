@@ -2,12 +2,10 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
-using CryptoManager.Net.Email;
 using CryptoManager.Net.Models.Response;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using System.Globalization;
 
 namespace CryptoManager.Net.Copytrading
 {
@@ -28,8 +26,6 @@ namespace CryptoManager.Net.Copytrading
     /// </summary>
     public class CopyTradeExecutor
     {
-        private static readonly CultureInfo _messageCulture = CultureInfo.GetCultureInfo("de-DE");
-
         private readonly TrackerContext _dbContext;
         private readonly ICopyJournal _copyJournal;
         private readonly IAccountResolver _accountResolver;
@@ -37,8 +33,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly VolumeCalculator _volumeCalculator;
         private readonly IConfiguration _configuration;
         private readonly ILogger<CopyTradeExecutor> _logger;
-        private readonly IEmailSender _emailSender;
-        private readonly ITelegramNotifier _telegramNotifier;
+        private readonly PositionCloseNotifier _positionCloseNotifier;
 
         public CopyTradeExecutor(
             TrackerContext dbContext,
@@ -48,8 +43,7 @@ namespace CryptoManager.Net.Copytrading
             VolumeCalculator volumeCalculator,
             IConfiguration configuration,
             ILogger<CopyTradeExecutor> logger,
-            IEmailSender emailSender,
-            ITelegramNotifier telegramNotifier)
+            PositionCloseNotifier positionCloseNotifier)
         {
             _dbContext = dbContext;
             _copyJournal = copyJournal;
@@ -58,8 +52,7 @@ namespace CryptoManager.Net.Copytrading
             _volumeCalculator = volumeCalculator;
             _configuration = configuration;
             _logger = logger;
-            _emailSender = emailSender;
-            _telegramNotifier = telegramNotifier;
+            _positionCloseNotifier = positionCloseNotifier;
         }
 
         public async Task HandleEntryFilledAsync(int groupId, int linkId, MasterEvent evt, bool isFollowupBuildout, CancellationToken ct)
@@ -699,7 +692,7 @@ namespace CryptoManager.Net.Copytrading
                     // Only when there's an actual confirmed price/PnL to report - excludes paths like
                     // AlreadyFlatOnChild above (which also journals a Closed event, but with no fill data).
                     if (realizedPnl != null && trade.ChildEntryPrice != null)
-                        await NotifyPositionClosedAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct);
+                        await _positionCloseNotifier.NotifyAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct);
                 }
                 else
                 {
@@ -714,57 +707,6 @@ namespace CryptoManager.Net.Copytrading
             }
 
             await _dbContext.SaveChangesAsync(ct);
-        }
-
-        /// <summary>Sends the "DOGEUSDT wurde geschlossen / Gewinn: 10,23$ / 3%" notification via whichever
-        /// channel(s) the user opted into on their Profile page (User.NotifyCloseEmail/NotifyCloseTelegram -
-        /// both default off, never sent before this feature existed). ROI% here is return-on-NOTIONAL
-        /// (realizedPnl / (entryPrice * qty) * 100), not return-on-margin like FuturesController.Margin() -
-        /// CopyTrade has no Leverage field to compute the latter. Best-effort/fire-and-forget, same as
-        /// EquityGuardService.NotifyAsync - a notification failure must never affect the actual copy-trade
-        /// bookkeeping that already happened above.</summary>
-        private async Task NotifyPositionClosedAsync(int userId, string symbol, string baseAsset, decimal realizedPnl, decimal entryPrice, decimal qty, CancellationToken ct)
-        {
-            var user = await _dbContext.Users.FindAsync(new object[] { userId }, ct);
-            if (user == null || (!user.NotifyCloseEmail && !user.NotifyCloseTelegram))
-                return;
-
-            var notional = entryPrice * qty;
-            var roiPct = notional > 0 ? realizedPnl / notional * 100 : 0m;
-            var pnlText = realizedPnl.ToString("N2", _messageCulture);
-            var roiText = roiPct.ToString("N1", _messageCulture);
-
-            // Well-known free/static icon set (github.com/spothq/cryptocurrency-icons), served via jsdelivr's
-            // CDN so Telegram/the recipient's mail client fetch it directly - this app has no icon/blob
-            // storage of its own. Coverage isn't guaranteed for every symbol this app supports, so both send
-            // paths below degrade gracefully (broken email image / Telegram sendPhoto failure -> text-only).
-            var iconUrl = $"https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/128/color/{baseAsset.ToLowerInvariant()}.png";
-
-            if (user.NotifyCloseEmail)
-            {
-                try
-                {
-                    var html = $"<p><img src=\"{iconUrl}\" width=\"24\" height=\"24\" style=\"vertical-align:middle;margin-right:6px;\" alt=\"\" />{symbol} wurde geschlossen<br/>Gewinn: {pnlText}$ / {roiText}%</p>";
-                    await _emailSender.SendAsync(user.Email, $"CoinMonster.Net - {symbol} geschlossen", html, ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "CopyTradeExecutor: failed to send close-notification email to {Email}", user.Email);
-                }
-            }
-
-            if (user.NotifyCloseTelegram && !string.IsNullOrEmpty(user.TelegramChatId))
-            {
-                try
-                {
-                    var caption = $"{symbol} wurde geschlossen\nGewinn: {pnlText}$ / {roiText}%";
-                    await _telegramNotifier.NotifyWithPhotoAsync(iconUrl, caption, user.TelegramChatId, ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "CopyTradeExecutor: failed to send close-notification Telegram message to user {UserId}", user.Id);
-                }
-            }
         }
 
         /// <summary>

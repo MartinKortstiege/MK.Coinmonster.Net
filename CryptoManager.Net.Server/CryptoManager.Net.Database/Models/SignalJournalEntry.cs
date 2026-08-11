@@ -13,6 +13,9 @@ namespace CryptoManager.Net.Database.Models
         public int? SignalGroupId { get; set; }
         public virtual SignalGroup? SignalGroup { get; set; }
 
+        public int? SignalTradeId { get; set; }
+        public virtual SignalTrade? SignalTrade { get; set; }
+
         public DateTime Timestamp { get; set; }
         public SignalJournalLevel Level { get; set; }
         public SignalJournalEventType EventType { get; set; }
@@ -51,6 +54,27 @@ namespace CryptoManager.Net.Database.Models
         LinkUpdated,
         LinkDeleted,
         SymbolBlockAdded,
-        SymbolBlockRemoved
+        SymbolBlockRemoved,
+
+        // ST-4 execution-engine events - mirror CopyJournalEventType's Copied/Rejected/PartiallyClosed/Closed
+        // naming exactly.
+        /// <summary>An Open signal correlated to no existing SignalPosition, so a new one was created.</summary>
+        PositionOpened,
+        /// <summary>SignalCorrelator matched a Close/PartialClose/ModifyTpSl signal to exactly one open
+        /// SignalPosition (either via RefSourceRef or the youngest-open-position fallback).</summary>
+        PositionMatched,
+        /// <summary>SignalCorrelator found 2+ open SignalPositions matching a signal's fallback criteria -
+        /// never auto-resolved, logged as a Warning with the candidate list.</summary>
+        CorrelationAmbiguous,
+        /// <summary>SignalCorrelator found no open SignalPosition matching a Close/PartialClose/ModifyTpSl
+        /// signal (neither its RefSourceRef nor the fallback criteria) - the signal is dropped.</summary>
+        CorrelationNoMatch,
+        /// <summary>A SignalTradeExecutor step placed a real Child-side order for a signal on one link.</summary>
+        TradeOpened,
+        /// <summary>Signal-side counterpart to CopyJournalEventType.PartiallyClosed.</summary>
+        TradePartiallyClosed,
+        TradeClosed,
+        TpSlModified,
+        Error
     }
 }

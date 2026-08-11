@@ -40,6 +40,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 services.AddSingleton<VolumeCalculator>();
                 services.AddSingleton<IEmailSender, NoOpEmailSender>();
                 services.AddSingleton<ITelegramNotifier, NoOpTelegramNotifier>();
+                services.AddScoped<PositionCloseNotifier>();
                 services.AddScoped<CopyTradeExecutor>();
 
                 ExchangeState = exchangeState ?? new FakeExchangeState();

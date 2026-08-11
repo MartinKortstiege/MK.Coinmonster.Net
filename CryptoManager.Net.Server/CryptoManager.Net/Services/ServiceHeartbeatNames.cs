@@ -6,6 +6,7 @@ namespace CryptoManager.Net.Services
     public static class ServiceHeartbeatNames
     {
         public const string CopyEngine = "CopyEngineService";
+        public const string SignalEngine = "SignalEngineService";
         public const string EquityGuard = "EquityGuardService";
         public const string MasterTracker = "MasterTrackerService";
         public const string PositionReconciliation = "PositionReconciliationService";

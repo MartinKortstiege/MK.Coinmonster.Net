@@ -19,9 +19,9 @@ namespace CryptoManager.Net.Signals
             _telegram = telegram;
         }
 
-        public async Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default)
+        public async Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default, int? signalTradeId = null)
         {
-            await _inner.LogAsync(userId, signalSourceId, signalGroupId, level, eventType, before, after, ct);
+            await _inner.LogAsync(userId, signalSourceId, signalGroupId, level, eventType, before, after, ct, signalTradeId);
 
             if (level < SignalJournalLevel.Warning)
                 return;

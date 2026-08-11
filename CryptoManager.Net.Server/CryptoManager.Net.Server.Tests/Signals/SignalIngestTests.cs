@@ -26,7 +26,7 @@ namespace CryptoManager.Net.Server.Tests.Signals
         {
             public List<SignalJournalLevel> LoggedLevels { get; } = [];
 
-            public Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default)
+            public Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default, int? signalTradeId = null)
             {
                 LoggedLevels.Add(level);
                 return Task.CompletedTask;

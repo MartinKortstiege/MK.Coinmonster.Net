@@ -19,13 +19,14 @@ namespace CryptoManager.Net.Signals
             _dbContext = dbContext;
         }
 
-        public async Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default)
+        public async Task LogAsync(int userId, int? signalSourceId, int? signalGroupId, SignalJournalLevel level, SignalJournalEventType eventType, object? before, object? after, CancellationToken ct = default, int? signalTradeId = null)
         {
             var entry = new SignalJournalEntry
             {
                 UserId = userId,
                 SignalSourceId = signalSourceId,
                 SignalGroupId = signalGroupId,
+                SignalTradeId = signalTradeId,
                 Timestamp = DateTime.UtcNow,
                 Level = level,
                 EventType = eventType,

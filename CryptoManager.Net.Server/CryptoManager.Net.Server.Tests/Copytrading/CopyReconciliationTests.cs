@@ -30,7 +30,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var clientFactory = new FakeChildTradingClientFactory(new FakeExchangeState());
             var feeClient = new FakeCopyFeeHistoryClient();
             var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
-            var executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new NoOpEmailSender(), new NoOpTelegramNotifier());
+            var executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new PositionCloseNotifier(dbContext, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance));
             var controller = new CopyController(
                 NullLogger<CopyController>.Instance,
                 dbContext,

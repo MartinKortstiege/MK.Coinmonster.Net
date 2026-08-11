@@ -40,6 +40,8 @@ namespace CryptoManager.Net.Database
         public DbSet<SignalGroup> SignalGroups { get; set; }
         public DbSet<SignalLink> SignalLinks { get; set; }
         public DbSet<SignalLinkSymbolBlock> SignalLinkSymbolBlocks { get; set; }
+        public DbSet<SignalPosition> SignalPositions { get; set; }
+        public DbSet<SignalTrade> SignalTrades { get; set; }
 
         protected TrackerContext()
         {
@@ -184,6 +186,30 @@ namespace CryptoManager.Net.Database
                 .WithMany()
                 .HasForeignKey(x => x.SignalGroupId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalPosition>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalTrade>()
+                .HasOne(x => x.SignalLink)
+                .WithMany()
+                .HasForeignKey(x => x.SignalLinkId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalTrade>()
+                .HasOne(x => x.SignalPosition)
+                .WithMany(x => x.Trades)
+                .HasForeignKey(x => x.SignalPositionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalTrade)
+                .WithMany(x => x.JournalEntries)
+                .HasForeignKey(x => x.SignalTradeId)
+                .OnDelete(DeleteBehavior.Restrict);
         }
     }
 }
