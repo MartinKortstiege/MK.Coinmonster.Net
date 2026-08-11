@@ -19,7 +19,10 @@ namespace CryptoManager.Net.Signals
         NoMatch
     }
 
-    public record CorrelationResult(CorrelationOutcome Outcome, SignalPosition? Position, IReadOnlyList<SignalPosition>? Candidates = null);
+    /// <summary>EffectiveSignal (TG-4) is `signal` itself unless MatchedPosition's Symbol/Side inheritance
+    /// applied (see Correlate's doc comment) - callers should use THIS, not the original signal, once
+    /// correlation has run.</summary>
+    public record CorrelationResult(CorrelationOutcome Outcome, SignalPosition? Position, Signal EffectiveSignal, IReadOnlyList<SignalPosition>? Candidates = null);
 
     /// <summary>Matches a Close/PartialClose/ModifyTpSl signal back to the open SignalPosition its Open
     /// created - pure function, no DB access itself (SignalEngineService's group worker queries the open
@@ -33,7 +36,7 @@ namespace CryptoManager.Net.Signals
         public static CorrelationResult Correlate(Signal signal, IReadOnlyList<SignalPosition> openPositionsInGroup)
         {
             if (signal.Action == SignalAction.Open)
-                return new CorrelationResult(CorrelationOutcome.NewPosition, null);
+                return new CorrelationResult(CorrelationOutcome.NewPosition, null, signal);
 
             // An explicit reference always wins and never falls back to fuzzy matching - a reference to a
             // position that isn't (or is no longer) open is a real NoMatch, not an invitation to guess.
@@ -41,14 +44,14 @@ namespace CryptoManager.Net.Signals
             {
                 var byRef = openPositionsInGroup.FirstOrDefault(p => p.OpenSourceRef == signal.RefSourceRef);
                 return byRef != null
-                    ? new CorrelationResult(CorrelationOutcome.MatchedPosition, byRef)
-                    : new CorrelationResult(CorrelationOutcome.NoMatch, null);
+                    ? new CorrelationResult(CorrelationOutcome.MatchedPosition, byRef, InheritSymbolAndSide(signal, byRef))
+                    : new CorrelationResult(CorrelationOutcome.NoMatch, null, signal);
             }
 
             // No reference at all (e.g. a bare "Close BTCUSDT" with no reply-to) - fall back to matching on
             // (Symbol, Side). Without even a Symbol/Side to search on there is nothing left to try.
             if (signal.Symbol == null || signal.Side == null)
-                return new CorrelationResult(CorrelationOutcome.NoMatch, null);
+                return new CorrelationResult(CorrelationOutcome.NoMatch, null, signal);
 
             var candidates = openPositionsInGroup
                 .Where(p => p.Symbol == signal.Symbol && p.Side == signal.Side)
@@ -59,10 +62,24 @@ namespace CryptoManager.Net.Signals
             // "signals are never executed best-effort" principle.
             return candidates.Count switch
             {
-                0 => new CorrelationResult(CorrelationOutcome.NoMatch, null),
-                1 => new CorrelationResult(CorrelationOutcome.MatchedPosition, candidates[0]),
-                _ => new CorrelationResult(CorrelationOutcome.Ambiguous, null, candidates)
+                0 => new CorrelationResult(CorrelationOutcome.NoMatch, null, signal),
+                // Signal.Symbol/Side are already non-null here (checked above) - InheritSymbolAndSide is a
+                // no-op, but reused anyway so every MatchedPosition branch goes through the same path.
+                1 => new CorrelationResult(CorrelationOutcome.MatchedPosition, candidates[0], InheritSymbolAndSide(signal, candidates[0])),
+                _ => new CorrelationResult(CorrelationOutcome.Ambiguous, null, signal, candidates)
             };
         }
+
+        /// <summary>TG-4 "Symbol-Erbschaft": a Close/Modify signal with no Symbol/Side in its own text (e.g. a
+        /// bare "Close" Telegram reply) inherits both from the SignalPosition its RefSourceRef/fallback match
+        /// already resolved to - source-neutral (any ISignalSource that sets RefSourceRef without a Symbol
+        /// benefits, not just Telegram). Purely a consistency measure for the Signal object itself (journal
+        /// entries, future consumers) - execution never needed this, since SignalTradeExecutor's Close/
+        /// PartialClose/ModifyTpSl handlers already resolve everything from the matched SignalPosition/
+        /// SignalTrade, never from signal.Symbol/Side.</summary>
+        private static Signal InheritSymbolAndSide(Signal signal, SignalPosition position)
+            => signal.Symbol != null && signal.Side != null
+                ? signal
+                : signal with { Symbol = signal.Symbol ?? position.Symbol, Side = signal.Side ?? position.Side };
     }
 }

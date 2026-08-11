@@ -115,5 +115,98 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(partialClose.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
             Assert.That(modifyTpSl.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
         }
+
+        // TG-4: EffectiveSignal / Symbol-Erbschaft coverage.
+
+        [Test]
+        public void Correlate_RefMatchWithNoSymbolOrSide_EffectiveSignalInheritsFromPosition()
+        {
+            var position = MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, RefSourceRef = "ref-1", SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
+            Assert.That(result.EffectiveSignal.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(result.EffectiveSignal.Side, Is.EqualTo(SharedPositionSide.Long));
+            Assert.That(result.EffectiveSignal.SourceRef, Is.EqualTo("ref-2"), "every other field is untouched");
+        }
+
+        [Test]
+        public void Correlate_RefMatchWithSymbolAlreadyPresent_EffectiveSignalIsUnchanged()
+        {
+            var position = MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, RefSourceRef = "ref-1", Symbol = "ETHUSDT", Side = SharedPositionSide.Short, SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
+            Assert.That(result.EffectiveSignal, Is.SameAs(signal), "a signal that already carries Symbol/Side is never rewritten, even if it disagrees with the matched position");
+        }
+
+        [Test]
+        public void Correlate_FallbackMatchExactlyOneCandidate_EffectiveSignalIsUnchanged()
+        {
+            var position = MakePosition(1, "ETHUSDT", SharedPositionSide.Short, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "ETHUSDT", Side = SharedPositionSide.Short, SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
+            Assert.That(result.EffectiveSignal, Is.SameAs(signal), "Symbol/Side were already required to reach the fallback match at all - nothing to inherit");
+        }
+
+        [Test]
+        public void Correlate_Ambiguous_EffectiveSignalIsTheOriginalSignal()
+        {
+            var position1 = MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1");
+            var position2 = MakePosition(2, "BTCUSDT", SharedPositionSide.Long, "ref-2");
+            var openPositions = new List<SignalPosition> { position1, position2 };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, SourceRef = "ref-3" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.Ambiguous));
+            Assert.That(result.EffectiveSignal, Is.SameAs(signal), "no single position to inherit from when ambiguous");
+        }
+
+        [Test]
+        public void Correlate_NoMatch_EffectiveSignalIsTheOriginalSignal()
+        {
+            var openPositions = new List<SignalPosition> { MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1") };
+            var signal = new Signal { Action = SignalAction.Close, RefSourceRef = "does-not-exist", SourceRef = "ref-3" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.NoMatch));
+            Assert.That(result.EffectiveSignal, Is.SameAs(signal));
+        }
+
+        [Test]
+        public void Correlate_OpenAction_EffectiveSignalIsTheOriginalSignal()
+        {
+            var signal = new Signal { Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, SourceRef = "ref-1" };
+
+            var result = SignalCorrelator.Correlate(signal, new List<SignalPosition>());
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.NewPosition));
+            Assert.That(result.EffectiveSignal, Is.SameAs(signal));
+        }
+
+        [Test]
+        public void Correlate_RefMatchWithOnlySideMissing_InheritsOnlySide()
+        {
+            var position = MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, RefSourceRef = "ref-1", Symbol = "BTCUSDT", SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions);
+
+            Assert.That(result.EffectiveSignal.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(result.EffectiveSignal.Side, Is.EqualTo(SharedPositionSide.Long));
+        }
     }
 }

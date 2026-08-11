@@ -119,6 +119,41 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>SignalReconciliationService found the Child position for an open SignalTrade already
         /// gone (closed via the dashboard, manually on the exchange, or a missed close signal) and marked
         /// the row Closed as pure bookkeeping - no order was placed.</summary>
-        BookkeepingClosed
+        BookkeepingClosed,
+
+        // TG-2 Telegram ingest events - no real Signal/Action exists yet (T3's free-text parser doesn't
+        // exist), so every non-stale, non-edit message lands as Unparsed rather than becoming an executable
+        // signal. See TelegramSignalSource's own doc comment.
+        /// <summary>A Telegram message/channel_post was received, deduped, and passed the freshness check,
+        /// but there is no parser yet (T3) to turn it into an executable Signal - journaled with its raw
+        /// text for visibility/future manual takeover, no SignalTrade/SignalPosition involved.</summary>
+        Unparsed,
+        /// <summary>A Telegram message arrived older than the source's configured freshness window - never
+        /// journaled as Unparsed, never executed (a late-arriving old signal is more dangerous than a
+        /// dropped one).</summary>
+        StaleSignal,
+        /// <summary>A Telegram message was edited after receipt (edited_message/edited_channel_post) - purely
+        /// informational, never triggers an automatic Modify. Shares the original message's SourceRef
+        /// ({ChatId}:{MessageId}), so the Signal-Feed shows it right next to the original Unparsed entry.</summary>
+        Edited,
+        /// <summary>A Telegram source's shared poll loop hit its 3rd consecutive non-auth failure - Status
+        /// set to Degraded. Recovers to SourcePollRecovered on the next successful poll.</summary>
+        SourcePollDegraded,
+        SourcePollRecovered,
+
+        // TG-4 ambiguous-correlation approval events - mirror ApprovalPending/ApprovalGranted/
+        // ApprovalRejected/ApprovalExpired's naming exactly (see SignalCorrelationPendingApproval).
+        /// <summary>An ambiguous Close/PartialClose/ModifyTpSl correlation (2+ candidate SignalPositions, no
+        /// RefSourceRef) was deferred as a SignalCorrelationPendingApproval instead of just journaled, because
+        /// the group has at least one enabled SignalLink with ApprovalRequired=true.</summary>
+        CorrelationApprovalPending,
+        /// <summary>A human picked a candidate SignalPosition for a pending ambiguous correlation - the signal
+        /// was dispatched to every enabled link against that position.</summary>
+        CorrelationApprovalResolved,
+        /// <summary>A human dismissed a pending ambiguous correlation outright - never executed.</summary>
+        CorrelationApprovalRejected,
+        /// <summary>SignalApprovalTimeoutService expired a still-Pending ambiguous-correlation approval past
+        /// its ExpiresAt - never executed.</summary>
+        CorrelationApprovalExpired
     }
 }

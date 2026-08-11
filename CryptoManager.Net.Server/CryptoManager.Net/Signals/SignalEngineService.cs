@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
 using System.Threading.Channels;
 
 namespace CryptoManager.Net.Signals
@@ -31,6 +32,7 @@ namespace CryptoManager.Net.Signals
         private readonly IServiceHeartbeatTracker _heartbeatTracker;
         private readonly TimeSpan _eventProcessingTimeout;
         private readonly TimeSpan _readHeartbeatTimeout;
+        private readonly int _correlationApprovalTimeoutMinutes;
 
         // Touched only from ExecuteAsync's single loop - no locking needed, same reasoning as
         // CopyEngineService._groupChannels/_groupWorkers.
@@ -52,6 +54,9 @@ namespace CryptoManager.Net.Signals
             _heartbeatTracker = heartbeatTracker;
             _eventProcessingTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("SignalTrading:EventProcessingTimeoutSeconds") ?? 60);
             _readHeartbeatTimeout = TimeSpan.FromSeconds(configuration.GetValue<int?>("SignalTrading:ReadHeartbeatTimeoutSeconds") ?? 30);
+            // TG-4: same config key ST-5's Open-signal approval flow already uses (SignalTradeExecutor.
+            // DeferForApprovalAsync) - no separate timeout knob for an ambiguous-correlation approval.
+            _correlationApprovalTimeoutMinutes = configuration.GetValue<int?>("SignalTrading:ApprovalTimeoutMinutes") ?? 15;
         }
 
         public async Task ExecuteAsync(CancellationToken ct)
@@ -215,15 +220,16 @@ namespace CryptoManager.Net.Signals
             }
 
             var correlation = SignalCorrelator.Correlate(signal, openPositions);
+            var effectiveSignal = correlation.EffectiveSignal;
             int signalPositionId;
 
             switch (correlation.Outcome)
             {
                 case CorrelationOutcome.NewPosition:
                 {
-                    if (signal.Symbol == null || signal.Side == null)
+                    if (effectiveSignal.Symbol == null || effectiveSignal.Side == null)
                     {
-                        await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Warning, SignalJournalEventType.Rejected, new { Reason = "OpenSignalMissingSymbolOrSide" }, ct);
+                        await LogGroupJournalAsync(groupId, effectiveSignal, SignalJournalLevel.Warning, SignalJournalEventType.Rejected, new { Reason = "OpenSignalMissingSymbolOrSide" }, ct);
                         return;
                     }
 
@@ -231,9 +237,9 @@ namespace CryptoManager.Net.Signals
                     var position = new SignalPosition
                     {
                         SignalGroupId = groupId,
-                        OpenSourceRef = signal.SourceRef,
-                        Symbol = signal.Symbol,
-                        Side = signal.Side.Value,
+                        OpenSourceRef = effectiveSignal.SourceRef,
+                        Symbol = effectiveSignal.Symbol,
+                        Side = effectiveSignal.Side.Value,
                         Status = SignalPositionStatus.Open,
                         OpenedAt = DateTime.UtcNow
                     };
@@ -241,19 +247,19 @@ namespace CryptoManager.Net.Signals
                     await db.SaveChangesAsync(ct);
                     signalPositionId = position.Id;
 
-                    await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Info, SignalJournalEventType.PositionOpened, new { position.Symbol, position.Side, position.OpenSourceRef }, ct);
+                    await LogGroupJournalAsync(groupId, effectiveSignal, SignalJournalLevel.Info, SignalJournalEventType.PositionOpened, new { position.Symbol, position.Side, position.OpenSourceRef }, ct);
                     break;
                 }
 
                 case CorrelationOutcome.MatchedPosition:
                 {
                     signalPositionId = correlation.Position!.Id;
-                    await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Info, SignalJournalEventType.PositionMatched, new { correlation.Position.Symbol, correlation.Position.Side, correlation.Position.OpenSourceRef }, ct);
+                    await LogGroupJournalAsync(groupId, effectiveSignal, SignalJournalLevel.Info, SignalJournalEventType.PositionMatched, new { correlation.Position.Symbol, correlation.Position.Side, correlation.Position.OpenSourceRef }, ct);
 
                     // A Close signal closes the SignalPosition regardless of individual link outcomes below -
                     // each link still independently attempts to close its own SignalTrade (see ST-4 plan's
                     // Design-Entscheidung #4). PartialClose/ModifyTpSl never change the position's own status.
-                    if (signal.Action == SignalAction.Close)
+                    if (effectiveSignal.Action == SignalAction.Close)
                     {
                         using var db = _dbContextFactory.CreateDbContext();
                         var position = await db.SignalPositions.SingleAsync(x => x.Id == signalPositionId, ct);
@@ -265,18 +271,63 @@ namespace CryptoManager.Net.Signals
                 }
 
                 case CorrelationOutcome.Ambiguous:
-                    await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Warning, SignalJournalEventType.CorrelationAmbiguous,
-                        new { Candidates = correlation.Candidates!.Select(x => new { x.Id, x.Symbol, x.Side, x.OpenSourceRef }) }, ct);
+                    await HandleAmbiguousAsync(groupId, effectiveSignal, correlation.Candidates!, ct);
                     return;
 
                 case CorrelationOutcome.NoMatch:
                 default:
-                    await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Info, SignalJournalEventType.CorrelationNoMatch, new { signal.RefSourceRef, signal.Symbol, signal.Side }, ct);
+                    await LogGroupJournalAsync(groupId, effectiveSignal, SignalJournalLevel.Info, SignalJournalEventType.CorrelationNoMatch, new { effectiveSignal.RefSourceRef, effectiveSignal.Symbol, effectiveSignal.Side }, ct);
                     return;
             }
 
-            // Sequential fan-out (not Task.WhenAll), same as CopyEngineService.ProcessEventAsync - each link
-            // gets its own fresh scope, so one link's failure never corrupts state used by the others.
+            await DispatchToLinksAsync(enabledLinkIds, signalPositionId, effectiveSignal, ct);
+        }
+
+        /// <summary>TG-4: an ambiguous correlation (2+ candidate SignalPositions, no RefSourceRef to
+        /// disambiguate) is only ever a dead-end journal warning UNLESS the group has at least one enabled
+        /// SignalLink with ApprovalRequired=true - then it's deferred as a SignalCorrelationPendingApproval
+        /// instead, so a human can pick the right candidate via SignalController's correlation-approvals
+        /// endpoints (resolved by SignalCorrelationApprovalService, not this service - see that class's own
+        /// doc comment for why the resume-and-dispatch logic isn't shared/extracted from here).</summary>
+        private async Task HandleAmbiguousAsync(int groupId, Signal signal, IReadOnlyList<SignalPosition> candidates, CancellationToken ct)
+        {
+            bool anyLinkRequiresApproval;
+            using (var db = _dbContextFactory.CreateDbContext())
+                anyLinkRequiresApproval = await db.SignalLinks.AnyAsync(x => x.SignalGroupId == groupId && x.Enabled && x.ApprovalRequired, ct);
+
+            if (!anyLinkRequiresApproval)
+            {
+                await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Warning, SignalJournalEventType.CorrelationAmbiguous,
+                    new { Candidates = candidates.Select(x => new { x.Id, x.Symbol, x.Side, x.OpenSourceRef }) }, ct);
+                return;
+            }
+
+            using (var db = _dbContextFactory.CreateDbContext())
+            {
+                var pending = new SignalCorrelationPendingApproval
+                {
+                    SignalGroupId = groupId,
+                    SignalJson = JsonSerializer.Serialize(signal),
+                    CandidatePositionIdsJson = JsonSerializer.Serialize(candidates.Select(x => x.Id)),
+                    Answer = SignalCorrelationPendingApprovalAnswer.Pending,
+                    CreatedAt = DateTime.UtcNow,
+                    ExpiresAt = DateTime.UtcNow.AddMinutes(_correlationApprovalTimeoutMinutes)
+                };
+                db.SignalCorrelationPendingApprovals.Add(pending);
+                await db.SaveChangesAsync(ct);
+
+                await LogGroupJournalAsync(groupId, signal, SignalJournalLevel.Warning, SignalJournalEventType.CorrelationApprovalPending,
+                    new { PendingApprovalId = pending.Id, pending.ExpiresAt, Candidates = candidates.Select(x => new { x.Id, x.Symbol, x.Side, x.OpenSourceRef }) }, ct);
+            }
+        }
+
+        /// <summary>Sequential fan-out (not Task.WhenAll), same as CopyEngineService.ProcessEventAsync - each
+        /// link gets its own fresh scope, so one link's failure never corrupts state used by the others.
+        /// Deliberately private/not reused by SignalCorrelationApprovalService's own candidate-resolution
+        /// dispatch (see that class's own doc comment) - same "duplicate rather than couple the hot path"
+        /// reasoning SignalTradeExecutor already applies to its three CopyTradeExecutor-derived helpers.</summary>
+        private async Task DispatchToLinksAsync(List<int> enabledLinkIds, int signalPositionId, Signal signal, CancellationToken ct)
+        {
             foreach (var linkId in enabledLinkIds)
             {
                 using var scope = _scopeFactory.CreateScope();

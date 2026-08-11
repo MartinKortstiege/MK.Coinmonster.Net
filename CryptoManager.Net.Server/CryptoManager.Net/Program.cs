@@ -173,6 +173,14 @@ builder.Services.AddTransient<ExceptionHandlingMiddleware>();
 // - same "concrete implementations registered individually, one small class does the lookup" shape as
 // DispatchingChildTradingClientFactory above, see SignalSourceDescriptorRegistry's doc comment.
 builder.Services.AddDataProtection();
+// TG-1: Telegram Bot API seam (getMe/getChat/getChatMember/getUpdates) - used by TelegramSignalSourceDescriptor
+// and SignalSourcesController's discover-chats endpoint. AddHttpClient (not AddSingleton) for proper
+// HttpClient lifecycle/socket reuse, same convention as ITelegramNotifier's own registration below.
+builder.Services.AddHttpClient<ITelegramBotApiClient, TelegramBotApiClient>();
+// TG-2: one shared getUpdates loop per bot token, fan-out to every registered SignalSource/chat - see
+// ITelegramPollingCoordinator's own doc comment. Singleton (not a background service itself) - loops start/
+// stop reactively as TelegramSignalSource instances register/unregister via SignalSourceHostService.
+builder.Services.AddSingleton<ITelegramPollingCoordinator, TelegramPollingCoordinator>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, ManualSignalSourceDescriptor>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, TelegramSignalSourceDescriptor>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, TradingViewSignalSourceDescriptor>();
@@ -198,6 +206,10 @@ builder.Services.AddAsSingletonAndBackgroundService<SignalEngineService>();
 // Signal-Trading (ST-5): protection layer - mirrors EquityGuardService's own registration above one-to-one.
 builder.Services.AddAsSingletonAndBackgroundService<SignalGuardService>();
 builder.Services.AddAsSingletonAndBackgroundService<SignalApprovalTimeoutService>();
+
+// Signal-Trading (TG-4): ambiguous-correlation candidate-selection approval, resolved by SignalController's
+// correlation-approvals endpoints.
+builder.Services.AddScoped<SignalCorrelationApprovalService>();
 
 // Signal-Trading (ST-6): reconciliation safety net - mirrors PositionReconciliationService's own registration
 // above, minus IReconciliationTrigger (Signal-Trading has no Master session-reconnect event to hook it to).

@@ -1,7 +1,12 @@
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @using System.Text.Json
 @inject SignalService SignalService
+@inject SignalSourceService SignalSourceService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
 
 <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap" Class="mb-2">
     <MudTextField T="string" Value="_symbolFilter" ValueChanged="@((string v) => _symbolFilter = v)" Placeholder="Filter Symbol" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="min-width:180px;" />
@@ -50,6 +55,24 @@ else
                             <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="display:block; overflow-wrap:anywhere;">@key: @value</MudText>
                         }
                     }
+                    @if (entry.EventType == SignalJournalEventType.Unparsed && _manualSources.Count > 0)
+                    {
+                        <MudStack Row="true" Class="mt-2">
+                            @if (_manualSources.Count == 1)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => TakeOverAsManualSignalAsync(entry, _manualSources[0]))">Take over as manual signal</MudButton>
+                            }
+                            else
+                            {
+                                <MudMenu Label="Take over as manual signal" Size="Size.Small" Variant="Variant.Text">
+                                    @foreach (var src in _manualSources)
+                                    {
+                                        <MudMenuItem OnClick="@(() => TakeOverAsManualSignalAsync(entry, src))">@src.Label</MudMenuItem>
+                                    }
+                                </MudMenu>
+                            }
+                        </MudStack>
+                    }
                 </ChildContent>
             </MudExpansionPanel>
         }
@@ -79,12 +102,64 @@ else
     private DateTime? _fromDate;
     private DateTime? _toDate;
 
+    private List<ApiSignalSource> _manualSources = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Loaded once (not per group) - drives whether/how the Unparsed-row "take over" action renders
+        // (TG-3 AC #3): hidden with no Manual source to take over into, a single click when there's exactly
+        // one, a picker menu otherwise.
+        await SignalSourceService.GetSignalSourcesAsync(
+            data => { _manualSources = data.Where(x => x.SourceType == "Manual").ToList(); return Task.CompletedTask; },
+            _ => Task.CompletedTask);
+    }
+
     protected override async Task OnParametersSetAsync()
     {
         if (GroupId != _loadedForGroupId)
         {
             _loadedForGroupId = GroupId;
             await ApplyFiltersAsync();
+        }
+    }
+
+    private async Task TakeOverAsManualSignalAsync(ApiSignalJournalEntry entry, ApiSignalSource target)
+    {
+        var result = await DialogService.ShowAsync<PostSignalDialog>("Send test signal", parameters: new DialogParameters<PostSignalDialog>
+        {
+            { x => x.SourceLabel, target.Label },
+            { x => x.RawTextReference, ExtractRawText(entry.MessageJson) }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (PostManualSignalRequest)data.Data!;
+        await SignalSourceService.PostManualSignalAsync(
+            () => { Snackbar.Add("Signal sent", Severity.Success); return Task.CompletedTask; },
+            null,
+            target.Id,
+            request);
+    }
+
+    // Mirrors the server's SignalSourcesController.ExtractMessageText - Unparsed's After carries "Text",
+    // Received's After carries "RawPayload" (different producers, see TelegramSignalSource/SignalIngestGate).
+    private static string ExtractRawText(string messageJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(messageJson);
+            if (!doc.RootElement.TryGetProperty("After", out var after) || after.ValueKind != JsonValueKind.Object)
+                return "";
+            if (after.TryGetProperty("Text", out var text) && text.ValueKind == JsonValueKind.String)
+                return text.GetString() ?? "";
+            if (after.TryGetProperty("RawPayload", out var raw) && raw.ValueKind == JsonValueKind.String)
+                return raw.GetString() ?? "";
+            return "";
+        }
+        catch (JsonException)
+        {
+            return "";
         }
     }
 

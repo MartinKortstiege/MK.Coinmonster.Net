@@ -3,28 +3,44 @@ using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Publish;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace CryptoManager.Net.Signals
 {
     /// <summary>Starts/stops one ISignalSource instance per enabled SignalSource row, reconciling against the
     /// DB on a fixed interval (mirrors EquityGuardService's own sweep-loop shape: IDbContextFactory for reads/
-    /// writes since this is a singleton background service and TrackerContext is scoped). Today only
-    /// SourceType.Manual has a real runtime instance (ManualSignalSource, a trivial no-op - see its own doc
-    /// comment) - Telegram/TradingView sources are left alone (not started, Status untouched) until their own
-    /// stories (T2/V1) add real implementations; this loop already has everything needed to pick them up once
-    /// they exist.</summary>
+    /// writes since this is a singleton background service and TrackerContext is scoped). Manual sources get
+    /// a trivial no-op instance (ManualSignalSource); Telegram sources (TG-2) get a real TelegramSignalSource
+    /// wired to the shared ITelegramPollingCoordinator - its config (token/chat/freshness window) is
+    /// resolved/decrypted here, once, at start time. TradingView is left alone (not started, Status
+    /// untouched) until its own story (V1) adds a real implementation.</summary>
     public class SignalSourceHostService : IBackgroundService
     {
         private readonly ILogger<SignalSourceHostService> _logger;
         private readonly IDbContextFactory<TrackerContext> _dbContextFactory;
+        private readonly ITelegramPollingCoordinator _telegramPollingCoordinator;
+        private readonly ITelegramBotApiClient _telegramApiClient;
+        private readonly ISignalSourceDescriptorRegistry _descriptorRegistry;
+        private readonly SignalSourceConfigProtector _protector;
+        private readonly IServiceScopeFactory _scopeFactory;
+        private readonly ILoggerFactory _loggerFactory;
         private readonly TimeSpan _interval;
         private readonly Dictionary<int, ISignalSource> _running = new();
 
-        public SignalSourceHostService(ILogger<SignalSourceHostService> logger, IDbContextFactory<TrackerContext> dbContextFactory, IConfiguration configuration)
+        public SignalSourceHostService(
+            ILogger<SignalSourceHostService> logger, IDbContextFactory<TrackerContext> dbContextFactory, IConfiguration configuration,
+            ITelegramPollingCoordinator telegramPollingCoordinator, ITelegramBotApiClient telegramApiClient,
+            ISignalSourceDescriptorRegistry descriptorRegistry, SignalSourceConfigProtector protector, IServiceScopeFactory scopeFactory, ILoggerFactory loggerFactory)
         {
             _logger = logger;
             _dbContextFactory = dbContextFactory;
+            _telegramPollingCoordinator = telegramPollingCoordinator;
+            _telegramApiClient = telegramApiClient;
+            _descriptorRegistry = descriptorRegistry;
+            _protector = protector;
+            _scopeFactory = scopeFactory;
+            _loggerFactory = loggerFactory;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Signals:SourceReconcileIntervalSeconds") ?? 30);
         }
 
@@ -72,13 +88,21 @@ namespace CryptoManager.Net.Signals
             foreach (var id in _running.Keys.Where(x => !enabledIds.Contains(x)).ToList())
                 await StopAndRemoveAsync(id);
 
-            foreach (var source in enabledSources.Where(x => x.SourceType == SignalSourceType.Manual && !_running.ContainsKey(x.Id)))
+            foreach (var source in enabledSources.Where(x => x.SourceType is SignalSourceType.Manual or SignalSourceType.Telegram && !_running.ContainsKey(x.Id)))
                 await StartAsync(source, ct);
         }
 
         private async Task StartAsync(SignalSource source, CancellationToken ct)
         {
-            var instance = new ManualSignalSource(source.Id);
+            ISignalSource? instance = source.SourceType switch
+            {
+                SignalSourceType.Manual => new ManualSignalSource(source.Id),
+                SignalSourceType.Telegram => BuildTelegramSignalSource(source),
+                _ => null
+            };
+            if (instance == null)
+                return;
+
             var (success, error) = await instance.StartAsync(ct);
 
             using var db = _dbContextFactory.CreateDbContext();
@@ -100,6 +124,30 @@ namespace CryptoManager.Net.Signals
             }
             tracked.LastActivityAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
+        }
+
+        /// <summary>Returns null (nothing started, Status left untouched) while the source's chat-setup
+        /// assistant hasn't run yet (ChatId empty - TG-1 AC #1's expected intermediate state, driven by
+        /// SignalSourcesController's own one-shot discover-chats endpoint, not this host service) or the
+        /// ChatId isn't parseable. A missing/invalid bot token is NOT special-cased here - the constructed
+        /// instance's own StartAsync (a real getMe call) surfaces that as a normal Error, same as any other
+        /// source-type failure path below.</summary>
+        private TelegramSignalSource? BuildTelegramSignalSource(SignalSource source)
+        {
+            var descriptor = (TelegramSignalSourceDescriptor)_descriptorRegistry.Get(SignalSourceType.Telegram);
+            var config = _protector.Decrypt(descriptor, source.ConfigJson);
+
+            var chatIdRaw = config.GetValueOrDefault(TelegramSignalSourceDescriptor.FieldChatId, "");
+            if (!long.TryParse(chatIdRaw, out var chatId))
+                return null;
+
+            var token = descriptor.ResolveToken(config) ?? "";
+            var freshnessWindow = TelegramSignalSourceDescriptor.ResolveFreshnessWindow(config);
+            var normalizationRules = TelegramNormalizationRules.Parse(config);
+
+            return new TelegramSignalSource(
+                source.Id, source.UserId, chatId, token, freshnessWindow, normalizationRules,
+                _telegramPollingCoordinator, _telegramApiClient, _scopeFactory, _loggerFactory.CreateLogger<TelegramSignalSource>());
         }
 
         private async Task StopAndRemoveAsync(int id)

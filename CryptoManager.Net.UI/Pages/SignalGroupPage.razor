@@ -131,6 +131,43 @@
         </MudTable>
     </MudPaper>
 
+    <MudPaper Class="pa-4 mb-4">
+        <MudTable T="ApiSignalCorrelationPendingApproval" Items="_correlationApprovals">
+            <ToolBarContent>
+                <MudText Typo="Typo.h6">Ambiguous correlations</MudText>
+                <MudSpacer />
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Multiple open positions matched a Close/Modify signal - pick which one it acts on</MudText>
+            </ToolBarContent>
+            <HeaderContent>
+                <MudTh>Action</MudTh>
+                <MudTh>Candidate</MudTh>
+                <MudTh>Expires</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Action">@context.Action @(context.Symbol != null ? $"({context.Symbol})" : "")</MudTd>
+                <MudTd DataLabel="Candidate">
+                    <MudSelect T="int?" Value="@GetSelectedCandidate(context)" ValueChanged="@((int? v) => SetSelectedCandidate(context, v))" Placeholder="Select position">
+                        @foreach (var candidate in context.Candidates)
+                        {
+                            <MudSelectItem T="int?" Value="candidate.SignalPositionId">@candidate.Symbol / @candidate.Side / @candidate.OpenSourceRef (opened @candidate.OpenedAt.ToLocalTime().ToString("g"))</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudTd>
+                <MudTd DataLabel="Expires">@context.ExpiresAt.ToLocalTime().ToString("g")</MudTd>
+                <MudTd Style="text-align:right">
+                    <MudStack Row="true" Justify="Justify.FlexEnd">
+                        <MudButton Color="Color.Success" Disabled="@(GetSelectedCandidate(context) == null)" OnClick="() => ResolveCorrelationAsync(context)">Resolve</MudButton>
+                        <MudButton Color="Color.Error" OnClick="() => RejectCorrelationAsync(context)">Reject</MudButton>
+                    </MudStack>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>No ambiguous correlations</MudText>
+            </NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
     <MudPaper Class="pa-4">
         <MudText Typo="Typo.h6" Class="mb-2">Signal feed</MudText>
         <SignalFeedTable GroupId="GroupId" />
@@ -147,6 +184,8 @@ else if (_connectionIssues)
 
     private ApiSignalGroupDetails? _group;
     private List<ApiSignalPendingApproval> _pendingApprovals = new();
+    private List<ApiSignalCorrelationPendingApproval> _correlationApprovals = new();
+    private readonly Dictionary<int, int?> _selectedCandidateByApprovalId = new();
     private bool _connectionIssues;
     private List<BreadcrumbItem> _breadcrumbs = new();
 
@@ -154,6 +193,7 @@ else if (_connectionIssues)
     {
         await LoadGroupAsync();
         await LoadPendingApprovalsAsync();
+        await LoadCorrelationApprovalsAsync();
 
         _breadcrumbs = new List<BreadcrumbItem>
         {
@@ -360,6 +400,48 @@ else if (_connectionIssues)
         {
             Snackbar.Add($"{approval.Symbol}: Open abgelehnt", Severity.Success);
             await LoadPendingApprovalsAsync();
+        }, null, GroupId, approval.Id);
+    }
+
+    private async Task LoadCorrelationApprovalsAsync()
+    {
+        await SignalService.GetCorrelationApprovalsAsync(
+            data =>
+            {
+                _correlationApprovals = data.ToList();
+                return Task.CompletedTask;
+            },
+            null,
+            GroupId);
+    }
+
+    private int? GetSelectedCandidate(ApiSignalCorrelationPendingApproval approval)
+        => _selectedCandidateByApprovalId.GetValueOrDefault(approval.Id);
+
+    private void SetSelectedCandidate(ApiSignalCorrelationPendingApproval approval, int? selectedPositionId)
+        => _selectedCandidateByApprovalId[approval.Id] = selectedPositionId;
+
+    private async Task ResolveCorrelationAsync(ApiSignalCorrelationPendingApproval approval)
+    {
+        var selected = GetSelectedCandidate(approval);
+        if (selected == null)
+            return;
+
+        await SignalService.ResolveCorrelationApprovalAsync(async () =>
+        {
+            Snackbar.Add($"{approval.Action}: Kandidat übernommen", Severity.Success);
+            _selectedCandidateByApprovalId.Remove(approval.Id);
+            await LoadCorrelationApprovalsAsync();
+        }, null, GroupId, approval.Id, new ResolveSignalCorrelationApprovalRequest { SelectedSignalPositionId = selected.Value });
+    }
+
+    private async Task RejectCorrelationAsync(ApiSignalCorrelationPendingApproval approval)
+    {
+        await SignalService.RejectCorrelationApprovalAsync(async () =>
+        {
+            Snackbar.Add($"{approval.Action}: verworfen", Severity.Success);
+            _selectedCandidateByApprovalId.Remove(approval.Id);
+            await LoadCorrelationApprovalsAsync();
         }, null, GroupId, approval.Id);
     }
 }

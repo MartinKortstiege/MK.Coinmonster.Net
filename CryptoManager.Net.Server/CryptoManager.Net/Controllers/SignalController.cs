@@ -10,6 +10,7 @@ using CryptoManager.Net.Models.Response;
 using CryptoManager.Net.Signals;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Controllers
 {
@@ -27,17 +28,19 @@ namespace CryptoManager.Net.Controllers
         private readonly IAccountResolver _accountResolver;
         private readonly ISignalJournal _journal;
         private readonly SignalTradeExecutor _executor;
+        private readonly SignalCorrelationApprovalService _correlationApprovalService;
         private readonly IChildTradingClientFactory _clientFactory;
         private readonly ICopyFeeHistoryClient _feeHistoryClient;
 
         public SignalController(
             ILogger<SignalController> logger, TrackerContext dbContext, IAccountResolver accountResolver, ISignalJournal journal, SignalTradeExecutor executor,
-            IChildTradingClientFactory clientFactory, ICopyFeeHistoryClient feeHistoryClient) : base(dbContext)
+            SignalCorrelationApprovalService correlationApprovalService, IChildTradingClientFactory clientFactory, ICopyFeeHistoryClient feeHistoryClient) : base(dbContext)
         {
             _logger = logger;
             _accountResolver = accountResolver;
             _journal = journal;
             _executor = executor;
+            _correlationApprovalService = correlationApprovalService;
             _clientFactory = clientFactory;
             _feeHistoryClient = feeHistoryClient;
         }
@@ -402,6 +405,89 @@ namespace CryptoManager.Net.Controllers
             {
                 PendingApprovalActionResult.NotFound => ApiResult.Error(ApiErrors.SignalPendingApprovalNotFound),
                 PendingApprovalActionResult.AlreadyAnswered => ApiResult.Error(ApiErrors.SignalPendingApprovalAlreadyAnswered),
+                _ => ApiResult.Ok()
+            };
+        }
+
+        /// <summary>TG-4: ambiguous Close/PartialClose/ModifyTpSl correlations awaiting a human's candidate
+        /// pick - only ever created when the group has an ApprovalRequired link (see
+        /// SignalEngineService.ProcessSignalAsync's Ambiguous branch); a plain Ambiguous correlation without
+        /// approval mode never shows up here, only in the journal.</summary>
+        [HttpGet("groups/{id}/correlation-approvals")]
+        public async Task<ApiResult<IEnumerable<ApiSignalCorrelationPendingApproval>>> ListCorrelationApprovalsAsync(int id)
+        {
+            var group = await _dbContext.SignalGroups.Where(x => x.UserId == UserId && x.Id == id).SingleOrDefaultAsync();
+            if (group == null)
+                return ApiResult<IEnumerable<ApiSignalCorrelationPendingApproval>>.Error(ApiErrors.SignalGroupNotFound);
+
+            var pending = await _dbContext.SignalCorrelationPendingApprovals
+                .Where(x => x.SignalGroupId == id && x.Answer == SignalCorrelationPendingApprovalAnswer.Pending)
+                .AsNoTracking()
+                .ToListAsync();
+
+            var result = new List<ApiSignalCorrelationPendingApproval>();
+            foreach (var p in pending)
+            {
+                var candidateIds = JsonSerializer.Deserialize<List<int>>(p.CandidatePositionIdsJson) ?? [];
+                var positions = await _dbContext.SignalPositions.Where(x => candidateIds.Contains(x.Id)).AsNoTracking().ToListAsync();
+                var signal = JsonSerializer.Deserialize<Signal>(p.SignalJson)!;
+
+                result.Add(new ApiSignalCorrelationPendingApproval
+                {
+                    Id = p.Id,
+                    SignalGroupId = p.SignalGroupId,
+                    Action = signal.Action.ToString(),
+                    Symbol = signal.Symbol,
+                    RefSourceRef = signal.RefSourceRef,
+                    CreatedAt = p.CreatedAt,
+                    ExpiresAt = p.ExpiresAt,
+                    Candidates = positions.Select(x => new ApiSignalPositionCandidate
+                    {
+                        SignalPositionId = x.Id,
+                        Symbol = x.Symbol,
+                        Side = x.Side,
+                        OpenSourceRef = x.OpenSourceRef,
+                        OpenedAt = x.OpenedAt
+                    }).ToList()
+                });
+            }
+
+            return ApiResult<IEnumerable<ApiSignalCorrelationPendingApproval>>.Ok(result);
+        }
+
+        [HttpPost("groups/{id}/correlation-approvals/{approvalId}/resolve")]
+        public async Task<ApiResult> ResolveCorrelationApprovalAsync(int id, int approvalId, ResolveSignalCorrelationApprovalRequest request)
+        {
+            var owned = await _dbContext.SignalCorrelationPendingApprovals.AnyAsync(x => x.Id == approvalId && x.SignalGroupId == id && x.SignalGroup.UserId == UserId);
+            if (!owned)
+                return ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalNotFound);
+
+            // Deliberately not HttpContext.RequestAborted - places real orders, same reasoning as
+            // ApprovePendingApprovalAsync/PanicAsync.
+            var result = await _correlationApprovalService.ResolveAsync(approvalId, request.SelectedSignalPositionId, CancellationToken.None);
+            return result switch
+            {
+                CorrelationApprovalActionResult.NotFound => ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalNotFound),
+                CorrelationApprovalActionResult.AlreadyAnswered => ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalAlreadyAnswered),
+                CorrelationApprovalActionResult.InvalidCandidate => ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalInvalidCandidate),
+                _ => ApiResult.Ok()
+            };
+        }
+
+        [HttpPost("groups/{id}/correlation-approvals/{approvalId}/reject")]
+        public async Task<ApiResult> RejectCorrelationApprovalAsync(int id, int approvalId)
+        {
+            var owned = await _dbContext.SignalCorrelationPendingApprovals.AnyAsync(x => x.Id == approvalId && x.SignalGroupId == id && x.SignalGroup.UserId == UserId);
+            if (!owned)
+                return ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalNotFound);
+
+            // Unlike ResolveCorrelationApprovalAsync, this never touches the exchange - safe to cancel on
+            // client disconnect.
+            var result = await _correlationApprovalService.RejectAsync(approvalId, HttpContext.RequestAborted);
+            return result switch
+            {
+                CorrelationApprovalActionResult.NotFound => ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalNotFound),
+                CorrelationApprovalActionResult.AlreadyAnswered => ApiResult.Error(ApiErrors.SignalCorrelationPendingApprovalAlreadyAnswered),
                 _ => ApiResult.Ok()
             };
         }

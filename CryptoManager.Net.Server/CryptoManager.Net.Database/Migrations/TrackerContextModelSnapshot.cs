@@ -768,6 +768,47 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("RefreshTokens");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalCorrelationPendingApproval", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Answer")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("AnsweredAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CandidatePositionIdsJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("SelectedSignalPositionId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SignalGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SignalJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalGroupId");
+
+                    b.ToTable("SignalCorrelationPendingApprovals");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalGroup", b =>
                 {
                     b.Property<int>("Id")
@@ -1401,6 +1442,100 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("SimulatorPositions");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.TelegramParseTemplate", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Order")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Pattern")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SignalSourceId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalSourceId");
+
+                    b.ToTable("TelegramParseTemplates");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.TelegramParserTestCase", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ExpectedResultJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SignalSourceId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalSourceId");
+
+                    b.ToTable("TelegramParserTestCases");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.TelegramPollState", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<long?>("LastUpdateId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("TelegramPollStates");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.User", b =>
                 {
                     b.Property<int>("Id")
@@ -1996,6 +2131,17 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Navigation("SignalSource");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalCorrelationPendingApproval", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalGroup", "SignalGroup")
+                        .WithMany()
+                        .HasForeignKey("SignalGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SignalGroup");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalGroup", b =>
                 {
                     b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
@@ -2182,6 +2328,28 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("UserApiKey");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.TelegramParseTemplate", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
+                        .WithMany()
+                        .HasForeignKey("SignalSourceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SignalSource");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.TelegramParserTestCase", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
+                        .WithMany()
+                        .HasForeignKey("SignalSourceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SignalSource");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.UserApiKey", b =>

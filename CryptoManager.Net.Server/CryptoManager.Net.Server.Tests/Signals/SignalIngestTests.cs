@@ -6,10 +6,12 @@ using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Publish;
 using CryptoManager.Net.Server.Tests.TestUtilities;
 using CryptoManager.Net.Signals;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using System.Threading.Channels;
@@ -159,7 +161,26 @@ namespace CryptoManager.Net.Server.Tests.Signals
                 await db.SaveChangesAsync();
             }
 
-            var host = new SignalSourceHostService(NullLogger<SignalSourceHostService>.Instance, factory, new ConfigurationBuilder().Build());
+            var configuration = new ConfigurationBuilder().Build();
+            var telegramApiClient = new FakeTelegramBotApiClient();
+            // Never actually resolved by this test (the Manual path doesn't touch IServiceScopeFactory at
+            // all - only TelegramSignalSource does) - a throwaway DB name is fine here.
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddDbContext<TrackerContext>(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+            services.AddScoped<ISignalJournal, SignalJournal>();
+            var provider = services.BuildServiceProvider();
+            var descriptorRegistry = new SignalSourceDescriptorRegistry(new ISignalSourceDescriptor[]
+            {
+                new ManualSignalSourceDescriptor(),
+                new TelegramSignalSourceDescriptor(configuration, telegramApiClient),
+                new TradingViewSignalSourceDescriptor()
+            });
+
+            var host = new SignalSourceHostService(NullLogger<SignalSourceHostService>.Instance, factory, configuration,
+                new TelegramPollingCoordinator(NullLogger<TelegramPollingCoordinator>.Instance, configuration, factory, telegramApiClient),
+                telegramApiClient, descriptorRegistry, new SignalSourceConfigProtector(new EphemeralDataProtectionProvider()),
+                provider.GetRequiredService<IServiceScopeFactory>(), NullLoggerFactory.Instance);
 
             await host.ReconcileAsync(CancellationToken.None);
 

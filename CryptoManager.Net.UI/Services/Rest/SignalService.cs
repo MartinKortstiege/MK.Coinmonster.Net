@@ -193,6 +193,35 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync($"signal/groups/{groupId}/approvals/{approvalId}/reject", onSuccess, onError ?? (x => NotifyError("Reject", x)), true);
         }
 
+        // TG-4: ambiguous-correlation candidate-selection approvals.
+
+        public async Task GetCorrelationApprovalsAsync(
+            Func<IEnumerable<ApiSignalCorrelationPendingApproval>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId)
+        {
+            await GetAsync($"signal/groups/{groupId}/correlation-approvals", onSuccess, onError ?? (x => NotifyError("Get Correlation Approvals", x)), true);
+        }
+
+        public async Task ResolveCorrelationApprovalAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int approvalId,
+            ResolveSignalCorrelationApprovalRequest request)
+        {
+            await PostAsync($"signal/groups/{groupId}/correlation-approvals/{approvalId}/resolve", onSuccess, onError ?? (x => NotifyError("Resolve Correlation Approval", x)), true, request);
+        }
+
+        public async Task RejectCorrelationApprovalAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int approvalId)
+        {
+            await PostAsync($"signal/groups/{groupId}/correlation-approvals/{approvalId}/reject", onSuccess, onError ?? (x => NotifyError("Reject Correlation Approval", x)), true);
+        }
+
         public async Task GetSignalJournalAsync(
             Func<Page<ApiSignalJournalEntry>, Task> onSuccess,
             Func<ApiError, Task>? onError,

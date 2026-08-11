@@ -282,6 +282,97 @@ namespace CryptoManager.Net.Server.Tests.Signals
             using var verifyDb = fixture.CreateDbContext();
             Assert.That(await verifyDb.SignalPositions.CountAsync(x => x.SignalGroupId == groupId && x.Status == SignalPositionStatus.Open), Is.EqualTo(2), "neither candidate position may be auto-closed");
             Assert.That(await verifyDb.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Closed), Is.EqualTo(0));
+            Assert.That(await verifyDb.SignalCorrelationPendingApprovals.CountAsync(), Is.EqualTo(0), "no enabled link requires approval - stays the plain journal-only path (TG-4)");
+        }
+
+        [Test]
+        public async Task OpenThenClose_RefSourceRefWithNoSymbolInText_InheritsSymbolAndStillCloses()
+        {
+            // TG-4 Symbol-Erbschaft, exercised end-to-end: a bare reply-style Close (RefSourceRef only, no
+            // Symbol/Side of its own - mirrors a Telegram "Close" reply with no details in the text) must
+            // still resolve unambiguously via RefSourceRef and close the trade, exactly like a fully-detailed
+            // Close would.
+            using var fixture = new Fixture();
+            int sourceId, groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (sourceId, groupId, linkId) = await SeedGroupWithOneLinkAsync(db);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.001m, 5m, 0.001m, 3, 0.01m, 2));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(OpenSignal(sourceId, "open-1"));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Copied) == 1;
+            });
+
+            await fixture.PublishAsync(CloseSignal(sourceId, "close-1", refSourceRef: "open-1", symbol: null, side: null));
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Closed) == 1;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            using var verifyDb = fixture.CreateDbContext();
+            var position = await verifyDb.SignalPositions.SingleAsync(x => x.SignalGroupId == groupId);
+            Assert.That(position.Status, Is.EqualTo(SignalPositionStatus.Closed));
+        }
+
+        [Test]
+        public async Task Close_AmbiguousWithApprovalRequiredLink_CreatesPendingApprovalAndNeverExecutes()
+        {
+            using var fixture = new Fixture();
+            int sourceId, groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (sourceId, groupId, linkId) = await SeedGroupWithOneLinkAsync(db);
+                var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+                link.ApprovalRequired = true;
+                await db.SaveChangesAsync();
+            }
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            // Opens still create their SignalPosition rows regardless of ApprovalRequired (that gate only
+            // defers per-link trade COPYING, not group-level position bookkeeping - see
+            // SignalEngineService.ProcessSignalAsync's NewPosition branch running before any link fan-out).
+            await fixture.PublishAsync(OpenSignal(sourceId, "open-1"));
+            await fixture.PublishAsync(OpenSignal(sourceId, "open-2"));
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalPositions.CountAsync(x => x.SignalGroupId == groupId && x.Status == SignalPositionStatus.Open) == 2;
+            });
+
+            await fixture.PublishAsync(CloseSignal(sourceId, "close-1", refSourceRef: null, symbol: "BTCUSDT", side: SharedPositionSide.Long));
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalCorrelationPendingApprovals.CountAsync(x => x.SignalGroupId == groupId) == 1;
+            });
+
+            // Give a possible (wrongly-executed) close time to happen before asserting it didn't.
+            await Task.Delay(200);
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.SignalPositions.CountAsync(x => x.SignalGroupId == groupId && x.Status == SignalPositionStatus.Open), Is.EqualTo(2), "neither candidate may be auto-closed while awaiting a human's pick");
+            var pending = await verifyDb.SignalCorrelationPendingApprovals.SingleAsync(x => x.SignalGroupId == groupId);
+            Assert.That(pending.Answer, Is.EqualTo(SignalCorrelationPendingApprovalAnswer.Pending));
+            Assert.That(await verifyDb.SignalJournalEntries.CountAsync(x => x.SignalGroupId == groupId && x.EventType == SignalJournalEventType.CorrelationApprovalPending), Is.EqualTo(1));
+            Assert.That(await verifyDb.SignalJournalEntries.CountAsync(x => x.SignalGroupId == groupId && x.EventType == SignalJournalEventType.CorrelationAmbiguous), Is.EqualTo(0), "the plain-journal-only path must not ALSO fire when deferred to approval");
         }
 
         [Test]

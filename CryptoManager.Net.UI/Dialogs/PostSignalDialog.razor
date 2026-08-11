@@ -6,6 +6,10 @@
     </TitleContent>
     <DialogContent>
         <MudStack Style="width: 320px">
+            @if (!string.IsNullOrWhiteSpace(RawTextReference))
+            {
+                <MudTextField T="string" Label="Original message" Value="@RawTextReference" ReadOnly="true" Lines="3" HelperText="For reference/copying only - not auto-extracted into the fields below" />
+            }
             <MudSelect T="string" Label="Action" @bind-Value="Action" Required="true">
                 <MudSelectItem Value="@("Open")">Open</MudSelectItem>
                 <MudSelectItem Value="@("Close")">Close</MudSelectItem>
@@ -37,6 +41,12 @@
 @code {
     [Parameter]
     public string SourceLabel { get; set; } = string.Empty;
+
+    /// <summary>TG-3's "take over as manual signal" flow (SignalFeedTable's Unparsed-row action) prefills
+    /// this with the original Telegram text - read-only reference/copy source only, never auto-extracted into
+    /// the fields below (that's exactly the parse the source's templates just failed to do).</summary>
+    [Parameter]
+    public string? RawTextReference { get; set; }
 
     [CascadingParameter]
     private IMudDialogInstance? MudDialog { get; set; }

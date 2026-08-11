@@ -43,6 +43,10 @@ namespace CryptoManager.Net.Database
         public DbSet<SignalPosition> SignalPositions { get; set; }
         public DbSet<SignalTrade> SignalTrades { get; set; }
         public DbSet<SignalPendingApproval> SignalPendingApprovals { get; set; }
+        public DbSet<TelegramPollState> TelegramPollStates { get; set; }
+        public DbSet<TelegramParseTemplate> TelegramParseTemplates { get; set; }
+        public DbSet<TelegramParserTestCase> TelegramParserTestCases { get; set; }
+        public DbSet<SignalCorrelationPendingApproval> SignalCorrelationPendingApprovals { get; set; }
 
         protected TrackerContext()
         {
@@ -217,6 +221,24 @@ namespace CryptoManager.Net.Database
                 .WithMany()
                 .HasForeignKey(x => x.SignalTradeId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<TelegramParseTemplate>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<TelegramParserTestCase>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalCorrelationPendingApproval>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
         }
     }
 }

@@ -55,6 +55,15 @@ namespace CryptoManager.Net
         public static ApiError SignalPendingApprovalNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 46).ToString(), "Pending approval not found");
         public static ApiError SignalPendingApprovalAlreadyAnswered { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 47).ToString(), "This pending approval was already answered or has expired");
         public static ApiError SignalPositionNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 48).ToString(), "No open position found for this symbol/side on this child link");
+        public static ApiError SignalSourceDuplicateConfig(string label) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 49).ToString(), $"A signal source with the same connection already exists: '{label}'");
+        public static ApiError SignalSourceNotTelegram { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 50).ToString(), "This action is only available for Telegram signal sources");
+        public static ApiError TelegramTemplateNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 51).ToString(), "Parse template not found");
+        public static ApiError TelegramTemplateInvalidPattern(string reason) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 52).ToString(), $"Invalid pattern: {reason}");
+        public static ApiError TelegramTemplateInvalidAction(string action) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 53).ToString(), $"Unknown action '{action}' - expected Open, Close, PartialClose or ModifyTpSl");
+        public static ApiError TelegramTestCaseNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 54).ToString(), "Test case not found");
+        public static ApiError SignalCorrelationPendingApprovalNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 55).ToString(), "Correlation pending approval not found");
+        public static ApiError SignalCorrelationPendingApprovalAlreadyAnswered { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 56).ToString(), "This correlation pending approval was already answered or has expired");
+        public static ApiError SignalCorrelationPendingApprovalInvalidCandidate { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 57).ToString(), "The selected position is not one of this approval's candidates, or is no longer open");
     }
 
 }

@@ -52,6 +52,15 @@ namespace CryptoManager.Net.Signals
 
                 try
                 {
+                    await SweepAllCorrelationApprovalsAsync(ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "SignalApprovalTimeoutService correlation-approval sweep failed");
+                }
+
+                try
+                {
                     await Task.Delay(_interval, ct);
                 }
                 catch (OperationCanceledException)
@@ -93,6 +102,40 @@ namespace CryptoManager.Net.Signals
                     before: null, after: new { PendingApprovalId = pending.Id, trade.RejectReasonCode }, ct, signalTradeId: trade.Id);
 
                 _logger.LogInformation("SignalApprovalTimeoutService: expired pending approval {PendingApprovalId} for trade {TradeId}", pending.Id, trade.Id);
+            }
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        /// <summary>TG-4 analogue of SweepAllAsync, same tick - expires an ambiguous-correlation approval
+        /// still Pending past its ExpiresAt. Never executes anything (the candidate SignalPositions all stay
+        /// open) - same "nothing happens" outcome an unanswered Ambiguous correlation without approval mode
+        /// already has today.</summary>
+        public async Task SweepAllCorrelationApprovalsAsync(CancellationToken ct)
+        {
+            using var db = _dbContextFactory.CreateDbContext();
+            var now = DateTime.UtcNow;
+            var expired = await db.SignalCorrelationPendingApprovals
+                .Include(x => x.SignalGroup)
+                .Where(x => x.Answer == SignalCorrelationPendingApprovalAnswer.Pending && x.ExpiresAt < now)
+                .ToListAsync(ct);
+
+            if (expired.Count == 0)
+                return;
+
+            using var scope = _scopeFactory.CreateScope();
+            var journal = scope.ServiceProvider.GetRequiredService<ISignalJournal>();
+
+            foreach (var pending in expired)
+            {
+                var group = pending.SignalGroup;
+                pending.Answer = SignalCorrelationPendingApprovalAnswer.Expired;
+                pending.AnsweredAt = now;
+
+                await journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.CorrelationApprovalExpired,
+                    before: null, after: new { PendingApprovalId = pending.Id }, ct);
+
+                _logger.LogInformation("SignalApprovalTimeoutService: expired correlation pending approval {PendingApprovalId} for group {GroupId}", pending.Id, group.Id);
             }
 
             await db.SaveChangesAsync(ct);

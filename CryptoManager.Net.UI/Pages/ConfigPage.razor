@@ -116,6 +116,14 @@
                                 {
                                     <MudButton OnClick="() => SendTestSignal(context)">Send Signal</MudButton>
                                 }
+                                @if (NeedsTelegramChatSetup(context))
+                                {
+                                    <MudButton Color="Color.Warning" OnClick="() => SetUpTelegramChat(context)">Set up chat</MudButton>
+                                }
+                                @if (context.SourceType == "Telegram")
+                                {
+                                    <MudButton OnClick="() => OpenTelegramTemplates(context)">Templates</MudButton>
+                                }
                                 <MudButton OnClick="() => TestSignalSource(context)">Test</MudButton>
                                 <MudButton OnClick="() => EditSignalSource(context)">Edit</MudButton>
                                 <MudButton OnClick="() => DeleteSignalSource(context)">Delete</MudButton>
@@ -406,6 +414,55 @@
 
         await loadingDialog.Result;
         await LoadSignalSourcesAsync();
+    }
+
+    private static bool NeedsTelegramChatSetup(ApiSignalSource source)
+        => source.SourceType == "Telegram" && string.IsNullOrWhiteSpace(source.Config.GetValueOrDefault("ChatId"));
+
+    private async Task SetUpTelegramChat(ApiSignalSource source)
+    {
+        var result = await DialogService.ShowAsync<TelegramChatSetupDialog>("Set up Telegram chat", parameters: new DialogParameters<TelegramChatSetupDialog>
+        {
+            { x => x.SourceId, source.Id }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var chatId = (long)data.Data!;
+        // source.Config's BotToken is the masked placeholder ("••••••••"), never the real value (see
+        // SignalSourceConfigProtector.Mask) - it must be overwritten back to "" here, or it would be sent as
+        // a literal new token value instead of "keep unchanged" (the existing secret-update convention).
+        var mergedConfig = new Dictionary<string, string>(source.Config)
+        {
+            ["ChatId"] = chatId.ToString(),
+            ["BotToken"] = ""
+        };
+        var request = new UpdateSignalSourceRequest
+        {
+            Label = source.Label,
+            Enabled = source.Enabled,
+            Config = mergedConfig
+        };
+        await SignalSourceService.UpdateSignalSourceAsync(
+            async () =>
+            {
+                Snackbar.Add("Chat linked", Severity.Success);
+                await LoadSignalSourcesAsync();
+            },
+            null,
+            source.Id,
+            request);
+    }
+
+    private async Task OpenTelegramTemplates(ApiSignalSource source)
+    {
+        var result = await DialogService.ShowAsync<TelegramTemplatesDialog>("Telegram parse templates", parameters: new DialogParameters<TelegramTemplatesDialog>
+        {
+            { x => x.SourceId, source.Id },
+            { x => x.SourceLabel, source.Label }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true });
+        await result.Result;
     }
 
     private async Task SendTestSignal(ApiSignalSource source)

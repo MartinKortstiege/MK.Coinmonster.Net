@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
@@ -31,7 +32,8 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var clientFactory = new FakeChildTradingClientFactory(new FakeExchangeState());
             var positionCloseNotifier = new PositionCloseNotifier(db, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance);
             var executor = new SignalTradeExecutor(db, journal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<SignalTradeExecutor>.Instance, positionCloseNotifier);
-            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal, executor, clientFactory, new FakeCopyFeeHistoryClient())
+            var correlationApprovalService = new SignalCorrelationApprovalService(db, journal, new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), NullLogger<SignalCorrelationApprovalService>.Instance);
+            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal, executor, correlationApprovalService, clientFactory, new FakeCopyFeeHistoryClient())
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
@@ -41,14 +43,15 @@ namespace CryptoManager.Net.Server.Tests.Signals
 
         private static SignalSourcesController CreateSourcesController(TrackerContext db, int userId = 1)
         {
+            var telegramApiClient = new FakeTelegramBotApiClient();
             ISignalSourceDescriptorRegistry registry = new SignalSourceDescriptorRegistry(new ISignalSourceDescriptor[]
             {
                 new ManualSignalSourceDescriptor(),
-                new TelegramSignalSourceDescriptor(),
+                new TelegramSignalSourceDescriptor(new ConfigurationBuilder().Build(), telegramApiClient),
                 new TradingViewSignalSourceDescriptor()
             });
             var protector = new SignalSourceConfigProtector(new EphemeralDataProtectionProvider());
-            var controller = new SignalSourcesController(NullLogger<SignalSourcesController>.Instance, db, registry, protector)
+            var controller = new SignalSourcesController(NullLogger<SignalSourcesController>.Instance, db, registry, protector, telegramApiClient)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };

@@ -47,7 +47,24 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         PanicTriggered,
         SignalReconciliationDiverged,
         SignalReconciliationRecovered,
-        BookkeepingClosed
+        BookkeepingClosed,
+
+        // TG-2/TG-3 Telegram ingest events - were missing here, which would have thrown a JsonException on
+        // any real Telegram journal entry (JsonStringEnumConverter has no tolerant fallback) the moment a
+        // Telegram source actually ran. See the server's own SignalJournalEventType for the authoritative doc
+        // comments on each of these.
+        Unparsed,
+        StaleSignal,
+        Edited,
+        SourcePollDegraded,
+        SourcePollRecovered,
+
+        // TG-4 ambiguous-correlation approval events - see the server's own SignalJournalEventType for the
+        // authoritative doc comments on each of these.
+        CorrelationApprovalPending,
+        CorrelationApprovalResolved,
+        CorrelationApprovalRejected,
+        CorrelationApprovalExpired
     }
 
     public record ApiSignalJournalEntry

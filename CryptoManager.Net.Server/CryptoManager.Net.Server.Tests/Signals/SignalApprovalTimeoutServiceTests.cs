@@ -141,5 +141,88 @@ namespace CryptoManager.Net.Server.Tests.Signals
             using var verifyDb = fixture.CreateDbContext();
             Assert.That((await verifyDb.SignalPendingApprovals.SingleAsync(x => x.Id == pendingId)).Answer, Is.EqualTo(SignalPendingApprovalAnswer.Approved), "must never touch an already-answered pending, even if its ExpiresAt is in the past");
         }
+
+        // TG-4: SweepAllCorrelationApprovalsAsync - the ambiguous-correlation analogue of the sweep above.
+
+        private static async Task<(int GroupId, int PendingId)> SeedPendingCorrelationApprovalAsync(TrackerContext db, DateTime expiresAt)
+        {
+            var user = new User { Email = "u@test.com", Password = "x", CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow };
+            db.Users.Add(user);
+            await db.SaveChangesAsync();
+
+            var source = new SignalSource { UserId = user.Id, SourceType = SignalSourceType.Manual, Label = "S1", Enabled = true, ConfigJson = "{}", CreatedAt = DateTime.UtcNow };
+            db.SignalSources.Add(source);
+            await db.SaveChangesAsync();
+
+            var group = new SignalGroup { UserId = user.Id, Name = "G", Status = SignalGroupStatus.Active, SignalSourceId = source.Id, CreatedAt = DateTime.UtcNow };
+            db.SignalGroups.Add(group);
+            await db.SaveChangesAsync();
+
+            var pending = new SignalCorrelationPendingApproval
+            {
+                SignalGroupId = group.Id,
+                SignalJson = "{}",
+                CandidatePositionIdsJson = "[]",
+                Answer = SignalCorrelationPendingApprovalAnswer.Pending,
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = expiresAt
+            };
+            db.SignalCorrelationPendingApprovals.Add(pending);
+            await db.SaveChangesAsync();
+
+            return (group.Id, pending.Id);
+        }
+
+        [Test]
+        public async Task SweepAllCorrelationApprovalsAsync_ExpiredPending_MarksExpiredAndJournals()
+        {
+            using var fixture = new Fixture();
+            int groupId, pendingId;
+            using (var db = fixture.CreateDbContext())
+                (groupId, pendingId) = await SeedPendingCorrelationApprovalAsync(db, DateTime.UtcNow.AddMinutes(-1));
+
+            await fixture.Service.SweepAllCorrelationApprovalsAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var pending = await verifyDb.SignalCorrelationPendingApprovals.SingleAsync(x => x.Id == pendingId);
+            Assert.That(pending.Answer, Is.EqualTo(SignalCorrelationPendingApprovalAnswer.Expired));
+            Assert.That(pending.AnsweredAt, Is.Not.Null);
+
+            var journal = await verifyDb.SignalJournalEntries.SingleAsync(x => x.SignalGroupId == groupId && x.EventType == SignalJournalEventType.CorrelationApprovalExpired);
+            Assert.That(journal.Level, Is.EqualTo(SignalJournalLevel.Warning));
+        }
+
+        [Test]
+        public async Task SweepAllCorrelationApprovalsAsync_NotYetExpired_LeavesPendingUntouched()
+        {
+            using var fixture = new Fixture();
+            int pendingId;
+            using (var db = fixture.CreateDbContext())
+                (_, pendingId) = await SeedPendingCorrelationApprovalAsync(db, DateTime.UtcNow.AddMinutes(15));
+
+            await fixture.Service.SweepAllCorrelationApprovalsAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.SignalCorrelationPendingApprovals.SingleAsync(x => x.Id == pendingId)).Answer, Is.EqualTo(SignalCorrelationPendingApprovalAnswer.Pending));
+        }
+
+        [Test]
+        public async Task SweepAllCorrelationApprovalsAsync_AlreadyAnswered_NeverRevisited()
+        {
+            using var fixture = new Fixture();
+            int pendingId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, pendingId) = await SeedPendingCorrelationApprovalAsync(db, DateTime.UtcNow.AddMinutes(-1));
+                var pending = await db.SignalCorrelationPendingApprovals.SingleAsync(x => x.Id == pendingId);
+                pending.Answer = SignalCorrelationPendingApprovalAnswer.Resolved;
+                await db.SaveChangesAsync();
+            }
+
+            await fixture.Service.SweepAllCorrelationApprovalsAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.SignalCorrelationPendingApprovals.SingleAsync(x => x.Id == pendingId)).Answer, Is.EqualTo(SignalCorrelationPendingApprovalAnswer.Resolved), "must never touch an already-answered pending, even if its ExpiresAt is in the past");
+        }
     }
 }
