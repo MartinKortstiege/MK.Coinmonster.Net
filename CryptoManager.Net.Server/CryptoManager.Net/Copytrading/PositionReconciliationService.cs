@@ -761,20 +761,31 @@ namespace CryptoManager.Net.Copytrading
             var allTradesForSymbol = allTradesForSymbolEnumerable.ToList();
             var symbol = allTradesForSymbol[0].Symbol;
 
-            // Keep CopyTrade.TpPrice/SlPrice truthful even when nothing needs correcting on the exchange -
-            // otherwise a value derived here would only ever reach the DB via the correction branches below,
-            // leaving it permanently null (confusing on the dashboard, and HandleExitFilledAsync's own
-            // best-effort TP/SL cleanup on a full close keys off this same field) despite everything actually
-            // being in sync on the exchange itself.
-            foreach (var trade in allTradesForSymbol)
-            {
-                if (isTakeProfit) trade.TpPrice = desiredPrice;
-                else trade.SlPrice = desiredPrice;
-            }
-            await db.SaveChangesAsync(ct);
-
+            // BUG FIX (reported live on LaptopMK, CoinTech02/Copy02): this used to write trade.TpPrice/SlPrice
+            // = desiredPrice HERE, unconditionally, before either confirming the exchange already matched it
+            // or attempting/confirming a correction below - so a failed CancelPositionTpSlAsync/
+            // SetPositionTpSlAsync call (network blip, exchange rejection, etc.) still left the DB showing the
+            // new "desired" state while the OLD state (a real, still-live SL order in the case that was
+            // reported) remained untouched on the exchange. Deleting a link's DefaultSlPct made the DB show no
+            // SL immediately, even though the real Bybit SL order was never actually cancelled. Every write to
+            // trade.TpPrice/SlPrice below now happens only once the corresponding exchange state is actually
+            // confirmed (either already matching, or a correction call just succeeded) - never speculatively.
             if (TpSlMatches(desiredPrice, actualPrice))
+            {
+                // Keep CopyTrade.TpPrice/SlPrice truthful even when nothing needs correcting on the exchange -
+                // otherwise a value derived here would only ever reach the DB via the correction branches
+                // below, leaving it permanently null (confusing on the dashboard, and HandleExitFilledAsync's
+                // own best-effort TP/SL cleanup on a full close keys off this same field) despite everything
+                // actually being in sync on the exchange itself. Safe to write desiredPrice as-is here -
+                // TpSlMatches confirms it already equals the real, just-fetched actualPrice (within tolerance).
+                foreach (var trade in allTradesForSymbol)
+                {
+                    if (isTakeProfit) trade.TpPrice = desiredPrice;
+                    else trade.SlPrice = desiredPrice;
+                }
+                await db.SaveChangesAsync(ct);
                 return;
+            }
 
             var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
             var side = isTakeProfit ? "TP" : "SL";
@@ -787,9 +798,19 @@ namespace CryptoManager.Net.Copytrading
                 var cancelled = await childClient.CancelPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit, positionMode, positionSide, ct);
                 if (!cancelled)
                 {
+                    // Cancel not confirmed - the DB must keep reflecting the real, still-live actualPrice, not
+                    // the unconfirmed "no TP/SL" desired state (this is the exact bug being fixed here).
                     _logger.LogWarning("PositionReconciliationService: retry-cancel of Child {Side} failed for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide}", side, group.Id, link.Id, symbol, positionSide);
                     return;
                 }
+
+                // Cancel confirmed - now safe to record "no TP/SL" in the DB.
+                foreach (var trade in allTradesForSymbol)
+                {
+                    if (isTakeProfit) trade.TpPrice = null;
+                    else trade.SlPrice = null;
+                }
+                await db.SaveChangesAsync(ct);
 
                 _logger.LogWarning("PositionReconciliationService: Child {Side} for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide} was set ({ActualPrice}) but should have been cancelled - corrected", side, group.Id, link.Id, symbol, positionSide, actualPrice);
                 return;
@@ -802,14 +823,16 @@ namespace CryptoManager.Net.Copytrading
             var setResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit, desiredPrice.Value, positionMode, positionSide, ct);
             if (!setResult.Success)
             {
+                // Set not confirmed - same reasoning as the cancel-failed branch above: the DB must keep
+                // reflecting the real, still-live actualPrice, not the unconfirmed desiredPrice.
                 _logger.LogWarning("PositionReconciliationService: retry-set of Child {Side}={Price} failed for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide}: {Error}", side, desiredPrice, group.Id, link.Id, symbol, positionSide, setResult.Error?.Message);
                 return;
             }
 
             foreach (var trade in allTradesForSymbol)
             {
-                if (isTakeProfit) trade.ChildTpOrderId = setResult.Data;
-                else trade.ChildSlOrderId = setResult.Data;
+                if (isTakeProfit) { trade.TpPrice = desiredPrice; trade.ChildTpOrderId = setResult.Data; }
+                else { trade.SlPrice = desiredPrice; trade.ChildSlOrderId = setResult.Data; }
             }
             await db.SaveChangesAsync(ct);
 

@@ -42,6 +42,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public int? FailPlaceOrderCallNumber { get; set; }
         internal int PlaceOrderCallCount;
         public bool NextTpSlSetShouldFail { get; set; }
+        /// <summary>Set to make the next CancelPositionTpSlAsync call return false (simulated exchange-side
+        /// cancel failure) - mirrors NextTpSlSetShouldFail for the cancel path, used to test that a failed
+        /// cancel must never be treated as if it succeeded.</summary>
+        public bool NextCancelTpSlShouldFail { get; set; }
         /// <summary>Global for simplicity (real exchanges configure this per symbol - SharedPositionModeSelection.PerSymbol) - tests that need a Hedge-mode account set this to SharedPositionMode.HedgeMode.</summary>
         public SharedPositionMode PositionMode { get; set; } = SharedPositionMode.OneWay;
         public int GetAllSymbolRulesCallCount;
@@ -221,6 +225,12 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.CancelPositionTpSlCallCount++;
+            if (_state.NextCancelTpSlShouldFail)
+            {
+                _state.NextCancelTpSlShouldFail = false;
+                return Task.FromResult(false);
+            }
+
             var position = _state.PositionsFor(_accountId).FirstOrDefault(x => x.Symbol == $"{baseAsset}{quoteAsset}" && x.PositionSide == positionSide);
             if (position == null)
                 return Task.FromResult(true); // nothing open to cancel - treat as already-cleared success

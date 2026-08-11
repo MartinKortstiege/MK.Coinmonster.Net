@@ -520,6 +520,85 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task ReconcileAllAsync_CancelFails_DbKeepsReflectingTheStillLivePrice_NotErasedPrematurely()
+        {
+            // Regression for the bug reported live on LaptopMK (CoinTech02/Copy02): ReconcileOneSideAsync used
+            // to write CopyTrade.TpPrice/SlPrice = desiredPrice (here: null, "should be cancelled")
+            // UNCONDITIONALLY, before ever attempting/confirming the exchange-side cancel - so a failed
+            // CancelPositionTpSlAsync call (network blip, exchange rejection) still left the DB showing "no
+            // SL" while a real SL order remained live on the exchange. Deleting the link's DefaultSlPct made
+            // the DB show no SL immediately, even though nothing was ever actually cancelled on Bybit.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            // First sweep establishes a legitimate, confirmed baseline: Master and Child both show TP=112,
+            // already in sync, so the DB is truthfully populated with the real live price.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, tp: 112m));
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using (var db = fixture.CreateDbContext())
+                Assert.That((await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.EqualTo(112m), "sanity check: baseline must be established first");
+
+            // Now the Master cancels its TP (desired becomes null), but the exchange-side cancel on the Child fails.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Single().TakeProfitPrice = null;
+            fixture.ExchangeState.NextCancelTpSlShouldFail = true;
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(1));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m), "the failed cancel must not have touched the real, still-live exchange price");
+
+            using (var verifyDb = fixture.CreateDbContext())
+            {
+                var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.TpPrice, Is.EqualTo(112m), "DB must keep reflecting the real, still-live price after a failed cancel - not the unconfirmed 'cancelled' state");
+            }
+
+            // A later sweep, once the exchange call actually succeeds, must still be able to complete the
+            // cancel and finally update the DB - proving this is a deferred confirmation, not a permanent stall.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.Null);
+            using var finalDb = fixture.CreateDbContext();
+            Assert.That((await finalDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.Null);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_SetFails_DbDoesNotShowTheUnconfirmedDesiredPrice()
+        {
+            // Symmetric regression to the cancel-fails case above: a failed SetPositionTpSlAsync call must
+            // not leave the DB showing the new desired price as if it had actually been applied.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long)); // no TP set yet
+            fixture.ExchangeState.NextTpSlSetShouldFail = true;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(1));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.Null, "the failed set must not have touched the exchange");
+
+            using (var verifyDb = fixture.CreateDbContext())
+            {
+                var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.TpPrice, Is.Null, "DB must not show the unconfirmed desired price after a failed set");
+            }
+
+            // A later sweep, once the exchange call actually succeeds, must still apply and persist it.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m));
+            using var finalDb = fixture.CreateDbContext();
+            Assert.That((await finalDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.EqualTo(112m));
+        }
+
+        [Test]
         public async Task ReconcileAllAsync_ChildPositionSharedSymbolNull_FallsBackToSplittingSymbolString_StillCorrectsTp()
         {
             // Confirmed live on a real account: Bybit's GetPositionsAsync doesn't always populate SharedSymbol
