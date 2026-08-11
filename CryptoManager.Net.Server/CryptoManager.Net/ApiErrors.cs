@@ -41,6 +41,10 @@ namespace CryptoManager.Net
         public static ApiError SignalSourceLabelInUse(string label) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 32).ToString(), $"A signal source named '{label}' already exists");
         public static ApiError SignalSourceInvalidConfig(string reason) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 33).ToString(), $"Invalid configuration: {reason}");
         public static ApiError SignalSourceInUse(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 34).ToString(), $"Source is in use by signal group '{groupName}' and cannot be deleted");
+        public static ApiError SignalSourceNotManual { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 35).ToString(), "Only a Manual source accepts signals posted directly through this endpoint");
+        public static ApiError SignalSourceNotEnabled { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 36).ToString(), "Signal source is disabled");
+        public static ApiError SignalInvalidAction(string action) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 37).ToString(), $"Unknown action '{action}' - expected Open, Close, PartialClose or ModifyTpSl");
+        public static ApiError SignalInvalidSide(string side) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 38).ToString(), $"Unknown side '{side}' - expected Long or Short");
     }
 
 }

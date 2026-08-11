@@ -719,6 +719,32 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("ProcessedMasterEvents");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedSignalEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("ProcessedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("SignalSourceId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SourceRef")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalSourceId", "SourceRef")
+                        .IsUnique();
+
+                    b.ToTable("ProcessedSignalEvents");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.RefreshToken", b =>
                 {
                     b.Property<int>("Id")
@@ -740,6 +766,45 @@ namespace CryptoManager.Net.Database.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("RefreshTokens");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalJournalEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("EventType")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("int");
+
+                    b.Property<string>("MessageJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("SignalGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("SignalSourceId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalSourceId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("SignalJournalEntries");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalSource", b =>
@@ -1600,6 +1665,35 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyGroup");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.ProcessedSignalEvent", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
+                        .WithMany()
+                        .HasForeignKey("SignalSourceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SignalSource");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalJournalEntry", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
+                        .WithMany()
+                        .HasForeignKey("SignalSourceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CryptoManager.Net.Database.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("SignalSource");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalSource", b =>

@@ -1,0 +1,71 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+
+<MudDialog>
+    <TitleContent>
+        Send test signal - @SourceLabel
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 320px">
+            <MudSelect T="string" Label="Action" @bind-Value="Action" Required="true">
+                <MudSelectItem Value="@("Open")">Open</MudSelectItem>
+                <MudSelectItem Value="@("Close")">Close</MudSelectItem>
+                <MudSelectItem Value="@("PartialClose")">PartialClose</MudSelectItem>
+                <MudSelectItem Value="@("ModifyTpSl")">ModifyTpSl</MudSelectItem>
+            </MudSelect>
+            <MudTextField T="string" Label="Symbol" HelperText="e.g. BTCUSDT - leave blank to inherit from RefSourceRef" @bind-Value="Symbol" />
+            <MudSelect T="string" Label="Side" @bind-Value="Side" Clearable="true">
+                <MudSelectItem Value="@("Long")">Long</MudSelectItem>
+                <MudSelectItem Value="@("Short")">Short</MudSelectItem>
+            </MudSelect>
+            <MudTextField T="string" Label="Ref source ref" HelperText="SourceRef of an earlier signal this one acts on (optional)" @bind-Value="RefSourceRef" />
+            <MudNumericField T="decimal?" Label="Entry price" @bind-Value="EntryPrice" />
+            <MudNumericField T="decimal?" Label="TP price" @bind-Value="TpPrice" />
+            <MudNumericField T="decimal?" Label="SL price" @bind-Value="SlPrice" />
+            <MudSelect T="string" Label="Qty mode" @bind-Value="QtySpecMode">
+                <MudSelectItem Value="@("Unspecified")">Unspecified</MudSelectItem>
+                <MudSelectItem Value="@("Absolute")">Absolute</MudSelectItem>
+                <MudSelectItem Value="@("Percent")">Percent</MudSelectItem>
+            </MudSelect>
+            <MudNumericField T="decimal?" Label="Qty value" Disabled="@(QtySpecMode == "Unspecified")" @bind-Value="QtySpecValue" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Disabled="@string.IsNullOrWhiteSpace(Action)" OnClick="Submit">Send</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter]
+    public string SourceLabel { get; set; } = string.Empty;
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    public string Action { get; set; } = "Open";
+    public string? Symbol { get; set; }
+    public string? Side { get; set; }
+    public string? RefSourceRef { get; set; }
+    public decimal? EntryPrice { get; set; }
+    public decimal? TpPrice { get; set; }
+    public decimal? SlPrice { get; set; }
+    public string QtySpecMode { get; set; } = "Unspecified";
+    public decimal? QtySpecValue { get; set; }
+
+    private void Submit()
+    {
+        MudDialog!.Close(DialogResult.Ok(new PostManualSignalRequest
+        {
+            Action = Action,
+            Symbol = Symbol,
+            Side = Side,
+            RefSourceRef = RefSourceRef,
+            EntryPrice = EntryPrice,
+            TpPrice = TpPrice,
+            SlPrice = SlPrice,
+            QtySpecMode = QtySpecMode,
+            QtySpecValue = QtySpecValue
+        }));
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+}

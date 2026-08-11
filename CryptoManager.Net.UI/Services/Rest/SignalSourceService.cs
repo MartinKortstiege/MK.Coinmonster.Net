@@ -57,5 +57,14 @@ namespace CryptoManager.Net.UI.Services.Rest
         {
             await PostAsync($"signal-sources/{id}/test", onSuccess, onError ?? (x => NotifyError("Test Signal Source", x)), true);
         }
+
+        public async Task PostManualSignalAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int sourceId,
+            PostManualSignalRequest request)
+        {
+            await PostAsync($"signals/manual/{sourceId}", onSuccess, onError ?? (x => NotifyError("Post Manual Signal", x)), true, request);
+        }
     }
 }

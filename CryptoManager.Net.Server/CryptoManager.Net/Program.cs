@@ -178,6 +178,15 @@ builder.Services.AddSingleton<ISignalSourceDescriptor, TradingViewSignalSourceDe
 builder.Services.AddSingleton<ISignalSourceDescriptorRegistry, SignalSourceDescriptorRegistry>();
 builder.Services.AddSingleton<SignalSourceConfigProtector>();
 
+// Signal-Trading (ST-2): ingest pipeline - mirrors the MasterEvent channel/journal wiring above one-to-one
+// (ChannelSignalPublishOutput/SignalJournal/SignalJournalTelegramDecorator), plus the per-source lifecycle
+// host service. No consumer registered yet - SignalEngineService (ST-4) reads ChannelRegistrations.SignalChannel.
+builder.Services.AddSingleton<IPublishOutput<Signal>, ChannelSignalPublishOutput>(x => new ChannelSignalPublishOutput(ChannelRegistrations.SignalChannel.Writer));
+builder.Services.AddScoped<SignalJournal>();
+builder.Services.AddScoped<ISignalJournal>(x => new SignalJournalTelegramDecorator(x.GetRequiredService<SignalJournal>(), x.GetRequiredService<ITelegramNotifier>()));
+builder.Services.AddScoped<SignalIngestGate>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalSourceHostService>();
+
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
 builder.Services.AddAsSingletonAndHostedService<WebsocketManager>();

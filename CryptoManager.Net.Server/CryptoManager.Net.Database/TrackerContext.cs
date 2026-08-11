@@ -35,6 +35,8 @@ namespace CryptoManager.Net.Database
         public DbSet<SimulatorBalance> SimulatorBalances { get; set; }
         public DbSet<SimulatorOrder> SimulatorOrders { get; set; }
         public DbSet<SignalSource> SignalSources { get; set; }
+        public DbSet<ProcessedSignalEvent> ProcessedSignalEvents { get; set; }
+        public DbSet<SignalJournalEntry> SignalJournalEntries { get; set; }
 
         protected TrackerContext()
         {
@@ -125,6 +127,24 @@ namespace CryptoManager.Net.Database
                 .WithMany()
                 .HasForeignKey(x => x.CopyGroupId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ProcessedSignalEvent>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Restrict);
         }
     }
 }

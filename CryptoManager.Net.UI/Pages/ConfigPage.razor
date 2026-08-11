@@ -112,6 +112,10 @@
                         <MudTd DataLabel="Last Activity">@(context.LastActivityAt?.ToLocalTime().ToString("g") ?? "-")</MudTd>
                         <MudTd Style="text-align:right">
                             <MudStack Row="true" Justify="Justify.FlexEnd">
+                                @if (context.SourceType == "Manual")
+                                {
+                                    <MudButton OnClick="() => SendTestSignal(context)">Send Signal</MudButton>
+                                }
                                 <MudButton OnClick="() => TestSignalSource(context)">Test</MudButton>
                                 <MudButton OnClick="() => EditSignalSource(context)">Edit</MudButton>
                                 <MudButton OnClick="() => DeleteSignalSource(context)">Delete</MudButton>
@@ -402,5 +406,27 @@
 
         await loadingDialog.Result;
         await LoadSignalSourcesAsync();
+    }
+
+    private async Task SendTestSignal(ApiSignalSource source)
+    {
+        var result = await DialogService.ShowAsync<PostSignalDialog>("Send test signal", parameters: new DialogParameters<PostSignalDialog>
+        {
+            { x => x.SourceLabel, source.Label }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (PostManualSignalRequest)data.Data!;
+        await SignalSourceService.PostManualSignalAsync(
+            () =>
+            {
+                Snackbar.Add("Signal sent", Severity.Success);
+                return Task.CompletedTask;
+            },
+            null,
+            source.Id,
+            request);
     }
 }
