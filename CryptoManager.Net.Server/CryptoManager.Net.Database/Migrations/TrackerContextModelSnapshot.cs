@@ -867,9 +867,26 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("EquityGuardEnabled")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("EquityGuardLastWarnedTier")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("EquityGuardMaxLossAbs")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.Property<decimal?>("EquityGuardMaxLossPct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
                     b.Property<decimal?>("MaxSlDistancePct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
+
+                    b.Property<bool>("OpeningStopped")
+                        .HasColumnType("bit");
 
                     b.Property<bool>("RequiresManualSync")
                         .HasColumnType("bit");
@@ -921,6 +938,41 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsUnique();
 
                     b.ToTable("SignalLinkSymbolBlocks");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalPendingApproval", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Answer")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("AnsweredAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("SignalJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SignalTradeId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalTradeId")
+                        .IsUnique();
+
+                    b.ToTable("SignalPendingApprovals");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalPosition", b =>
@@ -2023,6 +2075,17 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("SignalLink");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalPendingApproval", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalTrade", "SignalTrade")
+                        .WithMany()
+                        .HasForeignKey("SignalTradeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("SignalTrade");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalPosition", b =>

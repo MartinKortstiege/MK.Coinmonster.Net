@@ -26,9 +26,22 @@
                 <MudNumericField T="decimal?" Label="@(SizingMode == SignalLinkSizingMode.FixedNotional ? "Notional per open" : "Equity % per open")" Required="true" @bind-Value="SizingValue" />
             }
             <MudText Typo="Typo.caption" Class="mud-text-secondary">Risk limits (optional)</MudText>
-            <MudNumericField T="decimal?" Label="Max SL distance %" @bind-Value="MaxSlDistancePct" />
-            <MudNumericField T="int?" Label="Daily open limit" @bind-Value="DailyOpenLimit" />
+            <MudNumericField T="decimal?" Label="Max SL distance %" HelperText="An Open whose signal SL sits further from entry than this is rejected outright, never capped" @bind-Value="MaxSlDistancePct" Min="0.0001m" />
+            <MudNumericField T="int?" Label="Daily open limit" HelperText="Exceeding this rolling 24h count of Opens rejects the trade and stops this link from opening further, until manually re-enabled below" @bind-Value="DailyOpenLimit" Min="1" />
             <MudSwitch T="bool" @bind-Value="ApprovalRequired" Color="Color.Primary" Label="Approval required for Opens" />
+
+            @if (IsEditMode)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">Opening stopped</MudText>
+                <MudText Typo="Typo.caption">Set automatically by Signal-Guard or a Daily open limit breach - no new Opens happen while this is on (Close/PartialClose/ModifyTpSl are never affected). Turn off and save to reactivate.</MudText>
+                <MudSwitch T="bool" @bind-Value="OpeningStopped" Label="Opening stopped" Color="Color.Warning" />
+            }
+
+            <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">Signal-Guard (optional)</MudText>
+            <MudText Typo="Typo.caption">Closes all open positions on this child and permanently stops new Opens (no auto-resume) once the unrealized loss reaches either threshold below.</MudText>
+            <MudSwitch T="bool" @bind-Value="EquityGuardEnabled" Label="Enabled" Color="Color.Primary" />
+            <MudNumericField T="decimal?" Label="Max. loss % of equity" HelperText="Triggers once the unrealized loss reaches this % of the child account's total equity" @bind-Value="EquityGuardMaxLossPct" Min="0.0001m" Disabled="@(!EquityGuardEnabled)" />
+            <MudNumericField T="decimal?" Label="Max. loss (USDT)" HelperText="Triggers once the unrealized loss reaches this absolute amount" @bind-Value="EquityGuardMaxLossAbs" Min="0.00000001m" Disabled="@(!EquityGuardEnabled)" />
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -46,6 +59,10 @@
     public decimal? MaxSlDistancePct { get; set; }
     public int? DailyOpenLimit { get; set; }
     public bool ApprovalRequired { get; set; }
+    public bool EquityGuardEnabled { get; set; }
+    public decimal? EquityGuardMaxLossPct { get; set; }
+    public decimal? EquityGuardMaxLossAbs { get; set; }
+    public bool OpeningStopped { get; set; }
 
     [Parameter]
     public ApiSignalLink? ExistingLink { get; set; }
@@ -72,6 +89,10 @@
             MaxSlDistancePct = ExistingLink.MaxSlDistancePct;
             DailyOpenLimit = ExistingLink.DailyOpenLimit;
             ApprovalRequired = ExistingLink.ApprovalRequired;
+            EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
+            EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
+            EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
+            OpeningStopped = ExistingLink.OpeningStopped;
         }
         else if (ApiKeys.Count > 0)
         {
@@ -90,7 +111,11 @@
                 SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
                 MaxSlDistancePct = MaxSlDistancePct,
                 DailyOpenLimit = DailyOpenLimit,
-                ApprovalRequired = ApprovalRequired
+                ApprovalRequired = ApprovalRequired,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                OpeningStopped = OpeningStopped
             }));
         }
         else
@@ -103,7 +128,10 @@
                 SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
                 MaxSlDistancePct = MaxSlDistancePct,
                 DailyOpenLimit = DailyOpenLimit,
-                ApprovalRequired = ApprovalRequired
+                ApprovalRequired = ApprovalRequired,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
             }));
         }
     }

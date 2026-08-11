@@ -1,5 +1,6 @@
 using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Controllers;
+using CryptoManager.Net.Copytrading;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
@@ -24,7 +26,12 @@ namespace CryptoManager.Net.Server.Tests.Signals
         {
             var accountResolver = new AccountResolver(db);
             var journal = new SignalJournal(db);
-            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal)
+            var configuration = new ConfigurationBuilder().Build();
+            var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
+            var clientFactory = new FakeChildTradingClientFactory(new FakeExchangeState());
+            var positionCloseNotifier = new PositionCloseNotifier(db, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance);
+            var executor = new SignalTradeExecutor(db, journal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<SignalTradeExecutor>.Instance, positionCloseNotifier);
+            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal, executor)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };

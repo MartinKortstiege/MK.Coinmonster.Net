@@ -17,6 +17,10 @@ namespace CryptoManager.Net.Models.Response
         public int? DailyOpenLimit { get; set; }
         public bool ApprovalRequired { get; set; }
         public bool RequiresManualSync { get; set; }
+        public bool EquityGuardEnabled { get; set; }
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        public decimal? EquityGuardMaxLossAbs { get; set; }
+        public bool OpeningStopped { get; set; }
         public List<ApiSignalLinkSymbolBlock> SymbolBlocks { get; set; } = new();
     }
 }

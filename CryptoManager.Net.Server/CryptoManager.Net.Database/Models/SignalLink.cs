@@ -55,6 +55,29 @@ namespace CryptoManager.Net.Database.Models
         /// when this link's live Child state diverges from what SignalTrades expects.</summary>
         public bool RequiresManualSync { get; set; }
 
+        // --- ST-5 guard fields - same names/semantics as their CopyLink counterparts throughout ---
+
+        public bool EquityGuardEnabled { get; set; }
+        /// <summary>Loss threshold as a percentage of the Child account's total equity - whichever of this
+        /// or EquityGuardMaxLossAbs is set AND breached first triggers SignalGuardService. Null = this
+        /// trigger unused.</summary>
+        [Precision(9, 4)]
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        /// <summary>Loss threshold as an absolute USDT amount, summed across all of the Child's open
+        /// positions for this link. Null = this trigger unused.</summary>
+        [Precision(28, 8)]
+        public decimal? EquityGuardMaxLossAbs { get; set; }
+        /// <summary>The last warning tier (10 or 5) already sent for the CURRENT drawdown episode - see
+        /// CopyLink.EquityGuardLastWarnedTier's own doc comment.</summary>
+        public int? EquityGuardLastWarnedTier { get; set; }
+
+        /// <summary>Blocks new Opens only (checked in SignalTradeExecutor.HandleOpenAsync next to Enabled) -
+        /// Close/PartialClose/ModifyTpSl keep running normally regardless, same "exits always run" posture
+        /// as CopyLink.CopyingStopped. Set automatically by SignalGuardService when its loss threshold is
+        /// breached, or by SignalTradeExecutor when DailyOpenLimit is breached (both are one-way doors - no
+        /// auto-resume, cleared manually by editing the link, same as CopyLink.CopyingStopped).</summary>
+        public bool OpeningStopped { get; set; }
+
         public virtual List<SignalLinkSymbolBlock> SymbolBlocks { get; set; } = new List<SignalLinkSymbolBlock>();
     }
 }

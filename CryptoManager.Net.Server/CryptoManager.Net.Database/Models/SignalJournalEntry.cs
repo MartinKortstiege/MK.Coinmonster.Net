@@ -75,6 +75,35 @@ namespace CryptoManager.Net.Database.Models
         TradePartiallyClosed,
         TradeClosed,
         TpSlModified,
-        Error
+        Error,
+
+        // ST-5 protection events - mirror CopyJournalEventType's EquityGuardTriggered/EquityGuardWarning/
+        // DailyLimitExceeded naming exactly.
+        /// <summary>SignalGuardService force-closed every open Child position for a link and set
+        /// SignalLink.OpeningStopped = true (Error level - always needs the user's attention, never
+        /// auto-resumes). Not tied to a SignalTradeId since it can affect several trades at once.</summary>
+        EquityGuardTriggered,
+        /// <summary>SignalGuardService's loss ratio is approaching (within 10%/5% of) a link's configured
+        /// threshold but hasn't breached it yet (Warning level).</summary>
+        EquityGuardWarning,
+        /// <summary>A link's rolling 24h DailyOpenLimit was exceeded - the triggering Open was rejected and
+        /// SignalLink.OpeningStopped was set. Not tied to a SignalTradeId (link-wide going forward).</summary>
+        DailyLimitExceeded,
+        /// <summary>An Open signal on an ApprovalRequired link was deferred - a SignalPendingApproval row was
+        /// created (Warning level, so SignalJournalTelegramDecorator mirrors it - see ST-5 acceptance
+        /// criteria "kein eigener Bot-Flow in dieser Story").</summary>
+        ApprovalPending,
+        /// <summary>A human approved a pending Open - SignalTradeExecutor.ApproveAsync re-entered the normal
+        /// execution path.</summary>
+        ApprovalGranted,
+        /// <summary>A human rejected a pending Open - the SignalTrade was marked Rejected.</summary>
+        ApprovalRejected,
+        /// <summary>SignalApprovalTimeoutService expired a still-Pending approval past its ExpiresAt - the
+        /// SignalTrade was marked Rejected (RejectReasonCode=ApprovalExpired).</summary>
+        ApprovalExpired,
+        /// <summary>Group-wide kill-switch (SignalController.PanicAsync) - every open SignalTrade in the
+        /// group was closed via the executor, the group and every link were paused. Not tied to a
+        /// SignalTradeId (group-wide).</summary>
+        PanicTriggered
     }
 }

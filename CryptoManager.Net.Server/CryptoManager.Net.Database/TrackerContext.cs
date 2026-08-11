@@ -42,6 +42,7 @@ namespace CryptoManager.Net.Database
         public DbSet<SignalLinkSymbolBlock> SignalLinkSymbolBlocks { get; set; }
         public DbSet<SignalPosition> SignalPositions { get; set; }
         public DbSet<SignalTrade> SignalTrades { get; set; }
+        public DbSet<SignalPendingApproval> SignalPendingApprovals { get; set; }
 
         protected TrackerContext()
         {
@@ -208,6 +209,12 @@ namespace CryptoManager.Net.Database
             modelBuilder.Entity<SignalJournalEntry>()
                 .HasOne(x => x.SignalTrade)
                 .WithMany(x => x.JournalEntries)
+                .HasForeignKey(x => x.SignalTradeId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalPendingApproval>()
+                .HasOne(x => x.SignalTrade)
+                .WithMany()
                 .HasForeignKey(x => x.SignalTradeId)
                 .OnDelete(DeleteBehavior.Restrict);
         }

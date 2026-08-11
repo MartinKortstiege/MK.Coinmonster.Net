@@ -30,6 +30,7 @@ namespace CryptoManager.Net.Services
                 [ServiceHeartbeatNames.EquityGuard] = TimeSpan.FromSeconds(configuration.GetValue<int?>("Reliability:EquityGuardStalenessThresholdSeconds") ?? 150),
                 [ServiceHeartbeatNames.MasterTracker] = TimeSpan.FromSeconds(configuration.GetValue<int?>("Reliability:MasterTrackerStalenessThresholdSeconds") ?? 150),
                 [ServiceHeartbeatNames.SignalEngine] = TimeSpan.FromSeconds(configuration.GetValue<int?>("Reliability:SignalEngineStalenessThresholdSeconds") ?? 60),
+                [ServiceHeartbeatNames.SignalGuard] = TimeSpan.FromSeconds(configuration.GetValue<int?>("Reliability:SignalGuardStalenessThresholdSeconds") ?? 150),
             };
         }
 

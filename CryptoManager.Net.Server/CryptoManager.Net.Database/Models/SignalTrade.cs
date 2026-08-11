@@ -18,7 +18,12 @@ namespace CryptoManager.Net.Database.Models
         Error,
         /// <summary>Queued (Pending, a mirrored entry order was open) but no fill ever came before the
         /// position it belongs to was otherwise closed/invalidated - matches CopyTradeStatus.Cancelled.</summary>
-        Cancelled
+        Cancelled,
+        /// <summary>ST-5: the link has ApprovalRequired=true, so SignalTradeExecutor deferred execution
+        /// instead of placing an order - a matching SignalPendingApproval row exists. Transitions to
+        /// Copied/Rejected/Error once answered (Approve re-enters the normal execution path; Reject/timeout
+        /// mark it Rejected directly), same as any other terminal-status trade.</summary>
+        PendingApproval
     }
 
     /// <summary>Signal-Trading's link-level trade bookkeeping - mirrors CopyTrade's shape minus everything

@@ -47,6 +47,7 @@
                 }
                 <MudButton OnClick="EditGroupAsync">Edit</MudButton>
                 <MudButton OnClick="DeleteGroupAsync">Delete</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Warning" OnClick="PanicAsync">Panic</MudButton>
             </MudStack>
         </MudStack>
     </MudPaper>
@@ -73,6 +74,12 @@
                     {
                         <MudChip T="string" Color="Color.Warning" Size="Size.Small" Class="ml-1">live</MudChip>
                     }
+                    @if (context.OpeningStopped)
+                    {
+                        <MudTooltip Text="Opening stopped - Signal-Guard or the daily open limit triggered; edit the link to reactivate">
+                            <MudChip T="string" Color="Color.Error" Size="Size.Small" Class="ml-1">opening stopped</MudChip>
+                        </MudTooltip>
+                    }
                 </MudTd>
                 <MudTd DataLabel="Sizing">@SizingSummary(context)</MudTd>
                 <MudTd DataLabel="Limits">@LimitsSummary(context)</MudTd>
@@ -92,9 +99,39 @@
         </MudTable>
     </MudPaper>
 
+    <MudPaper Class="pa-4 mb-4">
+        <MudTable T="ApiSignalPendingApproval" Items="_pendingApprovals">
+            <ToolBarContent>
+                <MudText Typo="Typo.h6">Pending approvals</MudText>
+            </ToolBarContent>
+            <HeaderContent>
+                <MudTh>Child</MudTh>
+                <MudTh>Symbol</MudTh>
+                <MudTh>Side</MudTh>
+                <MudTh>Expires</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Child">@context.ChildApiKeyLabel</MudTd>
+                <MudTd DataLabel="Symbol">@context.Symbol</MudTd>
+                <MudTd DataLabel="Side">@context.Side</MudTd>
+                <MudTd DataLabel="Expires">@context.ExpiresAt.ToLocalTime().ToString("g")</MudTd>
+                <MudTd Style="text-align:right">
+                    <MudStack Row="true" Justify="Justify.FlexEnd">
+                        <MudButton Color="Color.Success" OnClick="() => ApproveAsync(context)">Approve</MudButton>
+                        <MudButton Color="Color.Error" OnClick="() => RejectAsync(context)">Reject</MudButton>
+                    </MudStack>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>No pending approvals</MudText>
+            </NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
     <MudPaper Class="pa-4">
         <MudText Typo="Typo.h6" Class="mb-2">Signal feed</MudText>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary">Coming soon - live signals for this group will appear here once ingest/execution are wired up (ST-5/ST-6).</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">Coming soon - live signals for this group will appear here once wired up (ST-6).</MudText>
     </MudPaper>
 }
 else if (_connectionIssues)
@@ -107,12 +144,14 @@ else if (_connectionIssues)
     public int GroupId { get; set; }
 
     private ApiSignalGroupDetails? _group;
+    private List<ApiSignalPendingApproval> _pendingApprovals = new();
     private bool _connectionIssues;
     private List<BreadcrumbItem> _breadcrumbs = new();
 
     protected override async Task OnParametersSetAsync()
     {
         await LoadGroupAsync();
+        await LoadPendingApprovalsAsync();
 
         _breadcrumbs = new List<BreadcrumbItem>
         {
@@ -135,6 +174,18 @@ else if (_connectionIssues)
                 _connectionIssues = true;
                 return Task.CompletedTask;
             },
+            GroupId);
+    }
+
+    private async Task LoadPendingApprovalsAsync()
+    {
+        await SignalService.GetPendingApprovalsAsync(
+            data =>
+            {
+                _pendingApprovals = data.ToList();
+                return Task.CompletedTask;
+            },
+            null,
             GroupId);
     }
 
@@ -266,5 +317,47 @@ else if (_connectionIssues)
             { x => x.Blocks, link.SymbolBlocks }
         });
         await LoadGroupAsync();
+    }
+
+    private async Task PanicAsync()
+    {
+        if (_group == null)
+            return;
+
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Panic - close everything?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Panic - close everything?" },
+            { x => x.Message, $"This closes every open position in '{_group.Name}' and pauses the group and every child link. This cannot be undone automatically." },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await SignalService.PanicAsync(async () =>
+        {
+            Snackbar.Add($"{_group.Name}: alle Positionen geschlossen, Gruppe pausiert", Severity.Warning);
+            await LoadGroupAsync();
+            await LoadPendingApprovalsAsync();
+        }, null, GroupId);
+    }
+
+    private async Task ApproveAsync(ApiSignalPendingApproval approval)
+    {
+        await SignalService.ApprovePendingApprovalAsync(async () =>
+        {
+            Snackbar.Add($"{approval.Symbol}: Open genehmigt", Severity.Success);
+            await LoadPendingApprovalsAsync();
+        }, null, GroupId, approval.Id);
+    }
+
+    private async Task RejectAsync(ApiSignalPendingApproval approval)
+    {
+        await SignalService.RejectPendingApprovalAsync(async () =>
+        {
+            Snackbar.Add($"{approval.Symbol}: Open abgelehnt", Severity.Success);
+            await LoadPendingApprovalsAsync();
+        }, null, GroupId, approval.Id);
     }
 }

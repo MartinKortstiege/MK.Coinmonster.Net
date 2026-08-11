@@ -153,6 +153,46 @@ namespace CryptoManager.Net.UI.Services.Rest
             await DeleteAsync($"signal/groups/{groupId}/links/{linkId}/symbol-blocks/{blockId}", onSuccess, onError ?? (x => NotifyError("Remove Symbol Block", x)), true);
         }
 
+        /// <summary>ST-5 kill-switch - closes every open SignalTrade in the group, pauses the group and every
+        /// link. GroupsChanged fires so NavMenu/the group page pick up the new Paused status.</summary>
+        public async Task PanicAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId)
+        {
+            await PostAsync($"signal/groups/{groupId}/panic", async () =>
+            {
+                GroupsChanged?.Invoke();
+                await onSuccess();
+            }, onError ?? (x => NotifyError("Panic", x)), true);
+        }
+
+        public async Task GetPendingApprovalsAsync(
+            Func<IEnumerable<ApiSignalPendingApproval>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId)
+        {
+            await GetAsync($"signal/groups/{groupId}/approvals", onSuccess, onError ?? (x => NotifyError("Get Pending Approvals", x)), true);
+        }
+
+        public async Task ApprovePendingApprovalAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int approvalId)
+        {
+            await PostAsync($"signal/groups/{groupId}/approvals/{approvalId}/approve", onSuccess, onError ?? (x => NotifyError("Approve", x)), true);
+        }
+
+        public async Task RejectPendingApprovalAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int approvalId)
+        {
+            await PostAsync($"signal/groups/{groupId}/approvals/{approvalId}/reject", onSuccess, onError ?? (x => NotifyError("Reject", x)), true);
+        }
+
         public async Task GetSignalJournalAsync(
             Func<Page<ApiSignalJournalEntry>, Task> onSuccess,
             Func<ApiError, Task>? onError,

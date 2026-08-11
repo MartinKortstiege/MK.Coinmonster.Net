@@ -195,6 +195,10 @@ builder.Services.AddAsSingletonAndBackgroundService<SignalSourceHostService>();
 builder.Services.AddScoped<SignalTradeExecutor>();
 builder.Services.AddAsSingletonAndBackgroundService<SignalEngineService>();
 
+// Signal-Trading (ST-5): protection layer - mirrors EquityGuardService's own registration above one-to-one.
+builder.Services.AddAsSingletonAndBackgroundService<SignalGuardService>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalApprovalTimeoutService>();
+
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
 builder.Services.AddAsSingletonAndHostedService<WebsocketManager>();

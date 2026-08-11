@@ -52,6 +52,8 @@ namespace CryptoManager.Net
         public static ApiError InvalidSignalLinkRuleValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 43).ToString(), "Rule values must be greater than 0 when set");
         public static ApiError ApiKeyInUseBySignalLink(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 44).ToString(), $"Key is in use by signal group '{groupName}' and cannot be deleted");
         public static ApiError SignalLinkSymbolBlockNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 45).ToString(), "Symbol block not found");
+        public static ApiError SignalPendingApprovalNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 46).ToString(), "Pending approval not found");
+        public static ApiError SignalPendingApprovalAlreadyAnswered { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 47).ToString(), "This pending approval was already answered or has expired");
     }
 
 }

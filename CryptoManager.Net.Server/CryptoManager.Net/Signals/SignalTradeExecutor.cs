@@ -6,9 +6,20 @@ using CryptoManager.Net.Database.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
 
 namespace CryptoManager.Net.Signals
 {
+    /// <summary>Outcome of SignalTradeExecutor.ApproveAsync/RejectPendingApprovalAsync - lets
+    /// SignalController map NotFound/AlreadyAnswered onto distinct API errors instead of a single generic
+    /// failure.</summary>
+    public enum PendingApprovalActionResult
+    {
+        Success,
+        NotFound,
+        AlreadyAnswered
+    }
+
     /// <summary>
     /// Executes a single SignalLink's reaction to a signal already correlated (by SignalCorrelator, in
     /// SignalEngineService's group worker) to a specific SignalPosition - Signal-Trading's counterpart to
@@ -104,11 +115,155 @@ namespace CryptoManager.Net.Signals
                 return;
             }
 
+            // ST-5 one-way door - set by SignalGuardService (equity breach) or CheckAndApplyDailyOpenLimitAsync
+            // below (this exact method, on a prior call) - blocks new Opens only, Close/PartialClose/
+            // ModifyTpSl never check it (see ST-5 plan's Design-Entscheidung #2).
+            if (link.OpeningStopped)
+            {
+                await RejectAsync(group, link, trade, SignalJournalLevel.Info, SignalRejectReasonCode.OpeningStopped, ct);
+                return;
+            }
+
             if (isSymbolBlocked)
             {
                 await RejectAsync(group, link, trade, SignalJournalLevel.Info, SignalRejectReasonCode.SymbolCopyingStopped, ct);
                 return;
             }
+
+            if (await CheckAndApplyDailyOpenLimitAsync(group, link, trade, ct))
+                return;
+
+            if (link.ApprovalRequired)
+            {
+                await DeferForApprovalAsync(group, link, trade, signal, ct);
+                return;
+            }
+
+            await ExecuteOpenAsync(group, link, trade, position, signal, ct);
+        }
+
+        /// <summary>Rolling-24h cap on new Opens for this link (ST-5) - mirrors CopyTradeExecutor.
+        /// CheckAndApplyDailyLimitBrakeAsync's counting query exactly (every SignalTrade row for the link
+        /// created in the window, regardless of status), but unlike that Copytrading brake this is per-link
+        /// configurable (SignalLink.DailyOpenLimit, not a global config default) and DOES persist a pause
+        /// (SignalLink.OpeningStopped) rather than re-evaluating the rolling count on every call - a
+        /// deliberate, stricter ST-5 policy. Safe here in a way Copytrading's own pause-on-breach attempt
+        /// wasn't (see doc/Feature Copytrading/IMPROVEMENTS.md): this pauses only the single LINK, not the
+        /// whole group, and SignalEngineService.ProcessSignalAsync already filters per-link
+        /// (Where(x => x.Enabled)), so a paused link never drags down any other link's processing.</summary>
+        private async Task<bool> CheckAndApplyDailyOpenLimitAsync(SignalGroup group, SignalLink link, SignalTrade trade, CancellationToken ct)
+        {
+            if (link.DailyOpenLimit == null)
+                return false;
+
+            var since = DateTime.UtcNow.AddHours(-24);
+            var count = await _dbContext.SignalTrades.CountAsync(x => x.SignalLinkId == link.Id && x.CreatedAt >= since, ct);
+            if (count <= link.DailyOpenLimit.Value)
+                return false;
+
+            trade.Status = SignalTradeStatus.Rejected;
+            trade.RejectReasonCode = SignalRejectReasonCode.DailyLimit.ToString();
+            await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.Rejected,
+                before: null, after: new { trade.RejectReasonCode }, ct, signalTradeId: trade.Id);
+
+            // link is a tracked entity (loaded via _dbContext, not AsNoTracking) - safe to mutate directly.
+            link.OpeningStopped = true;
+            await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.DailyLimitExceeded,
+                before: null, after: new { LinkId = link.Id, Count = count, Limit = link.DailyOpenLimit }, ct);
+
+            await _dbContext.SaveChangesAsync(ct);
+            return true;
+        }
+
+        /// <summary>ST-5 approval-mode: freezes the signal as JSON (same convention as Signal.RawPayload/
+        /// SignalJournalEntry.MessageJson) into a new SignalPendingApproval row instead of executing - the
+        /// SignalTrade stays PendingApproval until a human (or SignalApprovalTimeoutService) answers it via
+        /// ApproveAsync/RejectPendingApprovalAsync. Warning level per ST-5 acceptance criteria, so
+        /// SignalJournalTelegramDecorator mirrors it - no dedicated bot flow in this story.</summary>
+        private async Task DeferForApprovalAsync(SignalGroup group, SignalLink link, SignalTrade trade, Signal signal, CancellationToken ct)
+        {
+            trade.Status = SignalTradeStatus.PendingApproval;
+
+            var timeoutMinutes = _configuration.GetValue<int?>("SignalTrading:ApprovalTimeoutMinutes") ?? 15;
+            var pending = new SignalPendingApproval
+            {
+                SignalTradeId = trade.Id,
+                SignalJson = JsonSerializer.Serialize(signal),
+                Answer = SignalPendingApprovalAnswer.Pending,
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(timeoutMinutes)
+            };
+            _dbContext.SignalPendingApprovals.Add(pending);
+            await _dbContext.SaveChangesAsync(ct);
+
+            await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.ApprovalPending,
+                before: null, after: new { trade.Symbol, trade.Side, PendingApprovalId = pending.Id, pending.ExpiresAt }, ct, signalTradeId: trade.Id);
+        }
+
+        /// <summary>ST-5: a human approved a pending Open (SignalController's approve endpoint) - re-enters
+        /// the normal execution path against the SAME SignalTrade row. Price/equity/sizing are resolved
+        /// FRESH here (not reused from whatever was computed, if anything, at signal-arrival time) - an
+        /// approval can take minutes, and a stale reference price/quantity would be less correct at actual
+        /// order-placement time than a fresh market read (see ST-5 plan's Design-Entscheidung #3). Returns
+        /// false if the approval no longer exists or was already answered (by a human or the timeout
+        /// monitor) - the caller (controller) maps that to a 404/409-style API error.</summary>
+        public async Task<PendingApprovalActionResult> ApproveAsync(int pendingApprovalId, CancellationToken ct)
+        {
+            var pending = await _dbContext.SignalPendingApprovals.Include(x => x.SignalTrade).SingleOrDefaultAsync(x => x.Id == pendingApprovalId, ct);
+            if (pending == null)
+                return PendingApprovalActionResult.NotFound;
+            if (pending.Answer != SignalPendingApprovalAnswer.Pending)
+                return PendingApprovalActionResult.AlreadyAnswered;
+
+            var trade = pending.SignalTrade;
+            var link = await _dbContext.SignalLinks.Include(x => x.SignalGroup).SingleAsync(x => x.Id == trade.SignalLinkId, ct);
+            var group = link.SignalGroup;
+            var position = await _dbContext.SignalPositions.SingleAsync(x => x.Id == trade.SignalPositionId, ct);
+            var signal = JsonSerializer.Deserialize<Signal>(pending.SignalJson)!;
+
+            pending.Answer = SignalPendingApprovalAnswer.Approved;
+            pending.AnsweredAt = DateTime.UtcNow;
+            await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Info, SignalJournalEventType.ApprovalGranted,
+                before: null, after: new { PendingApprovalId = pending.Id }, ct, signalTradeId: trade.Id);
+            await _dbContext.SaveChangesAsync(ct);
+
+            await ExecuteOpenAsync(group, link, trade, position, signal, ct);
+            return PendingApprovalActionResult.Success;
+        }
+
+        /// <summary>ST-5: a human rejected a pending Open (SignalController's reject endpoint) - marks the
+        /// SignalTrade Rejected directly, same terminal shape as any other Open rejection, never touches the
+        /// exchange (nothing was ever placed).</summary>
+        public async Task<PendingApprovalActionResult> RejectPendingApprovalAsync(int pendingApprovalId, CancellationToken ct)
+        {
+            var pending = await _dbContext.SignalPendingApprovals.Include(x => x.SignalTrade).SingleOrDefaultAsync(x => x.Id == pendingApprovalId, ct);
+            if (pending == null)
+                return PendingApprovalActionResult.NotFound;
+            if (pending.Answer != SignalPendingApprovalAnswer.Pending)
+                return PendingApprovalActionResult.AlreadyAnswered;
+
+            var trade = pending.SignalTrade;
+            var link = await _dbContext.SignalLinks.Include(x => x.SignalGroup).SingleAsync(x => x.Id == trade.SignalLinkId, ct);
+            var group = link.SignalGroup;
+
+            pending.Answer = SignalPendingApprovalAnswer.Rejected;
+            pending.AnsweredAt = DateTime.UtcNow;
+            trade.Status = SignalTradeStatus.Rejected;
+            trade.RejectReasonCode = SignalRejectReasonCode.ApprovalRejected.ToString();
+
+            await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Info, SignalJournalEventType.ApprovalRejected,
+                before: null, after: new { PendingApprovalId = pending.Id }, ct, signalTradeId: trade.Id);
+            await _dbContext.SaveChangesAsync(ct);
+            return PendingApprovalActionResult.Success;
+        }
+
+        /// <summary>The actual Open execution (Child-account resolution through TP/SL) - extracted out of
+        /// HandleOpenAsync so ApproveAsync can re-enter exactly this path against an existing SignalTrade
+        /// row instead of duplicating it (ST-5 plan's Design-Entscheidung #3). Everything before this point
+        /// (blocklist/DailyOpenLimit/ApprovalRequired gates) only ever runs once, at signal-arrival time.</summary>
+        private async Task ExecuteOpenAsync(SignalGroup group, SignalLink link, SignalTrade trade, SignalPosition position, Signal signal, CancellationToken ct)
+        {
+            var entrySide = position.Side == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
 
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildApiKeyId, ct);
             if (childAccount == null)
@@ -151,6 +306,29 @@ namespace CryptoManager.Net.Signals
                     before: null, after: new { trade.RejectReasonCode }, ct, signalTradeId: trade.Id);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
+            }
+
+            // ST-5: Signal-Trading's own risk cap - a Signal-supplied SL further from entry than allowed
+            // rejects the Open outright rather than capping it, deliberately stricter than Copytrading's own
+            // MaxSlPct (RuleEvaluator caps a mirrored SL instead of rejecting the trade) - see
+            // SignalLink.MaxSlDistancePct's own doc comment. Reuses CopyRuleCalculator.RiskPct directly
+            // (pure, direction-aware percentage math with zero CopyLink/CopyTrade coupling - safe to share,
+            // unlike the domain-specific helpers this class otherwise duplicates on purpose).
+            if (link.MaxSlDistancePct != null)
+            {
+                if (signal.SlPrice == null)
+                {
+                    await RejectAsync(group, link, trade, SignalJournalLevel.Info, SignalRejectReasonCode.NoSlDefined, ct);
+                    return;
+                }
+
+                var riskPct = CopyRuleCalculator.RiskPct(referencePrice.Value, signal.SlPrice.Value, position.Side);
+                if (riskPct > link.MaxSlDistancePct.Value)
+                {
+                    await RejectAsync(group, link, trade, SignalJournalLevel.Info, SignalRejectReasonCode.MaxSlExceeded, ct,
+                        extraDetail: new { RejectReasonCode = SignalRejectReasonCode.MaxSlExceeded.ToString(), ActualRiskPct = riskPct, MaxAllowedPct = link.MaxSlDistancePct });
+                    return;
+                }
             }
 
             var qtyResult = await ResolveOpenQuantityAsync(link, signal, referencePrice.Value, ct);
@@ -484,12 +662,12 @@ namespace CryptoManager.Net.Signals
         /// HandleOpenAsync, before the entry order is placed) - mutates trade.Status/RejectReasonCode. A
         /// Close/PartialClose/ModifyTpSl-path failure against an ALREADY-open trade must use
         /// LogTradeEventAsync instead, which never touches the trade's own fields.</summary>
-        private async Task RejectAsync(SignalGroup group, SignalLink link, SignalTrade trade, SignalJournalLevel level, SignalRejectReasonCode code, CancellationToken ct, bool isError = false)
+        private async Task RejectAsync(SignalGroup group, SignalLink link, SignalTrade trade, SignalJournalLevel level, SignalRejectReasonCode code, CancellationToken ct, bool isError = false, object? extraDetail = null)
         {
             trade.Status = isError ? SignalTradeStatus.Error : SignalTradeStatus.Rejected;
             trade.RejectReasonCode = code.ToString();
             await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, level, isError ? SignalJournalEventType.Error : SignalJournalEventType.Rejected,
-                before: null, after: new { trade.RejectReasonCode }, ct, signalTradeId: trade.Id);
+                before: null, after: extraDetail ?? new { trade.RejectReasonCode }, ct, signalTradeId: trade.Id);
             await _dbContext.SaveChangesAsync(ct);
         }
 

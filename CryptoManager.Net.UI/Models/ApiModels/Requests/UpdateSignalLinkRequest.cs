@@ -10,5 +10,9 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Requests
         public decimal? MaxSlDistancePct { get; set; }
         public int? DailyOpenLimit { get; set; }
         public bool ApprovalRequired { get; set; }
+        public bool EquityGuardEnabled { get; set; }
+        public decimal? EquityGuardMaxLossPct { get; set; }
+        public decimal? EquityGuardMaxLossAbs { get; set; }
+        public bool OpeningStopped { get; set; }
     }
 }

@@ -281,5 +281,235 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.DoesNotThrowAsync(async () => await executor.HandleCloseAsync(linkId, positionId, closeSignal, CancellationToken.None));
             Assert.That(await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId), Is.EqualTo(0));
         }
+
+        // --- ST-5: guard/limit/approval gates ---
+
+        [Test]
+        public async Task HandleOpenAsync_DailyOpenLimitExceeded_RejectsAndStopsOpening()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.DailyOpenLimit = 2;
+            await db.SaveChangesAsync();
+
+            var executor = BuildExecutor(db, BuildState());
+
+            // Two Opens within the limit - both must succeed normally.
+            for (var i = 1; i <= 2; i++)
+            {
+                var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, $"open-{i}");
+                var signal = new Signal { SignalSourceId = 1, SourceRef = $"open-{i}", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+                await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+            }
+            Assert.That(await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Copied), Is.EqualTo(2));
+
+            // Third Open breaches the rolling 24h limit (count=3 > limit=2).
+            var thirdPositionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-3");
+            var thirdSignal = new Signal { SignalSourceId = 1, SourceRef = "open-3", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, thirdPositionId, thirdSignal, CancellationToken.None);
+
+            var thirdTrade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == thirdPositionId);
+            Assert.That(thirdTrade.Status, Is.EqualTo(SignalTradeStatus.Rejected));
+            Assert.That(thirdTrade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.DailyLimit)));
+
+            var updatedLink = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            Assert.That(updatedLink.OpeningStopped, Is.True, "breaching the daily limit must auto-pause the link");
+
+            // A subsequent Open is now blocked by OpeningStopped itself, not re-evaluating the count.
+            var fourthPositionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-4");
+            var fourthSignal = new Signal { SignalSourceId = 1, SourceRef = "open-4", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, fourthPositionId, fourthSignal, CancellationToken.None);
+
+            var fourthTrade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == fourthPositionId);
+            Assert.That(fourthTrade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.OpeningStopped)));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_MaxSlDistanceExceeded_RejectsMaxSlExceeded()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.MaxSlDistancePct = 5m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var executor = BuildExecutor(db, BuildState());
+            // SL 10% below entry - further than the configured 5% max.
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, SlPrice = 45000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalLinkId == linkId && x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.MaxSlExceeded)));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_MaxSlDistanceConfiguredButNoSlOnSignal_RejectsNoSlDefined()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.MaxSlDistancePct = 5m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var executor = BuildExecutor(db, BuildState());
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m }; // no SlPrice
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalLinkId == linkId && x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.NoSlDefined)));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_SlWithinMaxDistance_OpensNormally()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.MaxSlDistancePct = 5m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var executor = BuildExecutor(db, BuildState());
+            // SL 3% below entry - within the configured 5% max.
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, SlPrice = 48500m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalLinkId == linkId && x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Copied));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_OpeningStopped_RejectsOpenButHandleCloseAsync_StillClosesAnAlreadyOpenTrade()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var openPositionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var openSignal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, openPositionId, openSignal, CancellationToken.None);
+            Assert.That((await db.SignalTrades.SingleAsync(x => x.SignalPositionId == openPositionId)).Status, Is.EqualTo(SignalTradeStatus.Copied));
+
+            // Now stop the link (as SignalGuardService/CheckAndApplyDailyOpenLimitAsync would).
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.OpeningStopped = true;
+            await db.SaveChangesAsync();
+
+            // A new Open must be rejected...
+            var blockedPositionId = await SeedOpenPositionAsync(db, groupId, "ETHUSDT", SharedPositionSide.Long, "open-2");
+            var blockedSignal = new Signal { SignalSourceId = 1, SourceRef = "open-2", Action = SignalAction.Open, Symbol = "ETHUSDT", Side = SharedPositionSide.Long, EntryPrice = 3000m };
+            await executor.HandleOpenAsync(linkId, blockedPositionId, blockedSignal, CancellationToken.None);
+            var blockedTrade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == blockedPositionId);
+            Assert.That(blockedTrade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.OpeningStopped)));
+
+            // ...but Close for the already-open trade must still go through unaffected.
+            state.LastPrice = 55000m;
+            var closeSignal = new Signal { SignalSourceId = 1, SourceRef = "close-1", RefSourceRef = "open-1", Action = SignalAction.Close };
+            await executor.HandleCloseAsync(linkId, openPositionId, closeSignal, CancellationToken.None);
+            var closedTrade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == openPositionId);
+            Assert.That(closedTrade.Status, Is.EqualTo(SignalTradeStatus.Closed), "OpeningStopped must never block Close");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_ApprovalRequired_DefersInsteadOfExecuting()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.ApprovalRequired = true;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.PendingApproval));
+            Assert.That(state.Orders, Is.Empty, "must not place any order until approved");
+
+            var pending = await db.SignalPendingApprovals.SingleAsync(x => x.SignalTradeId == trade.Id);
+            Assert.That(pending.Answer, Is.EqualTo(SignalPendingApprovalAnswer.Pending));
+            Assert.That(pending.ExpiresAt, Is.GreaterThan(DateTime.UtcNow));
+        }
+
+        [Test]
+        public async Task ApproveAsync_ExecutesTheDeferredOpen()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.ApprovalRequired = true;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+            var pending = await db.SignalPendingApprovals.SingleAsync(x => x.SignalTrade.SignalPositionId == positionId);
+
+            var result = await executor.ApproveAsync(pending.Id, CancellationToken.None);
+
+            Assert.That(result, Is.EqualTo(PendingApprovalActionResult.Success));
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Copied));
+            Assert.That(trade.ChildQty, Is.EqualTo(0.02m));
+            Assert.That(state.Orders, Has.Count.EqualTo(1));
+
+            var answeredPending = await db.SignalPendingApprovals.SingleAsync(x => x.Id == pending.Id);
+            Assert.That(answeredPending.Answer, Is.EqualTo(SignalPendingApprovalAnswer.Approved));
+
+            // Re-approving an already-answered pending must not re-execute.
+            var secondResult = await executor.ApproveAsync(pending.Id, CancellationToken.None);
+            Assert.That(secondResult, Is.EqualTo(PendingApprovalActionResult.AlreadyAnswered));
+            Assert.That(state.Orders, Has.Count.EqualTo(1), "must not place a second order");
+        }
+
+        [Test]
+        public async Task RejectPendingApprovalAsync_MarksTradeRejectedWithoutTouchingTheExchange()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.ApprovalRequired = true;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+            var pending = await db.SignalPendingApprovals.SingleAsync(x => x.SignalTrade.SignalPositionId == positionId);
+
+            var result = await executor.RejectPendingApprovalAsync(pending.Id, CancellationToken.None);
+
+            Assert.That(result, Is.EqualTo(PendingApprovalActionResult.Success));
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo(nameof(SignalRejectReasonCode.ApprovalRejected)));
+            Assert.That(state.Orders, Is.Empty);
+
+            var answeredPending = await db.SignalPendingApprovals.SingleAsync(x => x.Id == pending.Id);
+            Assert.That(answeredPending.Answer, Is.EqualTo(SignalPendingApprovalAnswer.Rejected));
+        }
+
+        [Test]
+        public async Task ApproveAsync_UnknownPendingApprovalId_ReturnsNotFound()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var executor = BuildExecutor(db, BuildState());
+
+            var result = await executor.ApproveAsync(999, CancellationToken.None);
+
+            Assert.That(result, Is.EqualTo(PendingApprovalActionResult.NotFound));
+        }
     }
 }

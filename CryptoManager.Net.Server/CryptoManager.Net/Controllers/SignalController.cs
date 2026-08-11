@@ -21,12 +21,14 @@ namespace CryptoManager.Net.Controllers
         private readonly ILogger _logger;
         private readonly IAccountResolver _accountResolver;
         private readonly ISignalJournal _journal;
+        private readonly SignalTradeExecutor _executor;
 
-        public SignalController(ILogger<SignalController> logger, TrackerContext dbContext, IAccountResolver accountResolver, ISignalJournal journal) : base(dbContext)
+        public SignalController(ILogger<SignalController> logger, TrackerContext dbContext, IAccountResolver accountResolver, ISignalJournal journal, SignalTradeExecutor executor) : base(dbContext)
         {
             _logger = logger;
             _accountResolver = accountResolver;
             _journal = journal;
+            _executor = executor;
         }
 
         [HttpGet("groups")]
@@ -160,7 +162,7 @@ namespace CryptoManager.Net.Controllers
             if (sizingError != null)
                 return ApiResult<int>.Error(sizingError);
 
-            var ruleError = ValidateOptionalRules(request.MaxSlDistancePct, request.DailyOpenLimit);
+            var ruleError = ValidateOptionalRules(request.MaxSlDistancePct, request.DailyOpenLimit, request.EquityGuardMaxLossPct, request.EquityGuardMaxLossAbs);
             if (ruleError != null)
                 return ApiResult<int>.Error(ruleError);
 
@@ -181,7 +183,10 @@ namespace CryptoManager.Net.Controllers
                 SizingValue = request.SizingValue,
                 MaxSlDistancePct = request.MaxSlDistancePct,
                 DailyOpenLimit = request.DailyOpenLimit,
-                ApprovalRequired = request.ApprovalRequired
+                ApprovalRequired = request.ApprovalRequired,
+                EquityGuardEnabled = request.EquityGuardEnabled,
+                EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs
             };
             _dbContext.SignalLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -201,7 +206,7 @@ namespace CryptoManager.Net.Controllers
             if (sizingError != null)
                 return ApiResult.Error(sizingError);
 
-            var ruleError = ValidateOptionalRules(request.MaxSlDistancePct, request.DailyOpenLimit);
+            var ruleError = ValidateOptionalRules(request.MaxSlDistancePct, request.DailyOpenLimit, request.EquityGuardMaxLossPct, request.EquityGuardMaxLossAbs);
             if (ruleError != null)
                 return ApiResult.Error(ruleError);
 
@@ -213,6 +218,10 @@ namespace CryptoManager.Net.Controllers
             link.MaxSlDistancePct = request.MaxSlDistancePct;
             link.DailyOpenLimit = request.DailyOpenLimit;
             link.ApprovalRequired = request.ApprovalRequired;
+            link.EquityGuardEnabled = request.EquityGuardEnabled;
+            link.EquityGuardMaxLossPct = request.EquityGuardMaxLossPct;
+            link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
+            link.OpeningStopped = request.OpeningStopped;
             await _dbContext.SaveChangesAsync();
 
             var group = await _dbContext.SignalGroups.SingleAsync(x => x.Id == id);
@@ -277,6 +286,115 @@ namespace CryptoManager.Net.Controllers
             return ApiResult.Ok();
         }
 
+        /// <summary>ST-5 kill-switch: closes every open SignalTrade in the group via the executor (full
+        /// journal/PositionCloseNotifier audit trail - deliberately NOT SignalGuardService's direct-exchange
+        /// bypass, see ST-5 plan's Design-Entscheidung #4, since this is a visible, deliberate user action
+        /// rather than an automatic circuit breaker), then pauses the group and every link (Enabled=false -
+        /// a full stop including future closes, not just SignalLink.OpeningStopped's "block new opens only").</summary>
+        [HttpPost("groups/{id}/panic")]
+        public async Task<ApiResult> PanicAsync(int id)
+        {
+            var group = await _dbContext.SignalGroups.Include(x => x.Links).Where(x => x.UserId == UserId && x.Id == id).SingleOrDefaultAsync();
+            if (group == null)
+                return ApiResult.Error(ApiErrors.SignalGroupNotFound);
+
+            // Deliberately not HttpContext.RequestAborted - mirrors CopyController.ClosePositionAsync's
+            // identical reasoning: this places real reduce-only close orders, a client-side disconnect must
+            // not cancel an order already committed to the exchange.
+            var ct = CancellationToken.None;
+
+            var openTrades = await _dbContext.SignalTrades
+                .Where(x => x.SignalLink.SignalGroupId == id && x.Status == SignalTradeStatus.Copied)
+                .Select(x => new { x.SignalLinkId, x.SignalPositionId })
+                .ToListAsync();
+
+            foreach (var trade in openTrades)
+            {
+                var closeSignal = new Signal { SignalSourceId = group.SignalSourceId, SourceRef = $"panic:{Guid.NewGuid()}", Action = SignalAction.Close };
+                try
+                {
+                    await _executor.HandleCloseAsync(trade.SignalLinkId, trade.SignalPositionId, closeSignal, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "SignalController: panic close failed for group {GroupId} link {LinkId} position {PositionId}", id, trade.SignalLinkId, trade.SignalPositionId);
+                }
+            }
+
+            // Panic bypasses SignalEngineService entirely, so the position-level bookkeeping it would
+            // normally do on a Close (marking the SignalPosition Closed regardless of per-link outcome - see
+            // the ST-4 plan's own "Close schließt die Position unabhängig vom Pro-Link-Ergebnis" philosophy)
+            // has to be replicated here.
+            var openPositions = await _dbContext.SignalPositions.Where(x => x.SignalGroupId == id && x.Status == SignalPositionStatus.Open).ToListAsync();
+            foreach (var position in openPositions)
+            {
+                position.Status = SignalPositionStatus.Closed;
+                position.ClosedAt = DateTime.UtcNow;
+            }
+
+            group.Status = SignalGroupStatus.Paused;
+            foreach (var link in group.Links)
+                link.Enabled = false;
+
+            await _dbContext.SaveChangesAsync();
+
+            await _journal.LogAsync(UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.PanicTriggered,
+                before: null, after: new { ClosedTradeCount = openTrades.Count, ClosedPositionCount = openPositions.Count });
+
+            return ApiResult.Ok();
+        }
+
+        [HttpGet("groups/{id}/approvals")]
+        public async Task<ApiResult<IEnumerable<ApiSignalPendingApproval>>> ListPendingApprovalsAsync(int id)
+        {
+            var group = await _dbContext.SignalGroups.Where(x => x.UserId == UserId && x.Id == id).SingleOrDefaultAsync();
+            if (group == null)
+                return ApiResult<IEnumerable<ApiSignalPendingApproval>>.Error(ApiErrors.SignalGroupNotFound);
+
+            var pending = await _dbContext.SignalPendingApprovals
+                .Where(x => x.Answer == SignalPendingApprovalAnswer.Pending && x.SignalTrade.SignalLink.SignalGroupId == id)
+                .Include(x => x.SignalTrade).ThenInclude(x => x.SignalLink).ThenInclude(x => x.ChildApiKey)
+                .AsNoTracking()
+                .ToListAsync();
+
+            return ApiResult<IEnumerable<ApiSignalPendingApproval>>.Ok(pending.Select(ToApiPendingApproval));
+        }
+
+        [HttpPost("groups/{id}/approvals/{approvalId}/approve")]
+        public async Task<ApiResult> ApprovePendingApprovalAsync(int id, int approvalId)
+        {
+            var owned = await _dbContext.SignalPendingApprovals.AnyAsync(x => x.Id == approvalId && x.SignalTrade.SignalLink.SignalGroupId == id && x.SignalTrade.SignalLink.SignalGroup.UserId == UserId);
+            if (!owned)
+                return ApiResult.Error(ApiErrors.SignalPendingApprovalNotFound);
+
+            // Deliberately not HttpContext.RequestAborted - places a real order, same reasoning as PanicAsync.
+            var result = await _executor.ApproveAsync(approvalId, CancellationToken.None);
+            return result switch
+            {
+                PendingApprovalActionResult.NotFound => ApiResult.Error(ApiErrors.SignalPendingApprovalNotFound),
+                PendingApprovalActionResult.AlreadyAnswered => ApiResult.Error(ApiErrors.SignalPendingApprovalAlreadyAnswered),
+                _ => ApiResult.Ok()
+            };
+        }
+
+        [HttpPost("groups/{id}/approvals/{approvalId}/reject")]
+        public async Task<ApiResult> RejectPendingApprovalAsync(int id, int approvalId)
+        {
+            var owned = await _dbContext.SignalPendingApprovals.AnyAsync(x => x.Id == approvalId && x.SignalTrade.SignalLink.SignalGroupId == id && x.SignalTrade.SignalLink.SignalGroup.UserId == UserId);
+            if (!owned)
+                return ApiResult.Error(ApiErrors.SignalPendingApprovalNotFound);
+
+            // Unlike ApproveAsync/PanicAsync, this never touches the exchange (no order was ever placed for
+            // a still-pending approval) - a plain DB write is fine to cancel on client disconnect.
+            var result = await _executor.RejectPendingApprovalAsync(approvalId, HttpContext.RequestAborted);
+            return result switch
+            {
+                PendingApprovalActionResult.NotFound => ApiResult.Error(ApiErrors.SignalPendingApprovalNotFound),
+                PendingApprovalActionResult.AlreadyAnswered => ApiResult.Error(ApiErrors.SignalPendingApprovalAlreadyAnswered),
+                _ => ApiResult.Ok()
+            };
+        }
+
         [HttpGet("journal")]
         public async Task<ApiResultPaged<IEnumerable<ApiSignalJournalEntry>>> GetJournalAsync(
             int? groupId = null, int? signalSourceId = null, DateTime? from = null, DateTime? to = null,
@@ -305,11 +423,15 @@ namespace CryptoManager.Net.Controllers
             return null;
         }
 
-        private static ApiError? ValidateOptionalRules(decimal? maxSlDistancePct, int? dailyOpenLimit)
+        private static ApiError? ValidateOptionalRules(decimal? maxSlDistancePct, int? dailyOpenLimit, decimal? equityGuardMaxLossPct, decimal? equityGuardMaxLossAbs)
         {
             if (maxSlDistancePct is <= 0)
                 return ApiErrors.InvalidSignalLinkRuleValue;
             if (dailyOpenLimit is <= 0)
+                return ApiErrors.InvalidSignalLinkRuleValue;
+            if (equityGuardMaxLossPct is <= 0)
+                return ApiErrors.InvalidSignalLinkRuleValue;
+            if (equityGuardMaxLossAbs is <= 0)
                 return ApiErrors.InvalidSignalLinkRuleValue;
             return null;
         }
@@ -355,10 +477,30 @@ namespace CryptoManager.Net.Controllers
             DailyOpenLimit = link.DailyOpenLimit,
             ApprovalRequired = link.ApprovalRequired,
             RequiresManualSync = link.RequiresManualSync,
+            EquityGuardEnabled = link.EquityGuardEnabled,
+            EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
+            EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
+            OpeningStopped = link.OpeningStopped,
             SymbolBlocks = link.SymbolBlocks.Select(x => new ApiSignalLinkSymbolBlock { Id = x.Id, Symbol = x.Symbol, PositionSide = x.PositionSide, CreatedAt = x.CreatedAt }).ToList()
         };
 
-        private static object ToLinkSnapshot(SignalLink link) => new { link.ChildApiKeyId, link.Enabled, link.SizingMode, link.SizingValue, link.MaxSlDistancePct, link.DailyOpenLimit, link.ApprovalRequired };
+        private static object ToLinkSnapshot(SignalLink link) => new
+        {
+            link.ChildApiKeyId, link.Enabled, link.SizingMode, link.SizingValue, link.MaxSlDistancePct, link.DailyOpenLimit, link.ApprovalRequired,
+            link.EquityGuardEnabled, link.EquityGuardMaxLossPct, link.EquityGuardMaxLossAbs, link.OpeningStopped
+        };
+
+        private static ApiSignalPendingApproval ToApiPendingApproval(SignalPendingApproval pending) => new ApiSignalPendingApproval
+        {
+            Id = pending.Id,
+            SignalTradeId = pending.SignalTradeId,
+            SignalLinkId = pending.SignalTrade.SignalLinkId,
+            ChildApiKeyLabel = $"{pending.SignalTrade.SignalLink.ChildApiKey.Exchange} - {pending.SignalTrade.SignalLink.ChildApiKey.Name}",
+            Symbol = pending.SignalTrade.Symbol,
+            Side = pending.SignalTrade.Side,
+            CreatedAt = pending.CreatedAt,
+            ExpiresAt = pending.ExpiresAt
+        };
 
         private static ApiSignalJournalEntry ToApiJournalEntry(SignalJournalEntry entry) => new ApiSignalJournalEntry
         {
