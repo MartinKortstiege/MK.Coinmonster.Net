@@ -1,0 +1,121 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject ApiKeyService ApiKeyService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit signal link" : "Add signal link")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 340px">
+            <MudSelect T="int" Label="Child account" @bind-Value="ChildApiKeyId" Required="true" Disabled="@IsEditMode">
+                @foreach (var key in ApiKeys)
+                {
+                    <MudSelectItem Value="@key.Key">@key.Value</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSwitch T="bool" @bind-Value="Enabled" Color="Color.Primary" Label="Enabled" />
+            <MudSelect T="SignalLinkSizingMode" Label="Sizing mode" @bind-Value="SizingMode" Required="true">
+                <MudSelectItem Value="SignalLinkSizingMode.FixedNotional">Fixed notional</MudSelectItem>
+                <MudSelectItem Value="SignalLinkSizingMode.EquityPercent">Equity %</MudSelectItem>
+                <MudSelectItem Value="SignalLinkSizingMode.FromSignal">From signal</MudSelectItem>
+            </MudSelect>
+            @if (SizingMode != SignalLinkSizingMode.FromSignal)
+            {
+                <MudNumericField T="decimal?" Label="@(SizingMode == SignalLinkSizingMode.FixedNotional ? "Notional per open" : "Equity % per open")" Required="true" @bind-Value="SizingValue" />
+            }
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Risk limits (optional)</MudText>
+            <MudNumericField T="decimal?" Label="Max SL distance %" @bind-Value="MaxSlDistancePct" />
+            <MudNumericField T="int?" Label="Daily open limit" @bind-Value="DailyOpenLimit" />
+            <MudSwitch T="bool" @bind-Value="ApprovalRequired" Color="Color.Primary" Label="Approval required for Opens" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private Dictionary<int, string> ApiKeys { get; set; } = new();
+
+    public int ChildApiKeyId { get; set; }
+    public bool Enabled { get; set; } = true;
+    public SignalLinkSizingMode SizingMode { get; set; } = SignalLinkSizingMode.FixedNotional;
+    public decimal? SizingValue { get; set; }
+    public decimal? MaxSlDistancePct { get; set; }
+    public int? DailyOpenLimit { get; set; }
+    public bool ApprovalRequired { get; set; }
+
+    [Parameter]
+    public ApiSignalLink? ExistingLink { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingLink != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(data =>
+        {
+            ApiKeys = data;
+            return Task.CompletedTask;
+        }, null);
+
+        if (IsEditMode && ExistingLink != null)
+        {
+            ChildApiKeyId = ExistingLink.ChildApiKeyId;
+            Enabled = ExistingLink.Enabled;
+            SizingMode = ExistingLink.SizingMode;
+            SizingValue = ExistingLink.SizingValue;
+            MaxSlDistancePct = ExistingLink.MaxSlDistancePct;
+            DailyOpenLimit = ExistingLink.DailyOpenLimit;
+            ApprovalRequired = ExistingLink.ApprovalRequired;
+        }
+        else if (ApiKeys.Count > 0)
+        {
+            ChildApiKeyId = ApiKeys.Keys.First();
+        }
+    }
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateSignalLinkRequest
+            {
+                Enabled = Enabled,
+                SizingMode = SizingMode,
+                SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
+                MaxSlDistancePct = MaxSlDistancePct,
+                DailyOpenLimit = DailyOpenLimit,
+                ApprovalRequired = ApprovalRequired
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddSignalLinkRequest
+            {
+                ChildApiKeyId = ChildApiKeyId,
+                Enabled = Enabled,
+                SizingMode = SizingMode,
+                SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
+                MaxSlDistancePct = MaxSlDistancePct,
+                DailyOpenLimit = DailyOpenLimit,
+                ApprovalRequired = ApprovalRequired
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    private bool CanSubmit()
+    {
+        if (!IsEditMode && ChildApiKeyId <= 0)
+            return false;
+        if (SizingMode != SignalLinkSizingMode.FromSignal && SizingValue == null)
+            return false;
+        return true;
+    }
+}

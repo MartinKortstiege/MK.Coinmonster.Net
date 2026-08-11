@@ -45,6 +45,13 @@ namespace CryptoManager.Net
         public static ApiError SignalSourceNotEnabled { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 36).ToString(), "Signal source is disabled");
         public static ApiError SignalInvalidAction(string action) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 37).ToString(), $"Unknown action '{action}' - expected Open, Close, PartialClose or ModifyTpSl");
         public static ApiError SignalInvalidSide(string side) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 38).ToString(), $"Unknown side '{side}' - expected Long or Short");
+        public static ApiError SignalGroupNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 39).ToString(), "Signal group not found");
+        public static ApiError SignalLinkNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 40).ToString(), "Signal link not found");
+        public static ApiError DuplicateChildInSignalGroup { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 41).ToString(), "This account is already a child link in this signal group");
+        public static ApiError SignalLinkSizingValueRequired { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 42).ToString(), "SizingValue is required unless SizingMode is FromSignal");
+        public static ApiError InvalidSignalLinkRuleValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 43).ToString(), "Rule values must be greater than 0 when set");
+        public static ApiError ApiKeyInUseBySignalLink(string groupName) => new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 44).ToString(), $"Key is in use by signal group '{groupName}' and cannot be deleted");
+        public static ApiError SignalLinkSymbolBlockNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 45).ToString(), "Symbol block not found");
     }
 
 }

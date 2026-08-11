@@ -252,6 +252,10 @@ namespace CryptoManager.Net.Controllers
             if (blockingGroupName != null)
                 return ApiResult.Error(ApiErrors.ApiKeyInUse(blockingGroupName));
 
+            var blockingSignalGroupName = await _accountResolver.FindBlockingSignalGroupNameForChildAsync(UserId, id);
+            if (blockingSignalGroupName != null)
+                return ApiResult.Error(ApiErrors.ApiKeyInUseBySignalLink(blockingSignalGroupName));
+
             _dbContext.UserApiKeys.Remove(existingKey);
             try
             {

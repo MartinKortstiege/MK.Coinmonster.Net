@@ -68,5 +68,13 @@ namespace CryptoManager.Net.Database.Services
             var usages = await GetRoleUsagesAsync(userId, ct);
             return usages.FirstOrDefault(x => x.AccountId == accountId)?.GroupName;
         }
+
+        public async Task<string?> FindBlockingSignalGroupNameForChildAsync(int userId, int childApiKeyId, CancellationToken ct = default)
+        {
+            return await _dbContext.SignalLinks
+                .Where(x => x.SignalGroup.UserId == userId && x.ChildApiKeyId == childApiKeyId)
+                .Select(x => x.SignalGroup.Name)
+                .FirstOrDefaultAsync(ct);
+        }
     }
 }

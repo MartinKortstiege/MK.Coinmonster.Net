@@ -59,6 +59,8 @@ builder.Services.AddScoped<CopyService>();
 builder.Services.AddScoped<FuturesService>();
 builder.Services.AddScoped<SimulatorService>();
 builder.Services.AddScoped<SystemService>();
+builder.Services.AddScoped<SignalSourceService>();
+builder.Services.AddScoped<SignalService>();
 
 builder.Services.AddScoped<StreamService>();
 

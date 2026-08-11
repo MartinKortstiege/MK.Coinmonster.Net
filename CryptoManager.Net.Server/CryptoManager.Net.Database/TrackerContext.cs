@@ -37,6 +37,9 @@ namespace CryptoManager.Net.Database
         public DbSet<SignalSource> SignalSources { get; set; }
         public DbSet<ProcessedSignalEvent> ProcessedSignalEvents { get; set; }
         public DbSet<SignalJournalEntry> SignalJournalEntries { get; set; }
+        public DbSet<SignalGroup> SignalGroups { get; set; }
+        public DbSet<SignalLink> SignalLinks { get; set; }
+        public DbSet<SignalLinkSymbolBlock> SignalLinkSymbolBlocks { get; set; }
 
         protected TrackerContext()
         {
@@ -145,6 +148,42 @@ namespace CryptoManager.Net.Database
                 .WithMany()
                 .HasForeignKey(x => x.SignalSourceId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalGroup>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalGroup>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalLink>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany(x => x.Links)
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalLink>()
+                .HasOne(x => x.ChildApiKey)
+                .WithMany()
+                .HasForeignKey(x => x.ChildApiKeyId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalLinkSymbolBlock>()
+                .HasOne(x => x.SignalLink)
+                .WithMany(x => x.SymbolBlocks)
+                .HasForeignKey(x => x.SignalLinkId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
         }
     }
 }

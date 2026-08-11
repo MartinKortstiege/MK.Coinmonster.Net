@@ -1,0 +1,270 @@
+@page "/signals/{GroupId:int}"
+@attribute [Authorize]
+
+@inject SignalService SignalService
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+@inject ISnackbar Snackbar
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>@(_group?.Name ?? "Signal-Trading") | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+@if (_group != null)
+{
+    <MudPaper Class="pa-4 mb-4">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+            <MudStack Spacing="0">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                    <MudText Typo="Typo.h6">@_group.Name</MudText>
+                    <MudChip T="string" Color="@(_group.Status == SignalGroupStatus.Active ? Color.Success : Color.Warning)" Size="Size.Small">@_group.Status</MudChip>
+                    @if (_group.HasLiveChild)
+                    {
+                        <MudTooltip Text="A live account is linked to this group - review your risk settings">
+                            <MudChip T="string" Color="Color.Warning" Size="Size.Small" Icon="@Icons.Material.Filled.WarningAmber">Live child linked</MudChip>
+                        </MudTooltip>
+                    }
+                </MudStack>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">Source: @_group.SignalSourceLabel (@_group.SignalSourceType)</MudText>
+            </MudStack>
+            <MudStack Row="true">
+                @if (_group.Status == SignalGroupStatus.Active)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="PauseAsync">Pause</MudButton>
+                }
+                else
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="ResumeAsync">Resume</MudButton>
+                }
+                <MudButton OnClick="EditGroupAsync">Edit</MudButton>
+                <MudButton OnClick="DeleteGroupAsync">Delete</MudButton>
+            </MudStack>
+        </MudStack>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-4">
+        <MudTable T="ApiSignalLink" Items="_group.Links">
+            <ToolBarContent>
+                <MudText Typo="Typo.h6">Child links</MudText>
+                <MudSpacer />
+                <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="AddLinkAsync" />
+            </ToolBarContent>
+            <HeaderContent>
+                <MudTh>Child</MudTh>
+                <MudTh>Sizing</MudTh>
+                <MudTh>Limits</MudTh>
+                <MudTh>Enabled</MudTh>
+                <MudTh>Approval</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Child">
+                    @context.ChildApiKeyLabel
+                    @if (string.Equals(context.ChildApiKeyEnvironment, "live", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <MudChip T="string" Color="Color.Warning" Size="Size.Small" Class="ml-1">live</MudChip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="Sizing">@SizingSummary(context)</MudTd>
+                <MudTd DataLabel="Limits">@LimitsSummary(context)</MudTd>
+                <MudTd DataLabel="Enabled">@(context.Enabled ? "Yes" : "No")</MudTd>
+                <MudTd DataLabel="Approval">@(context.ApprovalRequired ? "Required" : "-")</MudTd>
+                <MudTd Style="text-align:right">
+                    <MudStack Row="true" Justify="Justify.FlexEnd">
+                        <MudButton OnClick="() => ManageBlocklistAsync(context)">Blocklist (@context.SymbolBlocks.Count)</MudButton>
+                        <MudButton OnClick="() => EditLinkAsync(context)">Edit</MudButton>
+                        <MudButton OnClick="() => DeleteLinkAsync(context)">Delete</MudButton>
+                    </MudStack>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>No child links configured</MudText>
+            </NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.h6" Class="mb-2">Signal feed</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">Coming soon - live signals for this group will appear here once ingest/execution are wired up (ST-5/ST-6).</MudText>
+    </MudPaper>
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve signal group</MudText>
+}
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+
+    private ApiSignalGroupDetails? _group;
+    private bool _connectionIssues;
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadGroupAsync();
+
+        _breadcrumbs = new List<BreadcrumbItem>
+        {
+            new BreadcrumbItem("Signal-Trading", href: "/signals"),
+            new BreadcrumbItem(_group?.Name ?? GroupId.ToString(), href: $"/signals/{GroupId}"),
+        };
+    }
+
+    private async Task LoadGroupAsync()
+    {
+        await SignalService.GetSignalGroupAsync(
+            data =>
+            {
+                _group = data;
+                _connectionIssues = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                return Task.CompletedTask;
+            },
+            GroupId);
+    }
+
+    private static string SizingSummary(ApiSignalLink link) => link.SizingMode switch
+    {
+        SignalLinkSizingMode.FixedNotional => $"{link.SizingValue:0.##} notional",
+        SignalLinkSizingMode.EquityPercent => $"{link.SizingValue:0.##}% equity",
+        _ => "From signal"
+    };
+
+    private static string LimitsSummary(ApiSignalLink link)
+    {
+        var parts = new List<string>();
+        if (link.MaxSlDistancePct != null)
+            parts.Add($"Max SL {link.MaxSlDistancePct:0.##}%");
+        if (link.DailyOpenLimit != null)
+            parts.Add($"{link.DailyOpenLimit}/day");
+        return parts.Count == 0 ? "-" : string.Join(", ", parts);
+    }
+
+    private async Task PauseAsync()
+    {
+        if (_group == null)
+            return;
+
+        await SignalService.PauseSignalGroupAsync(async () =>
+        {
+            Snackbar.Add($"{_group.Name}: pausiert", Severity.Success);
+            await LoadGroupAsync();
+        }, null, GroupId);
+    }
+
+    private async Task ResumeAsync()
+    {
+        if (_group == null)
+            return;
+
+        await SignalService.ResumeSignalGroupAsync(async () =>
+        {
+            Snackbar.Add($"{_group.Name}: gestartet", Severity.Success);
+            await LoadGroupAsync();
+        }, null, GroupId);
+    }
+
+    private async Task EditGroupAsync()
+    {
+        if (_group == null)
+            return;
+
+        var result = await DialogService.ShowAsync<SignalGroupDialog>("Edit signal group", parameters: new DialogParameters<SignalGroupDialog>
+        {
+            { x => x.ExistingGroup, new ApiSignalGroup { Id = _group.Id, Name = _group.Name, SignalSourceId = _group.SignalSourceId, Status = _group.Status } }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateSignalGroupRequest)data.Data!;
+        await SignalService.UpdateSignalGroupAsync(LoadGroupAsync, null, GroupId, request);
+    }
+
+    private async Task DeleteGroupAsync()
+    {
+        if (_group == null)
+            return;
+
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete signal group?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete signal group?" },
+            { x => x.Message, $"Do you want to remove the signal group '{_group.Name}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await SignalService.DeleteSignalGroupAsync(async () => NavigationManager.NavigateTo("/signals"), null, GroupId);
+    }
+
+    private async Task AddLinkAsync()
+    {
+        var result = await DialogService.ShowAsync<SignalLinkDialog>("Add signal link");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (AddSignalLinkRequest)data.Data!;
+        await SignalService.AddSignalLinkAsync(async _ => await LoadGroupAsync(), null, GroupId, request);
+    }
+
+    private async Task EditLinkAsync(ApiSignalLink link)
+    {
+        var result = await DialogService.ShowAsync<SignalLinkDialog>("Edit signal link", parameters: new DialogParameters<SignalLinkDialog>
+        {
+            { x => x.ExistingLink, link }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateSignalLinkRequest)data.Data!;
+        await SignalService.UpdateSignalLinkAsync(LoadGroupAsync, null, GroupId, link.Id, request);
+    }
+
+    private async Task DeleteLinkAsync(ApiSignalLink link)
+    {
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete signal link?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete signal link?" },
+            { x => x.Message, $"Do you want to remove the link to '{link.ChildApiKeyLabel}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await SignalService.DeleteSignalLinkAsync(LoadGroupAsync, null, GroupId, link.Id);
+    }
+
+    private async Task ManageBlocklistAsync(ApiSignalLink link)
+    {
+        await DialogService.ShowAsync<SignalLinkSymbolBlocksDialog>("Symbol blocklist", parameters: new DialogParameters<SignalLinkSymbolBlocksDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.LinkId, link.Id },
+            { x => x.LinkLabel, link.ChildApiKeyLabel },
+            { x => x.Blocks, link.SymbolBlocks }
+        });
+        await LoadGroupAsync();
+    }
+}

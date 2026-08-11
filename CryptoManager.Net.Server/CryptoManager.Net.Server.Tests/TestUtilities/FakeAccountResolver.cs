@@ -12,5 +12,6 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<Dictionary<int, decimal?>> GetForeignFeePctsAsync(int userId, IEnumerable<int> accountIds, CancellationToken ct = default) => Task.FromResult(new Dictionary<int, decimal?>());
         public Task<IReadOnlyList<AccountRoleUsage>> GetRoleUsagesAsync(int userId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<AccountRoleUsage>>([]);
         public Task<string?> FindBlockingCopyGroupNameAsync(int userId, int accountId, CancellationToken ct = default) => Task.FromResult<string?>(null);
+        public Task<string?> FindBlockingSignalGroupNameForChildAsync(int userId, int childApiKeyId, CancellationToken ct = default) => Task.FromResult<string?>(null);
     }
 }

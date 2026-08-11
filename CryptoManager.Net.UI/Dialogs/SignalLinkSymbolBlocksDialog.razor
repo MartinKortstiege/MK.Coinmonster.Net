@@ -1,0 +1,89 @@
+@using CryptoExchange.Net.SharedApis
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject SignalService SignalService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        Symbol blocklist - @LinkLabel
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 380px">
+            @if (Blocks.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">No blocked symbols</MudText>
+            }
+            else
+            {
+                @foreach (var block in Blocks)
+                {
+                    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                        <MudText>@block.Symbol (@block.PositionSide)</MudText>
+                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="() => RemoveAsync(block)" />
+                    </MudStack>
+                }
+            }
+            <MudDivider Class="my-2" />
+            <MudStack Row="true" AlignItems="AlignItems.Center">
+                <MudTextField T="string" Label="Symbol" @bind-Value="_newSymbol" Style="flex:1;" />
+                <MudSelect T="SharedPositionSide" Label="Side" @bind-Value="_newSide" Style="width:120px;">
+                    <MudSelectItem Value="SharedPositionSide.Long">Long</MudSelectItem>
+                    <MudSelectItem Value="SharedPositionSide.Short">Short</MudSelectItem>
+                </MudSelect>
+                <MudIconButton Icon="@Icons.Material.Filled.Add" Disabled="@string.IsNullOrWhiteSpace(_newSymbol)" OnClick="AddAsync" />
+            </MudStack>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+
+    [Parameter]
+    public int LinkId { get; set; }
+
+    [Parameter]
+    public string LinkLabel { get; set; } = string.Empty;
+
+    [Parameter]
+    public List<ApiSignalLinkSymbolBlock> Blocks { get; set; } = new();
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private string _newSymbol = string.Empty;
+    private SharedPositionSide _newSide = SharedPositionSide.Long;
+
+    private async Task AddAsync()
+    {
+        var symbol = _newSymbol.Trim().ToUpperInvariant();
+        await SignalService.AddSymbolBlockAsync(
+            async id =>
+            {
+                Blocks.Add(new ApiSignalLinkSymbolBlock { Id = id, Symbol = symbol, PositionSide = _newSide, CreatedAt = DateTime.UtcNow });
+                _newSymbol = string.Empty;
+                await InvokeAsync(StateHasChanged);
+            },
+            null,
+            GroupId, LinkId, symbol, _newSide);
+    }
+
+    private async Task RemoveAsync(ApiSignalLinkSymbolBlock block)
+    {
+        await SignalService.RemoveSymbolBlockAsync(
+            async () =>
+            {
+                Blocks.Remove(block);
+                await InvokeAsync(StateHasChanged);
+            },
+            null,
+            GroupId, LinkId, block.Id);
+    }
+
+    private void Close() => MudDialog!.Close(DialogResult.Ok(true));
+}

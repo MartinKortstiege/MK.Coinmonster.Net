@@ -1,5 +1,6 @@
 ﻿@inject AuthStateProvider AuthProvider
 @inject CopyService CopyService
+@inject SignalService SignalService
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Models
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -34,6 +35,26 @@
             </MudNavLink>
         }
     </MudCollapse>
+    @* Signal-Trading - exact same split-link-plus-collapse pattern as Copytrading above, but a plain
+       2-state Active/Paused dot instead of the 5-state sync scheme: SignalGroup has no sync-status concept
+       yet (that lands once SignalTrades/execution exist, ST-4/ST-6). *@
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="px-2" Style="gap:0;">
+        <MudNavLink Href="/signals" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Podcasts" Style="flex:1; min-width:0;">Signal-Trading</MudNavLink>
+        <MudIconButton Icon="@(_signalsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" OnClick="@(() => _signalsExpanded = !_signalsExpanded)" />
+    </MudStack>
+    <MudCollapse Expanded="_signalsExpanded">
+        @foreach (var group in _signalGroups)
+        {
+            <MudNavLink Href="@($"/signals/{group.Id}")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.SyncAlt">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Style="width:100%;">
+                    <MudText Class="ma-0">@group.Name</MudText>
+                    <MudTooltip Text="@(group.Status == SignalGroupStatus.Paused ? "Pausiert" : "Aktiv")">
+                        <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@(group.Status == SignalGroupStatus.Paused ? Color.Warning : Color.Success)" Size="Size.Small" Style="vertical-align:middle;" />
+                    </MudTooltip>
+                </MudStack>
+            </MudNavLink>
+        }
+    </MudCollapse>
 </MudNavMenu>
 
 @code{
@@ -44,6 +65,9 @@
     private List<ApiCopyGroup> _groups = new();
     private bool _copytradingExpanded = true;
 
+    private List<ApiSignalGroup> _signalGroups = new();
+    private bool _signalsExpanded = true;
+
     // Icon/color/tooltip switch expressions now live in CopySyncStatusDisplay (Models/) so
     // CopyGroupStatsCard's tiles render the exact same 5-state scheme instead of a second copy - see
     // ApiCopyGroup.CopyGroupSyncStatus's doc comment (server-side) for the full priority/aggregation rules.
@@ -52,8 +76,10 @@
     {
         AuthProvider.AuthenticationStateChanged += OnAuthStateChange;
         CopyService.GroupsChanged += OnGroupsChanged;
+        SignalService.GroupsChanged += OnSignalGroupsChanged;
         await AuthProvider.GetAuthenticationStateAsync();
         await LoadGroupsAsync();
+        await LoadSignalGroupsAsync();
     }
 
     private async Task LoadGroupsAsync()
@@ -68,10 +94,23 @@
         }, x => Task.CompletedTask, pageSize: 100);
     }
 
+    private async Task LoadSignalGroupsAsync()
+    {
+        if (AuthProvider.User == null)
+            return;
+
+        await SignalService.GetSignalGroupsAsync(async page =>
+        {
+            _signalGroups = page.Items.ToList();
+            await InvokeAsync(StateHasChanged);
+        }, x => Task.CompletedTask, pageSize: 100);
+    }
+
     private async void OnAuthStateChange(Task<AuthenticationState> authState)
     {
         await authState;
         await LoadGroupsAsync();
+        await LoadSignalGroupsAsync();
         await InvokeAsync(StateHasChanged);
     }
 
@@ -81,9 +120,16 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    private async void OnSignalGroupsChanged()
+    {
+        await LoadSignalGroupsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
     public void Dispose()
     {
         AuthProvider.AuthenticationStateChanged -= OnAuthStateChange;
         CopyService.GroupsChanged -= OnGroupsChanged;
+        SignalService.GroupsChanged -= OnSignalGroupsChanged;
     }
 }

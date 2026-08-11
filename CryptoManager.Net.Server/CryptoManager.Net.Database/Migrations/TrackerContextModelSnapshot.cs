@@ -768,6 +768,39 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("RefreshTokens");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalGroup", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SignalSourceId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalSourceId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("SignalGroups");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalJournalEntry", b =>
                 {
                     b.Property<int>("Id")
@@ -800,11 +833,89 @@ namespace CryptoManager.Net.Database.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SignalGroupId");
+
                     b.HasIndex("SignalSourceId");
 
                     b.HasIndex("UserId");
 
                     b.ToTable("SignalJournalEntries");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("ApprovalRequired")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("ChildApiKeyId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("DailyOpenLimit")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("bit");
+
+                    b.Property<decimal?>("MaxSlDistancePct")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<bool>("RequiresManualSync")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("SignalGroupId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SizingMode")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("SizingValue")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("decimal(28,8)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildApiKeyId");
+
+                    b.HasIndex("SignalGroupId", "ChildApiKeyId")
+                        .IsUnique();
+
+                    b.ToTable("SignalLinks");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalLinkSymbolBlock", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("PositionSide")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SignalLinkId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalLinkId", "Symbol", "PositionSide")
+                        .IsUnique();
+
+                    b.ToTable("SignalLinkSymbolBlocks");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalSource", b =>
@@ -1678,8 +1789,32 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Navigation("SignalSource");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalGroup", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
+                        .WithMany()
+                        .HasForeignKey("SignalSourceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CryptoManager.Net.Database.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("SignalSource");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalJournalEntry", b =>
                 {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalGroup", "SignalGroup")
+                        .WithMany()
+                        .HasForeignKey("SignalGroupId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("CryptoManager.Net.Database.Models.SignalSource", "SignalSource")
                         .WithMany()
                         .HasForeignKey("SignalSourceId")
@@ -1691,9 +1826,41 @@ namespace CryptoManager.Net.Database.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.Navigation("SignalGroup");
+
                     b.Navigation("SignalSource");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalLink", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.UserApiKey", "ChildApiKey")
+                        .WithMany()
+                        .HasForeignKey("ChildApiKeyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalGroup", "SignalGroup")
+                        .WithMany("Links")
+                        .HasForeignKey("SignalGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ChildApiKey");
+
+                    b.Navigation("SignalGroup");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalLinkSymbolBlock", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.SignalLink", "SignalLink")
+                        .WithMany("SymbolBlocks")
+                        .HasForeignKey("SignalLinkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SignalLink");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalSource", b =>
@@ -1869,6 +2036,16 @@ namespace CryptoManager.Net.Database.Migrations
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
                 {
                     b.Navigation("JournalEntries");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalGroup", b =>
+                {
+                    b.Navigation("Links");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.SignalLink", b =>
+                {
+                    b.Navigation("SymbolBlocks");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.SimulatorPlan", b =>

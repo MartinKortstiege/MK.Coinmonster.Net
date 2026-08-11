@@ -164,10 +164,12 @@ namespace CryptoManager.Net.Controllers
             };
         }
 
-        // TODO(ST-3): SignalGroups doesn't exist yet - once it does, look up whether any SignalGroup for
-        // this user references this source (mirrors IAccountResolver.FindBlockingCopyGroupNameAsync's role
-        // for UserApiKeys/CopyGroups) and return its name here instead of always null.
-        private Task<string?> FindBlockingSignalGroupNameAsync(int userId, int signalSourceId)
-            => Task.FromResult<string?>(null);
+        private async Task<string?> FindBlockingSignalGroupNameAsync(int userId, int signalSourceId)
+        {
+            return await _dbContext.SignalGroups
+                .Where(x => x.UserId == userId && x.SignalSourceId == signalSourceId)
+                .Select(x => x.Name)
+                .FirstOrDefaultAsync();
+        }
     }
 }
