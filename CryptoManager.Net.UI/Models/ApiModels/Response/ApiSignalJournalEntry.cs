@@ -44,7 +44,10 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         ApprovalGranted,
         ApprovalRejected,
         ApprovalExpired,
-        PanicTriggered
+        PanicTriggered,
+        SignalReconciliationDiverged,
+        SignalReconciliationRecovered,
+        BookkeepingClosed
     }
 
     public record ApiSignalJournalEntry

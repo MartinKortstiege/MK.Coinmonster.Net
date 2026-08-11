@@ -199,6 +199,10 @@ builder.Services.AddAsSingletonAndBackgroundService<SignalEngineService>();
 builder.Services.AddAsSingletonAndBackgroundService<SignalGuardService>();
 builder.Services.AddAsSingletonAndBackgroundService<SignalApprovalTimeoutService>();
 
+// Signal-Trading (ST-6): reconciliation safety net - mirrors PositionReconciliationService's own registration
+// above, minus IReconciliationTrigger (Signal-Trading has no Master session-reconnect event to hook it to).
+builder.Services.AddAsSingletonAndBackgroundService<SignalReconciliationService>();
+
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
 builder.Services.AddAsSingletonAndHostedService<WebsocketManager>();

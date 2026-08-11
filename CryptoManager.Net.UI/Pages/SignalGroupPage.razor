@@ -6,6 +6,7 @@
 @inject NavigationManager NavigationManager
 @inject ISnackbar Snackbar
 @using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Signal
 @using CryptoManager.Net.UI.Dialogs
 @using CryptoManager.Net.UI.Models.ApiModels.Requests
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -37,6 +38,7 @@
                 <MudText Typo="Typo.body2" Class="mud-text-secondary">Source: @_group.SignalSourceLabel (@_group.SignalSourceType)</MudText>
             </MudStack>
             <MudStack Row="true">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ShowChart" OnClick="@(() => NavigationManager.NavigateTo($"/signals/{GroupId}/positions"))">Positions</MudButton>
                 @if (_group.Status == SignalGroupStatus.Active)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="PauseAsync">Pause</MudButton>
@@ -131,7 +133,7 @@
 
     <MudPaper Class="pa-4">
         <MudText Typo="Typo.h6" Class="mb-2">Signal feed</MudText>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary">Coming soon - live signals for this group will appear here once wired up (ST-6).</MudText>
+        <SignalFeedTable GroupId="GroupId" />
     </MudPaper>
 }
 else if (_connectionIssues)

@@ -1,0 +1,189 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using System.Text.Json
+@inject SignalService SignalService
+
+<MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap" Class="mb-2">
+    <MudTextField T="string" Value="_symbolFilter" ValueChanged="@((string v) => _symbolFilter = v)" Placeholder="Filter Symbol" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="min-width:180px;" />
+    <MudSelect T="SignalJournalLevel?" Value="_levelFilter" ValueChanged="@((SignalJournalLevel? v) => _levelFilter = v)" Placeholder="Status" Clearable="true" Class="mt-0" Style="min-width:160px;">
+        <MudSelectItem T="SignalJournalLevel?" Value="SignalJournalLevel.Info">Info</MudSelectItem>
+        <MudSelectItem T="SignalJournalLevel?" Value="SignalJournalLevel.Warning">Warning</MudSelectItem>
+        <MudSelectItem T="SignalJournalLevel?" Value="SignalJournalLevel.Error">Error</MudSelectItem>
+        <MudSelectItem T="SignalJournalLevel?" Value="SignalJournalLevel.Debug">Debug</MudSelectItem>
+    </MudSelect>
+    <MudDatePicker Label="Von" @bind-Date="_fromDate" Class="mt-0" Style="min-width:160px;" />
+    <MudDatePicker Label="Bis" @bind-Date="_toDate" Class="mt-0" Style="min-width:160px;" />
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyFiltersAsync">Filtern</MudButton>
+</MudStack>
+
+@if (_loading && _entries.Count == 0)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_entries.Count == 0)
+{
+    <MudText Class="mud-text-secondary">Keine Signale gefunden</MudText>
+}
+else
+{
+    <MudExpansionPanels>
+        @foreach (var entry in _entries)
+        {
+            <MudExpansionPanel>
+                <TitleContent>
+                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                        <MudIcon Icon="@LevelIcon(entry.Level)" Color="@LevelColor(entry.Level)" Size="Size.Small" />
+                        <MudText Typo="Typo.body2"><b>@entry.EventType</b></MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@entry.Timestamp.ToLocalTime().ToString("g")</MudText>
+                    </MudStack>
+                </TitleContent>
+                <ChildContent>
+                    @foreach (var (key, value) in ExtractFields(entry.MessageJson))
+                    {
+                        @if (key == "RawPayload")
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="display:block;">RawPayload:</MudText>
+                            <pre style="white-space:pre-wrap; overflow-wrap:anywhere; font-size:0.75rem; background:var(--mud-palette-background-grey); padding:8px; border-radius:4px;">@value</pre>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="display:block; overflow-wrap:anywhere;">@key: @value</MudText>
+                        }
+                    }
+                </ChildContent>
+            </MudExpansionPanel>
+        }
+    </MudExpansionPanels>
+
+    @if (_hasMore)
+    {
+        <MudStack Row="true" Justify="Justify.Center" Class="pa-2">
+            <MudButton Variant="Variant.Text" Disabled="_loading" OnClick="LoadMoreAsync">Load more</MudButton>
+        </MudStack>
+    }
+}
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+
+    private const int PageSize = 20;
+
+    private List<ApiSignalJournalEntry> _entries = new();
+    private bool _loading;
+    private bool _hasMore;
+    private int _page = 1;
+    private int? _loadedForGroupId;
+
+    private string _symbolFilter = "";
+    private SignalJournalLevel? _levelFilter;
+    private DateTime? _fromDate;
+    private DateTime? _toDate;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (GroupId != _loadedForGroupId)
+        {
+            _loadedForGroupId = GroupId;
+            await ApplyFiltersAsync();
+        }
+    }
+
+    private async Task ApplyFiltersAsync()
+    {
+        _page = 1;
+        _entries = new();
+        await LoadAsync(replace: true);
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        _page++;
+        await LoadAsync(replace: false);
+    }
+
+    private async Task LoadAsync(bool replace)
+    {
+        _loading = true;
+        StateHasChanged();
+
+        await SignalService.GetSignalJournalAsync(
+            data =>
+            {
+                _entries = replace ? data.Items.ToList() : _entries.Concat(data.Items).ToList();
+                _hasMore = data.Items.Count() == PageSize;
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask,
+            GroupId, string.IsNullOrWhiteSpace(_symbolFilter) ? null : _symbolFilter,
+            _fromDate, _toDate?.AddDays(1).AddTicks(-1), _levelFilter,
+            _page, PageSize);
+
+        _loading = false;
+        StateHasChanged();
+    }
+
+    // MessageJson is always {"Before": {...}, "After": {...}} (see SignalJournal.LogAsync) - same generic
+    // Before/After dump PositionHistoryDialog.ExtractFields already established for Copytrading, reused here
+    // rather than hand-formatting per Signal event type (which would silently go stale the moment a call
+    // site's payload shape changes).
+    private static readonly string[] PriorityFields = ["RawPayload", "Symbol", "Action", "Side", "Reason", "RejectReasonCode", "ErrorCode"];
+
+    private static List<(string Key, string Value)> ExtractFields(string messageJson)
+    {
+        var fields = new List<(string Key, string Value)>();
+        try
+        {
+            using var doc = JsonDocument.Parse(messageJson);
+            JsonElement? part = null;
+            if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object && after.EnumerateObject().Any())
+                part = after;
+            else if (doc.RootElement.TryGetProperty("Before", out var before) && before.ValueKind == JsonValueKind.Object)
+                part = before;
+
+            if (part == null)
+                return fields;
+
+            foreach (var prop in part.Value.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Null)
+                    continue;
+                fields.Add((prop.Name, FormatValue(prop.Value)));
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed/unexpected payload - show nothing extra rather than breaking the whole feed.
+        }
+
+        return fields
+            .OrderBy(x =>
+            {
+                var idx = Array.IndexOf(PriorityFields, x.Key);
+                return idx >= 0 ? idx : PriorityFields.Length;
+            })
+            .ToList();
+    }
+
+    private static string FormatValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString() ?? "",
+        JsonValueKind.Number => value.GetRawText(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => value.GetRawText()
+    };
+
+    private static Color LevelColor(SignalJournalLevel level) => level switch
+    {
+        SignalJournalLevel.Error => Color.Error,
+        SignalJournalLevel.Warning => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string LevelIcon(SignalJournalLevel level) => level switch
+    {
+        SignalJournalLevel.Error => Icons.Material.Filled.Error,
+        SignalJournalLevel.Warning => Icons.Material.Filled.Warning,
+        _ => Icons.Material.Filled.Info
+    };
+}

@@ -45,7 +45,7 @@ namespace CryptoManager.Net.Signals
             await _dbContext.SaveChangesAsync(ct);
 
             await _journal.LogAsync(userId, signal.SignalSourceId, null, SignalJournalLevel.Info, SignalJournalEventType.Received,
-                before: null, after: new { signal.SourceRef, signal.RefSourceRef, signal.Action, signal.Symbol, signal.Side, signal.QtySpec }, ct);
+                before: null, after: new { signal.SourceRef, signal.RefSourceRef, signal.Action, signal.Symbol, signal.Side, signal.QtySpec, signal.RawPayload }, ct);
 
             await _publishOutput.PublishAsync(new PublishItem<Signal>(signal.Symbol) { Data = [signal] });
             return true;

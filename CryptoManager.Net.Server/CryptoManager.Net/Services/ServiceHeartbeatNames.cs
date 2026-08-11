@@ -11,5 +11,6 @@ namespace CryptoManager.Net.Services
         public const string SignalGuard = "SignalGuardService";
         public const string MasterTracker = "MasterTrackerService";
         public const string PositionReconciliation = "PositionReconciliationService";
+        public const string SignalReconciliation = "SignalReconciliationService";
     }
 }

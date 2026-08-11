@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Deliberately no reference to the main CryptoManager.Net server project (same posture as
+         CryptoManager.Net.Copytrading.MasterSimulator - a small, self-contained standalone console app).
+         Drives the app's own HTTP API as a real client would (login, POST /signals/manual/{sourceId}, GET
+         /signal/groups/{id}/positions to verify), with local minimal request/response record shapes rather
+         than sharing the server's DTOs - see ApiModels.cs. -->
+    <ProjectReference Include="..\CryptoManager.Net.Database\CryptoManager.Net.Database.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -75,6 +75,20 @@ namespace CryptoManager.Net.Server.Tests.Signals
         }
 
         [Test]
+        public async Task TryIngestAsync_FirstTime_JournalsRawPayloadForTheSignalFeed()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (gate, _) = BuildGate(db);
+
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "manual:raw", Action = SignalAction.Open, Symbol = "BTCUSDT", RawPayload = """{"action":"Open","symbol":"BTCUSDT"}""" };
+            await gate.TryIngestAsync(userId: 1, signal);
+
+            var entry = await db.SignalJournalEntries.SingleAsync(x => x.EventType == SignalJournalEventType.Received);
+            Assert.That(entry.MessageJson, Does.Contain("RawPayload"));
+            Assert.That(entry.MessageJson, Does.Contain("BTCUSDT"));
+        }
+
+        [Test]
         public async Task TryIngestAsync_DuplicateSourceRef_EvenAfterRestartSimulation_Rejected()
         {
             using var db = InMemoryTrackerContextFactory.Create();

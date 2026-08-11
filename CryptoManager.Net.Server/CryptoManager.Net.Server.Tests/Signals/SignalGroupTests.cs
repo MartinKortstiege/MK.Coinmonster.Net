@@ -31,7 +31,7 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var clientFactory = new FakeChildTradingClientFactory(new FakeExchangeState());
             var positionCloseNotifier = new PositionCloseNotifier(db, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance);
             var executor = new SignalTradeExecutor(db, journal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<SignalTradeExecutor>.Instance, positionCloseNotifier);
-            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal, executor)
+            var controller = new SignalController(NullLogger<SignalController>.Instance, db, accountResolver, journal, executor, clientFactory, new FakeCopyFeeHistoryClient())
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };

@@ -54,6 +54,7 @@ namespace CryptoManager.Net
         public static ApiError SignalLinkSymbolBlockNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 45).ToString(), "Symbol block not found");
         public static ApiError SignalPendingApprovalNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 46).ToString(), "Pending approval not found");
         public static ApiError SignalPendingApprovalAlreadyAnswered { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 47).ToString(), "This pending approval was already answered or has expired");
+        public static ApiError SignalPositionNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 48).ToString(), "No open position found for this symbol/side on this child link");
     }
 
 }

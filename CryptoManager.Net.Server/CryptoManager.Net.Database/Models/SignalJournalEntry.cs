@@ -104,6 +104,21 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>Group-wide kill-switch (SignalController.PanicAsync) - every open SignalTrade in the
         /// group was closed via the executor, the group and every link were paused. Not tied to a
         /// SignalTradeId (group-wide).</summary>
-        PanicTriggered
+        PanicTriggered,
+
+        // ST-6 reconciliation events - mirror CopyJournalEventType.RequiresManualSyncChanged, plus a
+        // Signal-Trading-specific bookkeeping-close event (Copytrading's equivalent doesn't journal its
+        // "both sides flat" cleanup at all - SignalReconciliationService does, for feed visibility).
+        /// <summary>SignalReconciliationService found the Child's live TP/SL (or the Child position itself)
+        /// diverged from what the SignalTrade row expects and set SignalLink.RequiresManualSync = true.
+        /// Never auto-corrected - see SignalReconciliationService's own doc comment.</summary>
+        SignalReconciliationDiverged,
+        /// <summary>SignalReconciliationService found a previously-diverged link back in sync on a later
+        /// sweep and cleared SignalLink.RequiresManualSync.</summary>
+        SignalReconciliationRecovered,
+        /// <summary>SignalReconciliationService found the Child position for an open SignalTrade already
+        /// gone (closed via the dashboard, manually on the exchange, or a missed close signal) and marked
+        /// the row Closed as pure bookkeeping - no order was placed.</summary>
+        BookkeepingClosed
     }
 }

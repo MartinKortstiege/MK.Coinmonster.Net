@@ -197,18 +197,149 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<Page<ApiSignalJournalEntry>, Task> onSuccess,
             Func<ApiError, Task>? onError,
             int? groupId = null,
+            string? symbol = null,
+            DateTime? from = null,
+            DateTime? to = null,
+            SignalJournalLevel? level = null,
             int? page = null,
             int? pageSize = null)
         {
             var parameters = new Dictionary<string, string>();
             if (groupId != null)
                 parameters.Add("groupId", groupId.ToString()!);
+            if (!string.IsNullOrWhiteSpace(symbol))
+                parameters.Add("symbol", symbol);
+            if (from != null)
+                parameters.Add("from", from.Value.ToString("O"));
+            if (to != null)
+                parameters.Add("to", to.Value.ToString("O"));
+            if (level != null)
+                parameters.Add("level", level.Value.ToString());
             if (page != null)
                 parameters.Add("page", page.ToString()!);
             if (pageSize != null)
                 parameters.Add("pageSize", pageSize.ToString()!);
 
             await GetPageAsync("signal/journal", onSuccess, onError ?? (x => NotifyError("Get Signal Journal", x)), true, parameters);
+        }
+
+        public async Task GetSignalPositionsAsync(
+            Func<IEnumerable<ApiSignalPosition>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString() };
+            await GetAsync($"signal/groups/{groupId}/positions", onSuccess, onError ?? (x => NotifyError("Get Signal Positions", x)), true, parameters);
+        }
+
+        public async Task CloseSignalPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childApiKeyId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"signal/groups/{groupId}/positions/{symbol}/close?childApiKeyId={childApiKeyId}&side={side}", onSuccess, onError ?? (x => NotifyError("Close Signal Position", x)), true);
+        }
+
+        public async Task GetSignalPnlHistoryAsync(
+            Func<ApiSignalTradeHistoryPage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString(), ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync($"signal/groups/{groupId}/pnl-history", onSuccess, onError ?? (x => NotifyError("Get Signal PnL History", x)), true, parameters);
+        }
+
+        public async Task GetSignalOrderHistoryAsync(
+            Func<ApiSignalTradeHistoryPage, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId,
+            int page = 1,
+            int pageSize = 50)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString(), ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            await GetAsync($"signal/groups/{groupId}/order-history", onSuccess, onError ?? (x => NotifyError("Get Signal Order History", x)), true, parameters);
+        }
+
+        public async Task GetSignalGroupPerformanceAsync(
+            Func<ApiSignalGroupPerformance, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString() };
+            await GetAsync($"signal/groups/{groupId}/performance", onSuccess, onError ?? (x => NotifyError("Get Signal Group Performance", x)), true, parameters);
+        }
+
+        public async Task GetSignalGroupPerformanceChartAsync(
+            Func<ApiSignalGroupPerformanceChart, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId,
+            string period = "30d",
+            int? year = null,
+            int? month = null)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString(), ["period"] = period };
+            if (year != null)
+                parameters["year"] = year.Value.ToString();
+            if (month != null)
+                parameters["month"] = month.Value.ToString();
+
+            await GetAsync($"signal/groups/{groupId}/performance-chart", onSuccess, onError ?? (x => NotifyError("Get Signal Group Performance Chart", x)), true, parameters);
+        }
+
+        public async Task GetSignalChildBalanceAsync(
+            Func<ApiChildAccountBalance, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString() };
+            await GetAsync($"signal/groups/{groupId}/child-balance", onSuccess, onError ?? (x => NotifyError("Get Signal Child Balance", x)), true, parameters);
+        }
+
+        public async Task GetSignalChildCalendarAsync(
+            Func<IEnumerable<ApiCopyChildCalendarDay>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId,
+            int year,
+            int month)
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString(), ["year"] = year.ToString(), ["month"] = month.ToString() };
+            await GetAsync($"signal/groups/{groupId}/child-calendar", onSuccess, onError ?? (x => NotifyError("Get Signal Child Calendar", x)), true, parameters);
+        }
+
+        public async Task GetSignalChildPnlBySymbolAsync(
+            Func<IEnumerable<ApiCopyChildSymbolPnl>, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int childApiKeyId,
+            string period = "7d")
+        {
+            var parameters = new Dictionary<string, string> { ["childApiKeyId"] = childApiKeyId.ToString(), ["period"] = period };
+            await GetAsync($"signal/groups/{groupId}/child-pnl-by-symbol", onSuccess, onError ?? (x => NotifyError("Get Signal Child Pnl By Symbol", x)), true, parameters);
+        }
+
+        public async Task GetSignalStatsAsync(
+            Func<ApiSignalStats, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            int? signalLinkId = null)
+        {
+            var parameters = new Dictionary<string, string>();
+            if (signalLinkId != null)
+                parameters["signalLinkId"] = signalLinkId.Value.ToString();
+
+            await GetAsync($"signal/groups/{groupId}/stats", onSuccess, onError ?? (x => NotifyError("Get Signal Stats", x)), true, parameters);
         }
     }
 }
