@@ -74,6 +74,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
+                    b.Property<string>("TelegramTopicId")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -1580,6 +1583,9 @@ namespace CryptoManager.Net.Database.Migrations
 
                     b.Property<string>("Password")
                         .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TelegramAlertsTopicId")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("TelegramChatId")

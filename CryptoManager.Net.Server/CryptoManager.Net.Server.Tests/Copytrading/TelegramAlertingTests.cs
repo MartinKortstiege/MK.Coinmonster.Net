@@ -63,6 +63,45 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task NotifyAsync_WithTopicId_IncludesMessageThreadIdInPayload()
+        {
+            var handler = new RecordingHandler();
+            var notifier = new TelegramNotifier(new HttpClient(handler), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);
+
+            await notifier.NotifyAsync("hello", "chat456", "789");
+
+            Assert.That(handler.Requests, Has.Count.EqualTo(1));
+            Assert.That(handler.Requests[0].Body, Does.Contain("\"message_thread_id\":789"));
+        }
+
+        [Test]
+        public async Task NotifyAsync_TopicIdOverload_NullTopicId_OmitsMessageThreadIdField()
+        {
+            // Regression guard: a caller that passes null (today's unchanged behavior) must produce byte-
+            // for-byte the same payload as the 3-arg overload - no empty/zero message_thread_id ever sent.
+            var handler = new RecordingHandler();
+            var notifier = new TelegramNotifier(new HttpClient(handler), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);
+
+            await notifier.NotifyAsync("hello", "chat456", topicId: null);
+
+            Assert.That(handler.Requests, Has.Count.EqualTo(1));
+            Assert.That(handler.Requests[0].Body, Does.Not.Contain("message_thread_id"));
+        }
+
+        [Test]
+        public async Task NotifyWithPhotoAsync_WithTopicId_IncludesMessageThreadIdInPayload()
+        {
+            var handler = new RecordingHandler();
+            var notifier = new TelegramNotifier(new HttpClient(handler), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);
+
+            await notifier.NotifyWithPhotoAsync("https://example.com/icon.png", "caption", "chat456", "42");
+
+            Assert.That(handler.Requests, Has.Count.EqualTo(1));
+            Assert.That(handler.Requests[0].Url, Does.Contain("sendPhoto"));
+            Assert.That(handler.Requests[0].Body, Does.Contain("\"message_thread_id\":42"));
+        }
+
+        [Test]
         public async Task NotifyAsync_HttpFailure_DoesNotThrow()
         {
             var notifier = new TelegramNotifier(new HttpClient(new ThrowingHandler()), BuildConfig("bot123", "chat456"), NullLogger<TelegramNotifier>.Instance);

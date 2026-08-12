@@ -12,6 +12,16 @@ namespace CryptoManager.Net.Copytrading
         /// admin chat. No-op if chatId is empty, same as the admin overload no-ops when unconfigured.</summary>
         Task NotifyAsync(string message, string chatId, CancellationToken ct = default);
 
+        /// <summary>Same as NotifyAsync(message, chatId, ct), but routes into a specific Telegram "topic"
+        /// (message_thread_id) within chatId when chatId is a Forum-mode supergroup - e.g.
+        /// User.TelegramAlertsTopicId/CopyGroup.TelegramTopicId. Null/empty topicId behaves exactly like the
+        /// overload above (message goes to the chat's default/General thread). Default-interface-method body
+        /// (falls back to the topic-less overload) so every existing ITelegramNotifier implementation/fake in
+        /// the codebase keeps compiling unchanged - only TelegramNotifier itself, and any test fake that
+        /// specifically wants to assert on topic routing, need to override it.</summary>
+        Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            => NotifyAsync(message, chatId, ct);
+
         /// <summary>Same destination/delivery as NotifyAsync(message, chatId, ...), but the url is sent as an
         /// explicit HTML hyperlink (Telegram parse_mode=HTML) instead of relying on Telegram's own best-effort
         /// auto-link detection of bare URLs in plain text - confirmed live: that detection is unreliable for
@@ -34,5 +44,11 @@ namespace CryptoManager.Net.Copytrading
         /// through even when the icon can't, same fire-and-forget contract as every other NotifyAsync
         /// overload. No-op if chatId is empty.</summary>
         Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default);
+
+        /// <summary>Same as NotifyWithPhotoAsync(photoUrl, caption, chatId, ct), but routes into a specific
+        /// Telegram topic within chatId - see NotifyAsync(message, chatId, topicId, ct)'s own doc comment on
+        /// why this is a default-interface-method (falls back to the topic-less overload).</summary>
+        Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, string? topicId, CancellationToken ct = default)
+            => NotifyWithPhotoAsync(photoUrl, caption, chatId, ct);
     }
 }

@@ -33,7 +33,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
         private sealed class CapturingTelegramNotifier : ITelegramNotifier
         {
-            public List<(string PhotoUrl, string Caption, string ChatId)> PhotoSent { get; } = [];
+            public List<(string PhotoUrl, string Caption, string ChatId, string? TopicId)> PhotoSent { get; } = [];
 
             public Task NotifyAsync(string message, CancellationToken ct = default) => Task.CompletedTask;
             public Task NotifyAsync(string message, string chatId, CancellationToken ct = default) => Task.CompletedTask;
@@ -41,13 +41,16 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
 
             public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+                => NotifyWithPhotoAsync(photoUrl, caption, chatId, topicId: null, ct);
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, string? topicId, CancellationToken ct = default)
             {
-                PhotoSent.Add((photoUrl, caption, chatId));
+                PhotoSent.Add((photoUrl, caption, chatId, topicId));
                 return Task.CompletedTask;
             }
         }
 
-        private static async Task<(int UserId, int GroupId, int LinkId)> SeedUserGroupWithLinkAsync(TrackerContext db, bool notifyCloseEmail, bool notifyCloseTelegram)
+        private static async Task<(int UserId, int GroupId, int LinkId)> SeedUserGroupWithLinkAsync(TrackerContext db, bool notifyCloseEmail, bool notifyCloseTelegram, string? telegramTopicId = null)
         {
             var user = new User
             {
@@ -68,7 +71,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             db.UserApiKeys.AddRange(master, child);
             await db.SaveChangesAsync();
 
-            var group = new CopyGroup { UserId = user.Id, Name = "G", MasterAccountId = master.Id, MasterTradingMode = TradingMode.PerpetualLinear, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+            var group = new CopyGroup { UserId = user.Id, Name = "G", MasterAccountId = master.Id, TelegramTopicId = telegramTopicId, MasterTradingMode = TradingMode.PerpetualLinear, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
             db.CopyGroups.Add(group);
             await db.SaveChangesAsync();
 
@@ -142,6 +145,43 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(telegramNotifier.PhotoSent[0].ChatId, Is.EqualTo("12345"));
             Assert.That(telegramNotifier.PhotoSent[0].Caption, Is.EqualTo("DOGEUSDT wurde geschlossen\nGewinn: 0,60$ / 3,0%"));
             Assert.That(telegramNotifier.PhotoSent[0].PhotoUrl, Does.Contain("/doge.png"));
+        }
+
+        [Test]
+        public async Task HandleExitFilledAsync_FullClose_GroupHasTelegramTopicId_NotificationCarriesIt()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (userId, groupId, linkId) = await SeedUserGroupWithLinkAsync(db, notifyCloseEmail: false, notifyCloseTelegram: true, telegramTopicId: "555");
+
+            var trade = new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "m1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1m,
+                MasterEntryPrice = 50000m,
+                ChildQty = 1m,
+                ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            };
+            db.CopyTrades.Add(trade);
+            await db.SaveChangesAsync();
+
+            var telegramNotifier = new CapturingTelegramNotifier();
+            var executor = BuildExecutor(db, new FakeExchangeState(), new CapturingEmailSender(), telegramNotifier);
+
+            await executor.HandleExitFilledAsync(groupId, linkId, new MasterEvent
+            {
+                GroupId = groupId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT",
+                Type = MasterEventType.ExitFilled, Qty = 1m, Price = 55000m, PositionSide = SharedPositionSide.Long
+            }, CancellationToken.None);
+
+            Assert.That(telegramNotifier.PhotoSent, Has.Count.EqualTo(1));
+            Assert.That(telegramNotifier.PhotoSent[0].TopicId, Is.EqualTo("555"));
         }
 
         [Test]

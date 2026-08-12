@@ -692,7 +692,7 @@ namespace CryptoManager.Net.Copytrading
                     // Only when there's an actual confirmed price/PnL to report - excludes paths like
                     // AlreadyFlatOnChild above (which also journals a Closed event, but with no fill data).
                     if (realizedPnl != null && trade.ChildEntryPrice != null)
-                        await _positionCloseNotifier.NotifyAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct);
+                        await _positionCloseNotifier.NotifyAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct, group.TelegramTopicId);
                 }
                 else
                 {

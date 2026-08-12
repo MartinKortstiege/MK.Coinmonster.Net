@@ -6,6 +6,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Email;
 using CryptoManager.Net.Server.Tests.TestUtilities;
+using CryptoManager.Net.Signals;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -43,14 +44,15 @@ namespace CryptoManager.Net.Server.Tests.Users
             public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
         }
 
-        private static (UsersController Controller, FakeTelegramNotifier TelegramNotifier) CreateController(TrackerContext dbContext, int userId)
+        private static (UsersController Controller, FakeTelegramNotifier TelegramNotifier) CreateController(
+            TrackerContext dbContext, int userId, IConfiguration? configuration = null, FakeTelegramBotApiClient? telegramApiClient = null)
         {
-            var configuration = new ConfigurationBuilder().Build();
+            configuration ??= new ConfigurationBuilder().Build();
             var jwtService = new JwtService(configuration);
             var authService = new AuthService(dbContext, jwtService);
             var telegramNotifier = new FakeTelegramNotifier();
 
-            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, new FakeEmailSender(), telegramNotifier, dbContext)
+            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, new FakeEmailSender(), telegramNotifier, telegramApiClient ?? new FakeTelegramBotApiClient(), dbContext)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
@@ -182,6 +184,90 @@ namespace CryptoManager.Net.Server.Tests.Users
             var result = await controller.SendTelegramTestMessageAsync(CancellationToken.None);
 
             Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task UpdateTelegramAlertsTopicIdAsync_PersistsValue()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            var (controller, _) = CreateController(db, user.Id);
+
+            var result = await controller.UpdateTelegramAlertsTopicIdAsync(new UpdateTelegramAlertsTopicRequest { TopicId = "999" }, CancellationToken.None);
+
+            Assert.That(result.Success, Is.True);
+            var updated = await db.Users.SingleAsync(x => x.Id == user.Id);
+            Assert.That(updated.TelegramAlertsTopicId, Is.EqualTo("999"));
+        }
+
+        [Test]
+        public async Task UpdateTelegramAlertsTopicIdAsync_BlankValue_ClearsToNull()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            user.TelegramAlertsTopicId = "999";
+            await db.SaveChangesAsync();
+            var (controller, _) = CreateController(db, user.Id);
+
+            var result = await controller.UpdateTelegramAlertsTopicIdAsync(new UpdateTelegramAlertsTopicRequest { TopicId = "  " }, CancellationToken.None);
+
+            Assert.That(result.Success, Is.True);
+            var updated = await db.Users.SingleAsync(x => x.Id == user.Id);
+            Assert.That(updated.TelegramAlertsTopicId, Is.Null);
+        }
+
+        [Test]
+        public async Task DiscoverTelegramTopicsAsync_NoChatIdConfigured_ReturnsError()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            var (controller, _) = CreateController(db, user.Id);
+
+            var result = await controller.DiscoverTelegramTopicsAsync(CancellationToken.None);
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        // No "no bot token configured" test here on purpose: TelegramSystemBotTokenResolver also falls back to
+        // the CRYPTOMANAGER_TELEGRAM_DEV_APIKEY machine env var (see that resolver's own doc comment) - on a
+        // dev machine that happens to have it set, an "empty config" test would silently resolve a real token,
+        // proceed to call GetUpdatesAsync, and hang forever against FakeTelegramBotApiClient's unseeded-queue
+        // fallback (a real Telegram long-poll blocks on an empty queue; the fake mimics that on purpose - see
+        // its own doc comment). The success/no-chat-id tests below already cover this endpoint's real logic;
+        // the "no token" branch is the same TelegramSystemBotTokenResolver path exercised elsewhere.
+
+        [Test]
+        public async Task DiscoverTelegramTopicsAsync_FiltersByChatIdGroupsByThreadAndTakesLatestMessage()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var user = await SeedUserAsync(db);
+            user.TelegramChatId = "-100111";
+            await db.SaveChangesAsync();
+
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Telegram:BotToken"] = "system-bot-token" }).Build();
+            var telegramApiClient = new FakeTelegramBotApiClient();
+            var myChat = new TelegramChatInfo(-100111, "supergroup", "My Group", null);
+            var otherChat = new TelegramChatInfo(-100222, "supergroup", "Other Group", null);
+            telegramApiClient.UpdatesResults.Enqueue(new(true, new List<TelegramUpdate>
+            {
+                new(1, TelegramUpdateKind.Message, myChat, 501, "hello topic 5", null, 1_700_000_000, MessageThreadId: 5),
+                new(2, TelegramUpdateKind.Message, myChat, 502, "hello topic 5 again", null, 1_700_000_100, MessageThreadId: 5),
+                new(3, TelegramUpdateKind.Message, myChat, 503, "hello topic 9", null, 1_700_000_050, MessageThreadId: 9),
+                new(4, TelegramUpdateKind.Message, myChat, 504, "no thread - general chat", null, 1_700_000_060),
+                new(5, TelegramUpdateKind.Message, otherChat, 505, "different chat entirely", null, 1_700_000_070, MessageThreadId: 7)
+            }, null));
+
+            var (controller, _) = CreateController(db, user.Id, configuration, telegramApiClient);
+
+            var result = await controller.DiscoverTelegramTopicsAsync(CancellationToken.None);
+
+            Assert.That(result.Success, Is.True);
+            var topics = result.Data!.ToList();
+            Assert.That(topics, Has.Count.EqualTo(2), "only topics 5 and 9 from -100111 - not the threadless message, not the other chat's topic 7");
+            var topic5 = topics.Single(x => x.ThreadId == 5);
+            Assert.That(topic5.LastMessageText, Is.EqualTo("hello topic 5 again"), "the later of the two topic-5 messages");
+            var topic9 = topics.Single(x => x.ThreadId == 9);
+            Assert.That(topic9.LastMessageText, Is.EqualTo("hello topic 9"));
         }
     }
 }

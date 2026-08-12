@@ -35,7 +35,11 @@ namespace CryptoManager.Net.Copytrading
             _logger = logger;
         }
 
-        public async Task NotifyAsync(int userId, string symbol, string baseAsset, decimal realizedPnl, decimal entryPrice, decimal qty, CancellationToken ct)
+        /// <summary>topicId (Telegram-Themen feature, Copytrading only) routes the Telegram send into a
+        /// specific Forum topic within the user's TelegramChatId - CopyTradeExecutor passes its
+        /// CopyGroup.TelegramTopicId, SignalTradeExecutor passes nothing (null = today's unchanged behavior,
+        /// Signal-Trading groups have no topic concept yet).</summary>
+        public async Task NotifyAsync(int userId, string symbol, string baseAsset, decimal realizedPnl, decimal entryPrice, decimal qty, CancellationToken ct, string? topicId = null)
         {
             var user = await _dbContext.Users.FindAsync(new object[] { userId }, ct);
             if (user == null || (!user.NotifyCloseEmail && !user.NotifyCloseTelegram))
@@ -70,7 +74,7 @@ namespace CryptoManager.Net.Copytrading
                 try
                 {
                     var caption = $"{symbol} wurde geschlossen\nGewinn: {pnlText}$ / {roiText}%";
-                    await _telegramNotifier.NotifyWithPhotoAsync(iconUrl, caption, user.TelegramChatId, ct);
+                    await _telegramNotifier.NotifyWithPhotoAsync(iconUrl, caption, user.TelegramChatId, topicId, ct);
                 }
                 catch (Exception ex)
                 {

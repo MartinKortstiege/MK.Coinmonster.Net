@@ -1,0 +1,116 @@
+@implements IAsyncDisposable
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject SignalSourceService SignalSourceService
+
+<MudDialog>
+    <TitleContent>
+        Set up Telegram chat
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 420px; max-width: 100%;" Spacing="2">
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                Add the bot to the group/channel, or send it any message, then wait a few seconds - chats it
+                has seen will appear below. Click one to use it as this source's chat.
+            </MudText>
+
+            @if (_scanning)
+            {
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Typo="Typo.caption">Scanning...</MudText>
+                </MudStack>
+            }
+
+            @if (_chats.Count == 0 && !_scanning)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">No chats seen yet</MudText>
+            }
+            else if (_chats.Count > 0)
+            {
+                <MudList T="long">
+                    @foreach (var chat in _chats.Values)
+                    {
+                        <MudListItem T="long" Value="chat.ChatId" OnClick="@(() => Select(chat.ChatId))">
+                            <MudStack Spacing="0">
+                                <MudText Typo="Typo.body2">@(chat.Title ?? chat.Username ?? chat.ChatId.ToString())</MudText>
+                                <MudText Typo="Typo.caption" Class="mud-text-secondary">@chat.Type &middot; @chat.ChatId</MudText>
+                            </MudStack>
+                        </MudListItem>
+                    }
+                </MudList>
+            }
+
+            @if (_lastError != null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@_lastError</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter]
+    public int SourceId { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private readonly Dictionary<long, ApiTelegramDiscoveredChat> _chats = new();
+    private bool _scanning;
+    private string? _lastError;
+    private CancellationTokenSource? _cts;
+
+    protected override void OnInitialized()
+    {
+        _cts = new CancellationTokenSource();
+        _ = ScanLoopAsync(_cts.Token);
+    }
+
+    // Polls discover-chats every 3s while the dialog is open - no server-side state/offset (see TG-1 plan's
+    // Design-Entscheidung #6), so the same already-seen chats keep reappearing until the user picks one or
+    // cancels; that's expected for a one-time setup action, not a bug.
+    private async Task ScanLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            _scanning = true;
+            await InvokeAsync(StateHasChanged);
+
+            await SignalSourceService.DiscoverTelegramChatsAsync(
+                data =>
+                {
+                    foreach (var chat in data)
+                        _chats[chat.ChatId] = chat;
+                    _lastError = null;
+                    return Task.CompletedTask;
+                },
+                error =>
+                {
+                    _lastError = error.Message ?? "Scan failed";
+                    return Task.CompletedTask;
+                },
+                SourceId);
+
+            _scanning = false;
+            await InvokeAsync(StateHasChanged);
+
+            try { await Task.Delay(TimeSpan.FromSeconds(3), ct); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private void Select(long chatId) => MudDialog!.Close(DialogResult.Ok(chatId));
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

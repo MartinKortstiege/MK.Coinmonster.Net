@@ -7,6 +7,7 @@
         public string[] AuthenticatedExchanges { get; set; } = [];
         public string? Jwt { get; set; }
         public string? TelegramChatId { get; set; }
+        public string? TelegramAlertsTopicId { get; set; }
         public string? Username { get; set; }
         public string? AvatarUrl { get; set; }
         public bool NotifyInfoEmail { get; set; }

@@ -187,6 +187,53 @@ namespace CryptoManager.Net.UI.Services.Rest
             }
         }
 
+        public async Task<ApiResult> UpdateTelegramAlertsTopicIdAsync(string topicId)
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Put, "users/telegram-alerts-topic-id")
+                {
+                    Content = JsonContent.Create(new UpdateTelegramAlertsTopicRequest { TopicId = topicId })
+                };
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult { Success = false, Errors = [new ApiError { Message = "Update failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult>(_jsonOptions);
+                return new ApiResult { Success = data!.Success, Errors = data.Errors };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
+        /// <summary>Telegram-Themen discovery wizard - see UsersController.DiscoverTelegramTopicsAsync's own
+        /// doc comment. Used both from the Profile page (Alerts topic) and CopyGroupDialog (per-group topic).</summary>
+        public async Task<ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>> DiscoverTelegramTopicsAsync()
+        {
+            try
+            {
+                var authToken = await _authStateProvider.GetAccessTokenAsync();
+                var request = new HttpRequestMessage(HttpMethod.Post, "users/telegram-discover-topics");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+                var result = await _httpClient.SendAsync(request);
+                if (!result.IsSuccessStatusCode)
+                    return new ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>> { Success = false, Errors = [new ApiError { Message = "Discover failed" }] };
+
+                var data = await result.Content.ReadFromJsonAsync<ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>>(_jsonOptions);
+                return new ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>> { Success = data!.Success, Errors = data.Errors, Data = data.Data };
+            }
+            catch (Exception ex)
+            {
+                return new ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>> { Success = false, Errors = [new ApiError { Message = ex.Message }] };
+            }
+        }
+
         public async Task<ApiResult> UpdateProfileAsync(string? username, string? avatarUrl)
         {
             try

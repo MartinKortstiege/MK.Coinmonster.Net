@@ -28,13 +28,19 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
         private class FakeTelegramNotifier : ITelegramNotifier
         {
-            public List<(string Message, string ChatId)> Sent { get; } = new();
+            public List<(string Message, string ChatId, string? TopicId)> Sent { get; } = new();
 
             public Task NotifyAsync(string message, CancellationToken ct = default) => Task.CompletedTask;
 
             public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
             {
-                Sent.Add((message, chatId));
+                Sent.Add((message, chatId, null));
+                return Task.CompletedTask;
+            }
+
+            public Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            {
+                Sent.Add((message, chatId, topicId));
                 return Task.CompletedTask;
             }
 
@@ -42,7 +48,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
             {
-                Sent.Add(($"{text} {url}", chatId));
+                Sent.Add(($"{text} {url}", chatId, null));
                 return Task.CompletedTask;
             }
 
@@ -93,9 +99,9 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         private static async Task<(int GroupId, int LinkId, int ChildAccountId, int UserId)> SeedGroupWithLinkAsync(
             TrackerContext db, bool equityGuardEnabled = true, decimal? maxLossPct = null, decimal? maxLossAbs = null,
             bool copyingStopped = false, int? lastWarnedTier = null,
-            bool notifyAlertEmail = true, bool notifyAlertTelegram = true, string? telegramChatId = "chat-1")
+            bool notifyAlertEmail = true, bool notifyAlertTelegram = true, string? telegramChatId = "chat-1", string? telegramAlertsTopicId = null)
         {
-            var user = new User { Email = "user@test.com", Password = "x", NotifyAlertEmail = notifyAlertEmail, NotifyAlertTelegram = notifyAlertTelegram, TelegramChatId = telegramChatId };
+            var user = new User { Email = "user@test.com", Password = "x", NotifyAlertEmail = notifyAlertEmail, NotifyAlertTelegram = notifyAlertTelegram, TelegramChatId = telegramChatId, TelegramAlertsTopicId = telegramAlertsTopicId };
             db.Users.Add(user);
             await db.SaveChangesAsync();
 
@@ -158,6 +164,27 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             Assert.That(fixture.EmailSender.Sent, Has.Count.EqualTo(1));
             Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].TopicId, Is.Null, "no Alerts topic configured - message goes to the chat's default/General thread");
+        }
+
+        [Test]
+        public async Task SweepAllAsync_AlertsTopicConfigured_TelegramSendCarriesItRegardlessOfGroup()
+        {
+            // TG "Telegram-Themen": the Alert category is deliberately group-independent - every CopyGroup's
+            // Equityguard alerts share the one User.TelegramAlertsTopicId, unlike CopyGroup.TelegramTopicId's
+            // per-group Close-category routing.
+            using var fixture = new Fixture();
+            int childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, _, childAccountId, _) = await SeedGroupWithLinkAsync(db, maxLossPct: 10m, telegramAlertsTopicId: "999");
+
+            fixture.ExchangeState.EquityByAccountId[childAccountId] = 1000m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, unrealizedPnl: -150m));
+
+            await fixture.Service.SweepAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].TopicId, Is.EqualTo("999"));
         }
 
         [Test]

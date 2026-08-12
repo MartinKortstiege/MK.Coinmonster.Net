@@ -27,6 +27,9 @@ namespace CryptoManager.Net.Copytrading
         public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
             => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct);
 
+        public Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct, topicId: topicId);
+
         public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default)
             => string.IsNullOrEmpty(chatId)
                 ? Task.FromResult<(bool, string?)>((false, "No chat id configured"))
@@ -41,19 +44,22 @@ namespace CryptoManager.Net.Copytrading
             return SendAsync(html, chatId, ct, parseMode: "HTML");
         }
 
-        private async Task<(bool Success, string? Error)> SendAsync(string message, string chatId, CancellationToken ct, string? parseMode = null)
+        private async Task<(bool Success, string? Error)> SendAsync(string message, string chatId, CancellationToken ct, string? parseMode = null, string? topicId = null)
         {
             if (string.IsNullOrEmpty(_botToken))
                 return (false, "Telegram bot token not configured on the server");
 
             try
             {
-                // parse_mode is omitted entirely (not sent as null) when unset, so every existing plain-text
-                // caller (Copytrading alerts, equity guard, ...) gets byte-for-byte the same request body as
-                // before - only NotifyLinkAsync opts into HTML parsing.
-                object payload = parseMode == null
-                    ? new { chat_id = chatId, text = message }
-                    : new { chat_id = chatId, text = message, parse_mode = parseMode };
+                // parse_mode/message_thread_id are omitted entirely (not sent as null) when unset, so every
+                // existing plain-text/no-topic caller (Copytrading alerts, equity guard, ...) gets byte-for-
+                // byte the same request body as before - only NotifyLinkAsync opts into HTML parsing, only a
+                // caller that passes a topicId opts into thread routing.
+                var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["text"] = message };
+                if (parseMode != null)
+                    payload["parse_mode"] = parseMode;
+                if (long.TryParse(topicId, out var threadId))
+                    payload["message_thread_id"] = threadId;
 
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendMessage",
@@ -78,16 +84,23 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+        public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+            => NotifyWithPhotoAsync(photoUrl, caption, chatId, topicId: null, ct);
+
+        public async Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, string? topicId, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(chatId) || string.IsNullOrEmpty(_botToken))
                 return;
 
             try
             {
+                var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["photo"] = photoUrl, ["caption"] = caption };
+                if (long.TryParse(topicId, out var threadId))
+                    payload["message_thread_id"] = threadId;
+
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendPhoto",
-                    new { chat_id = chatId, photo = photoUrl, caption },
+                    payload,
                     ct);
 
                 if (response.IsSuccessStatusCode)
@@ -101,7 +114,7 @@ namespace CryptoManager.Net.Copytrading
                 _logger.LogWarning(ex, "TelegramNotifier: sendPhoto failed - falling back to text-only");
             }
 
-            await SendAsync(caption, chatId, ct);
+            await SendAsync(caption, chatId, ct, topicId: topicId);
         }
 
         // Telegram's own error body shape: {"ok":false,"error_code":400,"description":"Bad Request: chat not found"}

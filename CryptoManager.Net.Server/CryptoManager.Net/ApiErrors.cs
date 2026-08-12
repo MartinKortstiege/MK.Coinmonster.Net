@@ -64,6 +64,7 @@ namespace CryptoManager.Net
         public static ApiError SignalCorrelationPendingApprovalNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 55).ToString(), "Correlation pending approval not found");
         public static ApiError SignalCorrelationPendingApprovalAlreadyAnswered { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 56).ToString(), "This correlation pending approval was already answered or has expired");
         public static ApiError SignalCorrelationPendingApprovalInvalidCandidate { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 57).ToString(), "The selected position is not one of this approval's candidates, or is no longer open");
+        public static ApiError TelegramBotTokenNotConfigured { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 58).ToString(), "No Telegram bot token configured on the server");
     }
 
 }

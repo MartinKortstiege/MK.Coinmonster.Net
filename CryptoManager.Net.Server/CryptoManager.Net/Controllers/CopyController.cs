@@ -177,6 +177,7 @@ namespace CryptoManager.Net.Controllers
                 Name = group.Name,
                 Status = group.Status,
                 MasterAccountId = group.MasterAccountId,
+                TelegramTopicId = group.TelegramTopicId,
                 MasterAccountLabel = labels.GetValueOrDefault(group.MasterAccountId, string.Empty),
                 MasterAccountExchange = group.MasterAccount.Exchange,
                 MasterTradingMode = group.MasterTradingMode,
@@ -215,6 +216,7 @@ namespace CryptoManager.Net.Controllers
             var before = new { group.Name, group.MasterAccountId };
             group.Name = request.Name;
             group.MasterAccountId = request.MasterAccountId;
+            group.TelegramTopicId = string.IsNullOrWhiteSpace(request.TelegramTopicId) ? null : request.TelegramTopicId.Trim();
             group.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
 

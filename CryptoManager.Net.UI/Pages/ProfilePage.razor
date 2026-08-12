@@ -4,7 +4,9 @@
 @inject LoginService LoginService
 @inject AuthStateProvider AuthProvider
 @inject ISnackbar Snackbar
+@inject IDialogService DialogService
 @using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Dialogs
 @using CryptoManager.Net.UI.Services.Rest
 
 <PageTitle>Profile | CoinMonster.Net</PageTitle>
@@ -52,6 +54,13 @@
                 <MudButton OnClick="SendTelegramTestMessageAsync" Color="Color.Primary" Disabled="@(_sendingTestMessage || string.IsNullOrEmpty(AuthProvider.User?.TelegramChatId))">
                     @(_sendingTestMessage ? "Sending..." : "Send test message")
                 </MudButton>
+            </MudStack>
+
+            <MudTextField T="string" Label="Alerts topic id" @bind-Value="_telegramAlertsTopicId" Class="mt-4"
+                          HelperText="Optional - if your Telegram chat id is a Forum-mode group, Equityguard alerts are routed into this topic instead of the group's General thread." />
+            <MudStack Row="true" Spacing="2" Style="margin-top:12px;">
+                <MudButton OnClick="SaveTelegramAlertsTopicIdAsync" Color="Color.Primary">Save</MudButton>
+                <MudButton OnClick="DiscoverTelegramAlertsTopicAsync" Color="Color.Primary" Disabled="@string.IsNullOrEmpty(AuthProvider.User?.TelegramChatId)">Discover</MudButton>
             </MudStack>
         </MudPaper>
     </MudItem>
@@ -108,6 +117,7 @@
     private string _username = string.Empty;
     private string _avatarUrl = string.Empty;
     private string _telegramChatId = string.Empty;
+    private string _telegramAlertsTopicId = string.Empty;
     private bool _notifyInfoEmail;
     private bool _notifyInfoTelegram;
     private bool _notifyAlertEmail;
@@ -123,6 +133,7 @@
         _username = user?.Username ?? string.Empty;
         _avatarUrl = user?.AvatarUrl ?? string.Empty;
         _telegramChatId = user?.TelegramChatId ?? string.Empty;
+        _telegramAlertsTopicId = user?.TelegramAlertsTopicId ?? string.Empty;
         _notifyInfoEmail = user?.NotifyInfoEmail ?? false;
         _notifyInfoTelegram = user?.NotifyInfoTelegram ?? false;
         _notifyAlertEmail = user?.NotifyAlertEmail ?? false;
@@ -153,6 +164,29 @@
         }
         else
             Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task SaveTelegramAlertsTopicIdAsync()
+    {
+        var result = await LoginService.UpdateTelegramAlertsTopicIdAsync(_telegramAlertsTopicId);
+        if (result.Success)
+        {
+            await LoginService.RefreshUserAsync();
+            Snackbar.Add("Saved", Severity.Success);
+        }
+        else
+            Snackbar.Add("Failed to save", Severity.Warning);
+    }
+
+    private async Task DiscoverTelegramAlertsTopicAsync()
+    {
+        var result = await DialogService.ShowAsync<TelegramTopicSetupDialog>("Select Telegram topic");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        _telegramAlertsTopicId = ((long)data.Data!).ToString();
+        await SaveTelegramAlertsTopicIdAsync();
     }
 
     private async Task SendTelegramTestMessageAsync()

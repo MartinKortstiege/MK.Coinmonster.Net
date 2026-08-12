@@ -6,6 +6,11 @@ namespace CryptoManager.Net.Database.Models
     {
         public int Id { get; set; }
         public string Name { get; set; } = string.Empty;
+        /// <summary>Telegram "topic"/message_thread_id within the owning User's TelegramChatId (a Forum-mode
+        /// supergroup) that this group's Close-category notifications (position-closed "Gewinnmeldungen") get
+        /// routed to. Null = no topic, message goes to the chat's default/General thread (today's unchanged
+        /// behavior). Unlike User.TelegramAlertsTopicId this is per-group, not shared.</summary>
+        public string? TelegramTopicId { get; set; }
         public CopyGroupStatus Status { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
