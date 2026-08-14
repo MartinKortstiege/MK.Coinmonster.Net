@@ -569,7 +569,7 @@ namespace CryptoManager.Net.Controllers
                 .ToListAsync();
             var blockedSymbols = await _dbContext.CopyLinkSymbolBlocks
                 .Where(x => x.CopyLinkId == link!.Id)
-                .Select(x => new { x.Symbol, x.PositionSide })
+                .Select(x => new { x.Symbol, x.PositionSide, x.Mode })
                 .AsNoTracking()
                 .ToListAsync();
             // Loaded once up front, same posture as blockedSymbols above - filtered to just rule-rejected
@@ -673,7 +673,7 @@ namespace CryptoManager.Net.Controllers
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
                     IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
                     ChildSymbolTradable = childSymbolTradable,
-                    IsCopyingStopped = blockedSymbols.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide),
+                    StopMode = blockedSymbols.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Mode.ToString(),
                     ForceCopyableTradeId = forceCopyTrade?.Id,
                     ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode
                 });
@@ -918,11 +918,12 @@ namespace CryptoManager.Net.Controllers
         }
 
         /// <summary>
-        /// Per-position equivalent of the link-wide "Copying stopped" toggle - blocks only new/enlarging
-        /// entries for this exact (link, symbol, side) via a CopyLinkSymbolBlock row (see
-        /// CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped" check); an already-open position
-        /// still winds down naturally via the Master's own future exits, same posture as CopyLink.CopyingStopped.
-        /// Idempotent - calling this twice for the same (link, symbol, side) is a no-op the second time.
+        /// Per-position "Soft-Stop" - blocks new/enlarging entries and mirrored pending entry orders, and
+        /// stops mirroring TP/SL changes, for this exact (link, symbol, side) via a CopyLinkSymbolBlock row
+        /// with Mode = SoftStop (see GetSymbolStopModeAsync's callers in CopyTradeExecutor). An already-open
+        /// position still winds down naturally - Close/PartialClose is still mirrored. Idempotent - a no-op
+        /// if already SoftStop; downgrades an existing Paused row back to SoftStop otherwise (a direct-call
+        /// path the normal 3-click UI cycle never takes, but kept consistent for API callers).
         /// </summary>
         [HttpPost("groups/{id}/positions/{symbol}/stop-copying")]
         public async Task<ApiResult> StopCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
@@ -931,20 +932,62 @@ namespace CryptoManager.Net.Controllers
             if (error != null)
                 return ApiResult.Error(error);
 
-            var exists = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
-            if (exists)
-                return ApiResult.Ok();
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (block != null)
+            {
+                if (block.Mode == CopySymbolStopMode.SoftStop)
+                    return ApiResult.Ok();
 
-            _dbContext.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, CreatedAt = DateTime.UtcNow });
+                block.Mode = CopySymbolStopMode.SoftStop;
+            }
+            else
+            {
+                block = new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow };
+                _dbContext.CopyLinkSymbolBlocks.Add(block);
+            }
             await _dbContext.SaveChangesAsync();
 
             await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
-                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link.Id });
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id });
 
             return ApiResult.Ok();
         }
 
-        /// <summary>Removes the CopyLinkSymbolBlock row set by StopCopyingPositionAsync, resuming new/enlarging entries for this (link, symbol, side). Idempotent - a no-op if no block exists.</summary>
+        /// <summary>
+        /// Per-position "Paused" - the strongest of the two block modes: nothing at all is mirrored for this
+        /// (link, symbol, side) anymore, not even Close/PartialClose (unlike SoftStop, which still winds an
+        /// existing position down). Idempotent - a no-op if already Paused; upgrades an existing SoftStop row
+        /// to Paused otherwise.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/pause-copying")]
+        public async Task<ApiResult> PauseCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (block != null)
+            {
+                if (block.Mode == CopySymbolStopMode.Paused)
+                    return ApiResult.Ok();
+
+                block.Mode = CopySymbolStopMode.Paused;
+            }
+            else
+            {
+                block = new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow };
+                _dbContext.CopyLinkSymbolBlocks.Add(block);
+            }
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingPaused,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>Removes the CopyLinkSymbolBlock row set by StopCopyingPositionAsync/PauseCopyingPositionAsync (regardless of which Mode it's currently in), resuming full normal copying for this (link, symbol, side). Idempotent - a no-op if no block exists.</summary>
         [HttpPost("groups/{id}/positions/{symbol}/resume-copying")]
         public async Task<ApiResult> ResumeCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
         {

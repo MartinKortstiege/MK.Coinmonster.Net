@@ -255,9 +255,9 @@
                         <MudTooltip Text="History">
                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => ShowHistoryAsync(context))" />
                         </MudTooltip>
-                        <MudTooltip Text="@(context.Data.IsCopyingStopped ? "Resume copying this coin" : "Stop copying this coin")">
-                            <MudIconButton Size="Size.Small" Icon="@(context.Data.IsCopyingStopped ? Icons.Material.Filled.PlayCircle : Icons.Material.Filled.PauseCircle)"
-                                           Color="@(context.Data.IsCopyingStopped ? Color.Warning : Color.Default)" OnClick="@(() => ToggleSymbolStoppedAsync(context))" />
+                        <MudTooltip Text="@StopModeTooltip(context.Data.StopMode)">
+                            <MudIconButton Size="Size.Small" Icon="@StopModeIcon(context.Data.StopMode)"
+                                           Color="@StopModeColor(context.Data.StopMode)" Style="@StopModeStyle(context.Data.StopMode)" OnClick="@(() => CycleSymbolStopModeAsync(context))" />
                         </MudTooltip>
                     </MudStack>
                 </MudTd>
@@ -885,27 +885,70 @@ else if (_connectionIssues)
             row.Data.ForceCopyableTradeId.Value);
     }
 
-    private async Task ToggleSymbolStoppedAsync(PositionRow row)
+    // Active -> SoftStop -> Paused -> Active. StopMode is null (Active), "SoftStop" or "Paused"
+    // (CopySymbolStopMode.ToString() as sent by the server - see ApiCopyPosition.StopMode).
+    private static string StopModeTooltip(string? stopMode) => stopMode switch
+    {
+        "SoftStop" => "Soft-Stop active: no new opens, no TP/SL changes. Closes are still copied. Click to pause completely.",
+        "Paused" => "Paused: nothing is copied for this position, not even closes. Click to resume normal copying.",
+        _ => "Stop copying this coin (Soft-Stop: no new opens or TP/SL changes, closes still copied)"
+    };
+
+    // Normal = white play triangle, SoftStop = yellow pause bars, Paused (Hardstop) = red stop square -
+    // each inside a circle, matching the button's original look.
+    private static string StopModeIcon(string? stopMode) => stopMode switch
+    {
+        "SoftStop" => Icons.Material.Filled.PauseCircle,
+        "Paused" => Icons.Material.Filled.StopCircle,
+        _ => Icons.Material.Filled.PlayCircle
+    };
+
+    private static Color StopModeColor(string? stopMode) => stopMode switch
+    {
+        "SoftStop" => Color.Warning,
+        "Paused" => Color.Error,
+        _ => Color.Inherit
+    };
+
+    // MudBlazor's Color enum has no plain "White" - Color.Inherit above avoids the theme's
+    // slightly-off-white TextPrimary (Colors.Gray.Lighten2) so this explicit style can force true white.
+    private static string StopModeStyle(string? stopMode) => stopMode == null ? "color:#fff;" : "";
+
+    private async Task CycleSymbolStopModeAsync(PositionRow row)
     {
         if (_selectedChildAccountId == null)
             return;
 
-        var wasStopped = row.Data.IsCopyingStopped;
+        var currentMode = row.Data.StopMode;
+        var actionLabel = currentMode switch
+        {
+            "SoftStop" => "Pause copying",
+            "Paused" => "Resume copying",
+            _ => "Stop copying"
+        };
         Func<Task> onSuccess = async () =>
         {
-            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", true);
+            NotifyAction(row.Data.Symbol, actionLabel, true);
             await LoadPositionsAsync();
         };
         Func<ApiError, Task> onError = error =>
         {
-            NotifyAction(row.Data.Symbol, wasStopped ? "Resume copying" : "Stop copying", false);
+            NotifyAction(row.Data.Symbol, actionLabel, false);
             return Task.CompletedTask;
         };
 
-        if (wasStopped)
-            await CopyService.ResumeCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
-        else
-            await CopyService.StopCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+        switch (currentMode)
+        {
+            case "SoftStop":
+                await CopyService.PauseCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+                break;
+            case "Paused":
+                await CopyService.ResumeCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+                break;
+            default:
+                await CopyService.StopCopyingPositionAsync(onSuccess, onError, GroupId, row.Data.Symbol, _selectedChildAccountId.Value, row.Data.PositionSide);
+                break;
+        }
     }
 
     private async Task ShowHistoryAsync(PositionRow row)

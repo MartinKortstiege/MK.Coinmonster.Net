@@ -348,6 +348,17 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync($"copy/groups/{groupId}/positions/{symbol}/stop-copying?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Stop Copying Position", x)), true);
         }
 
+        public async Task PauseCopyingPositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side)
+        {
+            await PostAsync($"copy/groups/{groupId}/positions/{symbol}/pause-copying?childAccountId={childAccountId}&side={side}", onSuccess, onError ?? (x => NotifyError("Pause Copying Position", x)), true);
+        }
+
         public async Task ResumeCopyingPositionAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,

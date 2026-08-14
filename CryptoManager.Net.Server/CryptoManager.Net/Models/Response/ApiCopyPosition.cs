@@ -50,10 +50,11 @@ namespace CryptoManager.Net.Models.Response
         /// </summary>
         public bool ChildSymbolTradable { get; set; } = true;
 
-        /// <summary>True when a CopyLinkSymbolBlock row exists for this exact (link, symbol, side) - new/
-        /// enlarging entries are blocked (see CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped"
-        /// check), independent of CopyLink.CopyingStopped which does the same link-wide.</summary>
-        public bool IsCopyingStopped { get; set; }
+        /// <summary>Null when Active (no CopyLinkSymbolBlock row - everything copied normally), otherwise
+        /// "SoftStop" or "Paused" (CopySymbolStopMode.ToString()) reflecting the row's current Mode for this
+        /// exact (link, symbol, side) - see CopyTradeExecutor.GetSymbolStopModeAsync. Independent of
+        /// CopyLink.CopyingStopped, which does an all-or-nothing block link-wide.</summary>
+        public string? StopMode { get; set; }
 
         /// <summary>Set when the most recent CopyTrade for this (link, symbol, side) was rejected by one of
         /// the link's optional copy-rules (RuleEvaluator/RuleCode) and is still eligible for the "Trotzdem

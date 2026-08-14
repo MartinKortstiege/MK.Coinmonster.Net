@@ -88,10 +88,16 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>EquityGuardService's loss ratio is approaching (within 10%/5% of) a link's configured threshold but hasn't breached it yet (Warning level) - see CopyLink.EquityGuardLastWarnedTier.</summary>
         EquityGuardWarning,
 
-        /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added for this (link, symbol, side). Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
+        /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added (or downgraded from Paused) for this (link, symbol, side) with Mode = SoftStop. Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
         SymbolCopyingStopped,
         /// <summary>User-triggered "resume copying this coin" (CopyController.ResumeCopyingPositionAsync) - the matching CopyLinkSymbolBlock row was removed.</summary>
         SymbolCopyingResumed,
+        /// <summary>User-triggered "pause copying this coin" on the positions dashboard (CopyController.PauseCopyingPositionAsync) - a CopyLinkSymbolBlock row was added (or upgraded from SoftStop) for this (link, symbol, side) with Mode = Paused, so nothing at all is mirrored anymore.</summary>
+        SymbolCopyingPaused,
+        /// <summary>A Master exit (Close/PartialClose) was NOT mirrored because the (link, symbol, side) block is in Paused mode - SoftStop still mirrors exits, only Paused skips them.</summary>
+        ExitSkippedSymbolPaused,
+        /// <summary>A Master TP/SL change was NOT mirrored because a CopyLinkSymbolBlock row exists for this (link, symbol, side), in either SoftStop or Paused mode.</summary>
+        TpSlSkippedSymbolStopped,
 
         /// <summary>SimulatorMasterEventSource refused to start a replay (Error level) - always the hard live-trading safety guard (an enabled Child resolves to a Live environment). Never bypassable.</summary>
         SimulatorReplayRefused,

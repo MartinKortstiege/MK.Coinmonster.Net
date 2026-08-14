@@ -190,6 +190,183 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1));
         }
 
+        [Test]
+        public async Task HandleEntryFilledAsync_SymbolPaused_RejectsSameAsSoftStop()
+        {
+            // Entries are blocked identically in both modes - Paused/SoftStop only diverge on exits/TP-SL.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            var evt = EntryEvent(groupId, qty: 1m, price: 50000m, SharedPositionSide.Long);
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo("SymbolCopyingStopped"));
+        }
+
+        // --- Per-position CopyLinkSymbolBlock - HandleEntryOrderPlacedAsync (Futures pending-order mirroring) ---
+
+        private static MasterEvent EntryOrderPlacedEvent(int groupId, decimal qty, decimal price, SharedPositionSide side, string orderId = "master-order-1")
+            => new MasterEvent { GroupId = groupId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.EntryOrderPlaced, Qty = qty, Price = price, ExchangeOrderId = orderId, Timestamp = DateTime.UtcNow, PositionSide = side };
+
+        [Test]
+        public async Task HandleEntryOrderPlacedAsync_SymbolSoftStopped_RejectsWithoutMirroringOrder()
+        {
+            // Previously-unfixed gap: a stopped position could still get a fresh pending Child limit order
+            // mirrored for it, even though HandleEntryFilledAsync would have rejected the same entry outright.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            var evt = EntryOrderPlacedEvent(groupId, qty: 1m, price: 50000m, SharedPositionSide.Long);
+            await fixture.Executor.HandleEntryOrderPlacedAsync(groupId, linkId, evt, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo("SymbolCopyingStopped"));
+        }
+
+        [Test]
+        public async Task HandleEntryOrderPlacedAsync_SymbolPaused_RejectsWithoutMirroringOrder()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            var evt = EntryOrderPlacedEvent(groupId, qty: 1m, price: 50000m, SharedPositionSide.Long);
+            await fixture.Executor.HandleEntryOrderPlacedAsync(groupId, linkId, evt, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Rejected));
+            Assert.That(trade.RejectReasonCode, Is.EqualTo("SymbolCopyingStopped"));
+        }
+
+        // --- Per-position CopyLinkSymbolBlock - HandleExitFilledAsync ---
+
+        private static async Task<CopyTrade> AddOpenTradeAsync(TrackerContext db, int linkId)
+        {
+            var trade = new CopyTrade
+            {
+                CopyLinkId = linkId, MasterOrderId = "m1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 50000m, ChildQty = 1m, ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied, CreatedAt = DateTime.UtcNow
+            };
+            db.CopyTrades.Add(trade);
+            await db.SaveChangesAsync();
+            return trade;
+        }
+
+        private static MasterEvent ExitEvent(int groupId, decimal qty, decimal price, SharedPositionSide side)
+            => new MasterEvent { GroupId = groupId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.ExitFilled, Qty = qty, Price = price, PositionSide = side };
+
+        [Test]
+        public async Task HandleExitFilledAsync_SymbolSoftStopped_StillClosesExistingPosition()
+        {
+            // SoftStop's whole point: an already-open position must still be able to wind down via the
+            // Master's own exit, unlike Paused (see the sibling test below).
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            await AddOpenTradeAsync(db, linkId);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            await fixture.Executor.HandleExitFilledAsync(groupId, linkId, ExitEvent(groupId, qty: 1m, price: 51000m, SharedPositionSide.Long), CancellationToken.None);
+
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "m1");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
+        }
+
+        [Test]
+        public async Task HandleExitFilledAsync_SymbolPaused_SkipsCloseEntirely()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            await AddOpenTradeAsync(db, linkId);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            await fixture.Executor.HandleExitFilledAsync(groupId, linkId, ExitEvent(groupId, qty: 1m, price: 51000m, SharedPositionSide.Long), CancellationToken.None);
+
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "m1");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied), "Paused must not close the Child position at all");
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var journalEntry = await db.CopyJournalEntries.SingleAsync(x => x.CopyGroupId == groupId);
+            Assert.That(journalEntry.EventType, Is.EqualTo(CopyJournalEventType.ExitSkippedSymbolPaused));
+        }
+
+        // --- Per-position CopyLinkSymbolBlock - HandleTpSlEventAsync (the reported bug) ---
+
+        private static MasterEvent TpSetEvent(int groupId, decimal masterEntryPrice, decimal price, SharedPositionSide side)
+            => new MasterEvent { GroupId = groupId, Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Type = MasterEventType.TpSet, Price = price, MasterEntryPrice = masterEntryPrice, PositionSide = side };
+
+        [Test]
+        public async Task HandleTpSlEventAsync_SymbolSoftStopped_SkipsTpSlSync()
+        {
+            // The exact bug the user reported: "stop copying this coin" still let TP/SL through.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            await AddOpenTradeAsync(db, linkId);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            await fixture.Executor.HandleTpSlEventAsync(groupId, linkId, TpSetEvent(groupId, masterEntryPrice: 50000m, price: 52000m, SharedPositionSide.Long), CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0));
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "m1");
+            Assert.That(trade.TpPrice, Is.Null);
+
+            var journalEntry = await db.CopyJournalEntries.SingleAsync(x => x.CopyGroupId == groupId);
+            Assert.That(journalEntry.EventType, Is.EqualTo(CopyJournalEventType.TpSlSkippedSymbolStopped));
+        }
+
+        [Test]
+        public async Task HandleTpSlEventAsync_SymbolPaused_SkipsTpSlSync()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            await AddOpenTradeAsync(db, linkId);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ExecutorFixture(db);
+            await fixture.Executor.HandleTpSlEventAsync(groupId, linkId, TpSetEvent(groupId, masterEntryPrice: 50000m, price: 52000m, SharedPositionSide.Long), CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0));
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "m1");
+            Assert.That(trade.TpPrice, Is.Null);
+        }
+
+        [Test]
+        public async Task HandleTpSlEventAsync_NoBlock_SyncsNormally()
+        {
+            // Regression control - confirms the new block check doesn't interfere with the unblocked path.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, _) = await SeedGroupWithLinkAsync(db);
+            await AddOpenTradeAsync(db, linkId);
+
+            var fixture = new ExecutorFixture(db);
+            await fixture.Executor.HandleTpSlEventAsync(groupId, linkId, TpSetEvent(groupId, masterEntryPrice: 50000m, price: 52000m, SharedPositionSide.Long), CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(1));
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == "m1");
+            Assert.That(trade.TpPrice, Is.EqualTo(52000m));
+        }
+
         // --- Controller endpoints ---
 
         [Test]
@@ -207,7 +384,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(await db.CopyLinkSymbolBlocks.CountAsync(), Is.EqualTo(1));
 
             var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
-            Assert.That(positions.Data!.Single().IsCopyingStopped, Is.True);
+            Assert.That(positions.Data!.Single().StopMode, Is.EqualTo("SoftStop"));
         }
 
         [Test]
@@ -224,11 +401,74 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task PauseCopyingPositionAsync_SetsPausedMode_ReflectedInGetPositionsAsync()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, childAccountId) = await SeedGroupWithLinkAsync(db);
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 50000m });
+
+            var pauseResult = await fixture.Controller.PauseCopyingPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+            Assert.That(pauseResult.Success, Is.True);
+
+            var block = await db.CopyLinkSymbolBlocks.SingleAsync();
+            Assert.That(block.Mode, Is.EqualTo(CopySymbolStopMode.Paused));
+
+            var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+            Assert.That(positions.Data!.Single().StopMode, Is.EqualTo("Paused"));
+        }
+
+        [Test]
+        public async Task PauseCopyingPositionAsync_CalledTwice_IsIdempotent()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, childAccountId) = await SeedGroupWithLinkAsync(db);
+            var fixture = new ControllerFixture(db, userId: 1);
+
+            await fixture.Controller.PauseCopyingPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+            await fixture.Controller.PauseCopyingPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(await db.CopyLinkSymbolBlocks.CountAsync(), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task StopCopyingPositionAsync_OnExistingPausedRow_DowngradesToSoftStop()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            var result = await fixture.Controller.StopCopyingPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            var block = await db.CopyLinkSymbolBlocks.SingleAsync();
+            Assert.That(block.Mode, Is.EqualTo(CopySymbolStopMode.SoftStop));
+        }
+
+        [Test]
         public async Task ResumeCopyingPositionAsync_RemovesBlockRow()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
             var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
             db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            var result = await fixture.Controller.ResumeCopyingPositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.True);
+            Assert.That(await db.CopyLinkSymbolBlocks.CountAsync(), Is.EqualTo(0));
+        }
+
+        [Test]
+        public async Task ResumeCopyingPositionAsync_RemovesPausedBlockRowToo()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
+            db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync();
 
             var fixture = new ControllerFixture(db, userId: 1);

@@ -34,8 +34,10 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         /// <summary>False only when the Child doesn't hold this position yet and the symbol isn't tradable on the Child exchange at all - Copy should be disabled in that case; check the Detail history for the reason.</summary>
         public bool ChildSymbolTradable { get; set; } = true;
 
-        /// <summary>True when copying is stopped just for this (symbol, side) - toggled via the "Stop copying" row button, independent of the whole link's Enabled/CopyingStopped state.</summary>
-        public bool IsCopyingStopped { get; set; }
+        /// <summary>Null when Active (normal copying), otherwise "SoftStop" (no new opens/TP-SL, closes still
+        /// copied) or "Paused" (nothing copied at all) for this (symbol, side) - cycled via the row's stop
+        /// button, independent of the whole link's Enabled/CopyingStopped state.</summary>
+        public string? StopMode { get; set; }
 
         /// <summary>Set when the most recent copy attempt for this row was rejected by one of the link's
         /// optional copy-rules and can still be force-copied via the "Trotzdem kopieren" button - null for

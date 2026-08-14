@@ -151,11 +151,12 @@ namespace CryptoManager.Net.Copytrading
 
             // Per-position equivalent of link.CopyingStopped ("stop copying just this coin") - a row's mere
             // existence for this exact (link, symbol, side) blocks new/enlarging entries, same posture as
-            // CopyingStopped (exits/TP-SL untouched, already-open positions wind down naturally). Checked
-            // before RequiresManualSync since both are independent reasons to reject and this one is cheaper
-            // (no automatic-recovery evaluation needed).
-            var isSymbolBlocked = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide, ct);
-            if (isSymbolBlocked)
+            // CopyingStopped in either Mode (SoftStop or Paused both reject entries identically - they only
+            // differ on exits/TP-SL, see GetSymbolStopModeAsync's doc comment). Checked before
+            // RequiresManualSync since both are independent reasons to reject and this one is cheaper (no
+            // automatic-recovery evaluation needed).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
             {
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = "SymbolCopyingStopped";
@@ -199,6 +200,22 @@ namespace CryptoManager.Net.Copytrading
                 return;
 
             await PlaceEntryOrderAsync(group, link, trade, evt, entrySide, isFollowupBuildout, ct);
+        }
+
+        /// <summary>
+        /// Looks up the CopyLinkSymbolBlock row (if any) for this exact (link, symbol, side) - null means
+        /// Active (no block, everything copied normally). SoftStop and Paused both block new/enlarging
+        /// entries and mirrored pending entry orders identically; they only diverge on exits (SoftStop still
+        /// mirrors Close/PartialClose, Paused mirrors nothing) and TP/SL (skipped in both modes - see
+        /// HandleExitFilledAsync/HandleTpSlEventAsync).
+        /// </summary>
+        private async Task<CopySymbolStopMode?> GetSymbolStopModeAsync(int linkId, string symbol, SharedPositionSide side, CancellationToken ct)
+        {
+            var block = await _dbContext.CopyLinkSymbolBlocks
+                .Where(x => x.CopyLinkId == linkId && x.Symbol == symbol && x.PositionSide == side)
+                .Select(x => (CopySymbolStopMode?)x.Mode)
+                .SingleOrDefaultAsync(ct);
+            return block;
         }
 
         /// <summary>
@@ -533,6 +550,17 @@ namespace CryptoManager.Net.Copytrading
             if (openTrades.Count == 0)
                 return; // normal no-op: nothing open on this child for this symbol/side (link added after entry, or entry was rejected)
 
+            // Paused (not SoftStop) also blocks exits - the one deliberate difference from link-wide
+            // CopyingStopped, which never gates exits at all. SoftStop keeps letting an existing position
+            // wind down via Close/PartialClose (unchanged); Paused means nothing is mirrored for this
+            // position anymore, not even a close.
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode == CopySymbolStopMode.Paused)
+            {
+                await _copyJournal.LogAsync(group.UserId, group.Id, openTrades[0].Id, CopyJournalLevel.Info, CopyJournalEventType.ExitSkippedSymbolPaused, before: null, after: new { evt.Symbol, evt.PositionSide }, ct);
+                return;
+            }
+
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
             {
@@ -757,6 +785,17 @@ namespace CryptoManager.Net.Copytrading
             if (openTrades.Count == 0)
                 return; // nothing open on this child for this symbol/side to attach a TP/SL to
 
+            // Unlike exits, TP/SL is skipped in BOTH modes - even SoftStop's "let it wind down naturally"
+            // posture means no more TP/SL changes are copied, only an eventual Close/PartialClose (this is
+            // the fix for the reported bug: a "stop copying this coin" position kept getting the Master's
+            // TP/SL changes mirrored, which SoftStop is specifically meant to prevent).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
+            {
+                await _copyJournal.LogAsync(group.UserId, group.Id, openTrades[0].Id, CopyJournalLevel.Info, CopyJournalEventType.TpSlSkippedSymbolStopped, before: null, after: new { evt.Symbol, evt.PositionSide, Mode = symbolStopMode.ToString() }, ct);
+                return;
+            }
+
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
             {
@@ -910,6 +949,19 @@ namespace CryptoManager.Net.Copytrading
                     await _copyJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { evt.ExchangeOrderId, Reason = "DuplicateEventRace" }, ct);
                     return;
                 }
+            }
+
+            // Same block as HandleEntryFilledAsync's - a mirrored pending entry order is still a new/
+            // enlarging entry in the making, so it's blocked identically in both SoftStop and Paused (fixes a
+            // gap where a stopped/paused position could still get a fresh pending Child order placed for it).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
+            {
+                trade.Status = CopyTradeStatus.Rejected;
+                trade.RejectReasonCode = "SymbolCopyingStopped";
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                return;
             }
 
             if (link.RequiresManualSync)

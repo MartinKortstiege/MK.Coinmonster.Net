@@ -232,6 +232,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("Mode")
+                        .HasColumnType("int");
+
                     b.Property<int>("PositionSide")
                         .HasColumnType("int");
 

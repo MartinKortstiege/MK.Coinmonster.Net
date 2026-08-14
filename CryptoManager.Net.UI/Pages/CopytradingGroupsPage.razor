@@ -46,23 +46,25 @@ else
                 @foreach (var group in _groups)
                 {
                     <MudItem xs="12" sm="6" md="4" @key="group.Id">
-                        <MudPaper Class="pa-0" Style="height:100%; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenPositions(group))">
-                            <CopyGroupStatsCard Group="group" />
-                        </MudPaper>
-                        <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1 mb-4">
-                            <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => OpenGroup(group))">Edit</MudButton>
-                            <MudStack Row="true" Spacing="0">
-                                @if (group.Status == CopyGroupStatus.Active)
-                                {
-                                    <MudButton Size="Size.Small" OnClick="@(() => Pause(group))">Pause</MudButton>
-                                }
-                                else
-                                {
-                                    <MudButton Size="Size.Small" OnClick="@(() => Resume(group))">Resume</MudButton>
-                                }
-                                <MudButton Size="Size.Small" OnClick="@(() => Delete(group))">Delete</MudButton>
+                        <div style="height:100%; display:flex; flex-direction:column;">
+                            <MudPaper Class="pa-0" Style="flex:1 1 auto; min-height:0; display:flex; flex-direction:column; cursor:pointer;" @onclick="@(() => OpenPositions(group))">
+                                <CopyGroupStatsCard Group="group" />
+                            </MudPaper>
+                            <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1 mb-4" Style="flex:0 0 auto;">
+                                <MudButton Size="Size.Small" StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => OpenGroup(group))">Edit</MudButton>
+                                <MudStack Row="true" Spacing="0">
+                                    @if (group.Status == CopyGroupStatus.Active)
+                                    {
+                                        <MudButton Size="Size.Small" OnClick="@(() => Pause(group))">Pause</MudButton>
+                                    }
+                                    else
+                                    {
+                                        <MudButton Size="Size.Small" OnClick="@(() => Resume(group))">Resume</MudButton>
+                                    }
+                                    <MudButton Size="Size.Small" OnClick="@(() => Delete(group))">Delete</MudButton>
+                                </MudStack>
                             </MudStack>
-                        </MudStack>
+                        </div>
                     </MudItem>
                 }
                 <MudItem xs="12" sm="6" md="4">
