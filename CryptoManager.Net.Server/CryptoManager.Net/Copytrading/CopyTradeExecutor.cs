@@ -323,7 +323,7 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
-                    await TryApplyMaxLeverageAsync(group, link, trade, childClient, evt, orderPositionSide, ct);
+                    await TryApplyMaxLeverageAsync(group, link, trade.Id, childClient, evt.Symbol, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, orderPositionSide, ct);
                     var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, clientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
@@ -486,8 +486,12 @@ namespace CryptoManager.Net.Copytrading
         /// opposite-side position silently kept a fresh entry at the exchange's already-active leverage
         /// instead of the configured one) is journaled (Warning) but never blocks the copy trade - the entry
         /// still proceeds at whatever leverage ends up active.
+        /// Takes primitive symbol/side fields plus an optional CopyTradeId rather than a MasterEvent/CopyTrade
+        /// so SyncChildToMasterAsync (which only resolves its CopyTrade row well after the order is placed -
+        /// see its own doc comment on not restructuring that already-hardened method) can call this too,
+        /// consistent with how its other journal entries already tolerate a null CopyTradeId.
         /// </summary>
-        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, CopyTrade trade, IChildTradingClient childClient, MasterEvent evt, SharedPositionSide? orderPositionSide, CancellationToken ct)
+        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, int? copyTradeId, IChildTradingClient childClient, string symbol, string baseAsset, string quoteAsset, SharedPositionSide positionSide, SharedPositionSide? orderPositionSide, CancellationToken ct)
         {
             if (link.MaxLeverage == null || group.MasterTradingMode == TradingMode.Spot)
                 return;
@@ -500,22 +504,22 @@ namespace CryptoManager.Net.Copytrading
                 {
                     var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
                     var masterPositions = await masterClient.GetPositionsAsync(ct);
-                    masterLeverage = masterPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide)?.Leverage;
+                    masterLeverage = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Leverage;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "CopyTradeExecutor: failed to read Master leverage for link {LinkId} symbol {Symbol} - falling back to the configured cap", link.Id, evt.Symbol);
+                _logger.LogWarning(ex, "CopyTradeExecutor: failed to read Master leverage for link {LinkId} symbol {Symbol} - falling back to the configured cap", link.Id, symbol);
             }
 
             var desiredLeverage = ResolveDesiredLeverage(link.MaxLeverage.Value, masterLeverage);
 
-            var result = await childClient.SetLeverageAsync(evt.BaseAsset, evt.QuoteAsset, desiredLeverage, orderPositionSide, ct);
+            var result = await childClient.SetLeverageAsync(baseAsset, quoteAsset, desiredLeverage, orderPositionSide, ct);
             if (!result.Success)
             {
-                _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, evt.Symbol, result.Error?.Message);
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.LeverageSetFailed,
-                    before: null, after: new { DesiredLeverage = desiredLeverage, MasterLeverage = masterLeverage, link.MaxLeverage, evt.Symbol, evt.PositionSide, Message = result.Error?.Message }, ct);
+                _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, symbol, result.Error?.Message);
+                await _copyJournal.LogAsync(group.UserId, group.Id, copyTradeId, CopyJournalLevel.Warning, CopyJournalEventType.LeverageSetFailed,
+                    before: null, after: new { DesiredLeverage = desiredLeverage, MasterLeverage = masterLeverage, link.MaxLeverage, Symbol = symbol, PositionSide = positionSide, Message = result.Error?.Message }, ct);
             }
         }
 
@@ -1045,7 +1049,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                await TryApplyMaxLeverageAsync(group, link, trade, childClient, evt, orderPositionSide, ct);
+                await TryApplyMaxLeverageAsync(group, link, trade.Id, childClient, evt.Symbol, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, orderPositionSide, ct);
                 var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {
@@ -1505,6 +1509,20 @@ namespace CryptoManager.Net.Copytrading
                 // exists to self-heal) reduceOnly would get the order clamped/rejected instead of correcting
                 // the position, so it must be a normal (non-reduce-only) order in those cases.
                 reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
+
+                // Same MaxLeverage handling as a fresh entry-fill copy (HandleEntryFilledAsync/
+                // HandleEntryOrderPlacedAsync via TryApplyMaxLeverageAsync) - previously missing here
+                // entirely, confirmed live: a link stuck in a recurring AutoRecoveryWaitingForBetterPrice/
+                // AutoRecoverySynced loop (this method is what actually places the top-up order) never once
+                // applied its configured MaxLeverage, silently staying at whatever leverage the Child account
+                // already had. Only for orders that open/enlarge the position - a pure reduction has nothing
+                // to open at a new leverage, and best-effort like every other call site (failure is journaled
+                // but never blocks the sync itself). No CopyTradeId yet - this method's own trade row is only
+                // resolved well after the order is placed (see below) - same null-CopyTradeId convention
+                // already used by this method's other pre-order-placement journal entries.
+                if (!reduceOnly)
+                    await TryApplyMaxLeverageAsync(group, link, null, childClient, symbol, baseAsset, quoteAsset, positionSide, orderPositionSide, ct);
+
                 // A manually-synced Master position can have been open for days/weeks - AverageOpenPrice is
                 // its cost basis, not a current market price, and exchanges that need a reference price to
                 // simulate a Market order (confirmed: Bybit) use it as a price-band anchor, not a limit price
