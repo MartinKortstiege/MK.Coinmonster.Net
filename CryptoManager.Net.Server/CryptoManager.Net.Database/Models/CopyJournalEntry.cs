@@ -102,6 +102,9 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>SimulatorMasterEventSource refused to start a replay (Error level) - always the hard live-trading safety guard (an enabled Child resolves to a Live environment). Never bypassable.</summary>
         SimulatorReplayRefused,
         /// <summary>SimulatorMasterEventSource reached the end of its loaded SimulatorPlan and set the group to Paused (Info level) - the only signal that a replay finished rather than silently stopped.</summary>
-        SimulatorReplayCompleted
+        SimulatorReplayCompleted,
+
+        /// <summary>CopyTradeExecutor.TryApplyMaxLeverageAsync's SetLeverageAsync call failed (Warning level) - most commonly the exchange rejecting a leverage change while a position is already open on that symbol (even the opposite side, e.g. Bybit sharing leverage per-symbol rather than per-side). The trade still proceeds at whatever leverage was already active on the exchange instead of the desired/configured one - previously silent (server log only), now visible in the journal.</summary>
+        LeverageSetFailed
     }
 }

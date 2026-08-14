@@ -323,7 +323,7 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
-                    await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
+                    await TryApplyMaxLeverageAsync(group, link, trade, childClient, evt, orderPositionSide, ct);
                     var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, clientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
@@ -480,11 +480,14 @@ namespace CryptoManager.Net.Copytrading
         /// vast majority of existing/default links). Reads the Master's own current leverage for this exact
         /// (symbol, side) via a fresh GetPositionsAsync against the Master account (SharedPosition.Leverage -
         /// the same field already trusted for display elsewhere), then applies min(Master, configured cap).
-        /// Best-effort like ApplyDefaultTpSlFallbackAsync above: a failure here (most commonly expected on a
-        /// followup buildout, since most exchanges reject a leverage change against an already-open position -
-        /// harmless, the first entry already set it correctly) is logged but never blocks the copy trade.
+        /// Best-effort like ApplyDefaultTpSlFallbackAsync above: a failure here (most commonly the exchange
+        /// rejecting a leverage change while a position is already open on that symbol - even the opposite
+        /// side, e.g. Bybit sharing leverage per-symbol rather than per-side - confirmed live: a pre-existing
+        /// opposite-side position silently kept a fresh entry at the exchange's already-active leverage
+        /// instead of the configured one) is journaled (Warning) but never blocks the copy trade - the entry
+        /// still proceeds at whatever leverage ends up active.
         /// </summary>
-        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, IChildTradingClient childClient, MasterEvent evt, SharedPositionSide? orderPositionSide, CancellationToken ct)
+        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, CopyTrade trade, IChildTradingClient childClient, MasterEvent evt, SharedPositionSide? orderPositionSide, CancellationToken ct)
         {
             if (link.MaxLeverage == null || group.MasterTradingMode == TradingMode.Spot)
                 return;
@@ -509,7 +512,11 @@ namespace CryptoManager.Net.Copytrading
 
             var result = await childClient.SetLeverageAsync(evt.BaseAsset, evt.QuoteAsset, desiredLeverage, orderPositionSide, ct);
             if (!result.Success)
+            {
                 _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, evt.Symbol, result.Error?.Message);
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.LeverageSetFailed,
+                    before: null, after: new { DesiredLeverage = desiredLeverage, MasterLeverage = masterLeverage, link.MaxLeverage, evt.Symbol, evt.PositionSide, Message = result.Error?.Message }, ct);
+            }
         }
 
         /// <summary>
@@ -1038,7 +1045,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
+                await TryApplyMaxLeverageAsync(group, link, trade, childClient, evt, orderPositionSide, ct);
                 var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {

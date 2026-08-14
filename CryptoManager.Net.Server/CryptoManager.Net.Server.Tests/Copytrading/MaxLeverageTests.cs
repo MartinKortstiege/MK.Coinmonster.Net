@@ -190,6 +190,33 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.ExchangeState.SetLeverageCalls, Is.Empty);
         }
 
+        [Test]
+        public async Task HandleEntryFilledAsync_SetLeverageFails_JournalsWarningButStillCopiesTrade()
+        {
+            // Most commonly: the exchange rejects a leverage change while a position is already open on that
+            // symbol (even the opposite side) - confirmed live via CoinTech03/Copy03 (Bybit HYPE): a
+            // pre-existing Short at 10x silently kept a fresh Long entry at 10x instead of the configured cap,
+            // with no visibility anywhere except the server log. This asserts the new Warning-level journal
+            // entry, and that the failure still doesn't block the copy trade itself.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, maxLeverage: 100m);
+
+            var fixture = new Fixture(db);
+            SeedMasterPosition(fixture.ExchangeState, masterAccountId, SharedPositionSide.Long, leverage: 50m);
+            fixture.ExchangeState.NextSetLeverageShouldFail = true;
+
+            var evt = EntryEvent(groupId, qty: 1m, price: 50000m, SharedPositionSide.Long);
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetLeverageCalls, Has.Count.EqualTo(1));
+            var trade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Copied), "leverage-set failure must not block the copy trade itself");
+
+            var journalEntry = await db.CopyJournalEntries.SingleAsync(x => x.EventType == CopyJournalEventType.LeverageSetFailed);
+            Assert.That(journalEntry.Level, Is.EqualTo(CopyJournalLevel.Warning));
+            Assert.That(journalEntry.CopyTradeId, Is.EqualTo(trade.Id));
+        }
+
         [TestCase(20, 50, 20)]
         [TestCase(75, 50, 50)]
         [TestCase(50, 50, 50)]
