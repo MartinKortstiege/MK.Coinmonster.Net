@@ -675,7 +675,8 @@ namespace CryptoManager.Net.Controllers
                     ChildSymbolTradable = childSymbolTradable,
                     StopMode = blockedSymbols.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Mode.ToString(),
                     ForceCopyableTradeId = forceCopyTrade?.Id,
-                    ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode
+                    ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode,
+                    IsOrphaned = m == null && openCopyTrade != null
                 });
             }
 

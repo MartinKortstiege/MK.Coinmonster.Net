@@ -432,6 +432,47 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(await db.CopyLinkSymbolBlocks.CountAsync(), Is.EqualTo(1));
         }
 
+        // --- GetPositionsAsync.IsOrphaned (Master flat, Child still has a tracked open copy) ---
+
+        [Test]
+        public async Task GetPositionsAsync_MasterFlatButTrackedChildCopyStillOpen_IsOrphanedTrue()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId, MasterOrderId = "m1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 50000m, ChildQty = 1m, ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied, CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 50000m });
+            // Master deliberately left flat - no position seeded.
+
+            var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+
+            Assert.That(positions.Data!.Single().IsOrphaned, Is.True);
+        }
+
+        [Test]
+        public async Task GetPositionsAsync_ChildPositionUntracked_IsOrphanedFalse()
+        {
+            // A Child position the app never copied (manually opened, or an old row already Closed) must not
+            // be flagged - IsOrphaned specifically means "we're still tracking this as open and Master isn't
+            // there anymore", not "any Child position without a live Master counterpart".
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, childAccountId) = await SeedGroupWithLinkAsync(db);
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 50000m });
+
+            var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+
+            Assert.That(positions.Data!.Single().IsOrphaned, Is.False);
+        }
+
         [Test]
         public async Task StopCopyingPositionAsync_OnExistingPausedRow_DowngradesToSoftStop()
         {

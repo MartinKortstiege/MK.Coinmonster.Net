@@ -66,6 +66,15 @@ namespace CryptoManager.Net.Copytrading
         // rather than acting on the very first sight of it.
         private readonly HashSet<string> _pendingBootstrapCandidates = new();
 
+        // Consecutive-sweep confirmation counter for the orphaned-position safety net (Master flat, Child
+        // still genuinely open) - keyed "{groupId}|{linkId}|{symbol}|{positionSide}", same convention as
+        // _pendingBootstrapCandidates above. In-memory only, resets to empty on a restart - same accepted
+        // tradeoff as the bootstrap debounce (losing at most a few sweeps' worth of confirmation progress is
+        // harmless, it just restarts the count). See the orphan-detection loop in ReconcileGroupAsync.
+        private readonly Dictionary<string, int> _orphanConfirmCounts = new();
+
+        private const int OrphanConfirmSweepsRequired = 3;
+
         public PositionReconciliationService(
             ILogger<PositionReconciliationService> logger,
             IConfiguration configuration,
@@ -128,6 +137,7 @@ namespace CryptoManager.Net.Copytrading
                     .Where(x => x.Status == CopyGroupStatus.Active && x.MasterTradingMode != TradingMode.Spot)
                     .Include(x => x.MasterAccount)
                     .Include(x => x.Links).ThenInclude(x => x.ChildAccount)
+                    .Include(x => x.User)
                     .AsNoTracking()
                     .ToListAsync(ct);
             }
@@ -180,21 +190,28 @@ namespace CryptoManager.Net.Copytrading
 
             using var db = _dbContextFactory.CreateDbContext();
 
-            // "Child open per CopyTrade, Master doesn't hold this symbol" is deliberately NOT auto-closed
-            // (anymore - see IMPROVEMENTS.md for the reversal history). It used to synthesize an ExitFilled
-            // event and close the Child automatically, covering liquidation/ADL and other missed-event
-            // cases. Reversed after this incorrectly auto-closed a Child position right after a server
-            // restart (a real recorded incident) - "Master appears empty" turned out to be a signal that
-            // was actually wrong more than once this session (the SdkChildTradingClient account-mixup fix,
-            // the empty-BaseAsset fix, both above), so acting on it unilaterally and irreversibly (placing a
-            // real close order) is exactly the wrong failure mode. The live positions dashboard already
-            // shows this exact state directly from the same REST reads (Master empty, Child populated) with
-            // only the Close button enabled - the human confirms, not a background sweep.
+            // "Child open per CopyTrade, Master doesn't hold this symbol" used to be auto-closed on first
+            // sight, but that was reversed after it incorrectly auto-closed a Child position right after a
+            // server restart (a real recorded incident) - "Master appears empty" turned out to be a signal
+            // that was actually wrong more than once that session (the SdkChildTradingClient account-mixup
+            // fix, the empty-BaseAsset fix, both above), so acting on the very first sight of it,
+            // irreversibly, is exactly the wrong failure mode. The safety net re-added below is deliberately
+            // more cautious than that: only after OrphanConfirmSweepsRequired CONSECUTIVE sweeps confirm the
+            // same divergence (a genuine, sustained state - not a single racy read), and only when the
+            // position could be closed at a profit right now (never force-realizes a loss automatically) -
+            // see the `else` branch below and _orphanConfirmCounts' own doc comment.
             var openChildTradesByLink = await db.CopyTrades
                 .Where(x => enabledLinkIds.Contains(x.CopyLinkId) && x.Status == CopyTradeStatus.Copied)
                 .Select(x => new { x.CopyLinkId, x.Symbol, x.Side })
                 .Distinct()
                 .ToListAsync(ct);
+
+            // Every orphan-confirmation key actually observed as still-divergent this sweep, across every
+            // link - anything belonging to this group left in _orphanConfirmCounts afterwards but NOT in
+            // here has resolved (Master reappeared, or the Child side closed) and must have its counter
+            // reset, otherwise a later, genuinely NEW divergence for the same (link, symbol, side) would
+            // incorrectly start counting from a stale, unrelated prior count instead of 0.
+            var stillDivergentKeysThisSweep = new HashSet<string>();
 
             foreach (var linkGroup in openChildTradesByLink.GroupBy(x => x.CopyLinkId))
             {
@@ -242,10 +259,105 @@ namespace CryptoManager.Net.Copytrading
                     }
                     else
                     {
-                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds - left open for manual review (Close button on the positions dashboard)", group.Id, link.Id, symbol, positionSide);
+                        var orphanKey = $"{group.Id}|{link.Id}|{symbol}|{positionSide}";
+                        stillDivergentKeysThisSweep.Add(orphanKey);
+
+                        // Hardstop (Paused) means "touch nothing for this position, not even a close" -
+                        // don't count towards the confirmation threshold at all while it's set, consistent
+                        // with CopyTradeExecutor.HandleExitFilledAsync's own Paused-skips-exits rule (which
+                        // the synthetic ExitFilled published below would hit anyway - this just avoids
+                        // counting/alerting for a case that's going to be silently skipped regardless).
+                        // SoftStop does NOT skip this - SoftStop still lets a real exit through, same as a
+                        // normal Master-driven close.
+                        var isHardstopped = await db.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == positionSide && x.Mode == CopySymbolStopMode.Paused, ct);
+                        if (isHardstopped)
+                        {
+                            _orphanConfirmCounts.Remove(orphanKey);
+                            _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds, but the symbol is Hardstopped - left open, no confirmation counting or alert", group.Id, link.Id, symbol, positionSide);
+                            continue;
+                        }
+
+                        var confirmCount = _orphanConfirmCounts.GetValueOrDefault(orphanKey, 0) + 1;
+                        _orphanConfirmCounts[orphanKey] = confirmCount;
+                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds - left open for manual review (Close button on the positions dashboard), confirm {Count}/{Required}", group.Id, link.Id, symbol, positionSide, confirmCount, OrphanConfirmSweepsRequired);
+
+                        if (confirmCount < OrphanConfirmSweepsRequired)
+                            continue;
+
+                        var isProfitable = realChildPosition.UnrealizedPnl is > 0m;
+
+                        // Alert exactly once, on the sweep the threshold is first reached - not on every
+                        // subsequent sweep while still waiting for the loss case to turn profitable (avoids
+                        // spamming an alert every ReconciliationIntervalSeconds).
+                        if (confirmCount == OrphanConfirmSweepsRequired)
+                        {
+                            var detectionJournal = new CopyJournal(db);
+                            await detectionJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.OrphanedPositionDetected,
+                                before: null, after: new { Symbol = symbol, PositionSide = positionSide, LinkId = link.Id, realChildPosition.UnrealizedPnl, WillAutoClose = isProfitable }, ct);
+
+                            if (group.User.NotifyAlertTelegram && !string.IsNullOrEmpty(group.User.TelegramChatId))
+                            {
+                                var message = isProfitable
+                                    ? $"⚠️ Orphaned position {symbol} {positionSide} (link {link.Id}): Master closed but Child is still open - currently profitable (PnL {realChildPosition.UnrealizedPnl:0.##}), auto-closing now."
+                                    : $"⚠️ Orphaned position {symbol} {positionSide} (link {link.Id}): Master closed but Child is still open, currently at a loss (PnL {realChildPosition.UnrealizedPnl:0.##}) - NOT auto-closed, will close automatically once profitable. Please review.";
+                                try { await _telegramNotifier.NotifyAsync(message, group.User.TelegramChatId, group.User.TelegramAlertsTopicId, ct); }
+                                catch (Exception ex) { _logger.LogWarning(ex, "PositionReconciliationService: failed to send orphaned-position Telegram alert for group {GroupId} link {LinkId} symbol {Symbol}", group.Id, link.Id, symbol); }
+                            }
+                        }
+
+                        if (!isProfitable)
+                            continue; // stays open, re-checked fresh every sweep - closes the first sweep it turns profitable, without a repeat alert
+
+                        var openTradesForClose = await db.CopyTrades
+                            .Where(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == tradeSide)
+                            .ToListAsync(ct);
+                        var masterQtyToClose = openTradesForClose.Sum(x => x.MasterQty);
+                        if (masterQtyToClose <= 0m)
+                            masterQtyToClose = realChildPosition.PositionSize; // shouldn't normally happen (toCheck's own source), defensive fallback
+
+                        var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(realChildPosition);
+                        decimal? referencePrice = null;
+                        try
+                        {
+                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                            referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "PositionReconciliationService: failed to fetch a live reference price for orphan auto-close, group {GroupId} link {LinkId} symbol {Symbol} - falling back to the position's own entry price", group.Id, link.Id, symbol);
+                        }
+
+                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - auto-closing confirmed orphaned position (profitable, PnL {UnrealizedPnl}), publishing synthetic exit event", group.Id, link.Id, symbol, positionSide, realChildPosition.UnrealizedPnl);
+
+                        var closeEvt = new MasterEvent
+                        {
+                            GroupId = group.Id,
+                            MasterAccountId = group.MasterAccountId,
+                            Symbol = symbol,
+                            BaseAsset = baseAsset,
+                            QuoteAsset = quoteAsset,
+                            Type = MasterEventType.ExitFilled,
+                            Qty = masterQtyToClose,
+                            Price = referencePrice ?? realChildPosition.AverageOpenPrice ?? 0m,
+                            PositionSide = positionSide,
+                            ExchangeOrderId = $"reconcile-orphanclose|{symbol}|{positionSide}|{DateTime.UtcNow.Ticks}",
+                            Timestamp = DateTime.UtcNow
+                        };
+                        await _publishOutput.PublishAsync(new PublishItem<MasterEvent>(symbol) { Data = [closeEvt] });
+
+                        var closeJournal = new CopyJournal(db);
+                        await closeJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.OrphanedPositionAutoClosed,
+                            before: null, after: new { Symbol = symbol, PositionSide = positionSide, LinkId = link.Id, realChildPosition.UnrealizedPnl, ClosedQty = masterQtyToClose }, ct);
+
+                        _orphanConfirmCounts.Remove(orphanKey);
                     }
                 }
             }
+
+            // Reset the confirmation counter for anything belonging to this group that resolved since the
+            // last sweep (see stillDivergentKeysThisSweep's own doc comment above).
+            foreach (var staleKey in _orphanConfirmCounts.Keys.Where(k => k.StartsWith($"{group.Id}|", StringComparison.Ordinal) && !stillDivergentKeysThisSweep.Contains(k)).ToList())
+                _orphanConfirmCounts.Remove(staleKey);
 
             // Master holds a position (Long or Short) for a symbol with no corresponding Pending/Copied
             // CopyTrade on a given enabled link - most likely a position that predates tracking (server restart while the

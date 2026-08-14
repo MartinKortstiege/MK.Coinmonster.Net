@@ -44,5 +44,11 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         /// every other case (in sync, already open, or rejected for a different, non-rule reason).</summary>
         public int? ForceCopyableTradeId { get; set; }
         public string? ForceCopyReasonCode { get; set; }
+
+        /// <summary>True when the Master no longer holds this exact (symbol, side) but the Child still has a
+        /// tracked, open copy of it - most commonly a lost/missed exit event. The background reconciliation
+        /// service auto-closes this after 3 consecutive confirmed sweeps if it can be closed at a profit;
+        /// this flag reflects the live state immediately, not that 3x-confirmed threshold.</summary>
+        public bool IsOrphaned { get; set; }
     }
 }

@@ -105,6 +105,11 @@ namespace CryptoManager.Net.Database.Models
         SimulatorReplayCompleted,
 
         /// <summary>CopyTradeExecutor.TryApplyMaxLeverageAsync's SetLeverageAsync call failed (Warning level) - most commonly the exchange rejecting a leverage change while a position is already open on that symbol (even the opposite side, e.g. Bybit sharing leverage per-symbol rather than per-side). The trade still proceeds at whatever leverage was already active on the exchange instead of the desired/configured one - previously silent (server log only), now visible in the journal.</summary>
-        LeverageSetFailed
+        LeverageSetFailed,
+
+        /// <summary>PositionReconciliationService's orphan safety net (Warning level) - the Master no longer holds a position for a (link, symbol, side) the Child still has a real, tracked position open for (most commonly a lost/missed ExitFilled event), confirmed for 3 consecutive sweeps in a row. Logged once per detection cycle, whether or not it was also auto-closed (see OrphanedPositionAutoClosed) - a negative/zero UnrealizedPnl at detection time means it's left open and re-checked every sweep, not force-closed at a loss.</summary>
+        OrphanedPositionDetected,
+        /// <summary>PositionReconciliationService auto-closed a confirmed orphaned position (Warning level, see OrphanedPositionDetected) because it was profitable (UnrealizedPnl > 0) at the moment the 3-sweep confirmation completed or on a later sweep once it turned profitable - via a synthetic ExitFilled event through the normal CopyTradeExecutor.HandleExitFilledAsync pipeline (so Soft-Stop/Paused are still respected). Never fires for a position at a loss - see OrphanedPositionDetected.</summary>
+        OrphanedPositionAutoClosed
     }
 }

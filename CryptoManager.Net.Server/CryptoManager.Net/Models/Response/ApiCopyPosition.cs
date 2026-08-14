@@ -62,5 +62,13 @@ namespace CryptoManager.Net.Models.Response
         /// (including for every other rejection reason, e.g. DailyLimit - those aren't force-copyable).</summary>
         public int? ForceCopyableTradeId { get; set; }
         public string? ForceCopyReasonCode { get; set; }
+
+        /// <summary>True when the Master no longer holds this exact (symbol, side) but a tracked CopyTrade
+        /// for it is still Copied on the Child - most commonly a lost/missed exit event. This is the same
+        /// live-snapshot signal PositionReconciliationService's own orphan check uses, just surfaced
+        /// immediately here rather than only after its 3-consecutive-sweep confirmation (see
+        /// CopyJournalEventType.OrphanedPositionDetected) - the background safety net is deliberately more
+        /// cautious before auto-closing, this flag is purely for faster human visibility on the dashboard.</summary>
+        public bool IsOrphaned { get; set; }
     }
 }

@@ -165,7 +165,13 @@
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="Status">
-                    @if (!context.Data.ChildSymbolTradable)
+                    @if (context.Data.IsOrphaned)
+                    {
+                        <MudTooltip Text="@($"Master hat {context.Data.Symbol} geschlossen, Child ist noch offen - wird nach 3 bestätigten Sweeps automatisch geschlossen, falls profitabel")">
+                            <MudIcon Icon="@Icons.Material.Filled.PriorityHigh" Color="Color.Error" Size="Size.Small" Style="font-weight:bold;" />
+                        </MudTooltip>
+                    }
+                    else if (!context.Data.ChildSymbolTradable)
                     {
                         <MudTooltip Text="@($"{context.Data.Symbol} ist auf der Child-Börse nicht handelbar")">
                             <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />

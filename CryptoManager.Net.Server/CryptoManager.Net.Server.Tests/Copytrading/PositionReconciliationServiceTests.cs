@@ -18,6 +18,37 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 {
     public class PositionReconciliationServiceTests
     {
+        /// <summary>Mirrors EquityGuardServiceTests' own nested fake - records every send so a test can
+        /// assert on (Message, ChatId, TopicId) without a real HTTP call.</summary>
+        private sealed class FakeTelegramNotifier : ITelegramNotifier
+        {
+            public List<(string Message, string ChatId, string? TopicId)> Sent { get; } = new();
+
+            public Task NotifyAsync(string message, CancellationToken ct = default) => Task.CompletedTask;
+
+            public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
+            {
+                Sent.Add((message, chatId, null));
+                return Task.CompletedTask;
+            }
+
+            public Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            {
+                Sent.Add((message, chatId, topicId));
+                return Task.CompletedTask;
+            }
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+            {
+                Sent.Add(($"{text} {url}", chatId, null));
+                return Task.CompletedTask;
+            }
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
+        }
+
         private sealed class Fixture : IDisposable
         {
             public PositionReconciliationService Service { get; }
@@ -25,6 +56,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public TestDbContextFactory DbContextFactory { get; }
             public Channel<PublishItem<MasterEvent>> Channel { get; }
             public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
+            public FakeTelegramNotifier TelegramNotifier { get; } = new();
 
             public Fixture(int? reconciliationIntervalSeconds = null)
             {
@@ -45,7 +77,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     DbContextFactory,
                     new FakeChildTradingClientFactory(ExchangeState),
                     publishOutput,
-                    new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance),
+                    TelegramNotifier,
                     HeartbeatTracker,
                     new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance));
             }
@@ -59,6 +91,16 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             TrackerContext db, bool linkEnabled = true, CopyGroupStatus groupStatus = CopyGroupStatus.Active, TradingMode mode = TradingMode.PerpetualLinear,
             CopyLinkRecoveryMode recoveryMode = CopyLinkRecoveryMode.Manual, decimal factor = 1.0m)
         {
+            // A real Users row keyed Id=1, matching every UserId=1 literal used below - needed since
+            // ReconcileAllAsync now .Include()s CopyGroup.User for the orphan safety net's Telegram alert
+            // (group.User would otherwise be null and throw). NotifyAlertTelegram defaults true on the model
+            // itself; TelegramChatId is set here so alert-sending tests don't need their own setup.
+            if (!await db.Users.AnyAsync(x => x.Id == 1))
+            {
+                db.Users.Add(new User { Id = 1, Email = "test@test.com", TelegramChatId = "tg-chat-1" });
+                await db.SaveChangesAsync();
+            }
+
             var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
             var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
             db.UserApiKeys.AddRange(master, child);
@@ -314,6 +356,183 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False); // pure DB cleanup, never publishes an event
             using var db2 = fixture.CreateDbContext();
             Assert.That((await db2.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status, Is.EqualTo(CopyTradeStatus.Closed));
+        }
+
+        // --- Orphaned-position safety net (Master flat, Child still genuinely open) ---
+
+        private static async Task<(int LinkId, int ChildAccountId)> SeedOrphanScenarioAsync(TrackerContext db)
+        {
+            var (_, linkId, _) = await SeedGroupWithLinkAsync(db);
+            var childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+            await db.SaveChangesAsync();
+            return (linkId, childAccountId);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedThreeTimesAndProfitable_AutoClosesAndAlerts()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m; // profitable
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+            // Master is deliberately never seeded a position - stays flat every sweep.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "must not act before the 3rd confirmation");
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True, "3rd confirmation, profitable - should publish a synthetic close");
+            Assert.That(published!.Data!.First().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(published.Data.First().Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(published.Data.First().PositionSide, Is.EqualTo(SharedPositionSide.Long));
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].ChatId, Is.EqualTo("tg-chat-1"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var entries = await verifyDb.CopyJournalEntries.Where(x => x.CopyGroupId != 0).OrderBy(x => x.Timestamp).ToListAsync();
+            Assert.That(entries.Select(x => x.EventType), Does.Contain(CopyJournalEventType.OrphanedPositionDetected));
+            Assert.That(entries.Select(x => x.EventType), Does.Contain(CopyJournalEventType.OrphanedPositionAutoClosed));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedLessThanThreeTimes_NoActionYet()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedThreeTimesButAtALoss_DoesNotCloseButAlertsOnce()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = -50m; // at a loss
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "never force-realizes a loss automatically");
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1), "still alerted once so the user knows manual review is needed");
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.True);
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionAutoClosed), Is.False);
+
+            // A 4th sweep still at a loss must not alert again.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanBecomesProfitableOnLaterSweep_ClosesThenWithoutRepeatAlert()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = -50m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // 3rd confirmation, at a loss - alerts once, doesn't close
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+
+            childPosition.UnrealizedPnl = 25m; // now turns profitable
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True, "should close the first sweep it becomes profitable");
+            Assert.That(published!.Data!.First().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1), "no second alert for the same case");
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_SymbolPaused_NeverCountsOrAlerts()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            for (var i = 0; i < 5; i++)
+                await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterPositionReappearsBeforeThreshold_ResetsCounter()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+                await db.SaveChangesAsync();
+            }
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // 2 confirmations
+
+            // Master reappears for one sweep - the divergence resolves, counter must reset.
+            var masterPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(masterPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // Master goes flat again - if the counter had NOT reset, this plus the 2 earlier sweeps would
+            // already total 3 and incorrectly auto-close on the very next sweep.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Remove(masterPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "counter should have restarted from 0, only 2 fresh confirmations so far");
         }
 
         [Test]
