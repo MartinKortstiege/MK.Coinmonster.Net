@@ -668,6 +668,16 @@ namespace CryptoManager.Net.Copytrading
                 foreach (var symbolSideGroup in openTrades.GroupBy(x => (x.Symbol, Side: x.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long)))
                 {
                     var (symbol, positionSide) = symbolSideGroup.Key;
+
+                    // Same "skip TP/SL entirely while a CopyLinkSymbolBlock exists" rule as CopyTradeExecutor.
+                    // HandleTpSlEventAsync (either SoftStop or Paused/Hardstop) - previously missing here
+                    // entirely, confirmed live: a manually-set Child TP kept getting cancelled by this sweep
+                    // every ~15s even with the symbol Hardstopped, because this background service never
+                    // checked the block at all - only the event-driven executor path did.
+                    var isBlocked = await db.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == positionSide, ct);
+                    if (isBlocked)
+                        continue;
+
                     // Mirrors HandleTpSlEventAsync's own choice of basis when multiple aggregation-window
                     // buildout rows exist for the same (link, symbol, side) - see that method's doc comment.
                     var desired = symbolSideGroup.OrderByDescending(x => x.CreatedAt).First();

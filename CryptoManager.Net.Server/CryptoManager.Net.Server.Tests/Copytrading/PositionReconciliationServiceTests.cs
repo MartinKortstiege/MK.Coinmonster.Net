@@ -520,6 +520,33 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task ReconcileAllAsync_SymbolBlocked_LeavesManuallySetTpUntouched()
+        {
+            // Regression guard for the live-found gap: this sweep (unlike CopyTradeExecutor.HandleTpSlEventAsync,
+            // which already skips both SoftStop and Paused) had no CopyLinkSymbolBlock awareness at all - a
+            // manually-set Child TP with no Master TP to match kept getting cancelled every sweep even with
+            // the symbol Hardstopped/Paused, confirmed live on CoinTech03/Copy03 JTOUSDT.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m)); // no TP set on the Master
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
+            childPosition.TakeProfitPrice = 56000m; // manually set by the user while the symbol is blocked
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(0));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(56000m));
+        }
+
+        [Test]
         public async Task ReconcileAllAsync_CancelFails_DbKeepsReflectingTheStillLivePrice_NotErasedPrematurely()
         {
             // Regression for the bug reported live on LaptopMK (CoinTech02/Copy02): ReconcileOneSideAsync used
