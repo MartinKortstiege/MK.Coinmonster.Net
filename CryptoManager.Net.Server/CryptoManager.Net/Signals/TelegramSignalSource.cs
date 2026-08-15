@@ -123,6 +123,9 @@ namespace CryptoManager.Net.Signals
                 .ToList();
 
             var parseResult = TelegramSignalParser.TryParse(message.Text ?? "", templates, _normalizationRules);
+            if (!parseResult.Matched && _normalizationRules.KeywordFallbackEnabled)
+                parseResult = TelegramSignalParser.TryKeywordFallback(message.Text ?? "", _normalizationRules);
+
             if (parseResult.Matched)
             {
                 // TG-4: a native Telegram reply is the highest-priority correlation reference - it wins over
@@ -141,6 +144,7 @@ namespace CryptoManager.Net.Signals
                     EntryPrice = parseResult.Entry,
                     TpPrice = parseResult.Tp,
                     SlPrice = parseResult.Sl,
+                    Leverage = parseResult.Leverage,
                     QtySpec = parseResult.Qty ?? new QtySpec(QtySpecMode.Unspecified, null),
                     RawPayload = message.Text ?? "",
                     ParseConfidence = parseResult.Confidence

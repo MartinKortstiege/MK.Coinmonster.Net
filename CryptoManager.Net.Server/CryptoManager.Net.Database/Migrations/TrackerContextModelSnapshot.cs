@@ -830,6 +830,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int>("PositionMode")
+                        .HasColumnType("int");
+
                     b.Property<int>("SignalSourceId")
                         .HasColumnType("int");
 
@@ -928,12 +931,22 @@ namespace CryptoManager.Net.Database.Migrations
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
 
+                    b.Property<int>("LeverageMode")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("LeverageValue")
+                        .HasPrecision(9, 2)
+                        .HasColumnType("decimal(9,2)");
+
                     b.Property<decimal?>("MaxSlDistancePct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
 
                     b.Property<bool>("OpeningStopped")
                         .HasColumnType("bit");
+
+                    b.Property<int>("OrderType")
+                        .HasColumnType("int");
 
                     b.Property<bool>("RequiresManualSync")
                         .HasColumnType("bit");

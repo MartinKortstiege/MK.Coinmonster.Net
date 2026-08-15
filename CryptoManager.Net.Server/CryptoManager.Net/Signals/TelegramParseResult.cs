@@ -19,7 +19,8 @@ namespace CryptoManager.Net.Signals
         QtySpec? Qty,
         string? Ref,
         decimal Confidence,
-        string? Error = null)
+        string? Error = null,
+        decimal? Leverage = null)
     {
         public static readonly TelegramParseResult NoMatch = new(false, null, null, null, null, null, null, null, null, null, 0m);
     }

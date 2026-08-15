@@ -55,6 +55,11 @@ namespace CryptoManager.Net.Signals
         public decimal? TpPrice { get; init; }
         public decimal? SlPrice { get; init; }
 
+        /// <summary>Leverage suggested by the source itself (e.g. a parsed "{leverage}" placeholder) - null
+        /// when the source never carries one. Consumed by SignalLinkLeverageMode.MaxCap (SignalTradeExecutor.
+        /// TryApplyLeverageAsync); ignored entirely by Fixed/None.</summary>
+        public decimal? Leverage { get; init; }
+
         public QtySpec QtySpec { get; init; } = new(QtySpecMode.Unspecified, null);
 
         public DateTime ReceivedAt { get; init; } = DateTime.UtcNow;

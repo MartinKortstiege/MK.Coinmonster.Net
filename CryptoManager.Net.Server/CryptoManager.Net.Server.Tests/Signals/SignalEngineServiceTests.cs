@@ -47,7 +47,9 @@ namespace CryptoManager.Net.Server.Tests.Signals
                 services.AddScoped<PositionCloseNotifier>();
                 services.AddScoped<SignalTradeExecutor>();
 
-                ExchangeState = exchangeState ?? new FakeExchangeState();
+                // TG-6: OrderType.Market (the default) now always sources its reference price from
+                // GetLastPriceAsync, never from signal.EntryPrice - matches OpenSignal()'s own 50000m default.
+                ExchangeState = exchangeState ?? new FakeExchangeState { LastPrice = 50000m };
                 services.AddSingleton<IChildTradingClientFactory>(new FakeChildTradingClientFactory(ExchangeState));
 
                 var configuration = new ConfigurationBuilder().AddInMemoryCollection(configOverrides ?? new Dictionary<string, string?>()).Build();
@@ -87,7 +89,7 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.Fail("Condition not met within timeout");
         }
 
-        private static async Task<(int SourceId, int GroupId, int LinkId)> SeedGroupWithOneLinkAsync(TrackerContext db, decimal sizingValue = 1000m)
+        private static async Task<(int SourceId, int GroupId, int LinkId)> SeedGroupWithOneLinkAsync(TrackerContext db, decimal sizingValue = 1000m, SignalGroupPositionMode positionMode = SignalGroupPositionMode.Hedge)
         {
             var user = new User { Email = "trader@test.com", Password = "hash", EmailConfirmed = true, CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow };
             db.Users.Add(user);
@@ -99,7 +101,7 @@ namespace CryptoManager.Net.Server.Tests.Signals
             db.UserApiKeys.Add(child);
             await db.SaveChangesAsync();
 
-            var group = new SignalGroup { UserId = user.Id, Name = "G", Status = SignalGroupStatus.Active, SignalSourceId = source.Id, CreatedAt = DateTime.UtcNow };
+            var group = new SignalGroup { UserId = user.Id, Name = "G", Status = SignalGroupStatus.Active, PositionMode = positionMode, SignalSourceId = source.Id, CreatedAt = DateTime.UtcNow };
             db.SignalGroups.Add(group);
             await db.SaveChangesAsync();
 
@@ -239,6 +241,47 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(position.Status, Is.EqualTo(SignalPositionStatus.Closed));
             var trade = await verifyDb.SignalTrades.SingleAsync(x => x.SignalLinkId == linkId);
             Assert.That(trade.RealizedPnl, Is.GreaterThan(0m));
+        }
+
+        [Test]
+        public async Task OpenThenClose_OneWayModeNoRefSourceRefNoSide_ClosesTradeAndPosition()
+        {
+            // Real-world case this feature exists for: a Telegram channel whose Close messages ("Ich
+            // SCHLIESSE Bitcoin") never state Long/Short and never reply - only works end-to-end when the
+            // group is configured OneWay, since Hedge would leave this stuck at NoMatch forever (see
+            // SignalCorrelatorTests' own coverage of the pure matching rule).
+            using var fixture = new Fixture();
+            int sourceId, groupId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (sourceId, groupId, linkId) = await SeedGroupWithOneLinkAsync(db, positionMode: SignalGroupPositionMode.OneWay);
+
+            fixture.ExchangeState.Rules.Add(new SymbolRules("BTC", "USDT", true, 0.001m, 5m, 0.001m, 3, 0.01m, 2));
+
+            using var cts = new CancellationTokenSource();
+            var serviceTask = fixture.Service.ExecuteAsync(cts.Token);
+
+            await fixture.PublishAsync(OpenSignal(sourceId, "open-1"));
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Copied) == 1;
+            });
+
+            fixture.ExchangeState.LastPrice = 55000m;
+            await fixture.PublishAsync(CloseSignal(sourceId, "close-1", symbol: "BTCUSDT")); // no refSourceRef, no side
+
+            await WaitForAsync(async () =>
+            {
+                using var db = fixture.CreateDbContext();
+                return await db.SignalTrades.CountAsync(x => x.SignalLinkId == linkId && x.Status == SignalTradeStatus.Closed) == 1;
+            });
+
+            cts.Cancel();
+            try { await serviceTask; } catch (OperationCanceledException) { }
+
+            using var verifyDb = fixture.CreateDbContext();
+            var position = await verifyDb.SignalPositions.SingleAsync(x => x.SignalGroupId == groupId);
+            Assert.That(position.Status, Is.EqualTo(SignalPositionStatus.Closed));
         }
 
         [Test]

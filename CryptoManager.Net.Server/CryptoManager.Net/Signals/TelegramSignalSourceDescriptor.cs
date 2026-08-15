@@ -20,6 +20,8 @@ namespace CryptoManager.Net.Signals
         public const string FieldSymbolAliases = "SymbolAliases";
         public const string FieldSideSynonyms = "SideSynonyms";
         public const string FieldDecimalComma = "DecimalComma";
+        public const string FieldKeywordFallbackEnabled = "KeywordFallbackEnabled";
+        public const string FieldCloseKeywords = "CloseKeywords";
         public const string ModeSystemBot = "SystemBot";
         public const string ModeOwnBot = "OwnBot";
         public const int DefaultFreshnessWindowMinutes = 10;
@@ -58,7 +60,11 @@ namespace CryptoManager.Net.Signals
             // "Long"/"Short" (and Buy/Sell) are always recognized regardless of this field - it only extends
             // recognition to further source-specific wording (e.g. German "kauf"/"verkauf").
             new SignalSourceConfigField(FieldSideSynonyms, "Side synonyms (e.g. kauf=Long;verkauf=Short)", SignalSourceConfigFieldType.Text, Required: false, IsSecret: false),
-            new SignalSourceConfigField(FieldDecimalComma, "Use ',' as the decimal separator", SignalSourceConfigFieldType.Bool, Required: false, IsSecret: false)
+            new SignalSourceConfigField(FieldDecimalComma, "Use ',' as the decimal separator", SignalSourceConfigFieldType.Bool, Required: false, IsSecret: false),
+            // TG-6: opt-in, off by default - existing sources keep today's "template match or nothing" behavior
+            // until explicitly switched on. See TelegramSignalParser.TryKeywordFallback for the matching rules.
+            new SignalSourceConfigField(FieldKeywordFallbackEnabled, "Execute on unambiguous keyword match even without a template match", SignalSourceConfigFieldType.Bool, Required: false, IsSecret: false),
+            new SignalSourceConfigField(FieldCloseKeywords, "Close keywords (e.g. SCHLIESSE;CLOSE;EXIT)", SignalSourceConfigFieldType.Text, Required: false, IsSecret: false)
         ];
 
         public (bool Valid, string? Error) ValidateConfig(IReadOnlyDictionary<string, string> config)

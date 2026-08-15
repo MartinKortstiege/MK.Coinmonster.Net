@@ -17,5 +17,8 @@ namespace CryptoManager.Net.Models.Requests
         /// SignalGuardService/CheckAndApplyDailyOpenLimitAsync set automatically, now also settable/clearable
         /// directly here - mirrors UpdateCopyLinkRequest.CopyingStopped exactly.</summary>
         public bool OpeningStopped { get; set; }
+        public SignalLinkOrderType OrderType { get; set; }
+        public SignalLinkLeverageMode LeverageMode { get; set; }
+        public decimal? LeverageValue { get; set; }
     }
 }

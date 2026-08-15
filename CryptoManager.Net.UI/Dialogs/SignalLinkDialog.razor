@@ -25,6 +25,20 @@
             {
                 <MudNumericField T="decimal?" Label="@(SizingMode == SignalLinkSizingMode.FixedNotional ? "Notional per open" : "Equity % per open")" Required="true" @bind-Value="SizingValue" />
             }
+            <MudSelect T="SignalLinkOrderType" Label="Order type" @bind-Value="OrderType" Required="true">
+                <MudSelectItem Value="SignalLinkOrderType.Market">Market</MudSelectItem>
+                <MudSelectItem Value="SignalLinkOrderType.Limit">Limit</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="SignalLinkLeverageMode" Label="Leverage mode" @bind-Value="LeverageMode" Required="true"
+                       HelperText="@(LeverageMode == SignalLinkLeverageMode.Fixed ? "Every entry always uses this leverage" : LeverageMode == SignalLinkLeverageMode.MaxCap ? "The signal's own suggested leverage is used if lower, otherwise capped to this value" : "Leverage is never changed - the child keeps whatever it already has")">
+                <MudSelectItem Value="SignalLinkLeverageMode.None">None</MudSelectItem>
+                <MudSelectItem Value="SignalLinkLeverageMode.Fixed">Fixed</MudSelectItem>
+                <MudSelectItem Value="SignalLinkLeverageMode.MaxCap">Max cap</MudSelectItem>
+            </MudSelect>
+            @if (LeverageMode != SignalLinkLeverageMode.None)
+            {
+                <MudNumericField T="decimal?" Label="@(LeverageMode == SignalLinkLeverageMode.Fixed ? "Leverage" : "Max leverage")" Required="true" @bind-Value="LeverageValue" Min="0.0001m" />
+            }
             <MudText Typo="Typo.caption" Class="mud-text-secondary">Risk limits (optional)</MudText>
             <MudNumericField T="decimal?" Label="Max SL distance %" HelperText="An Open whose signal SL sits further from entry than this is rejected outright, never capped" @bind-Value="MaxSlDistancePct" Min="0.0001m" />
             <MudNumericField T="int?" Label="Daily open limit" HelperText="Exceeding this rolling 24h count of Opens rejects the trade and stops this link from opening further, until manually re-enabled below" @bind-Value="DailyOpenLimit" Min="1" />
@@ -63,6 +77,9 @@
     public decimal? EquityGuardMaxLossPct { get; set; }
     public decimal? EquityGuardMaxLossAbs { get; set; }
     public bool OpeningStopped { get; set; }
+    public SignalLinkOrderType OrderType { get; set; } = SignalLinkOrderType.Market;
+    public SignalLinkLeverageMode LeverageMode { get; set; } = SignalLinkLeverageMode.None;
+    public decimal? LeverageValue { get; set; }
 
     [Parameter]
     public ApiSignalLink? ExistingLink { get; set; }
@@ -93,6 +110,9 @@
             EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
             EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
             OpeningStopped = ExistingLink.OpeningStopped;
+            OrderType = ExistingLink.OrderType;
+            LeverageMode = ExistingLink.LeverageMode;
+            LeverageValue = ExistingLink.LeverageValue;
         }
         else if (ApiKeys.Count > 0)
         {
@@ -115,7 +135,10 @@
                 EquityGuardEnabled = EquityGuardEnabled,
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
                 EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
-                OpeningStopped = OpeningStopped
+                OpeningStopped = OpeningStopped,
+                OrderType = OrderType,
+                LeverageMode = LeverageMode,
+                LeverageValue = LeverageMode == SignalLinkLeverageMode.None ? null : LeverageValue
             }));
         }
         else
@@ -131,7 +154,10 @@
                 ApprovalRequired = ApprovalRequired,
                 EquityGuardEnabled = EquityGuardEnabled,
                 EquityGuardMaxLossPct = EquityGuardMaxLossPct,
-                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                OrderType = OrderType,
+                LeverageMode = LeverageMode,
+                LeverageValue = LeverageMode == SignalLinkLeverageMode.None ? null : LeverageValue
             }));
         }
     }
@@ -143,6 +169,8 @@
         if (!IsEditMode && ChildApiKeyId <= 0)
             return false;
         if (SizingMode != SignalLinkSizingMode.FromSignal && SizingValue == null)
+            return false;
+        if (LeverageMode != SignalLinkLeverageMode.None && LeverageValue == null)
             return false;
         return true;
     }

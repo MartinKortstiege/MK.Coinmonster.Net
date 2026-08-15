@@ -90,6 +90,48 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(getResult.Data!.Name, Is.EqualTo("My Group"));
             Assert.That(getResult.Data.Status, Is.EqualTo(SignalGroupStatus.Active));
             Assert.That(getResult.Data.SignalSourceId, Is.EqualTo(sourceId));
+            Assert.That(getResult.Data.PositionMode, Is.EqualTo(SignalGroupPositionMode.Hedge), "default when not specified - preserves today's behavior for a request that doesn't set it");
+        }
+
+        [Test]
+        public async Task AddGroup_OneWayPositionMode_RoundTrips()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var controller = CreateController(db, userId);
+
+            var addResult = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G", PositionMode = SignalGroupPositionMode.OneWay });
+            Assert.That(addResult.Success, Is.True);
+
+            var getResult = await controller.GetGroupAsync(addResult.Data);
+            Assert.That(getResult.Data!.PositionMode, Is.EqualTo(SignalGroupPositionMode.OneWay));
+        }
+
+        [Test]
+        public async Task UpdateGroup_ChangesNameAndPositionMode()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var controller = CreateController(db, userId);
+            var groupId = (await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "Original" })).Data;
+
+            var updateResult = await controller.UpdateGroupAsync(groupId, new UpdateSignalGroupRequest { Name = "Renamed", PositionMode = SignalGroupPositionMode.OneWay });
+            Assert.That(updateResult.Success, Is.True);
+
+            var getResult = await controller.GetGroupAsync(groupId);
+            Assert.That(getResult.Data!.Name, Is.EqualTo("Renamed"));
+            Assert.That(getResult.Data.PositionMode, Is.EqualTo(SignalGroupPositionMode.OneWay));
+        }
+
+        [Test]
+        public async Task UpdateGroup_GroupNotFound_ReturnsError()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var controller = CreateController(db);
+
+            var result = await controller.UpdateGroupAsync(999, new UpdateSignalGroupRequest { Name = "X" });
+
+            Assert.That(result.Success, Is.False);
         }
 
         [Test]
@@ -143,6 +185,58 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var result = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest { ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m, MaxSlDistancePct = -5m });
 
             Assert.That(result.Success, Is.False);
+        }
+
+        [TestCase(SignalLinkLeverageMode.Fixed)]
+        [TestCase(SignalLinkLeverageMode.MaxCap)]
+        public async Task AddLink_LeverageModeSetWithoutLeverageValue_ReturnsError(SignalLinkLeverageMode mode)
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var result = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest { ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m, LeverageMode = mode, LeverageValue = null });
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task AddLink_LeverageModeNone_NoLeverageValueRequired()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var result = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest { ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m, LeverageMode = SignalLinkLeverageMode.None, LeverageValue = null });
+
+            Assert.That(result.Success, Is.True, "None mode must not require LeverageValue");
+        }
+
+        [Test]
+        public async Task AddLink_FixedLeverageWithValue_RoundTripsThroughUpdateAndGet()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var link = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest
+            {
+                ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m,
+                OrderType = SignalLinkOrderType.Limit, LeverageMode = SignalLinkLeverageMode.Fixed, LeverageValue = 10m
+            });
+            Assert.That(link.Success, Is.True);
+
+            var details = await controller.GetGroupAsync(group.Data);
+            var savedLink = details.Data!.Links.Single(x => x.Id == link.Data);
+            Assert.That(savedLink.OrderType, Is.EqualTo(SignalLinkOrderType.Limit));
+            Assert.That(savedLink.LeverageMode, Is.EqualTo(SignalLinkLeverageMode.Fixed));
+            Assert.That(savedLink.LeverageValue, Is.EqualTo(10m));
         }
 
         [Test]

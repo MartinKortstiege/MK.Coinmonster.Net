@@ -14,5 +14,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Requests
         public decimal? EquityGuardMaxLossPct { get; set; }
         public decimal? EquityGuardMaxLossAbs { get; set; }
         public bool OpeningStopped { get; set; }
+        public SignalLinkOrderType OrderType { get; set; }
+        public SignalLinkLeverageMode LeverageMode { get; set; }
+        public decimal? LeverageValue { get; set; }
     }
 }

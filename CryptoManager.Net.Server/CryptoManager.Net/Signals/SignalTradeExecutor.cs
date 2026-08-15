@@ -297,7 +297,11 @@ namespace CryptoManager.Net.Signals
                 }
             }
 
-            var referencePrice = signal.EntryPrice ?? await childClient.GetLastPriceAsync(trade.BaseAsset, trade.QuoteAsset, ct);
+            // Market: the signal's own EntryPrice is never used, even when the source captured one - only
+            // Limit actually needs/uses it as the order price (SignalLink.OrderType's own doc comment).
+            var referencePrice = link.OrderType == SignalLinkOrderType.Market
+                ? await childClient.GetLastPriceAsync(trade.BaseAsset, trade.QuoteAsset, ct)
+                : signal.EntryPrice ?? await childClient.GetLastPriceAsync(trade.BaseAsset, trade.QuoteAsset, ct);
             if (referencePrice is null or 0m)
             {
                 trade.Status = SignalTradeStatus.Rejected;
@@ -357,7 +361,11 @@ namespace CryptoManager.Net.Signals
             }
             else
             {
-                var placeResult = await childClient.PlaceMarketOrderAsync(trade.BaseAsset, trade.QuoteAsset, entrySide, roundedQty, clientOrderId, referencePrice, reduceOnly: false, orderPositionSide, ct);
+                await TryApplyLeverageAsync(group, link, trade.Id, childClient, trade.BaseAsset, trade.QuoteAsset, signal, orderPositionSide, ct);
+
+                var placeResult = link.OrderType == SignalLinkOrderType.Limit
+                    ? await childClient.PlaceLimitOrderAsync(trade.BaseAsset, trade.QuoteAsset, entrySide, roundedQty, referencePrice.Value, clientOrderId, orderPositionSide, ct)
+                    : await childClient.PlaceMarketOrderAsync(trade.BaseAsset, trade.QuoteAsset, entrySide, roundedQty, clientOrderId, referencePrice, reduceOnly: false, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {
                     trade.Status = SignalTradeStatus.Error;
@@ -398,6 +406,36 @@ namespace CryptoManager.Net.Signals
 
             await _dbContext.SaveChangesAsync(ct);
         }
+
+        /// <summary>TG-6: mirrors CopyTradeExecutor.TryApplyMaxLeverageAsync/ResolveDesiredLeverage exactly,
+        /// with the signal's own Leverage standing in for a Copytrading Master's live position leverage. Best
+        /// effort - a failed SetLeverageAsync call never blocks the entry order (the Child simply trades at
+        /// whatever leverage it already had), it's only journaled (LeverageSetFailed) so it's never silently
+        /// lost - same lesson as the real Copytrading incident that added the equivalent event type there.</summary>
+        private async Task TryApplyLeverageAsync(SignalGroup group, SignalLink link, int? signalTradeId, IChildTradingClient childClient, string baseAsset, string quoteAsset, Signal signal, SharedPositionSide? orderPositionSide, CancellationToken ct)
+        {
+            if (link.LeverageMode == SignalLinkLeverageMode.None)
+                return;
+
+            var desiredLeverage = link.LeverageMode == SignalLinkLeverageMode.Fixed
+                ? link.LeverageValue!.Value
+                : ResolveDesiredLeverage(link.LeverageValue!.Value, signal.Leverage);
+
+            var result = await childClient.SetLeverageAsync(baseAsset, quoteAsset, desiredLeverage, orderPositionSide, ct);
+            if (!result.Success)
+            {
+                _logger.LogWarning("SignalTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {BaseAsset}{QuoteAsset}: {Error}", desiredLeverage, link.Id, baseAsset, quoteAsset, result.Error?.Message);
+                await _journal.LogAsync(group.UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Warning, SignalJournalEventType.LeverageSetFailed,
+                    before: null, after: new { DesiredLeverage = desiredLeverage, SignalLeverage = signal.Leverage, link.LeverageMode, link.LeverageValue, Message = result.Error?.Message }, ct, signalTradeId: signalTradeId);
+            }
+        }
+
+        /// <summary>Same rule as CopyTradeExecutor.ResolveDesiredLeverage: the signal's own suggested leverage
+        /// is used unless it exceeds the configured cap, in which case the cap wins - a lower suggestion is
+        /// never raised up to the cap. Falls back to the cap outright when the signal carries no suggestion at
+        /// all (fails closed).</summary>
+        public static decimal ResolveDesiredLeverage(decimal configuredCap, decimal? signalLeverage)
+            => signalLeverage != null ? Math.Min(signalLeverage.Value, configuredCap) : configuredCap;
 
         /// <summary>Sets the signal's own TpPrice/SlPrice on the just-filled Child position, when the signal
         /// carried one - absolute prices from the signal, unlike CopyTradeExecutor's percentage-of-entry

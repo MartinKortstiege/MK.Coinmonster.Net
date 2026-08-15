@@ -62,9 +62,13 @@ namespace CryptoManager.Net.Server.Tests.Signals
             return new SignalTradeExecutor(db, journal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<SignalTradeExecutor>.Instance, positionCloseNotifier);
         }
 
+        // TG-6: OrderType.Market now always sources its reference price from GetLastPriceAsync, never from
+        // signal.EntryPrice (see SignalTradeExecutor.ExecuteOpenAsync) - every test below that doesn't care
+        // about a specific price relies on this default matching the EntryPrice most of them already use.
         private static FakeExchangeState BuildState() => new()
         {
-            Rules = { new SymbolRules("BTC", "USDT", true, MinTradeQuantity: 0.001m, MinNotionalValue: 5m, QuantityStep: 0.001m, QuantityDecimals: 3, PriceStep: 0.01m, PriceDecimals: 2) }
+            Rules = { new SymbolRules("BTC", "USDT", true, MinTradeQuantity: 0.001m, MinNotionalValue: 5m, QuantityStep: 0.001m, QuantityDecimals: 3, PriceStep: 0.01m, PriceDecimals: 2) },
+            LastPrice = 50000m
         };
 
         [Test]
@@ -93,6 +97,7 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
 
             var state = BuildState();
+            state.LastPrice = 100m; // Market ignores signal.EntryPrice - override BuildState()'s 50000m default to match this test's own price
             state.EquityByAccountId[childAccountId] = 5000m;
             var executor = BuildExecutor(db, state);
             var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 100m };
@@ -510,6 +515,166 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var result = await executor.ApproveAsync(999, CancellationToken.None);
 
             Assert.That(result, Is.EqualTo(PendingApprovalActionResult.NotFound));
+        }
+
+        // --- TG-6: LeverageMode/OrderType ---
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageModeFixed_SetsConfiguredValueRegardlessOfSignal()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.LeverageMode = SignalLinkLeverageMode.Fixed;
+            link.LeverageValue = 10m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            // Signal suggests 50x - Fixed mode must ignore it entirely and always use the configured 10x.
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, Leverage = 50m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            Assert.That(state.SetLeverageCalls, Has.Count.EqualTo(1));
+            Assert.That(state.SetLeverageCalls[0].Leverage, Is.EqualTo(10m));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageModeMaxCap_UsesSmallerSignalLeverage()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.LeverageMode = SignalLinkLeverageMode.MaxCap;
+            link.LeverageValue = 40m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, Leverage = 25m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            Assert.That(state.SetLeverageCalls[0].Leverage, Is.EqualTo(25m), "a lower signal-suggested leverage must be used as-is, never raised to the cap");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageModeMaxCap_CapsLargerSignalLeverage()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.LeverageMode = SignalLinkLeverageMode.MaxCap;
+            link.LeverageValue = 40m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, Leverage = 90m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            Assert.That(state.SetLeverageCalls[0].Leverage, Is.EqualTo(40m), "a signal leverage above the cap must be reduced to the cap");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageModeMaxCap_NoSignalLeverage_FallsBackToCapValue()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.LeverageMode = SignalLinkLeverageMode.MaxCap;
+            link.LeverageValue = 40m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m }; // no Leverage
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            Assert.That(state.SetLeverageCalls[0].Leverage, Is.EqualTo(40m));
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageModeNone_NeverCallsSetLeverage()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m); // LeverageMode defaults to None
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m, Leverage = 25m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            Assert.That(state.SetLeverageCalls, Is.Empty, "existing links must keep their pre-TG-6 behavior of never touching leverage");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_LeverageSetFails_JournaledButOrderStillPlaced()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (userId, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.LeverageMode = SignalLinkLeverageMode.Fixed;
+            link.LeverageValue = 10m;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            state.NextSetLeverageShouldFail = true;
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Copied), "a failed leverage set must never block the entry order - same as the Copytrading counterpart");
+            Assert.That(await db.SignalJournalEntries.AnyAsync(x => x.UserId == userId && x.EventType == SignalJournalEventType.LeverageSetFailed), Is.True, "a silent leverage failure was a real past incident - must always be visible in the journal");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_OrderTypeLimit_PlacesLimitOrderAtSignalEntryPrice()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m);
+            var link = await db.SignalLinks.SingleAsync(x => x.Id == linkId);
+            link.OrderType = SignalLinkOrderType.Limit;
+            await db.SaveChangesAsync();
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            state.LastPrice = 60000m; // must be ignored - the signal's own EntryPrice is the Limit price
+            var executor = BuildExecutor(db, state);
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var order = state.Orders.Single();
+            Assert.That(order.Type, Is.EqualTo(SharedOrderType.Limit));
+            Assert.That(order.Price, Is.EqualTo(50000m));
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.Status, Is.EqualTo(SignalTradeStatus.Copied));
+            Assert.That(trade.ChildEntryPrice, Is.Null, "the fake never auto-fills a Limit order - fill confirmation is a separate concern");
+        }
+
+        [Test]
+        public async Task HandleOpenAsync_OrderTypeMarket_IgnoresSignalEntryPriceForReference()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (_, groupId, linkId, _) = await SeedGroupWithLinkAsync(db, SignalLinkSizingMode.FixedNotional, sizingValue: 1000m); // OrderType defaults to Market
+            var positionId = await SeedOpenPositionAsync(db, groupId, "BTCUSDT", SharedPositionSide.Long, "open-1");
+
+            var state = BuildState();
+            state.LastPrice = 60000m;
+            var executor = BuildExecutor(db, state);
+            // A signal-carried EntryPrice must never be used as the Market reference price - only the live last price.
+            var signal = new Signal { SignalSourceId = 1, SourceRef = "open-1", Action = SignalAction.Open, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, EntryPrice = 50000m };
+            await executor.HandleOpenAsync(linkId, positionId, signal, CancellationToken.None);
+
+            var trade = await db.SignalTrades.SingleAsync(x => x.SignalPositionId == positionId);
+            Assert.That(trade.ChildEntryPrice, Is.EqualTo(60000m), "Market must reference the live last price, never the signal's EntryPrice");
         }
     }
 }

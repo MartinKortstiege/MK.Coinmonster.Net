@@ -206,6 +206,7 @@ namespace CryptoManager.Net.Signals
         {
             List<int> enabledLinkIds;
             List<SignalPosition> openPositions;
+            SignalGroupPositionMode positionMode;
             using (var db = _dbContextFactory.CreateDbContext())
             {
                 var group = await db.SignalGroups.Include(x => x.Links).SingleOrDefaultAsync(x => x.Id == groupId, ct);
@@ -217,9 +218,10 @@ namespace CryptoManager.Net.Signals
 
                 enabledLinkIds = group.Links.Where(x => x.Enabled).Select(x => x.Id).ToList();
                 openPositions = await db.SignalPositions.Where(x => x.SignalGroupId == groupId && x.Status == SignalPositionStatus.Open).ToListAsync(ct);
+                positionMode = group.PositionMode;
             }
 
-            var correlation = SignalCorrelator.Correlate(signal, openPositions);
+            var correlation = SignalCorrelator.Correlate(signal, openPositions, positionMode);
             var effectiveSignal = correlation.EffectiveSignal;
             int signalPositionId;
 
