@@ -424,22 +424,38 @@ namespace CryptoManager.Net.Copytrading
             if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
             {
                 // Bitget-native, same reasoning as the Bybit branch above: margin mode isn't in the shared
-                // SharedPosition model either. UNVERIFIED LIVE - method/field names taken from Bitget.Net
-                // 3.12.1 via reflection against the installed package, not yet exercised against a real
-                // account. marginAsset passed null for "all margin assets", matching the null-means-all
-                // convention Bybit's own settleAsset param uses elsewhere in this file - confirm Bitget's
-                // API actually accepts that instead of requiring an explicit value.
-                var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionsAsync(BitgetProductTypeV2.UsdtFutures, marginAsset: null!, ct: ct);
-                if (!result.Success)
-                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-
-                var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-                foreach (var position in result.Data)
+                // SharedPosition model either. marginAsset passed null for "all margin assets", matching the
+                // null-means-all convention Bybit's own settleAsset param uses elsewhere in this file.
+                //
+                // Wrapped in try/catch (unlike the Bybit branch above): confirmed live 2026-08-15 that this
+                // call throws rather than returning an unsuccessful result once the Master actually holds an
+                // open Bitget position (group "Bitget-Extreme" opening its first-ever live position,
+                // NOTUSDT) - GetPositionsAsync/GetPositionsController.GetPositionsAsync has no try/catch of
+                // its own, so an unhandled exception here took down the whole positions-dashboard request for
+                // the group (empty/error table, not just a missing row), on top of Bitget.Net's already
+                // known-flaky model deserialization elsewhere in this file (the balance assetList bug above).
+                // Margin mode is purely a display enrichment - degrading to "unknown" for every symbol is far
+                // better than losing the entire positions table (and with it, the only way to trigger a
+                // manual sync) whenever this one native call has a bad day.
+                try
                 {
-                    var side = position.PositionSide == Bitget.Net.Enums.V2.PositionSide.Short ? SharedPositionSide.Short : SharedPositionSide.Long;
-                    modes[(position.Symbol.ToUpperInvariant(), side)] = position.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                    var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionsAsync(BitgetProductTypeV2.UsdtFutures, marginAsset: null!, ct: ct);
+                    if (!result.Success)
+                        return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+                    var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                    foreach (var position in result.Data)
+                    {
+                        var side = position.PositionSide == Bitget.Net.Enums.V2.PositionSide.Short ? SharedPositionSide.Short : SharedPositionSide.Long;
+                        modes[(position.Symbol.ToUpperInvariant(), side)] = position.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                    }
+                    return modes;
                 }
-                return modes;
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "SdkChildTradingClient: failed to fetch Bitget position margin modes for account {AccountId} - degrading to unknown margin mode instead of failing the whole positions request", _account.Id);
+                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                }
             }
 
             return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
