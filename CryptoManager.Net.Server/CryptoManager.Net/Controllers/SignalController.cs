@@ -88,6 +88,7 @@ namespace CryptoManager.Net.Controllers
                 UserId = UserId,
                 SignalSourceId = request.SignalSourceId,
                 Name = request.Name,
+                PositionMode = request.PositionMode,
                 Status = SignalGroupStatus.Active,
                 CreatedAt = DateTime.UtcNow
             };
@@ -107,11 +108,12 @@ namespace CryptoManager.Net.Controllers
             if (group == null)
                 return ApiResult.Error(ApiErrors.SignalGroupNotFound);
 
-            var before = new { group.Name };
+            var before = new { group.Name, group.PositionMode };
             group.Name = request.Name;
+            group.PositionMode = request.PositionMode;
             await _dbContext.SaveChangesAsync();
 
-            await _journal.LogAsync(UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Info, SignalJournalEventType.GroupUpdated, before, new { group.Name });
+            await _journal.LogAsync(UserId, group.SignalSourceId, group.Id, SignalJournalLevel.Info, SignalJournalEventType.GroupUpdated, before, new { group.Name, group.PositionMode });
             return ApiResult.Ok();
         }
 
@@ -1009,6 +1011,7 @@ namespace CryptoManager.Net.Controllers
             Id = group.Id,
             Name = group.Name,
             Status = group.Status,
+            PositionMode = group.PositionMode,
             SignalSourceId = group.SignalSourceId,
             SignalSourceLabel = group.SignalSource.Label,
             SignalSourceType = group.SignalSource.SourceType.ToString(),
@@ -1022,6 +1025,7 @@ namespace CryptoManager.Net.Controllers
             Id = group.Id,
             Name = group.Name,
             Status = group.Status,
+            PositionMode = group.PositionMode,
             SignalSourceId = group.SignalSourceId,
             SignalSourceLabel = group.SignalSource.Label,
             SignalSourceType = group.SignalSource.SourceType.ToString(),

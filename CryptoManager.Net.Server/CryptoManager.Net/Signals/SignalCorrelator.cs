@@ -33,7 +33,12 @@ namespace CryptoManager.Net.Signals
         /// <param name="openPositionsInGroup">Every currently-Open SignalPosition in the signal's
         /// SignalGroup (caller's responsibility to pre-filter by Status - this method trusts that contract
         /// and doesn't re-check it).</param>
-        public static CorrelationResult Correlate(Signal signal, IReadOnlyList<SignalPosition> openPositionsInGroup)
+        /// <param name="positionMode">SignalGroup.PositionMode - Hedge (default) requires both Symbol and
+        /// Side for the fallback search; OneWay allows a Side-less signal to match by Symbol alone, since
+        /// that mode's whole premise is "only one position per symbol, ever" (see the enum's own doc
+        /// comment). Defaulted to Hedge so every pre-existing call site/test keeps testing today's
+        /// behavior unchanged.</param>
+        public static CorrelationResult Correlate(Signal signal, IReadOnlyList<SignalPosition> openPositionsInGroup, SignalGroupPositionMode positionMode = SignalGroupPositionMode.Hedge)
         {
             if (signal.Action == SignalAction.Open)
                 return new CorrelationResult(CorrelationOutcome.NewPosition, null, signal);
@@ -49,12 +54,13 @@ namespace CryptoManager.Net.Signals
             }
 
             // No reference at all (e.g. a bare "Close BTCUSDT" with no reply-to) - fall back to matching on
-            // (Symbol, Side). Without even a Symbol/Side to search on there is nothing left to try.
-            if (signal.Symbol == null || signal.Side == null)
+            // Symbol (+ Side in Hedge mode). Symbol is always required; Side only in Hedge mode, since
+            // OneWay's whole point is that Symbol alone is already unambiguous.
+            if (signal.Symbol == null || (positionMode == SignalGroupPositionMode.Hedge && signal.Side == null))
                 return new CorrelationResult(CorrelationOutcome.NoMatch, null, signal);
 
             var candidates = openPositionsInGroup
-                .Where(p => p.Symbol == signal.Symbol && p.Side == signal.Side)
+                .Where(p => p.Symbol == signal.Symbol && (positionMode == SignalGroupPositionMode.OneWay || p.Side == signal.Side))
                 .ToList();
 
             // Exactly one candidate is the common case where "youngest open position" and "only open

@@ -830,6 +830,9 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int>("PositionMode")
+                        .HasColumnType("int");
+
                     b.Property<int>("SignalSourceId")
                         .HasColumnType("int");
 

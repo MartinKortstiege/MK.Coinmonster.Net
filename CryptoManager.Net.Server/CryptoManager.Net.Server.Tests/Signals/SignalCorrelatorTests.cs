@@ -208,5 +208,87 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(result.EffectiveSignal.Symbol, Is.EqualTo("BTCUSDT"));
             Assert.That(result.EffectiveSignal.Side, Is.EqualTo(SharedPositionSide.Long));
         }
+
+        // --- SignalGroupPositionMode.OneWay: Symbol-only fallback (no reply, no Side in the message) ---
+
+        [Test]
+        public void Correlate_HedgeMode_NoRefSourceRefNoSide_StillNoMatch()
+        {
+            // Regression control: the pre-existing (default) Hedge behavior is unchanged by adding the
+            // positionMode parameter - a Side-less Close still can't be resolved, even with one candidate.
+            var openPositions = new List<SignalPosition> { MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1") };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.Hedge);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.NoMatch));
+        }
+
+        [Test]
+        public void Correlate_OneWayMode_NoRefSourceRefNoSide_ExactlyOneCandidate_MatchesBySymbolAloneAndInheritsSide()
+        {
+            var position = MakePosition(1, "BTCUSDT", SharedPositionSide.Short, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", SourceRef = "ref-2" }; // no Side at all - e.g. "Ich SCHLIESSE Bitcoin"
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.OneWay);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
+            Assert.That(result.Position, Is.SameAs(position));
+            Assert.That(result.EffectiveSignal.Side, Is.EqualTo(SharedPositionSide.Short), "Side is inherited from the matched position since the signal itself never stated one");
+        }
+
+        [Test]
+        public void Correlate_OneWayMode_SideInSignalIsIgnoredForMatching()
+        {
+            // OneWay's whole premise is "only one position per symbol" - a (possibly stale/wrong) Side on the
+            // signal itself must not prevent matching the one real open position.
+            var position = MakePosition(1, "BTCUSDT", SharedPositionSide.Short, "ref-1");
+            var openPositions = new List<SignalPosition> { position };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", Side = SharedPositionSide.Long, SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.OneWay);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.MatchedPosition));
+            Assert.That(result.Position, Is.SameAs(position));
+        }
+
+        [Test]
+        public void Correlate_OneWayMode_NoCandidatesForSymbol_ReturnsNoMatch()
+        {
+            var openPositions = new List<SignalPosition> { MakePosition(1, "ETHUSDT", SharedPositionSide.Long, "ref-1") };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.OneWay);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.NoMatch));
+        }
+
+        [Test]
+        public void Correlate_OneWayMode_TwoCandidatesForSameSymbol_StillAmbiguousNeverGuessed()
+        {
+            // Defensive: even under a OneWay group, if the data somehow shows two open positions for the
+            // same symbol (manual intervention, historical drift), never silently pick one.
+            var position1 = MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1");
+            var position2 = MakePosition(2, "BTCUSDT", SharedPositionSide.Short, "ref-2");
+            var openPositions = new List<SignalPosition> { position1, position2 };
+            var signal = new Signal { Action = SignalAction.Close, Symbol = "BTCUSDT", SourceRef = "ref-3" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.OneWay);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.Ambiguous));
+            Assert.That(result.Candidates, Is.EquivalentTo(new[] { position1, position2 }));
+        }
+
+        [Test]
+        public void Correlate_OneWayMode_NoSymbolAtAll_StillNoMatch()
+        {
+            var openPositions = new List<SignalPosition> { MakePosition(1, "BTCUSDT", SharedPositionSide.Long, "ref-1") };
+            var signal = new Signal { Action = SignalAction.Close, SourceRef = "ref-2" };
+
+            var result = SignalCorrelator.Correlate(signal, openPositions, SignalGroupPositionMode.OneWay);
+
+            Assert.That(result.Outcome, Is.EqualTo(CorrelationOutcome.NoMatch));
+        }
     }
 }

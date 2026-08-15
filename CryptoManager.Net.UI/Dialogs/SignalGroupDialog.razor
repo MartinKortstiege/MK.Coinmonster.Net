@@ -16,6 +16,11 @@
                 }
             </MudSelect>
             <MudTextField T="string" Label="Name" @bind-Value="Name" Required="true" />
+            <MudSelect T="SignalGroupPositionMode" Label="Mode" @bind-Value="PositionMode" Required="true"
+                       HelperText="@(PositionMode == SignalGroupPositionMode.OneWay ? "Only one position per symbol at a time - a Close without an explicit side still matches" : "Long and Short can be open on the same symbol at once - a Close needs an explicit side to match")">
+                <MudSelectItem Value="SignalGroupPositionMode.Hedge">Hedge</MudSelectItem>
+                <MudSelectItem Value="SignalGroupPositionMode.OneWay">One Way</MudSelectItem>
+            </MudSelect>
         </MudStack>
     </DialogContent>
     <DialogActions>
@@ -28,6 +33,7 @@
 
     public int SignalSourceId { get; set; }
     public string Name { get; set; } = string.Empty;
+    public SignalGroupPositionMode PositionMode { get; set; } = SignalGroupPositionMode.Hedge;
 
     [Parameter]
     public ApiSignalGroup? ExistingGroup { get; set; }
@@ -49,6 +55,7 @@
         {
             SignalSourceId = ExistingGroup.SignalSourceId;
             Name = ExistingGroup.Name;
+            PositionMode = ExistingGroup.PositionMode;
         }
         else if (Sources.Count > 0)
         {
@@ -60,11 +67,11 @@
     {
         if (IsEditMode)
         {
-            MudDialog!.Close(DialogResult.Ok(new UpdateSignalGroupRequest { Name = Name }));
+            MudDialog!.Close(DialogResult.Ok(new UpdateSignalGroupRequest { Name = Name, PositionMode = PositionMode }));
         }
         else
         {
-            MudDialog!.Close(DialogResult.Ok(new AddSignalGroupRequest { SignalSourceId = SignalSourceId, Name = Name }));
+            MudDialog!.Close(DialogResult.Ok(new AddSignalGroupRequest { SignalSourceId = SignalSourceId, Name = Name, PositionMode = PositionMode }));
         }
     }
 

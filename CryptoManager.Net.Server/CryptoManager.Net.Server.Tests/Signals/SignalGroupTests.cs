@@ -90,6 +90,48 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(getResult.Data!.Name, Is.EqualTo("My Group"));
             Assert.That(getResult.Data.Status, Is.EqualTo(SignalGroupStatus.Active));
             Assert.That(getResult.Data.SignalSourceId, Is.EqualTo(sourceId));
+            Assert.That(getResult.Data.PositionMode, Is.EqualTo(SignalGroupPositionMode.Hedge), "default when not specified - preserves today's behavior for a request that doesn't set it");
+        }
+
+        [Test]
+        public async Task AddGroup_OneWayPositionMode_RoundTrips()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var controller = CreateController(db, userId);
+
+            var addResult = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G", PositionMode = SignalGroupPositionMode.OneWay });
+            Assert.That(addResult.Success, Is.True);
+
+            var getResult = await controller.GetGroupAsync(addResult.Data);
+            Assert.That(getResult.Data!.PositionMode, Is.EqualTo(SignalGroupPositionMode.OneWay));
+        }
+
+        [Test]
+        public async Task UpdateGroup_ChangesNameAndPositionMode()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var controller = CreateController(db, userId);
+            var groupId = (await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "Original" })).Data;
+
+            var updateResult = await controller.UpdateGroupAsync(groupId, new UpdateSignalGroupRequest { Name = "Renamed", PositionMode = SignalGroupPositionMode.OneWay });
+            Assert.That(updateResult.Success, Is.True);
+
+            var getResult = await controller.GetGroupAsync(groupId);
+            Assert.That(getResult.Data!.Name, Is.EqualTo("Renamed"));
+            Assert.That(getResult.Data.PositionMode, Is.EqualTo(SignalGroupPositionMode.OneWay));
+        }
+
+        [Test]
+        public async Task UpdateGroup_GroupNotFound_ReturnsError()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var controller = CreateController(db);
+
+            var result = await controller.UpdateGroupAsync(999, new UpdateSignalGroupRequest { Name = "X" });
+
+            Assert.That(result.Success, Is.False);
         }
 
         [Test]
