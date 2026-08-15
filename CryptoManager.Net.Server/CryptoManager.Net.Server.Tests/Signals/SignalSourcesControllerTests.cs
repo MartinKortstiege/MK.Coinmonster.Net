@@ -134,6 +134,35 @@ namespace CryptoManager.Net.Server.Tests.Signals
         }
 
         [Test]
+        public async Task UpdateAsync_OwnBotSourceWithBlankBotTokenInRequest_KeepsExistingTokenAndSucceeds()
+        {
+            // Regression guard for the live-found bug: ValidateConfig used to run against the raw request
+            // BEFORE secret fields were merged with the existing stored value, so any update that only
+            // touches a non-secret field (e.g. the Telegram chat-setup assistant saving ChatId) failed with
+            // "BotToken is required when BotTokenMode is OwnBot" even though BotToken was never being
+            // cleared - it just wasn't resent, per the documented "blank secret = keep unchanged" convention.
+            using var db = InMemoryTrackerContextFactory.Create();
+            var controller = CreateController(db);
+
+            var id = (await controller.AddAsync(new AddSignalSourceRequest
+            {
+                SourceType = "Telegram",
+                Label = "T",
+                Enabled = true,
+                Config = new() { ["BotTokenMode"] = "OwnBot", ["BotToken"] = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+            })).Data;
+
+            var updateResult = await controller.UpdateAsync(id, new UpdateSignalSourceRequest
+            {
+                Label = "T",
+                Enabled = true,
+                Config = new() { ["BotTokenMode"] = "OwnBot", ["ChatId"] = "-1001234567890" } // BotToken deliberately omitted, same as the chat-setup dialog
+            });
+
+            Assert.That(updateResult.Success, Is.True);
+        }
+
+        [Test]
         public async Task DeleteAsync_RemovesTheSource()
         {
             using var db = InMemoryTrackerContextFactory.Create();

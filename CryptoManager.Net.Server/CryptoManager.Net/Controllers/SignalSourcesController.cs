@@ -103,14 +103,17 @@ namespace CryptoManager.Net.Controllers
             }
 
             var descriptor = _descriptorRegistry.Get(existing.SourceType);
-            var (valid, error) = descriptor.ValidateConfig(request.Config);
+
+            // Secret fields in request.Config may be blank ("keep unchanged" - same convention
+            // BuildForUpdate uses below) - resolve against the existing decrypted config BEFORE validating
+            // (not after), otherwise an update that only touches a non-secret field (e.g. the chat-setup
+            // assistant saving ChatId) fails validation for an "empty" BotToken that was never actually
+            // being cleared - confirmed live: OwnBot-mode sources couldn't save a discovered chat id at all.
+            var effectiveConfig = ResolveEffectiveConfig(descriptor, existing.ConfigJson, request.Config);
+            var (valid, error) = descriptor.ValidateConfig(effectiveConfig);
             if (!valid)
                 return ApiResult.Error(ApiErrors.SignalSourceInvalidConfig(error ?? "invalid"));
 
-            // Secret fields in request.Config may be blank ("keep unchanged" - same convention
-            // BuildForUpdate uses below) - resolve against the existing decrypted config first, so the
-            // duplicate check compares against the config as it will actually end up, not a half-blank one.
-            var effectiveConfig = ResolveEffectiveConfig(descriptor, existing.ConfigJson, request.Config);
             var conflictLabel = await FindConflictingSourceLabelAsync(descriptor, existing.SourceType, effectiveConfig, excludeSourceId: id);
             if (conflictLabel != null)
                 return ApiResult.Error(ApiErrors.SignalSourceDuplicateConfig(conflictLabel));
