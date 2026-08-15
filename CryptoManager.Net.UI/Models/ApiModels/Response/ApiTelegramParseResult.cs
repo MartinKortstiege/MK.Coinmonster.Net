@@ -15,5 +15,6 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public string? Ref { get; set; }
         public decimal Confidence { get; set; }
         public string? Error { get; set; }
+        public decimal? Leverage { get; set; }
     }
 }

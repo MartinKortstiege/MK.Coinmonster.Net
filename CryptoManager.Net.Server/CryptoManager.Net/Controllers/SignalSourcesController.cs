@@ -492,7 +492,8 @@ namespace CryptoManager.Net.Controllers
             QtyValue = result.Qty?.Value,
             Ref = result.Ref,
             Confidence = result.Confidence,
-            Error = result.Error
+            Error = result.Error,
+            Leverage = result.Leverage
         };
 
         private static TelegramParseResult FromApiModel(ApiTelegramParseResult api)
@@ -500,7 +501,7 @@ namespace CryptoManager.Net.Controllers
             var action = Enum.TryParse<SignalAction>(api.Action, ignoreCase: true, out var parsedAction) ? parsedAction : (SignalAction?)null;
             var side = Enum.TryParse<CryptoExchange.Net.SharedApis.SharedPositionSide>(api.Side, ignoreCase: true, out var parsedSide) ? parsedSide : (CryptoExchange.Net.SharedApis.SharedPositionSide?)null;
             QtySpec? qty = api.QtyMode != null && Enum.TryParse<QtySpecMode>(api.QtyMode, ignoreCase: true, out var parsedMode) ? new QtySpec(parsedMode, api.QtyValue) : null;
-            return new TelegramParseResult(api.Matched, api.TemplateName, action, api.Symbol, side, api.Entry, api.Tp, api.Sl, qty, api.Ref, api.Confidence, api.Error);
+            return new TelegramParseResult(api.Matched, api.TemplateName, action, api.Symbol, side, api.Entry, api.Tp, api.Sl, qty, api.Ref, api.Confidence, api.Error, api.Leverage);
         }
 
         private ApiSignalSource ToApiModel(SignalSource source)
