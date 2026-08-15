@@ -154,6 +154,12 @@ namespace CryptoManager.Net.Database.Models
         CorrelationApprovalRejected,
         /// <summary>SignalApprovalTimeoutService expired a still-Pending ambiguous-correlation approval past
         /// its ExpiresAt - never executed.</summary>
-        CorrelationApprovalExpired
+        CorrelationApprovalExpired,
+
+        /// <summary>SignalTradeExecutor.TryApplyLeverageAsync's SetLeverageAsync call failed - the entry order
+        /// still proceeds at whatever leverage the Child already had (mirrors CopyJournalEventType's own
+        /// LeverageSetFailed - a silent failure here was exactly the real Copytrading incident this event type
+        /// was added to prevent).</summary>
+        LeverageSetFailed
     }
 }

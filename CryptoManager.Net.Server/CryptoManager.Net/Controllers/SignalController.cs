@@ -182,6 +182,10 @@ namespace CryptoManager.Net.Controllers
             if (ruleError != null)
                 return ApiResult<int>.Error(ruleError);
 
+            var leverageError = ValidateLeverage(request.LeverageMode, request.LeverageValue);
+            if (leverageError != null)
+                return ApiResult<int>.Error(leverageError);
+
             var child = await _accountResolver.ResolveAsync(UserId, request.ChildApiKeyId);
             if (child == null)
                 return ApiResult<int>.Error(ApiErrors.NoApiKeyConfigured);
@@ -202,7 +206,10 @@ namespace CryptoManager.Net.Controllers
                 ApprovalRequired = request.ApprovalRequired,
                 EquityGuardEnabled = request.EquityGuardEnabled,
                 EquityGuardMaxLossPct = request.EquityGuardMaxLossPct,
-                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs
+                EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs,
+                OrderType = request.OrderType,
+                LeverageMode = request.LeverageMode,
+                LeverageValue = request.LeverageValue
             };
             _dbContext.SignalLinks.Add(link);
             await _dbContext.SaveChangesAsync();
@@ -226,6 +233,10 @@ namespace CryptoManager.Net.Controllers
             if (ruleError != null)
                 return ApiResult.Error(ruleError);
 
+            var leverageError = ValidateLeverage(request.LeverageMode, request.LeverageValue);
+            if (leverageError != null)
+                return ApiResult.Error(leverageError);
+
             var before = ToLinkSnapshot(link);
 
             link.Enabled = request.Enabled;
@@ -238,6 +249,9 @@ namespace CryptoManager.Net.Controllers
             link.EquityGuardMaxLossPct = request.EquityGuardMaxLossPct;
             link.EquityGuardMaxLossAbs = request.EquityGuardMaxLossAbs;
             link.OpeningStopped = request.OpeningStopped;
+            link.OrderType = request.OrderType;
+            link.LeverageMode = request.LeverageMode;
+            link.LeverageValue = request.LeverageValue;
             await _dbContext.SaveChangesAsync();
 
             var group = await _dbContext.SignalGroups.SingleAsync(x => x.Id == id);
@@ -1006,6 +1020,15 @@ namespace CryptoManager.Net.Controllers
             return null;
         }
 
+        private static ApiError? ValidateLeverage(SignalLinkLeverageMode mode, decimal? value)
+        {
+            if (mode != SignalLinkLeverageMode.None && value == null)
+                return ApiErrors.SignalLinkLeverageValueRequired;
+            if (value != null && value <= 0)
+                return ApiErrors.InvalidSignalLinkRuleValue;
+            return null;
+        }
+
         private static ApiSignalGroup ToApiSignalGroup(SignalGroup group) => new ApiSignalGroup
         {
             Id = group.Id,
@@ -1053,13 +1076,16 @@ namespace CryptoManager.Net.Controllers
             EquityGuardMaxLossPct = link.EquityGuardMaxLossPct,
             EquityGuardMaxLossAbs = link.EquityGuardMaxLossAbs,
             OpeningStopped = link.OpeningStopped,
+            OrderType = link.OrderType,
+            LeverageMode = link.LeverageMode,
+            LeverageValue = link.LeverageValue,
             SymbolBlocks = link.SymbolBlocks.Select(x => new ApiSignalLinkSymbolBlock { Id = x.Id, Symbol = x.Symbol, PositionSide = x.PositionSide, CreatedAt = x.CreatedAt }).ToList()
         };
 
         private static object ToLinkSnapshot(SignalLink link) => new
         {
             link.ChildApiKeyId, link.Enabled, link.SizingMode, link.SizingValue, link.MaxSlDistancePct, link.DailyOpenLimit, link.ApprovalRequired,
-            link.EquityGuardEnabled, link.EquityGuardMaxLossPct, link.EquityGuardMaxLossAbs, link.OpeningStopped
+            link.EquityGuardEnabled, link.EquityGuardMaxLossPct, link.EquityGuardMaxLossAbs, link.OpeningStopped, link.OrderType, link.LeverageMode, link.LeverageValue
         };
 
         private static ApiSignalPendingApproval ToApiPendingApproval(SignalPendingApproval pending) => new ApiSignalPendingApproval

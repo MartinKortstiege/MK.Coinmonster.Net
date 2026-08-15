@@ -16,6 +16,31 @@ namespace CryptoManager.Net.Database.Models
         FromSignal
     }
 
+    /// <summary>How SignalTradeExecutor.ExecuteOpenAsync places the entry order and resolves its reference
+    /// price - Market is the default/only behavior existing links had before this field existed.</summary>
+    public enum SignalLinkOrderType
+    {
+        /// <summary>Reference price always comes from the Child's live last price - a signal-carried EntryPrice
+        /// is never used, even if the source captured one (see SignalTradeExecutor.ExecuteOpenAsync).</summary>
+        Market,
+        /// <summary>Reference price is the signal's own EntryPrice when present (falls back to live last price
+        /// otherwise) and is used as the actual Limit order price.</summary>
+        Limit
+    }
+
+    /// <summary>How SignalTradeExecutor applies leverage on a fresh Child entry - None (default) never calls
+    /// SetLeverageAsync at all, identical to every link's behavior before this field existed.</summary>
+    public enum SignalLinkLeverageMode
+    {
+        None,
+        /// <summary>Always sets LeverageValue verbatim, regardless of anything the signal itself suggests.</summary>
+        Fixed,
+        /// <summary>Mirrors CopyTradeExecutor.ResolveDesiredLeverage's rule: the signal's own suggested
+        /// leverage (Signal.Leverage) is used when present and it doesn't exceed LeverageValue; otherwise (no
+        /// suggestion, or it exceeds the cap) LeverageValue wins - never risks going over the configured cap.</summary>
+        MaxCap
+    }
+
     [Index(nameof(SignalGroupId), nameof(ChildApiKeyId), IsUnique = true)]
     public class SignalLink
     {
@@ -77,6 +102,15 @@ namespace CryptoManager.Net.Database.Models
         /// breached, or by SignalTradeExecutor when DailyOpenLimit is breached (both are one-way doors - no
         /// auto-resume, cleared manually by editing the link, same as CopyLink.CopyingStopped).</summary>
         public bool OpeningStopped { get; set; }
+
+        public SignalLinkOrderType OrderType { get; set; } = SignalLinkOrderType.Market;
+
+        public SignalLinkLeverageMode LeverageMode { get; set; } = SignalLinkLeverageMode.None;
+
+        /// <summary>Required unless LeverageMode is None (enforced in SignalController, not at the DB layer) -
+        /// the fixed leverage (Fixed mode) or the cap (MaxCap mode).</summary>
+        [Precision(9, 2)]
+        public decimal? LeverageValue { get; set; }
 
         public virtual List<SignalLinkSymbolBlock> SymbolBlocks { get; set; } = new List<SignalLinkSymbolBlock>();
     }

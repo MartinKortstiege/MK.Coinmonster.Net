@@ -47,7 +47,9 @@ namespace CryptoManager.Net.Server.Tests.Signals
                 services.AddScoped<PositionCloseNotifier>();
                 services.AddScoped<SignalTradeExecutor>();
 
-                ExchangeState = exchangeState ?? new FakeExchangeState();
+                // TG-6: OrderType.Market (the default) now always sources its reference price from
+                // GetLastPriceAsync, never from signal.EntryPrice - matches OpenSignal()'s own 50000m default.
+                ExchangeState = exchangeState ?? new FakeExchangeState { LastPrice = 50000m };
                 services.AddSingleton<IChildTradingClientFactory>(new FakeChildTradingClientFactory(ExchangeState));
 
                 var configuration = new ConfigurationBuilder().AddInMemoryCollection(configOverrides ?? new Dictionary<string, string?>()).Build();

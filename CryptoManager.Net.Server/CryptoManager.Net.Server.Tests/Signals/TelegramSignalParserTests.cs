@@ -177,6 +177,16 @@ namespace CryptoManager.Net.Server.Tests.Signals
         }
 
         [Test]
+        public void TryParseTemplate_LeveragePlaceholder_Captured()
+        {
+            var template = Template("{side} {symbol} Entry {entry} Multiplikator {leverage}x");
+            var result = TelegramSignalParser.TryParseTemplate("LONG BTCUSDT Entry 42000 Multiplikator 50x", template, TelegramNormalizationRules.None);
+
+            Assert.That(result.Matched, Is.True);
+            Assert.That(result.Leverage, Is.EqualTo(50m));
+        }
+
+        [Test]
         public void TryParseTemplate_CloseTemplateWithOnlySymbol_Matches()
         {
             var template = Template("Close {symbol}", SignalAction.Close);
@@ -414,6 +424,78 @@ namespace CryptoManager.Net.Server.Tests.Signals
             var result = TelegramSignalParser.TryParseTemplate("Ich schließe Avalanche -3%", template, TradingGroupCryptoRules);
 
             Assert.That(result.Matched, Is.False);
+        }
+
+        private static readonly TelegramNormalizationRules FallbackRules = TradingGroupCryptoRules with
+        {
+            KeywordFallbackEnabled = true,
+            CloseKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "SCHLIESSE", "CLOSE" }
+        };
+
+        [Test]
+        public void TryKeywordFallback_SingleCoinAndOpenWord_MatchesAsOpenWithCorrectSide()
+        {
+            // "BTC" only appears wrapped in punctuation ("(BTC)") - word-boundary matching still finds it,
+            // same shape as the real channel's "Bitcoin (BTC/USD)" messages.
+            var result = TelegramSignalParser.TryKeywordFallback("Hey Leute, ich KAUFE jetzt Bitcoin (BTC), sieht gut aus!", FallbackRules);
+
+            Assert.That(result.Matched, Is.True);
+            Assert.That(result.Action, Is.EqualTo(SignalAction.Open));
+            Assert.That(result.Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(result.Side, Is.EqualTo(SharedPositionSide.Long));
+            Assert.That(result.Confidence, Is.EqualTo(0.5m));
+        }
+
+        [Test]
+        public void TryKeywordFallback_SingleCoinAndCloseKeyword_MatchesAsClose()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("So Leute, ich SCHLIESSE jetzt Uniswap (UNI) mit Gewinn!", FallbackRules);
+
+            Assert.That(result.Matched, Is.True);
+            Assert.That(result.Action, Is.EqualTo(SignalAction.Close));
+            Assert.That(result.Symbol, Is.EqualTo("UNIUSDT"));
+            Assert.That(result.Side, Is.Null);
+        }
+
+        [Test]
+        public void TryKeywordFallback_TwoCoinsMentioned_NoMatch()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("Ich KAUFE Bitcoin (BTC), Ripple (XRP) sieht auch gut aus", FallbackRules);
+
+            Assert.That(result.Matched, Is.False);
+        }
+
+        [Test]
+        public void TryKeywordFallback_OpenAndCloseWordBothPresent_NoMatch()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("Ich KAUFE Bitcoin (BTC) nachdem ich Uniswap (UNI) SCHLIESSE", FallbackRules);
+
+            Assert.That(result.Matched, Is.False);
+        }
+
+        [Test]
+        public void TryKeywordFallback_NoRecognizedActionWord_NoMatch()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("Bitcoin (BTC) sieht heute stark aus, mal schauen", FallbackRules);
+
+            Assert.That(result.Matched, Is.False);
+        }
+
+        [Test]
+        public void TryKeywordFallback_NoRecognizedSymbol_NoMatch()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("Ich KAUFE gleich einen Kaffee", FallbackRules);
+
+            Assert.That(result.Matched, Is.False);
+        }
+
+        [Test]
+        public void TryKeywordFallback_BuiltInSideWordWorksWithoutSynonymConfigured()
+        {
+            var result = TelegramSignalParser.TryKeywordFallback("going LONG on Bitcoin (BTC) right now", FallbackRules);
+
+            Assert.That(result.Matched, Is.True);
+            Assert.That(result.Side, Is.EqualTo(SharedPositionSide.Long));
         }
     }
 }

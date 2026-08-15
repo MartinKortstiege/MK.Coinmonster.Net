@@ -12,7 +12,7 @@ namespace CryptoManager.Net.Signals
     /// endpoints (which need to run the exact same logic against draft/saved templates).
     ///
     /// Placeholder syntax (documented in full in doc/TELEGRAM_TEMPLATES.md):
-    /// - "{name}" - a required capture. Supported names: symbol, side, entry, tp, sl, qtyPercent, ref.
+    /// - "{name}" - a required capture. Supported names: symbol, side, entry, tp, sl, qtyPercent, leverage, ref.
     /// - "[...]" - an optional segment (literal text and/or placeholders) - the whole bracketed span either
     ///   matches together or is skipped together, giving the template author explicit control over how much
     ///   surrounding text a missing optional field takes with it (no nesting of [ ] supported).
@@ -30,8 +30,14 @@ namespace CryptoManager.Net.Signals
             ["tp"] = @"[0-9]+(?:[.,][0-9]+)?",
             ["sl"] = @"[0-9]+(?:[.,][0-9]+)?",
             ["qtyPercent"] = @"[0-9]+(?:[.,][0-9]+)?%?",
+            ["leverage"] = @"[0-9]+(?:[.,][0-9]+)?",
             ["ref"] = ".+?"
         };
+
+        /// <summary>Built-in Open-side words recognized without any configured SideSynonym - same set
+        /// NormalizeSide always checks first. Shared with TryKeywordFallback so both paths agree on what
+        /// counts as an unambiguous "this is an Open" word.</summary>
+        private static readonly string[] BuiltInSideWords = ["long", "short", "buy", "sell"];
 
         /// <summary>Tries every enabled template in `templates`, in Order, returning the first match - "erste
         /// passende Vorlage gewinnt" (AC #3). Disabled templates and templates with a structurally invalid
@@ -89,6 +95,7 @@ namespace CryptoManager.Net.Signals
             var rawTp = Captured("tp");
             var rawSl = Captured("sl");
             var rawQtyPercent = Captured("qtyPercent");
+            var rawLeverage = Captured("leverage");
             var rawRef = Captured("ref");
 
             string? symbol = rawSymbol != null ? NormalizeSymbol(rawSymbol, rules) : null;
@@ -118,6 +125,9 @@ namespace CryptoManager.Net.Signals
             if (!TryNormalizeDecimal(qtyPercentRaw, rules, IsOptional("qtyPercent"), out var qtyPercent, out var qtyFailed) && qtyFailed)
                 return TelegramParseResult.NoMatch with { TemplateName = template.Name };
 
+            if (!TryNormalizeDecimal(rawLeverage, rules, IsOptional("leverage"), out var leverage, out var leverageFailed) && leverageFailed)
+                return TelegramParseResult.NoMatch with { TemplateName = template.Name };
+
             var confidence = ComputeConfidence(byName, match);
 
             return new TelegramParseResult(
@@ -131,7 +141,49 @@ namespace CryptoManager.Net.Signals
                 Sl: sl,
                 Qty: qtyPercent != null ? new QtySpec(QtySpecMode.Percent, qtyPercent) : null,
                 Ref: rawRef?.Trim(),
-                Confidence: confidence);
+                Confidence: confidence,
+                Leverage: leverage);
+        }
+
+        /// <summary>TG-6 error tolerance: when no template matched at all, tries to still recognize an
+        /// unambiguous Open/Close intent from bare keywords - a single configured Symbol alias found in the
+        /// text (word-boundary match, case-insensitive) plus exactly one of "an Open-side word/synonym" or
+        /// "a configured Close keyword" (never both - that's a contradiction, never guessed). Deliberately
+        /// only matches against the source's own curated SymbolAliases/SideSynonyms/CloseKeywords, never a
+        /// free-form "looks like a ticker" heuristic - false positives here place real orders. Confidence is
+        /// fixed at 0.5, below ComputeConfidence's 0.7 floor for any real template hit, so this path is always
+        /// distinguishable in the journal/preview. Caller (TelegramSignalSource) only invokes this when the
+        /// source has opted in (TelegramNormalizationRules.KeywordFallbackEnabled) and TryParse already
+        /// returned no match.</summary>
+        public static TelegramParseResult TryKeywordFallback(string text, TelegramNormalizationRules rules)
+        {
+            text ??= "";
+
+            var matchedSymbols = rules.SymbolAliases
+                .Where(kv => Regex.IsMatch(text, $@"\b{Regex.Escape(kv.Key)}\b", RegexOptions.IgnoreCase))
+                .Select(kv => kv.Value.ToUpperInvariant())
+                .Distinct()
+                .ToList();
+            if (matchedSymbols.Count != 1)
+                return TelegramParseResult.NoMatch;
+
+            var openWords = BuiltInSideWords.Concat(rules.SideSynonyms.Keys);
+            var matchedSides = openWords
+                .Where(w => Regex.IsMatch(text, $@"\b{Regex.Escape(w)}\b", RegexOptions.IgnoreCase))
+                .Select(w => NormalizeSide(w, rules))
+                .Where(s => s != null)
+                .Distinct()
+                .ToList();
+            var isCloseKeywordPresent = rules.CloseKeywords.Any(k => Regex.IsMatch(text, $@"\b{Regex.Escape(k)}\b", RegexOptions.IgnoreCase));
+
+            var isOpenCandidate = matchedSides.Count == 1;
+            if (isOpenCandidate == isCloseKeywordPresent)
+                // Neither recognized, or both at once (contradictory message) - never guess.
+                return TelegramParseResult.NoMatch;
+
+            return isOpenCandidate
+                ? new TelegramParseResult(true, "Keyword fallback", SignalAction.Open, matchedSymbols[0], matchedSides[0], null, null, null, null, null, 0.5m)
+                : new TelegramParseResult(true, "Keyword fallback", SignalAction.Close, matchedSymbols[0], null, null, null, null, null, null, 0.5m);
         }
 
         /// <summary>1.0 when the template's Pattern has no optional placeholders (or all of them matched);

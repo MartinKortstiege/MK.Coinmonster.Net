@@ -187,6 +187,58 @@ namespace CryptoManager.Net.Server.Tests.Signals
             Assert.That(result.Success, Is.False);
         }
 
+        [TestCase(SignalLinkLeverageMode.Fixed)]
+        [TestCase(SignalLinkLeverageMode.MaxCap)]
+        public async Task AddLink_LeverageModeSetWithoutLeverageValue_ReturnsError(SignalLinkLeverageMode mode)
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var result = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest { ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m, LeverageMode = mode, LeverageValue = null });
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task AddLink_LeverageModeNone_NoLeverageValueRequired()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var result = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest { ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m, LeverageMode = SignalLinkLeverageMode.None, LeverageValue = null });
+
+            Assert.That(result.Success, Is.True, "None mode must not require LeverageValue");
+        }
+
+        [Test]
+        public async Task AddLink_FixedLeverageWithValue_RoundTripsThroughUpdateAndGet()
+        {
+            using var db = InMemoryTrackerContextFactory.Create();
+            var (sourceId, userId) = await SeedManualSourceAsync(db);
+            var apiKeyId = await SeedApiKeyAsync(db, userId);
+            var controller = CreateController(db, userId);
+
+            var group = await controller.AddGroupAsync(new AddSignalGroupRequest { SignalSourceId = sourceId, Name = "G" });
+            var link = await controller.AddLinkAsync(group.Data, new AddSignalLinkRequest
+            {
+                ChildApiKeyId = apiKeyId, SizingMode = SignalLinkSizingMode.FixedNotional, SizingValue = 100m,
+                OrderType = SignalLinkOrderType.Limit, LeverageMode = SignalLinkLeverageMode.Fixed, LeverageValue = 10m
+            });
+            Assert.That(link.Success, Is.True);
+
+            var details = await controller.GetGroupAsync(group.Data);
+            var savedLink = details.Data!.Links.Single(x => x.Id == link.Data);
+            Assert.That(savedLink.OrderType, Is.EqualTo(SignalLinkOrderType.Limit));
+            Assert.That(savedLink.LeverageMode, Is.EqualTo(SignalLinkLeverageMode.Fixed));
+            Assert.That(savedLink.LeverageValue, Is.EqualTo(10m));
+        }
+
         [Test]
         public async Task AddLink_DuplicateChildInSameGroup_ReturnsError()
         {

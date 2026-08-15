@@ -7,6 +7,19 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         FromSignal
     }
 
+    public enum SignalLinkOrderType
+    {
+        Market,
+        Limit
+    }
+
+    public enum SignalLinkLeverageMode
+    {
+        None,
+        Fixed,
+        MaxCap
+    }
+
     public record ApiSignalLink
     {
         public int Id { get; set; }
@@ -26,6 +39,9 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? EquityGuardMaxLossPct { get; set; }
         public decimal? EquityGuardMaxLossAbs { get; set; }
         public bool OpeningStopped { get; set; }
+        public SignalLinkOrderType OrderType { get; set; }
+        public SignalLinkLeverageMode LeverageMode { get; set; }
+        public decimal? LeverageValue { get; set; }
         public List<ApiSignalLinkSymbolBlock> SymbolBlocks { get; set; } = new();
     }
 }
