@@ -201,6 +201,12 @@ namespace CryptoManager.Net.Signals
         /// convert that into a per-template Error rather than letting it propagate.</summary>
         private static string CompilePattern(string pattern, out List<(string Name, bool Optional)> placeholders)
         {
+            // A leading/trailing newline is easy to pick up unnoticed from the Pattern textarea (Enter after
+            // the last line, or a copy-paste with a trailing blank line) and would otherwise compile to a
+            // dangling \s+ right against the ^/$ anchors - requiring whitespace the real message never has,
+            // so the template silently never matches again. Outer whitespace never carries matching intent.
+            pattern = pattern.Trim();
+
             placeholders = new List<(string, bool)>();
             var sb = new StringBuilder("^");
             CompileSegment(pattern, 0, pattern.Length, sb, placeholders, optional: false);

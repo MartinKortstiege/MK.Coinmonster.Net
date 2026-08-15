@@ -161,6 +161,22 @@ namespace CryptoManager.Net.Server.Tests.Signals
         }
 
         [Test]
+        public void TryParseTemplate_TrailingNewlineInPattern_StillMatchesMessageWithoutTrailingWhitespace()
+        {
+            var template = Template("{side} {symbol} Entry {entry}\n");
+            var result = TelegramSignalParser.TryParseTemplate("LONG BTCUSDT Entry 42000", template, TelegramNormalizationRules.None);
+            Assert.That(result.Matched, Is.True);
+        }
+
+        [Test]
+        public void TryParseTemplate_LeadingNewlineInPattern_StillMatchesMessageWithoutLeadingWhitespace()
+        {
+            var template = Template("\n{side} {symbol} Entry {entry}");
+            var result = TelegramSignalParser.TryParseTemplate("LONG BTCUSDT Entry 42000", template, TelegramNormalizationRules.None);
+            Assert.That(result.Matched, Is.True);
+        }
+
+        [Test]
         public void TryParseTemplate_CloseTemplateWithOnlySymbol_Matches()
         {
             var template = Template("Close {symbol}", SignalAction.Close);
