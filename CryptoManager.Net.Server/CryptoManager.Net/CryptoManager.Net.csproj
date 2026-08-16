@@ -8,8 +8,8 @@
     <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
          bumped by hand whenever this component (the API server) changes, shown on the About page via
          GET /system/version. -->
-    <Version>2026.8.16.0059</Version>
-    <AssemblyVersion>2026.8.16.0059</AssemblyVersion>
+    <Version>2026.8.16.1214</Version>
+    <AssemblyVersion>2026.8.16.1214</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,7 +18,7 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Monitor.OpenTelemetry.AspNetCore" Version="1.5.0" />
-    <PackageReference Include="CryptoClients.Net" Version="4.12.0" />
+    <PackageReference Include="CryptoClients.Net" Version="5.1.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.8" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.8">
       <PrivateAssets>all</PrivateAssets>

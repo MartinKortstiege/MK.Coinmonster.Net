@@ -109,7 +109,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult<IReadOnlyList<SymbolRules>>(_state.Rules.ToList());
         }
 
-        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             _state.PlaceOrderCallCount++;
             if (_state.NextPlaceShouldFail)
@@ -138,7 +138,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(order.OrderId));
         }
 
-        public Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             if (_state.NextPlaceShouldFail)
             {
@@ -204,7 +204,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<IReadOnlyList<SharedPosition>> GetPositionsAsync(CancellationToken ct)
             => Task.FromResult<IReadOnlyList<SharedPosition>>(_state.PositionsFor(_accountId).ToList());
 
-        public Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        public Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.SetPositionTpSlCallCount++;
             if (_state.NextTpSlSetShouldFail)
@@ -285,19 +285,19 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.MaxMarketOrderQuantity);
 
-        public Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             _state.SetLeverageCalls.Add((_accountId, baseAsset, quoteAsset, leverage, positionSide));
             if (_state.NextSetLeverageShouldFail)
             {
                 _state.NextSetLeverageShouldFail = false;
-                return Task.FromResult(new ExchangeWebResult<decimal>("Fake", ArgumentError.Invalid("Leverage", "Simulated leverage failure")));
+                return Task.FromResult(new HttpResult<decimal>("Fake", default, ArgumentError.Invalid("Leverage", "Simulated leverage failure")));
             }
 
             if (positionSide != null)
                 FindOrCreatePosition(baseAsset, quoteAsset, positionSide.Value).Leverage = leverage;
 
-            return Task.FromResult(new ExchangeWebResult<decimal>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, leverage, null));
+            return Task.FromResult(new HttpResult<decimal>("Fake", leverage, null));
         }
 
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
@@ -317,10 +317,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             order.Status == SharedOrderStatus.Filled ? order.Quantity : null, order.Type, order.Price, order.Quantity,
             new SharedSymbol(TradingMode.PerpetualLinear, order.BaseAsset, order.QuoteAsset));
 
-        private static ExchangeWebResult<string> Success(string orderId) =>
-            new ExchangeWebResult<string>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
+        private static HttpResult<string> Success(string orderId) =>
+            new HttpResult<string>("Fake", orderId, null);
 
-        private static ExchangeWebResult<string> Failure(Error error) => new ExchangeWebResult<string>("Fake", error);
+        private static HttpResult<string> Failure(Error error) => new HttpResult<string>("Fake", null, error);
     }
 
     public class FakeChildTradingClientFactory : IChildTradingClientFactory

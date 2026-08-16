@@ -77,7 +77,7 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public async Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
@@ -90,11 +90,11 @@ namespace CryptoManager.Net.Copytrading
                 // Same check OrdersController.PlaceOrderAsync already uses for user-placed orders.
                 decimal? price = null;
                 var orderClient = _client.GetSpotOrderClient(_account.Exchange);
-                if (orderClient != null && orderClient.PlaceSpotOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceSpotOrderRequest.Price)))
+                if (orderClient != null && orderClient.PlaceSpotOrderOptions.RequiredOptionalParameters.Any(x => x.Names.Contains(nameof(PlaceSpotOrderRequest.Price))))
                     price = referencePrice;
 
                 var result = await _client.PlaceSpotOrderAsync(_account.Exchange, new PlaceSpotOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), price, null, clientOrderId), ct);
-                return result.As(result.Data?.Id!);
+                return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
             }
             else if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
             {
@@ -123,13 +123,13 @@ namespace CryptoManager.Net.Copytrading
                 var nativeResult = await _client.Bybit.V5Api.Trading.PlaceOrderAsync(Category.Linear, bybitSymbol, bybitSide, NewOrderType.Market, quantity,
                     positionIdx: positionIdx, reduceOnly: reduceOnly, clientOrderId: clientOrderId,
                     slippageToleranceType: SlippageToleranceType.Percentage, slippageTolerance: slippageTolerancePct ?? 5m, ct: ct);
-                return nativeResult.AsExchangeResult<string>(_account.Exchange, _tradingMode, nativeResult.Data?.OrderId!);
+                return new HttpResult<string>(nativeResult.Exchange, nativeResult.Data?.OrderId!, nativeResult.Error);
             }
             else
             {
                 decimal? futuresPrice = null;
                 var futuresOrderClient = _client.GetFuturesOrderClient(_tradingMode, _account.Exchange);
-                if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceFuturesOrderRequest.Price)))
+                if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Names.Contains(nameof(PlaceFuturesOrderRequest.Price))))
                     futuresPrice = referencePrice;
 
                 // PositionSide is "Required when in hedge mode, ignored in one-way mode" (SharedApis' own
@@ -163,15 +163,15 @@ namespace CryptoManager.Net.Copytrading
                     result = await _client.PlaceFuturesOrderAsync(_account.Exchange, request, ct);
                 }
 
-                return result.As(result.Data?.Id!);
+                return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
-            return result.As(result.Data?.Id!);
+            return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
         }
 
         public async Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
@@ -328,7 +328,7 @@ namespace CryptoManager.Net.Copytrading
             PositionSide = x.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long
         };
 
-        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var request = new SetTpSlRequest(symbol, positionSide, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, triggerPrice, BuildFuturesExchangeParameters(_account.Exchange))
@@ -336,19 +336,19 @@ namespace CryptoManager.Net.Copytrading
                 PositionMode = positionMode
             };
             var result = await _client.SetFuturesTpSlAsync(_account.Exchange, request, ct);
-            return result.As(result.Data?.Id ?? string.Empty);
+            return new HttpResult<string>(result.Exchange, result.Data?.Id ?? string.Empty, result.Error);
         }
 
         /// <summary>Generic CryptoExchange.Net.SharedApis.ILeverageRestClient path - both Bybit and Bitget
         /// implement it (confirmed via reflection against CryptoExchange.Net 11.2.1: Bybit.Net's
         /// BybitRestClientApi and Bitget.Net's BitgetRestClientFuturesApi), no exchange-specific bypass needed
         /// unlike GetPositionModeAsync's documented upstream bug.</summary>
-        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var request = new SetLeverageRequest(symbol, leverage, positionSide, exchangeParameters: BuildFuturesExchangeParameters(_account.Exchange));
             var result = await _client.SetLeverageAsync(_account.Exchange, request, ct);
-            return result.As(result.Data?.Leverage ?? leverage);
+            return new HttpResult<decimal>(result.Exchange, result.Data?.Leverage ?? leverage, result.Error);
         }
 
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)

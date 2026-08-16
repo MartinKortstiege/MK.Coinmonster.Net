@@ -2,6 +2,7 @@
 using Bitunix.Net.Clients;
 using CryptoClients.Net;
 using CryptoClients.Net.Interfaces;
+using CryptoClients.Net.Models;
 using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.Objects.Errors;
 using CryptoExchange.Net.SharedApis;
@@ -132,7 +133,7 @@ namespace CryptoManager.Net.Controllers
 
             var environments = new Dictionary<string, string?> { { existingKey.Exchange, existingKey.Environment } };
             var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
-            client.SetApiCredentials(existingKey.Exchange, existingKey.Key, existingKey.Secret, existingKey.Pass);
+            client.SetApiCredentials(ExchangeCredentials.CreateFrom(existingKey.Exchange, ExchangeCredentials.CreateCredentialsForExchange(existingKey.Exchange, new DynamicCredentials(TradingMode.Spot, existingKey.Key, existingKey.Secret, existingKey.Pass))));
 
             var balanceClient = client.GetBalancesClient(TradingMode.Spot, existingKey.Exchange);
             if (balanceClient == null)
@@ -195,14 +196,25 @@ namespace CryptoManager.Net.Controllers
             var client = new ExchangeRestClient(options => options.ApiEnvironments = new Dictionary<string, string?> { { exchange, environment } });
             try
             {
-                client.SetApiCredentials(exchange, apiKey, apiSecret, apiPass);
+                // The removed SetApiCredentials(string, string, string, string?) overload used to validate
+                // eagerly and throw ArgumentException("apiPass") for a missing required passphrase before ever
+                // touching the network - ExchangeCredentials.CreateCredentialsForExchange no longer does this
+                // (confirmed live: it happily builds credentials with an empty passphrase for Bitget, deferring
+                // to the exchange's own auth failure instead), so that same check is replicated explicitly here
+                // via GetDynamicCredentialInfo (Param2 is always the passphrase slot for every exchange that has
+                // one) to keep the specific PassphraseRequired error instead of a generic "Invalid credentials".
+                var credentialInfo = ExchangeCredentials.GetDynamicCredentialInfo(TradingMode.Spot, exchange);
+                if (credentialInfo.Param2Required && string.IsNullOrEmpty(apiPass))
+                {
+                    _logger.LogWarning("Validate failed for user {User} exchange {Exchange}: missing required passphrase", UserId, exchange);
+                    return ApiResult<bool>.Error(ApiErrors.PassphraseRequired);
+                }
+
+                client.SetApiCredentials(ExchangeCredentials.CreateFrom(exchange, ExchangeCredentials.CreateCredentialsForExchange(exchange, new DynamicCredentials(TradingMode.Spot, apiKey, apiSecret, apiPass))));
             }
             catch (ArgumentException aex)
             {
                 _logger.LogWarning(aex, "Validate failed for user {User} exchange {Exchange}: invalid argument {ParamName}", UserId, exchange, aex.ParamName);
-                if (aex.ParamName == "apiPass")
-                    return ApiResult<bool>.Error(ApiErrors.PassphraseRequired);
-
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
             catch (Exception ex)
