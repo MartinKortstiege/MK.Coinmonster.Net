@@ -56,6 +56,34 @@ namespace CryptoManager.Net.Copytrading
         public static bool IsBetterPrice(decimal candidate, decimal reference, SharedPositionSide side) =>
             side == SharedPositionSide.Short ? candidate > reference : candidate < reference;
 
+        /// <summary>Direction-aware "is this price no worse than `toleratedWorsePct` off the reference" -
+        /// generalizes IsBetterPrice (toleratedWorsePct=0 accepts an equal price too, everything strictly
+        /// better still passes; a positive tolerance additionally accepts a price up to that percentage worse).
+        /// Long: reference*(1+tolerance) is the worst acceptable candidate. Short: reference*(1-tolerance).</summary>
+        private static bool IsWithinTolerance(decimal candidate, decimal reference, SharedPositionSide side, decimal toleratedWorsePct) =>
+            side == SharedPositionSide.Short
+                ? candidate >= reference * (1 - toleratedWorsePct / 100m)
+                : candidate <= reference * (1 + toleratedWorsePct / 100m);
+
+        /// <summary>Age-based relaxation of IsAutomaticRecoveryFavorable's price bar: linearly ramps from 0%
+        /// tolerance right when a link is first flagged out of sync up to `maxTolerancePct` over
+        /// `rampDuration`, capped at `maxTolerancePct` beyond that - a link stuck waiting for a price that may
+        /// never come back eventually gets a real chance to recover instead of waiting forever. `since=null`
+        /// (RequiresManualSync currently false, or not yet re-flagged since the last EF migration) and a
+        /// non-positive elapsed time (clock drift, or the flag was *just* set) both yield 0% - identical to
+        /// today's behavior before this tolerance existed.</summary>
+        public static decimal ComputeAutoRecoveryTolerancePct(DateTime? requiresManualSyncSince, DateTime now, decimal maxTolerancePct, TimeSpan rampDuration)
+        {
+            if (requiresManualSyncSince == null || maxTolerancePct <= 0m || rampDuration <= TimeSpan.Zero)
+                return 0m;
+
+            var elapsedHours = (decimal)(now - requiresManualSyncSince.Value).TotalHours;
+            if (elapsedHours <= 0m)
+                return 0m;
+
+            return Math.Min(maxTolerancePct, maxTolerancePct * elapsedHours / (decimal)rampDuration.TotalHours);
+        }
+
         /// <summary>
         /// CopyLinkRecoveryMode.Automatic's price-improvement rule (see that enum's doc comment) - shared by
         /// CopyTradeExecutor.EvaluateAutomaticRecoveryAsync (reacting to a live Master entry-fill event,
@@ -63,11 +91,13 @@ namespace CryptoManager.Net.Copytrading
         /// re-checking a divergence discovered via position polling - no live fill price to react to there,
         /// a live ticker price is used as candidatePrice instead). Never enlarges into a worse average -
         /// returns false (not favorable) whenever there isn't enough information to be sure.
+        /// `toleratedWorsePct` (see ComputeAutoRecoveryTolerancePct) defaults to 0 - a price that's exactly
+        /// as good as the reference, but never worse, unless the caller explicitly allows some slack.
         /// </summary>
-        public static bool IsAutomaticRecoveryFavorable(decimal candidatePrice, decimal masterQty, decimal factor, decimal? masterAveragePrice, SharedPosition? childPosition, SharedPositionSide side)
+        public static bool IsAutomaticRecoveryFavorable(decimal candidatePrice, decimal masterQty, decimal factor, decimal? masterAveragePrice, SharedPosition? childPosition, SharedPositionSide side, decimal toleratedWorsePct = 0m)
         {
             if (childPosition == null || childPosition.PositionSize == 0)
-                return masterAveragePrice is > 0 && IsBetterPrice(candidatePrice, masterAveragePrice.Value, side);
+                return masterAveragePrice is > 0 && IsWithinTolerance(candidatePrice, masterAveragePrice.Value, side, toleratedWorsePct);
 
             if (childPosition.AverageOpenPrice is not > 0)
                 return false;
@@ -78,7 +108,7 @@ namespace CryptoManager.Net.Copytrading
                 return false; // Already at or above target size - nothing to catch up
 
             var blendedAvg = (childPosition.PositionSize * childPosition.AverageOpenPrice.Value + gapQty * candidatePrice) / (childPosition.PositionSize + gapQty);
-            return IsBetterPrice(blendedAvg, childPosition.AverageOpenPrice.Value, side);
+            return IsWithinTolerance(blendedAvg, childPosition.AverageOpenPrice.Value, side, toleratedWorsePct);
         }
     }
 }

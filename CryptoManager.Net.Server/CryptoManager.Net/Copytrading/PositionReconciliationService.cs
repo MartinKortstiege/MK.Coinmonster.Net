@@ -75,6 +75,11 @@ namespace CryptoManager.Net.Copytrading
 
         private const int OrphanConfirmSweepsRequired = 3;
 
+        // CopySyncCalculator.ComputeAutoRecoveryTolerancePct's inputs - read once at startup like _interval
+        // above, same convention as every other Copytrading:* config value in this class.
+        private readonly decimal _autoRecoveryMaxTolerancePct;
+        private readonly TimeSpan _autoRecoveryToleranceRamp;
+
         public PositionReconciliationService(
             ILogger<PositionReconciliationService> logger,
             IConfiguration configuration,
@@ -93,7 +98,14 @@ namespace CryptoManager.Net.Copytrading
             _heartbeatTracker = heartbeatTracker;
             _volumeCalculator = volumeCalculator;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReconciliationIntervalSeconds") ?? 15);
+            _autoRecoveryMaxTolerancePct = configuration.GetValue<decimal?>("Copytrading:AutoRecoveryMaxTolerancePct") ?? 2.0m;
+            _autoRecoveryToleranceRamp = TimeSpan.FromHours(configuration.GetValue<double?>("Copytrading:AutoRecoveryToleranceRampHours") ?? 24.0);
         }
+
+        /// <summary>Thin wrapper around CopySyncCalculator.ComputeAutoRecoveryTolerancePct binding this
+        /// service's own configured max/ramp - see that method's doc comment for the actual ramp shape.</summary>
+        private decimal ComputeConfiguredAutoRecoveryTolerancePct(DateTime? requiresManualSyncSince)
+            => CopySyncCalculator.ComputeAutoRecoveryTolerancePct(requiresManualSyncSince, DateTime.UtcNow, _autoRecoveryMaxTolerancePct, _autoRecoveryToleranceRamp);
 
         public void RequestReconciliation() => _triggerChannel.Writer.TryWrite(true);
 
@@ -596,10 +608,11 @@ namespace CryptoManager.Net.Copytrading
                 if (livePrice is not > 0)
                     continue;
 
-                if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(livePrice.Value, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, side))
+                var tolerancePct = ComputeConfiguredAutoRecoveryTolerancePct(link.RequiresManualSyncSince);
+                if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(livePrice.Value, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, side, tolerancePct))
                     continue;
 
-                _logger.LogInformation("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - opportunistic automatic recovery favorable at live price {Price}, publishing synthetic entry event", group.Id, link.Id, symbol, side, livePrice.Value);
+                _logger.LogInformation("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - opportunistic automatic recovery favorable at live price {Price} (tolerance {TolerancePct}%), publishing synthetic entry event", group.Id, link.Id, symbol, side, livePrice.Value, tolerancePct);
 
                 var evt = new MasterEvent
                 {
@@ -627,6 +640,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
 
             trackedLink.RequiresManualSync = value;
+            trackedLink.RequiresManualSyncSince = value ? DateTime.UtcNow : null;
             await db.SaveChangesAsync(ct);
             _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} RequiresManualSync changed to {Value}", group.Id, link.Id, value);
 

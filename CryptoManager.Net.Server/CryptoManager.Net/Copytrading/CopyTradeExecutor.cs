@@ -181,7 +181,11 @@ namespace CryptoManager.Net.Copytrading
                 {
                     trade.Status = CopyTradeStatus.Rejected;
                     trade.RejectReasonCode = "AutoRecoverySynced";
-                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    // Recomputed rather than threaded through EvaluateAutomaticRecoveryAsync's return value -
+                    // a pure function of link.RequiresManualSyncSince/now, a few milliseconds of drift between
+                    // the gate's own check and this journal write doesn't matter for an audit-trail field.
+                    var toleratedWorsePctUsed = ComputeConfiguredAutoRecoveryTolerancePct(link);
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode, ToleratedWorsePctUsed = toleratedWorsePctUsed }, ct);
                     await _dbContext.SaveChangesAsync(ct);
                     return;
                 }
@@ -991,7 +995,11 @@ namespace CryptoManager.Net.Copytrading
                 {
                     trade.Status = CopyTradeStatus.Rejected;
                     trade.RejectReasonCode = "AutoRecoverySynced";
-                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    // Recomputed rather than threaded through EvaluateAutomaticRecoveryAsync's return value -
+                    // a pure function of link.RequiresManualSyncSince/now, a few milliseconds of drift between
+                    // the gate's own check and this journal write doesn't matter for an audit-trail field.
+                    var toleratedWorsePctUsed = ComputeConfiguredAutoRecoveryTolerancePct(link);
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode, ToleratedWorsePctUsed = toleratedWorsePctUsed }, ct);
                     await _dbContext.SaveChangesAsync(ct);
                     return;
                 }
@@ -1376,12 +1384,23 @@ namespace CryptoManager.Net.Copytrading
             var childPositions = await childClient.GetPositionsAsync(ct);
             var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
 
-            if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(evt.Price, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, evt.PositionSide))
+            var tolerancePct = ComputeConfiguredAutoRecoveryTolerancePct(link);
+            if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(evt.Price, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, evt.PositionSide, tolerancePct))
                 return false;
 
             await SyncChildToMasterAsync(group.Id, link.Id, evt.Symbol, evt.PositionSide, isAutomatic: true, ct);
             return true;
         }
+
+        /// <summary>CopySyncCalculator.ComputeAutoRecoveryTolerancePct bound to this link's own
+        /// RequiresManualSyncSince and the Copytrading:AutoRecoveryMaxTolerancePct/AutoRecoveryToleranceRampHours
+        /// config - shared between EvaluateAutomaticRecoveryAsync's own gate and the two call sites that log
+        /// it into the AutoRecoverySynced journal entry for auditability (see that entry's own comment).</summary>
+        private decimal ComputeConfiguredAutoRecoveryTolerancePct(CopyLink link)
+            => CopySyncCalculator.ComputeAutoRecoveryTolerancePct(
+                link.RequiresManualSyncSince, DateTime.UtcNow,
+                _configuration.GetValue<decimal?>("Copytrading:AutoRecoveryMaxTolerancePct") ?? 2.0m,
+                TimeSpan.FromHours(_configuration.GetValue<double?>("Copytrading:AutoRecoveryToleranceRampHours") ?? 24.0));
 
         /// <summary>
         /// Brings the Child's live position for (link, symbol, side) to Master*Factor via a real delta order

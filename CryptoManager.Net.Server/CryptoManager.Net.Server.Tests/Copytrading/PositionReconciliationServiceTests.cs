@@ -1167,11 +1167,13 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
             fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // 50% short of Master*Factor(1.0)
 
+            var beforeCall = DateTime.UtcNow;
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
             using var verifyDb = fixture.CreateDbContext();
             var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.True);
+            Assert.That(link.RequiresManualSyncSince, Is.Not.Null.And.GreaterThanOrEqualTo(beforeCall), "Since must be stamped the moment the flag is set, feeding ComputeAutoRecoveryTolerancePct");
         }
 
         [Test]
@@ -1206,6 +1208,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
                 childAccountId = seededLink.ChildAccountId;
                 seededLink.RequiresManualSync = true;
+                seededLink.RequiresManualSyncSince = DateTime.UtcNow.AddHours(-5);
                 await db.SaveChangesAsync();
             }
 
@@ -1217,6 +1220,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var verifyDb = fixture.CreateDbContext();
             var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.False);
+            Assert.That(link.RequiresManualSyncSince, Is.Null, "clearing the flag must also clear Since, so a future re-flag starts the tolerance ramp fresh");
         }
 
         [Test]
@@ -1419,6 +1423,42 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
             using var verifyDb = fixture.CreateDbContext();
             Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True); // still flagged, just no event published
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_AutomaticModeOldGap_PriceWithinAgeBasedTolerance_PublishesSyntheticEntryEvent()
+        {
+            // Same shape as ...AtUnfavorablePrice_PublishesNothing above, except this link has already been
+            // stuck at RequiresManualSync for well past the default 24h ramp - full default tolerance (2%)
+            // applies, and a live price only slightly worse than the Child's own current average must now be
+            // accepted instead of waiting indefinitely for a price that may never come back (the exact
+            // JTOUSDT/NOTUSDT live symptom this feature exists for).
+            using var fixture = new Fixture();
+            int groupId, linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (groupId, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+                childAccountId = seededLink.ChildAccountId;
+                seededLink.RequiresManualSync = true;
+                seededLink.RequiresManualSyncSince = DateTime.UtcNow.AddHours(-30);
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 52000m));
+            // gap = 1.0 @ live price 53500 -> blended = (1.0*52000 + 1.0*53500) / 2.0 = 52750, ~1.44% worse
+            // than 52000 - would be rejected at 0% tolerance (see the sibling unfavorable-price test), but is
+            // within the fully-ramped 2% default tolerance for a link stuck this long.
+            fixture.ExchangeState.LastPrice = 53500m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var item), Is.True);
+            var evt = item!.Data.Single();
+            Assert.That(evt.Type, Is.EqualTo(MasterEventType.EntryFilled));
+            Assert.That(evt.GroupId, Is.EqualTo(groupId));
+            Assert.That(evt.Price, Is.EqualTo(53500m));
         }
 
         [Test]

@@ -204,6 +204,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<bool>("RequiresManualSync")
                         .HasColumnType("bit");
 
+                    b.Property<DateTime?>("RequiresManualSyncSince")
+                        .HasColumnType("datetime2");
+
                     b.Property<decimal?>("TrailingSlPct")
                         .HasPrecision(9, 4)
                         .HasColumnType("decimal(9,4)");
