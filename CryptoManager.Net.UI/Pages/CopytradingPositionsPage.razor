@@ -7,6 +7,7 @@
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @inject NavigationManager NavigationManager
+@inject IJSRuntime JS
 @using CryptoManager.Net.UI.Authorization
 @using CryptoManager.Net.UI.Components.Copytrading
 @using CryptoManager.Net.UI.Models.ApiModels.Response
@@ -185,10 +186,13 @@
                     }
                 </MudTd>
                 <MudTd DataLabel="Symbol">
-                    <MudStack Spacing="0">
-                        <MudText Typo="Typo.body2">@context.Data.Symbol</MudText>
-                        <MudText Typo="Typo.caption" Color="@SideColor(context.Data.PositionSide)">@context.Data.PositionSide @(context.Data.MasterLeverage != null ? $"{context.Data.MasterLeverage}x" : "") @context.Data.MasterMarginMode</MudText>
-                    </MudStack>
+                    <span class="@(ChildExchange != null ? "cursor-pointer" : "")" style="display:inline-block"
+                          @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                        <MudStack Spacing="0">
+                            <MudText Typo="Typo.body2">@context.Data.Symbol</MudText>
+                            <MudText Typo="Typo.caption" Color="@SideColor(context.Data.PositionSide)">@context.Data.PositionSide @(context.Data.MasterLeverage != null ? $"{context.Data.MasterLeverage}x" : "") @context.Data.MasterMarginMode</MudText>
+                        </MudStack>
+                    </span>
                 </MudTd>
                 <MudTd DataLabel="Quantity">
                     <MudText Typo="Typo.body2">@context.Data.MasterQty.ToString("0.########")</MudText>
@@ -282,7 +286,7 @@
             <MudTabPanel Text="Orderhistory">
                 @if (_selectedChildAccountId != null)
                 {
-                    <CopyGroupOrderHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 2)" />
+                    <CopyGroupOrderHistoryTable GroupId="GroupId" ChildAccountId="_selectedChildAccountId" Active="@(_activeTabIndex == 2)" Exchange="@(SelectedLink?.ChildAccountExchange ?? _group?.MasterAccountExchange)" />
                 }
             </MudTabPanel>
         </MudTabs>
@@ -422,6 +426,22 @@ else if (_connectionIssues)
         _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId)?.OutOfSyncRecoveryMode ?? CopyLinkRecoveryMode.Manual;
 
     private ApiCopyLink? SelectedLink => _group?.Links.FirstOrDefault(x => x.ChildAccountId == _selectedChildAccountId);
+
+    // The chart/exchange link always targets the Child's own exchange (where the position actually lives),
+    // falling back to the Master's exchange only while the group itself hasn't loaded yet.
+    private string? ChildExchange => SelectedLink?.ChildAccountExchange ?? _group?.MasterAccountExchange;
+
+    private async Task OnSymbolClick(PositionRow row)
+    {
+        if (ChildExchange != null)
+            await ExternalTradingLinks.OpenTradingViewAsync(JS, ChildExchange, row.Data.Symbol);
+    }
+
+    private async Task OnSymbolRightClick(PositionRow row)
+    {
+        if (ChildExchange != null)
+            await ExternalTradingLinks.OpenExchangeAsync(JS, ChildExchange, row.Data.Symbol);
+    }
 
     private Color StatusColor(bool isInSync) => isInSync
         ? Color.Success

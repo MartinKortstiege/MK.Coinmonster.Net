@@ -63,10 +63,10 @@
                 <FuturesPositionsTable ApiKeyId="ApiKeyId" Active="true" CountChanged="@(count => _positionsCount = count)" />
             </MudTabPanel>
             <MudTabPanel Text="P&amp;L">
-                <FuturesTradeTable ApiKeyId="ApiKeyId" Active="true" IncludeOpen="false" />
+                <FuturesTradeTable ApiKeyId="ApiKeyId" Active="true" IncludeOpen="false" Exchange="@_account?.Exchange" />
             </MudTabPanel>
             <MudTabPanel Text="Orderhistory">
-                <FuturesTradeTable ApiKeyId="ApiKeyId" Active="true" IncludeOpen="true" />
+                <FuturesTradeTable ApiKeyId="ApiKeyId" Active="true" IncludeOpen="true" Exchange="@_account?.Exchange" />
             </MudTabPanel>
         </MudTabs>
     </MudPaper>

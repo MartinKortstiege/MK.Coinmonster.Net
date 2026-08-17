@@ -63,10 +63,10 @@
                 <FuturesPositionsTable ApiKeyIds="_apiKeyIds" Active="true" CountChanged="@(count => _positionsCount = count)" />
             </MudTabPanel>
             <MudTabPanel Text="P&amp;L">
-                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="false" />
+                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="false" ApiKeyIdToExchange="_apiKeyIdToExchange" />
             </MudTabPanel>
             <MudTabPanel Text="Orderhistory">
-                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="true" />
+                <FuturesTradeTable Environment="@Environment" Active="true" IncludeOpen="true" ApiKeyIdToExchange="_apiKeyIdToExchange" />
             </MudTabPanel>
         </MudTabs>
     </MudPaper>
@@ -106,6 +106,7 @@ else if (_connectionIssues)
     // never mixes Live and Demo accounts together.
     private List<ApiFuturesAccountSummary> _groupAccounts = new();
     private List<int> _apiKeyIds = new();
+    private Dictionary<int, string> _apiKeyIdToExchange = new();
 
     private bool _showStats = true;
     private string _title => $"Gesamt ({(IsLive(Environment) ? "Live" : "Demo")})";
@@ -128,6 +129,7 @@ else if (_connectionIssues)
             {
                 _groupAccounts = data.Where(x => IsLive(x.Environment) == IsLive(Environment)).ToList();
                 _apiKeyIds = _groupAccounts.Select(x => x.ApiKeyId).ToList();
+                _apiKeyIdToExchange = _groupAccounts.ToDictionary(x => x.ApiKeyId, x => x.Exchange);
                 _connectionIssues = false;
                 _loaded = true;
                 return Task.CompletedTask;

@@ -1,6 +1,7 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @inject FuturesService FuturesService
+@inject IJSRuntime JS
 
 <MudTable T="ApiFuturePosition" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
           FixedHeader="true" Height="calc(100vh - 380px)">
@@ -22,7 +23,9 @@
         {
             <MudTd DataLabel="Account">@context.ApiKeyName</MudTd>
         }
-        <MudTd DataLabel="Symbol">@context.PositionId</MudTd>
+        <MudTd DataLabel="Symbol">
+            <span class="cursor-pointer" @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">@context.PositionId</span>
+        </MudTd>
         <MudTd DataLabel="Side">
             <MudChip T="string" Color="@(context.PositionSide == "Long" ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">@context.PositionSide</MudChip>
         </MudTd>
@@ -54,6 +57,12 @@
     [Parameter] public List<int>? ApiKeyIds { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public EventCallback<int> CountChanged { get; set; }
+
+    // Left click opens the symbol in a TradingView Superchart tab, right click opens it on the exchange
+    // itself (e.g. bitget.com) - both reuse the same named browser tab across clicks so an already
+    // logged-in session isn't lost, see ExternalTradingLinks.
+    private async Task OnSymbolClick(ApiFuturePosition row) => await ExternalTradingLinks.OpenTradingViewAsync(JS, row.Exchange, row.PositionId);
+    private async Task OnSymbolRightClick(ApiFuturePosition row) => await ExternalTradingLinks.OpenExchangeAsync(JS, row.Exchange, row.PositionId);
 
     private List<ApiFuturePosition> _rows = new();
     private bool _loading;
