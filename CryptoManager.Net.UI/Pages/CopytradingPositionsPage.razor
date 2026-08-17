@@ -733,6 +733,12 @@ else if (_connectionIssues)
         {
             await StreamService.UnsubscribeToTickerAsync(symbolId);
             _rowsBySymbolId.Remove(symbolId);
+            // Bug fix: without this, a symbol that later reappears (position reopened, or child account
+            // switched back to) never gets re-subscribed below - _subscribedSymbolIds.Contains(symbolId)
+            // would still be true from before, even though the server-side subscription was just torn down
+            // above. The row then silently stops receiving live ticks and its PnL freezes at whatever the
+            // last snapshot was, with no visible error.
+            _subscribedSymbolIds.Remove(symbolId);
         }
 
         // Reset every symbol still in view so stale row references (from before this reload) don't keep

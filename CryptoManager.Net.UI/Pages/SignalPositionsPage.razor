@@ -307,6 +307,9 @@ else if (_connectionIssues)
         {
             await StreamService.UnsubscribeToTickerAsync(symbolId);
             _rowsBySymbolId.Remove(symbolId);
+            // Bug fix: without this, a symbol that later reappears never gets re-subscribed below - see
+            // CopytradingPositionsPage.ResubscribeTickersAsync's identical fix for the full explanation.
+            _subscribedSymbolIds.Remove(symbolId);
         }
 
         foreach (var symbolId in desiredSymbolIds)
