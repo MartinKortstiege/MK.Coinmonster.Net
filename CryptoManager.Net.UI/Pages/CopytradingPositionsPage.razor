@@ -123,11 +123,11 @@
                         }
                     </MudLink>
                 </MudTh>
-                <MudTh>Quantity</MudTh>
+                <MudTh>Entry</MudTh>
                 <MudTh>
-                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Value))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
-                        Value
-                        @if (_sortField == SortField.Value)
+                    <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.Cost))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
+                        Cost
+                        @if (_sortField == SortField.Cost)
                         {
                             <MudIcon Icon="@(_sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" Size="Size.Small" />
                         }
@@ -150,8 +150,8 @@
                         </MudTooltip>
                     </MudStack>
                 </MudTh>
-                <MudTh>Child qty</MudTh>
-                <MudTh>Child value</MudTh>
+                <MudTh>Child entry</MudTh>
+                <MudTh>Child cost</MudTh>
                 <MudTh>Child TP/SL</MudTh>
                 <MudTh>
                     <MudLink Underline="Underline.None" Color="Color.Inherit" OnClick="@(() => SetSort(SortField.ChildPnl))" Style="cursor:pointer; display:flex; align-items:center; gap:4px;">
@@ -194,11 +194,11 @@
                         </MudStack>
                     </span>
                 </MudTd>
-                <MudTd DataLabel="Quantity">
-                    <MudText Typo="Typo.body2">@context.Data.MasterQty.ToString("0.########")</MudText>
+                <MudTd DataLabel="Entry">
+                    <MudText Typo="Typo.body2">@(Formatters.FormatPrice(context.Data.MasterEntryPrice)?.ToString() ?? "-")</MudText>
                 </MudTd>
-                <MudTd DataLabel="Value">
-                    <MudText Typo="Typo.body2">@FormatMoney(context.MasterValue) @context.Data.QuoteAsset</MudText>
+                <MudTd DataLabel="Cost">
+                    <MudText Typo="Typo.body2">@FormatMoney(context.MasterCost) @context.Data.QuoteAsset</MudText>
                 </MudTd>
                 <MudTd DataLabel="TP/SL">
                     <MudStack Spacing="0">
@@ -212,11 +212,11 @@
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(context.MasterPnlPct)</MudText>
                     </MudStack>
                 </MudTd>
-                <MudTd DataLabel="Child qty">
-                    <MudText Typo="Typo.body2">@context.Data.ChildQty.ToString("0.########")</MudText>
+                <MudTd DataLabel="Child entry">
+                    <MudText Typo="Typo.body2">@(Formatters.FormatPrice(context.Data.ChildEntryPrice)?.ToString() ?? "-")</MudText>
                 </MudTd>
-                <MudTd DataLabel="Child value">
-                    <MudText Typo="Typo.body2">@FormatMoney(context.ChildValue)</MudText>
+                <MudTd DataLabel="Child cost">
+                    <MudText Typo="Typo.body2">@FormatMoney(context.ChildCost)</MudText>
                 </MudTd>
                 <MudTd DataLabel="Child TP/SL">
                     <MudStack Spacing="0">
@@ -357,11 +357,17 @@ else if (_connectionIssues)
 
         private decimal? DisplayPrice => LivePrice ?? Data.MasterEntryPrice ?? Data.ChildEntryPrice;
 
+        // Value = live mark-to-market notional (moves with the ticker) - still computed and kept here even
+        // though the table no longer renders it, so it stays available if the columns become configurable.
         public decimal MasterValue => Data.MasterQty * (DisplayPrice ?? 0m);
+        // Cost = notional at entry (fixed reference point, doesn't move with price) - what the "Cost" column
+        // actually shows now instead of Value.
+        public decimal MasterCost => Data.MasterQty * (Data.MasterEntryPrice ?? 0m);
         public decimal? MasterPnl => LivePrice != null && Data.MasterEntryPrice != null ? (LivePrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
         public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0 ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
 
         public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
+        public decimal ChildCost => Data.ChildQty * (Data.ChildEntryPrice ?? 0m);
         public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
         public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
 
@@ -401,7 +407,7 @@ else if (_connectionIssues)
     private readonly Dictionary<string, List<PositionRow>> _rowsBySymbolId = new();
     private List<BreadcrumbItem> _breadcrumbs = new();
 
-    private enum SortField { Symbol, Value, Pnl, ChildPnl }
+    private enum SortField { Symbol, Cost, Pnl, ChildPnl }
 
     private string _symbolFilter = "";
     private SortField _sortField = SortField.Symbol;
@@ -493,9 +499,9 @@ else if (_connectionIssues)
                 SortField.Symbol => _sortDescending
                     ? ordered.ThenByDescending(x => x.Data.Symbol).ThenBy(SideSortKey)
                     : ordered.ThenBy(x => x.Data.Symbol).ThenBy(SideSortKey),
-                SortField.Value => _sortDescending
-                    ? ordered.ThenByDescending(x => x.MasterValue)
-                    : ordered.ThenBy(x => x.MasterValue),
+                SortField.Cost => _sortDescending
+                    ? ordered.ThenByDescending(x => x.MasterCost)
+                    : ordered.ThenBy(x => x.MasterCost),
                 SortField.Pnl => _sortDescending
                     ? ordered.ThenByDescending(PnlSortKey)
                     : ordered.ThenBy(PnlSortKey),
@@ -534,6 +540,8 @@ else if (_connectionIssues)
             _renderPending = false;
             await InvokeAsync(StateHasChanged);
         }, null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+
+        StreamService.OnStatusChanged += OnStreamStatusChanged;
     }
 
     protected override async Task OnParametersSetAsync()
@@ -753,10 +761,33 @@ else if (_connectionIssues)
 
             if (toRemove.Contains(symbolId) || !_subscribedSymbolIds.Contains(symbolId))
             {
-                _subscribedSymbolIds.Add(symbolId);
-                await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+                // Bug fix: this used to add to _subscribedSymbolIds unconditionally, before the subscribe
+                // call even completed. If the very first subscribe attempt raced the websocket still
+                // connecting (plausible right after login/page load - StreamService.Start() and this page's
+                // own LoadPositionsAsync fire independently) the send fails, StreamService never registers a
+                // real subscription for it, but the symbol was already marked "subscribed" here - so it was
+                // silently never retried again for the lifetime of the page, and that row's price (and PnL)
+                // just stayed frozen with no visible error. Only marking it subscribed on actual success lets
+                // a later ResubscribeTickersAsync call (Refresh button, child switch, or the reconnect
+                // handler below) retry it.
+                var subResult = await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+                if (subResult.Success)
+                    _subscribedSymbolIds.Add(symbolId);
             }
         }
+    }
+
+    // Self-heals the race above without waiting for the user to notice and click Refresh: whenever the
+    // websocket (re)connects - including the very first connect, which is exactly when the race is most
+    // likely - re-run ResubscribeTickersAsync so any symbol that isn't actually subscribed yet gets retried.
+    // Already-subscribed symbols are cheap no-ops here (the loop above skips them).
+    private async void OnStreamStatusChanged()
+    {
+        if (!StreamService.Connected || _group == null || _selectedChildAccountId == null)
+            return;
+
+        var exchange = SelectedLink?.ChildAccountExchange ?? _group.MasterAccountExchange;
+        await InvokeAsync(() => ResubscribeTickersAsync(exchange));
     }
 
     private readonly HashSet<string> _subscribedSymbolIds = new();
@@ -1005,6 +1036,7 @@ else if (_connectionIssues)
     public async ValueTask DisposeAsync()
     {
         _renderTimer?.Dispose();
+        StreamService.OnStatusChanged -= OnStreamStatusChanged;
 
         foreach (var symbolId in _subscribedSymbolIds)
         {

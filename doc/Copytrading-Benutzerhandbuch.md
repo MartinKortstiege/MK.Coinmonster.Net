@@ -1,6 +1,6 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.17.1414, UI-Version 2026.8.17.1414
+> **Stand:** Server-Version 2026.8.17.1414, UI-Version 2026.8.18.1738
 
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
@@ -76,6 +76,19 @@ wurde das zugehörige Preis-Abonnement zwar serverseitig beendet, aber beim erne
 aktiviert**. Betroffen waren sowohl die Copytrading- als auch die Signal-Trading-Positionsseite. Der Fehler
 ist behoben; seither wird ein Abonnement in jedem Fall korrekt erneuert, sobald ein Symbol wieder in der
 Tabelle erscheint.
+
+### Zweiter, unabhängiger Fehler (behoben in UI-Version 2026.8.18.1738)
+
+Der oben beschriebene Fix hat das Problem nicht vollständig behoben – ein zweiter, unabhängiger Fehler in
+derselben Preis-Abonnements-Verwaltung konnte ebenfalls zu dauerhaft eingefrorenen Preisen führen: Das erste
+Abonnieren eines Symbols beim Laden der Seite lief parallel zum Verbindungsaufbau der Live-Verbindung selbst
+(direkt nach dem Login, bevor diese Verbindung fertig aufgebaut war). Traf das Abonnement diesen kurzen
+Moment, schlug es fehl – wurde intern aber trotzdem als „abonniert" gebucht, wodurch es nie wieder versucht
+wurde, auch nicht nach einem Klick auf „Refresh". Das erklärt, warum das Problem nach dem ersten Fix weiterhin
+gelegentlich auftrat (abhängig von Zeitpunkt/Verbindungsgeschwindigkeit beim Laden der Seite, nicht bei jedem
+Aufruf). Jetzt wird ein Abonnement nur noch bei tatsächlichem Erfolg als aktiv gebucht, und die Seite versucht
+es zusätzlich automatisch erneut, sobald die Verbindung (wieder-)hergestellt ist – ganz ohne Zutun des Nutzers.
+Auch dieser Fehler betraf beide Positionsseiten (Copytrading und Signal-Trading).
 
 ### Geplant: gebührenbereinigte PnL (noch nicht umgesetzt)
 

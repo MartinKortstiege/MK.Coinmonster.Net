@@ -229,6 +229,8 @@ else if (_connectionIssues)
             _renderPending = false;
             await InvokeAsync(StateHasChanged);
         }, null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+
+        StreamService.OnStatusChanged += OnStreamStatusChanged;
     }
 
     protected override async Task OnParametersSetAsync()
@@ -322,10 +324,26 @@ else if (_connectionIssues)
 
             if (toRemove.Contains(symbolId) || !_subscribedSymbolIds.Contains(symbolId))
             {
-                _subscribedSymbolIds.Add(symbolId);
-                await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+                // Bug fix: only mark subscribed on actual success - see
+                // CopytradingPositionsPage.ResubscribeTickersAsync's identical fix for the full explanation
+                // (unconditionally adding here let a subscribe that raced the websocket still connecting
+                // silently and permanently freeze that row's price/PnL).
+                var subResult = await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+                if (subResult.Success)
+                    _subscribedSymbolIds.Add(symbolId);
             }
         }
+    }
+
+    // Self-heals the race above on (re)connect - see CopytradingPositionsPage's identical handler.
+    private async void OnStreamStatusChanged()
+    {
+        if (!StreamService.Connected || _group == null || _selectedChildApiKeyId == null)
+            return;
+
+        var exchange = SelectedChildExchange ?? "";
+        if (exchange != "")
+            await InvokeAsync(() => ResubscribeTickersAsync(exchange));
     }
 
     // Signal-Trading is USDT-perpetual only (TradingMode.PerpetualLinear throughout the server, see
@@ -375,6 +393,7 @@ else if (_connectionIssues)
     public async ValueTask DisposeAsync()
     {
         _renderTimer?.Dispose();
+        StreamService.OnStatusChanged -= OnStreamStatusChanged;
 
         foreach (var symbolId in _subscribedSymbolIds)
         {
