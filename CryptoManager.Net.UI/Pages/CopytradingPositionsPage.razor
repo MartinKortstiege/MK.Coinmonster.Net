@@ -360,14 +360,15 @@ else if (_connectionIssues)
         // Value = live mark-to-market notional (moves with the ticker) - still computed and kept here even
         // though the table no longer renders it, so it stays available if the columns become configurable.
         public decimal MasterValue => Data.MasterQty * (DisplayPrice ?? 0m);
-        // Cost = notional at entry (fixed reference point, doesn't move with price) - what the "Cost" column
-        // actually shows now instead of Value.
-        public decimal MasterCost => Data.MasterQty * (Data.MasterEntryPrice ?? 0m);
+        // Cost = margin actually committed at entry: notional at entry price, divided by leverage (falls
+        // back to the plain notional - i.e. treated as 1x - when leverage isn't known). Fixed reference
+        // point, doesn't move with the live price. What the "Cost" column shows instead of Value.
+        public decimal MasterCost => Data.MasterQty * (Data.MasterEntryPrice ?? 0m) / (Data.MasterLeverage is > 0 ? Data.MasterLeverage.Value : 1m);
         public decimal? MasterPnl => LivePrice != null && Data.MasterEntryPrice != null ? (LivePrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
         public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0 ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
 
         public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
-        public decimal ChildCost => Data.ChildQty * (Data.ChildEntryPrice ?? 0m);
+        public decimal ChildCost => Data.ChildQty * (Data.ChildEntryPrice ?? 0m) / (Data.ChildLeverage is > 0 ? Data.ChildLeverage.Value : 1m);
         public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
         public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
 
