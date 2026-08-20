@@ -1,6 +1,6 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.20.1801, UI-Version 2026.8.20.1801
+> **Stand:** Server-Version 2026.8.20.2244, UI-Version 2026.8.20.2244
 
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
@@ -524,11 +524,31 @@ Zusätzlich gibt es eine gruppenweite Journal-Ansicht mit Filtermöglichkeiten n
 
 Je nach Profileinstellung (E-Mail und/oder Telegram) wird der Nutzer informiert bei:
 
-- Schließung einer Position (mit Gewinn/Verlust in Betrag und Prozent),
-- Warnung/Auslösung des Equity Guards,
-- erkannten verwaisten Positionen,
-- wichtigen automatischen Ereignissen (z. B. Wechsel des Synchronisationsstatus) über den zugehörigen
-  Telegram-Kanal/Themenbereich der Gruppe, sofern eingerichtet.
+- Schließung einer Position (mit Gewinn/Verlust in Betrag und Prozent) – per E-Mail und/oder Telegram, landet
+  bei Telegram im per-Gruppe konfigurierten Themenbereich (siehe unten), sofern eingerichtet.
+- Warnung/Auslösung des Equity Guards – per E-Mail und/oder Telegram, landet im persönlichen
+  Telegram-„Alerts"-Themenbereich (falls eingerichtet), unabhängig von der einzelnen Gruppe.
+- erkannten verwaisten Positionen – ebenfalls über den persönlichen „Alerts"-Themenbereich.
+
+### Synchronisations-Ampel (Telegram)
+
+Für jede Gruppe wird laufend ein gruppenweiter Status aus allen ihren Links ermittelt: **grün**, wenn alle
+Links synchron sind, **gelb**, wenn mindestens ein Link out of sync ist, aber alle betroffenen Links im
+Automatik-Modus laufen (wird von selbst wieder synchron), **rot**, wenn mindestens ein betroffener Link im
+Modus „Manuell" läuft (Sync-Button nötig). Eine Telegram-Nachricht wird **nur bei einem tatsächlichen
+Wechsel** dieser Ampel verschickt – also grün→gelb, gelb→rot und ebenso in die andere Richtung bei
+Erholung (rot→gelb, gelb→grün) –, nicht bei jedem einzelnen abgelehnten Kopierversuch, solange sich am
+Status selbst nichts ändert. Landet ebenfalls im persönlichen „Alerts"-Themenbereich.
+
+### Telegram-Themenbereiche (Topics)
+
+Sowohl das persönliche „Alerts"-Thema als auch das per-Gruppe „Telegram topic id"-Feld setzen voraus, dass
+der hinterlegte Telegram-Chat eine **Supergruppe mit aktivierten Themen (Forum-Modus)** ist – in einem
+gewöhnlichen privaten Chat mit dem Bot gibt es keine Themen, Nachrichten landen dann immer im Chat selbst.
+Die Themen-ID ist außerdem eine von Telegram vergebene **Zahl**, nicht der Name des Themas – im Zweifel über
+den „Discover"-Button im Gruppen-Dialog ermitteln lassen (dafür vorher einmal eine Nachricht in das
+gewünschte Thema schreiben), statt sie von Hand einzutragen. Ein nicht-numerischer Wert wird beim Speichern
+abgelehnt.
 
 ---
 
@@ -539,7 +559,7 @@ Je nach Profileinstellung (E-Mail und/oder Telegram) wird der Nutzer informiert 
 | Gruppenname, Master, Handelsmodus, Telegram-Thema | ja (Handelsmodus nur bei Anlage) | Gruppen-Dialog |
 | Gruppe pausieren/fortsetzen | ja | Gruppenübersicht, Positionsseite |
 | Factor, Copy-Regeln, Hebel-Obergrenze, Recovery-Modus, Equity Guard, Standard-TP/SL, aktiviert/Copying gestoppt | ja | Link-Dialog |
-| Trailing-SL % | im Dialog vorhanden, **aber ohne Funktion** | Link-Dialog |
+| Trailing-SL % | ja | Link-Dialog |
 | Symbol Soft-Stop/Pause/Aktiv | ja | Button je Positionszeile |
 | Nicht handelbare Coins ausblenden | ja | Positionsübersicht |
 | Manueller Sync, manuelles Close, Force Copy, Slippage-Retry | ja (je Position, bei Bedarf) | Positionszeile |

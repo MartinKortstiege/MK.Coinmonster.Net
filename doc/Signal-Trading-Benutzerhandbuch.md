@@ -1,6 +1,6 @@
 # Signal-Trading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.20.1801, UI-Version 2026.8.20.1801
+> **Stand:** Server-Version 2026.8.20.2244, UI-Version 2026.8.20.2244
 
 Dieses Dokument beschreibt alle Regeln und Funktionen von **Signal-Trading** – dem zweiten großen
 Ausführungsweg der App neben Copytrading. Es richtet sich an Nutzer der Anwendung, nicht an Entwickler.
