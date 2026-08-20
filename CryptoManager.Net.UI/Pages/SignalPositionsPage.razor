@@ -188,7 +188,14 @@ else if (_connectionIssues)
 
         public decimal? Value => Data.Qty * (DisplayPrice ?? 0m);
         public decimal? Pnl => LivePrice != null && Data.EntryPrice != null ? (LivePrice.Value - Data.EntryPrice.Value) * Data.Qty * SideSign(Data.PositionSide) : Data.UnrealizedPnl;
-        public decimal? PnlPct => LivePrice != null && Data.EntryPrice is > 0 ? (LivePrice.Value - Data.EntryPrice.Value) / Data.EntryPrice.Value * 100m * SideSign(Data.PositionSide) : null;
+        // Bug fix: same missing-fallback issue as CopytradingPositionsPage.PositionRow.MasterPnlPct - without
+        // a live tick yet, this showed "-" forever instead of falling back to the server-reported PnL like
+        // the absolute value above already does.
+        public decimal? PnlPct => LivePrice != null && Data.EntryPrice is > 0
+            ? (LivePrice.Value - Data.EntryPrice.Value) / Data.EntryPrice.Value * 100m * SideSign(Data.PositionSide)
+            : Data.UnrealizedPnl != null && Data.EntryPrice is > 0 && Data.Qty != 0
+                ? Data.UnrealizedPnl.Value / (Data.Qty * Data.EntryPrice.Value) * 100m
+                : null;
     }
 
     private ApiSignalGroupDetails? _group;

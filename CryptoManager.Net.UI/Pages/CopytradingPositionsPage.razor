@@ -365,12 +365,25 @@ else if (_connectionIssues)
         // point, doesn't move with the live price. What the "Cost" column shows instead of Value.
         public decimal MasterCost => Data.MasterQty * (Data.MasterEntryPrice ?? 0m) / (Data.MasterLeverage is > 0 ? Data.MasterLeverage.Value : 1m);
         public decimal? MasterPnl => LivePrice != null && Data.MasterEntryPrice != null ? (LivePrice.Value - Data.MasterEntryPrice.Value) * Data.MasterQty * SideSign(Data.MasterSide) : Data.MasterUnrealizedPnl;
-        public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0 ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide) : null;
+        // Bug fix: this used to have no fallback at all (unlike MasterPnl above), so the % column showed "-"
+        // forever whenever no live tick had arrived yet - not just stale, genuinely blank. The fallback is
+        // mathematically the same formula the live branch uses (PnL / notional-at-entry * 100), just built
+        // from the server-reported MasterUnrealizedPnl instead of a live price - MasterUnrealizedPnl is
+        // already side-correct, so no SideSign needed here.
+        public decimal? MasterPnlPct => LivePrice != null && Data.MasterEntryPrice is > 0
+            ? (LivePrice.Value - Data.MasterEntryPrice.Value) / Data.MasterEntryPrice.Value * 100m * SideSign(Data.MasterSide)
+            : Data.MasterUnrealizedPnl != null && Data.MasterEntryPrice is > 0 && Data.MasterQty != 0
+                ? Data.MasterUnrealizedPnl.Value / (Data.MasterQty * Data.MasterEntryPrice.Value) * 100m
+                : null;
 
         public decimal ChildValue => Data.ChildQty * (DisplayPrice ?? 0m);
         public decimal ChildCost => Data.ChildQty * (Data.ChildEntryPrice ?? 0m) / (Data.ChildLeverage is > 0 ? Data.ChildLeverage.Value : 1m);
         public decimal? ChildPnl => LivePrice != null && Data.ChildEntryPrice != null ? (LivePrice.Value - Data.ChildEntryPrice.Value) * Data.ChildQty * SideSign(Data.ChildSide) : Data.ChildUnrealizedPnl;
-        public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0 ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide) : null;
+        public decimal? ChildPnlPct => LivePrice != null && Data.ChildEntryPrice is > 0
+            ? (LivePrice.Value - Data.ChildEntryPrice.Value) / Data.ChildEntryPrice.Value * 100m * SideSign(Data.ChildSide)
+            : Data.ChildUnrealizedPnl != null && Data.ChildEntryPrice is > 0 && Data.ChildQty != 0
+                ? Data.ChildUnrealizedPnl.Value / (Data.ChildQty * Data.ChildEntryPrice.Value) * 100m
+                : null;
 
         /// <summary>Realized PnL a Copy-sync would lock in right now, scoped to only the portion that would
         /// actually be closed (Child qty above Master*Factor) - not the whole position's PnL. Null when this
