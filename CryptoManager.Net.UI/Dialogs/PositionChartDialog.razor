@@ -13,7 +13,7 @@
             <div id="@_containerId" style="flex:1 1 0%; min-width:0; min-height:0;"></div>
             <div style="flex:0 0 320px; min-height:0; overflow-y:auto;">
                 <MudStack Spacing="3">
-                    @foreach (var row in Rows)
+                    @foreach (var row in GetRows())
                     {
                         <MudPaper Class="pa-3" Outlined="true">
                             <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
@@ -98,40 +98,35 @@
                                 </tbody>
                             </table>
 
-                            <MudStack Spacing="2" Class="mt-3">
-                                <MudStack Row="true" Justify="Justify.Center" Spacing="3">
-                                    <MudTooltip Text="Sync">
-                                        @if (row.IsSyncing)
-                                        {
-                                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="ma-2" />
-                                        }
-                                        else
-                                        {
-                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SyncAlt" Color="Color.Primary"
-                                                           Disabled="@(!CanCopy(row))" OnClick="@(() => OnSync.InvokeAsync(row))" />
-                                        }
-                                    </MudTooltip>
-                                    <MudTooltip Text="Close">
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error"
-                                                       Disabled="@(row.Data.ChildQty == 0)" OnClick="@(() => OnClose.InvokeAsync(row))" />
-                                    </MudTooltip>
-                                </MudStack>
-
-                                <MudStack Row="true" Justify="Justify.Center" Spacing="3" Class="mt-1">
-                                    <MudTooltip Text="History">
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => OnHistory.InvokeAsync(row))" />
-                                    </MudTooltip>
-                                    <MudTooltip Text="@StopModeTooltip(row.Data.StopMode)">
-                                        <MudIconButton Size="Size.Small" Icon="@StopModeIcon(row.Data.StopMode)"
-                                                       Color="@StopModeColor(row.Data.StopMode)" Style="@StopModeStyle(row.Data.StopMode)" OnClick="@(() => OnCycleStopMode.InvokeAsync(row))" />
-                                    </MudTooltip>
-                                    <MudTooltip Text="TP/SL manuell setzen (nur Child, setzt Symbol automatisch auf Soft-Stop)">
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.TrendingFlat" OnClick="@(() => OpenSetTpSlDialogAsync(row))" />
-                                    </MudTooltip>
-                                    <MudTooltip Text="Trailing TP ist ein geplantes Feature, serverseitig noch nicht umgesetzt.">
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ShowChart" Disabled="true" />
-                                    </MudTooltip>
-                                </MudStack>
+                            <MudStack Row="true" Justify="Justify.Center" Spacing="2" Class="mt-3" Wrap="Wrap.Wrap">
+                                <MudTooltip Text="Sync">
+                                    @if (row.IsSyncing)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="ma-2" />
+                                    }
+                                    else
+                                    {
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SyncAlt" Color="Color.Primary"
+                                                       Disabled="@(!CanCopy(row))" OnClick="@(() => OnSync.InvokeAsync(row))" />
+                                    }
+                                </MudTooltip>
+                                <MudTooltip Text="Close">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error"
+                                                   Disabled="@(row.Data.ChildQty == 0)" OnClick="@(() => OnClose.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="History">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => OnHistory.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@StopModeTooltip(row.Data.StopMode)">
+                                    <MudIconButton Size="Size.Small" Icon="@StopModeIcon(row.Data.StopMode)"
+                                                   Color="@StopModeColor(row.Data.StopMode)" Style="@StopModeStyle(row.Data.StopMode)" OnClick="@(() => OnCycleStopMode.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="TP/SL manuell setzen (nur Child, setzt Symbol automatisch auf Soft-Stop)">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.TrendingFlat" OnClick="@(() => OpenSetTpSlDialogAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="Trailing TP ist ein geplantes Feature, serverseitig noch nicht umgesetzt.">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ShowChart" Disabled="true" />
+                                </MudTooltip>
                             </MudStack>
                         </MudPaper>
                     }
@@ -147,13 +142,15 @@
 @code {
     [Parameter] public string Exchange { get; set; } = string.Empty;
     [Parameter] public string Symbol { get; set; } = string.Empty;
-    // Live PositionRow instances from the parent page's own _rows - not copies. As long as the dialog is
-    // open, the parent's existing ticker subscription keeps mutating row.LivePrice in place; the timer below
-    // just needs to periodically re-render to pick that up, no separate subscription needed here. Becomes
-    // stale (frozen at its last value) only once the parent's own LoadPositionsAsync replaces _rows, e.g.
-    // right after a Sync/Close succeeds for one of these rows - acceptable for this dialog, which the user
-    // closes manually anyway.
-    [Parameter] public List<PositionRow> Rows { get; set; } = new();
+    // A live closure over the parent page's own _rows field (re-evaluated on every render, including the
+    // dialog's own 500ms timer tick below), NOT a one-time snapshot of PositionRow instances - a snapshot
+    // goes stale the moment the parent's LoadPositionsAsync replaces _rows (after every Sync/Close, and on
+    // the periodic auto-refresh): ResubscribeTickersAsync rebuilds its symbol->rows map from the CURRENT
+    // _rows only, so a captured old row instance stops receiving OnTicker price updates entirely, its
+    // IsSyncing flag never resets (stuck spinner), and a just-completed Close never becomes visible -
+    // confirmed live as all three symptoms sharing this one root cause. Calling GetRows() fresh each render
+    // always resolves to whatever _rows currently contains for this symbol.
+    [Parameter] public Func<List<PositionRow>> GetRows { get; set; } = () => new();
     // Same for every row in this dialog (all rows belong to the currently selected child/link) - passed once
     // rather than per-row, mirroring how the main table derives it from the single selected link too.
     [Parameter] public CopyLinkRecoveryMode RecoveryMode { get; set; }

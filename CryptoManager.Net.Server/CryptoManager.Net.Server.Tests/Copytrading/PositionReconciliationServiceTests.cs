@@ -1438,6 +1438,144 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(link.RequiresManualSyncSince, Is.Null, "clearing the flag must also clear Since, so a future re-flag starts the tolerance ramp fresh");
         }
 
+        // --- Group-wide Telegram sync-severity alert (Green/Yellow/Red), transition-only ---
+        //
+        // Replaces the old behavior where every single "Rejected" journal entry (one per blocked Master
+        // attempt, not just the first) forwarded straight to Telegram - confirmed live as the actual spam
+        // source. CopyGroup.LastTelegramSyncSeverity now gates this: an alert only goes out when the group's
+        // aggregate severity actually differs from last time.
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupBecomesOutOfSyncAutomatic_SendsYellowAlertOnceNotEverySweep()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // far out of tolerance
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // still out of sync - must not re-alert
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🟡"));
+            Assert.That(fixture.TelegramNotifier.Sent[0].ChatId, Is.EqualTo("tg-chat-1"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Yellow));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupBecomesOutOfSyncManual_SendsRedAlert()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Manual);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🔴"));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupRecoversFromOutOfSync_SendsGreenAlert()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            var childPosition = Position("BTC", "USDT", 0.5m, SharedPositionSide.Long);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // Green -> Yellow
+
+            childPosition.PositionSize = 1m; // now matches Master*Factor
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // Yellow -> Green
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(2));
+            Assert.That(fixture.TelegramNotifier.Sent[1].Message, Does.Contain("🟢"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Green));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OneAutomaticOneManualLinkBothOutOfSync_SendsRedNotYellow()
+        {
+            using var fixture = new Fixture();
+            int groupId, masterAccountId, automaticChildAccountId, manualChildAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                groupId = seed.GroupId;
+                masterAccountId = seed.MasterAccountId;
+                automaticChildAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+
+                var manualChild = new UserApiKey { UserId = 1, Name = "ManualChild", Exchange = "Bybit", Key = "ck2", Secret = "cs2" };
+                db.UserApiKeys.Add(manualChild);
+                await db.SaveChangesAsync();
+                db.CopyLinks.Add(new CopyLink { CopyGroupId = groupId, ChildAccountId = manualChild.Id, Factor = 1m, Enabled = true, OutOfSyncRecoveryMode = CopyLinkRecoveryMode.Manual });
+                await db.SaveChangesAsync();
+                manualChildAccountId = manualChild.Id;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(automaticChildAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(manualChildAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🔴"), "one Manual out-of-sync link makes the whole group Red, even though the other link is only Yellow-worthy");
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_UserOptedOutOfTelegramAlerts_SeverityStillPersistedButNoMessageSent()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+                (await db.Users.SingleAsync(x => x.Id == 1)).NotifyAlertTelegram = false;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Yellow), "severity is still tracked even when opted out, so re-enabling later doesn't immediately fire a stale transition");
+        }
+
         [Test]
         public async Task ReconcileAllAsync_SimulatorMasterGroup_NeverFlagsRequiresManualSync_EvenWhenChildDiverges()
         {

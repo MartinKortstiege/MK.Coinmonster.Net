@@ -192,7 +192,13 @@ namespace CryptoManager.Net.Copytrading
 
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                // Info, not Warning - this fires again on every single Master entry attempt for as long as
+                // the link stays out of sync, not just once. Still fully visible in the group's History view;
+                // just no longer auto-forwarded to Telegram by CopyJournalTelegramDecorator, which used to
+                // re-alert on every repeat (confirmed live as the actual spam source). The group-level
+                // Green/Yellow/Red transition alert (PositionReconciliationService.UpdateTelegramSyncSeverityAsync)
+                // now owns "out of sync" Telegram alerting, fired exactly once per real severity change.
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
             }
@@ -1006,7 +1012,13 @@ namespace CryptoManager.Net.Copytrading
 
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                // Info, not Warning - this fires again on every single Master entry attempt for as long as
+                // the link stays out of sync, not just once. Still fully visible in the group's History view;
+                // just no longer auto-forwarded to Telegram by CopyJournalTelegramDecorator, which used to
+                // re-alert on every repeat (confirmed live as the actual spam source). The group-level
+                // Green/Yellow/Red transition alert (PositionReconciliationService.UpdateTelegramSyncSeverityAsync)
+                // now owns "out of sync" Telegram alerting, fired exactly once per real severity change.
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
             }

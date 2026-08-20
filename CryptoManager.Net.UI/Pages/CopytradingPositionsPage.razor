@@ -476,13 +476,21 @@ else if (_connectionIssues)
 
         // Both sides (Hedge mode can have Long and Short open on the same symbol simultaneously) go into one
         // dialog, stacked - explicit ask, not two separate dialogs per side.
-        var sameSymbolRows = _rows.Where(x => x.Data.Symbol == row.Data.Symbol).ToList();
+        //
+        // GetRows is a live closure over _rows (re-evaluated by the dialog's own render timer), NOT a
+        // one-time snapshot - a snapshot went stale the moment _rows got replaced by the next
+        // LoadPositionsAsync (which happens after every Sync/Close, and on the periodic auto-refresh): the
+        // captured PositionRow instances stopped receiving OnTicker updates entirely (ResubscribeTickersAsync
+        // rebuilds _rowsBySymbolId from the CURRENT _rows only), so the dialog's price froze, IsSyncing never
+        // reset (stuck spinner), and a completed Close never became visible - all three confirmed live from
+        // the same root cause.
+        var symbol = row.Data.Symbol;
 
         await DialogService.ShowAsync<PositionChartDialog>(row.Data.Symbol, parameters: new DialogParameters<PositionChartDialog>
         {
             { x => x.Exchange, ChildExchange },
             { x => x.Symbol, row.Data.Symbol },
-            { x => x.Rows, sameSymbolRows },
+            { x => x.GetRows, () => _rows.Where(x => x.Data.Symbol == symbol).ToList() },
             { x => x.RecoveryMode, SelectedLinkRecoveryMode },
             { x => x.GroupId, GroupId },
             { x => x.ChildAccountId, _selectedChildAccountId.Value },

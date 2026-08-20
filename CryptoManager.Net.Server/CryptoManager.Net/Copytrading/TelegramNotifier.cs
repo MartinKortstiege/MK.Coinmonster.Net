@@ -58,8 +58,19 @@ namespace CryptoManager.Net.Copytrading
                 var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["text"] = message };
                 if (parseMode != null)
                     payload["parse_mode"] = parseMode;
-                if (long.TryParse(topicId, out var threadId))
-                    payload["message_thread_id"] = threadId;
+                if (!string.IsNullOrEmpty(topicId))
+                {
+                    // A non-numeric topicId used to silently fall through to "no thread routing" here - the
+                    // message still sent successfully, just into the chat's default/General location instead
+                    // of the intended topic, with nothing in the logs to explain why. Confirmed live: a
+                    // CopyGroup.TelegramTopicId column had ended up holding the group's own Name instead of a
+                    // numeric message_thread_id (likely typed into the wrong field), and every Close
+                    // notification for that group silently landed in the main chat with no error anywhere.
+                    if (long.TryParse(topicId, out var threadId))
+                        payload["message_thread_id"] = threadId;
+                    else
+                        _logger.LogWarning("TelegramNotifier: topicId '{TopicId}' is not numeric - message_thread_id omitted, message will land in the chat's default location instead of the intended topic", topicId);
+                }
 
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendMessage",
@@ -95,8 +106,15 @@ namespace CryptoManager.Net.Copytrading
             try
             {
                 var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["photo"] = photoUrl, ["caption"] = caption };
-                if (long.TryParse(topicId, out var threadId))
-                    payload["message_thread_id"] = threadId;
+                if (!string.IsNullOrEmpty(topicId))
+                {
+                    // See SendAsync's identical guard for why this isn't just a silent TryParse - the exact
+                    // symptom reported live for this specific method (Close notifications).
+                    if (long.TryParse(topicId, out var threadId))
+                        payload["message_thread_id"] = threadId;
+                    else
+                        _logger.LogWarning("TelegramNotifier: topicId '{TopicId}' is not numeric - message_thread_id omitted, photo message will land in the chat's default location instead of the intended topic", topicId);
+                }
 
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendPhoto",

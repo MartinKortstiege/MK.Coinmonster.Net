@@ -504,6 +504,14 @@ namespace CryptoManager.Net.Copytrading
                 .Where(x => x.PositionSize != 0)
                 .ToDictionary(x => (x.Symbol, x.PositionSide));
 
+            // Recovery modes of links found out-of-sync THIS sweep, tracked locally rather than re-read from
+            // `enabledLinks` after the loop - enabledLinks is a detached snapshot from ReconcileAllAsync's own
+            // (already-disposed) outer db context, never the same object instances SetRequiresManualSyncAsync
+            // mutates below (a separate `db.CopyLinks.FindAsync` result, in THIS sweep's own db context) - so
+            // its RequiresManualSync values would still reflect the state from BEFORE this sweep's updates,
+            // making UpdateTelegramSyncSeverityAsync's severity computation lag one full sweep behind reality.
+            var outOfSyncThisSweep = new List<CopyLinkRecoveryMode>();
+
             foreach (var link in enabledLinks)
             {
                 bool inSync;
@@ -522,6 +530,8 @@ namespace CryptoManager.Net.Copytrading
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "PositionReconciliationService: failed to fetch Child positions for sync-status check, group {GroupId} link {LinkId}", group.Id, link.Id);
+                        if (link.RequiresManualSync) // best-effort carry-forward of the last known state
+                            outOfSyncThisSweep.Add(link.OutOfSyncRecoveryMode);
                         continue;
                     }
 
@@ -543,12 +553,63 @@ namespace CryptoManager.Net.Copytrading
                     continue;
                 }
 
+                outOfSyncThisSweep.Add(link.OutOfSyncRecoveryMode);
+
                 if (!link.RequiresManualSync)
                     await SetRequiresManualSyncAsync(group, link, true, db, ct);
 
                 if (link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic)
                     await TryOpportunisticAutomaticRecoveryAsync(group, link, openMasterPositionsByKey, childPositions, ct);
             }
+
+            await UpdateTelegramSyncSeverityAsync(group, outOfSyncThisSweep, db, ct);
+        }
+
+        /// <summary>Group-wide "traffic light" for Telegram alerting, independent of (and in addition to)
+        /// SetRequiresManualSyncAsync's own per-link RequiresManualSyncChanged journal entry, which still logs
+        /// every individual link's flip for the History view but no longer forwards to Telegram itself (see
+        /// its own doc comment). Recomputed fresh every sweep from outOfSyncThisSweep - the recovery modes of
+        /// every link ReconcileSyncStatusAsync's own loop just found out of sync THIS sweep, tracked locally
+        /// there rather than re-derived from enabledLinks (a detached snapshot that never reflects this
+        /// sweep's own SetRequiresManualSyncAsync updates - see that loop's own comment) - and compared
+        /// against the persisted CopyGroup.LastTelegramSyncSeverity - an alert (and the stored value) only
+        /// changes when the aggregate severity actually differs from last time, so a Master that keeps trading
+        /// an already-out-of-sync symbol (each attempt logging its own "Rejected" journal entry) no longer
+        /// re-alerts on every single attempt - confirmed live as the actual source of the Telegram warning
+        /// spam this was built to fix, not the per-link flip itself (that was already transition-gated). See
+        /// CopyGroup.LastTelegramSyncSeverity's own doc comment for the exact Green/Yellow/Red definition.</summary>
+        private async Task UpdateTelegramSyncSeverityAsync(CopyGroup group, List<CopyLinkRecoveryMode> outOfSyncThisSweep, TrackerContext db, CancellationToken ct)
+        {
+            var severity = outOfSyncThisSweep.Count == 0
+                ? CopyGroupTelegramSyncSeverity.Green
+                : outOfSyncThisSweep.All(x => x == CopyLinkRecoveryMode.Automatic)
+                    ? CopyGroupTelegramSyncSeverity.Yellow
+                    : CopyGroupTelegramSyncSeverity.Red;
+
+            if (severity == group.LastTelegramSyncSeverity)
+                return;
+
+            var trackedGroup = await db.CopyGroups.FindAsync([group.Id], ct);
+            if (trackedGroup == null)
+                return;
+
+            var previousSeverity = trackedGroup.LastTelegramSyncSeverity;
+            trackedGroup.LastTelegramSyncSeverity = severity;
+            await db.SaveChangesAsync(ct);
+            _logger.LogWarning("PositionReconciliationService: group {GroupId} Telegram sync severity changed {Previous} -> {New}", group.Id, previousSeverity, severity);
+
+            if (!group.User.NotifyAlertTelegram || string.IsNullOrEmpty(group.User.TelegramChatId))
+                return;
+
+            var (emoji, statusText) = severity switch
+            {
+                CopyGroupTelegramSyncSeverity.Green => ("\U0001F7E2", "wieder vollständig synchron"),
+                CopyGroupTelegramSyncSeverity.Yellow => ("\U0001F7E1", "out of sync (wird automatisch synchronisiert, sobald der Preis günstig ist)"),
+                _ => ("\U0001F534", "out of sync (mindestens ein Link benötigt manuelles Copy)")
+            };
+            var message = $"{emoji} Copy-Gruppe '{group.Name}': {statusText}.";
+            try { await _telegramNotifier.NotifyAsync(message, group.User.TelegramChatId, group.User.TelegramAlertsTopicId, ct); }
+            catch (Exception ex) { _logger.LogWarning(ex, "PositionReconciliationService: failed to send sync-severity Telegram alert for group {GroupId} ({Previous} -> {New})", group.Id, previousSeverity, severity); }
         }
 
         /// <summary>
@@ -644,11 +705,15 @@ namespace CryptoManager.Net.Copytrading
             await db.SaveChangesAsync(ct);
             _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} RequiresManualSync changed to {Value}", group.Id, link.Id, value);
 
-            // Built on the same CopyJournal type CopyController/CopyTradeExecutor use via DI, just constructed
-            // directly against this sweep's own `db` (this class uses IDbContextFactory, not the ambient DI
-            // scope) - wrapped in the Telegram decorator so this alert-worthy flip reaches Telegram exactly
-            // like every other Warning/Error journal entry, without duplicating that threshold logic here.
-            var journal = new CopyJournalTelegramDecorator(new CopyJournal(db), _telegramNotifier);
+            // Plain CopyJournal, NOT wrapped in CopyJournalTelegramDecorator - this per-LINK flip still gets
+            // logged for the History view, but no longer forwards to Telegram itself. Telegram alerting for
+            // "out of sync" now happens exactly once per actual GROUP-level severity change, in
+            // UpdateTelegramSyncSeverityAsync (called right after this method's own foreach loop finishes) -
+            // forwarding here too used to double up with that, and on its own already fired again on every
+            // repeated "Rejected" journal entry a Master kept generating while a link stayed out of sync
+            // (confirmed live as the actual spam source, not this per-link flip, which was already correctly
+            // transition-gated).
+            var journal = new CopyJournal(db);
             await journal.LogAsync(group.UserId, group.Id, null,
                 value ? CopyJournalLevel.Warning : CopyJournalLevel.Info,
                 CopyJournalEventType.RequiresManualSyncChanged,

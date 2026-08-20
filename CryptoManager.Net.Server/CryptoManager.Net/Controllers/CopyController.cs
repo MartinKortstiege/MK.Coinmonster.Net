@@ -213,10 +213,14 @@ namespace CryptoManager.Net.Controllers
                     return ApiResult.Error(roleError);
             }
 
+            var trimmedTopicId = string.IsNullOrWhiteSpace(request.TelegramTopicId) ? null : request.TelegramTopicId.Trim();
+            if (trimmedTopicId != null && !long.TryParse(trimmedTopicId, out _))
+                return ApiResult.Error(ApiErrors.TelegramTopicIdMustBeNumeric);
+
             var before = new { group.Name, group.MasterAccountId };
             group.Name = request.Name;
             group.MasterAccountId = request.MasterAccountId;
-            group.TelegramTopicId = string.IsNullOrWhiteSpace(request.TelegramTopicId) ? null : request.TelegramTopicId.Trim();
+            group.TelegramTopicId = trimmedTopicId;
             group.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
 

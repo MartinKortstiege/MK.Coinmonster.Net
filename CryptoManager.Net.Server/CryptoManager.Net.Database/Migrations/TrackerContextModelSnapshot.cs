@@ -61,6 +61,9 @@ namespace CryptoManager.Net.Database.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("LastTelegramSyncSeverity")
+                        .HasColumnType("int");
+
                     b.Property<int>("MasterAccountId")
                         .HasColumnType("int");
 

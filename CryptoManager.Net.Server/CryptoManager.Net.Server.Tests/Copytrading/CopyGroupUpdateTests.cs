@@ -101,6 +101,30 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task UpdateGroupAsync_NonNumericTelegramTopicId_ReturnsErrorAndDoesNotSave()
+        {
+            // Regression for a confirmed live data bug: a CopyGroup.TelegramTopicId column had ended up
+            // holding the group's own Name (a free-text field with no format guard before this) instead of a
+            // numeric message_thread_id - TelegramNotifier's long.TryParse then silently dropped topic
+            // routing and every Close notification landed in the chat's default/General location instead.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var group = await AddGroupAsync(db, userId: 1);
+            var controller = CreateController(db, userId: 1);
+
+            var result = await controller.UpdateGroupAsync(group.Id, new UpdateCopyGroupRequest
+            {
+                Name = group.Name,
+                MasterAccountId = group.MasterAccountId,
+                TelegramTopicId = group.Name // exactly the confirmed-live mistake - the group's own name, not a numeric id
+            });
+
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Errors.Single().Code, Is.EqualTo(ApiErrors.TelegramTopicIdMustBeNumeric.Code));
+            var updated = await db.CopyGroups.SingleAsync(x => x.Id == group.Id);
+            Assert.That(updated.TelegramTopicId, Is.Null, "the invalid value must never reach the database");
+        }
+
+        [Test]
         public async Task UpdateGroupAsync_GroupNotFound_ReturnsError()
         {
             using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();

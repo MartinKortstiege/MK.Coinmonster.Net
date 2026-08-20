@@ -22,7 +22,7 @@
                 <MudField Label="Trading mode">@(MasterTradingMode == TradingMode.Spot ? "Spot" : "Futures")</MudField>
                 <MudStack Row="true" Spacing="2" AlignItems="AlignItems.End">
                     <MudTextField T="string" Label="Telegram topic id" @bind-Value="TelegramTopicId"
-                                  HelperText="Optional - if your personal Telegram chat id is a Forum-mode group, this group's close notifications are routed into this topic." />
+                                  HelperText="Optional - must be the numeric topic id, not the group name. Use Discover, don't type it by hand." />
                     <MudButton OnClick="DiscoverTelegramTopicAsync" Color="Color.Primary">Discover</MudButton>
                 </MudStack>
             }
