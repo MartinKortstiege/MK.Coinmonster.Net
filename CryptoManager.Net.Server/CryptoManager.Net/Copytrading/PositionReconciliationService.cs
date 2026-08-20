@@ -862,6 +862,35 @@ namespace CryptoManager.Net.Copytrading
                     if (desiredSlPrice != null)
                         desiredSlPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, desiredSlPrice.Value, ct);
 
+                    // Trailing SL (opt-in via link.TrailingSlPct) - always wins over the master-ratio/
+                    // DefaultSlPct value above whenever it's more protective, never the other way round. Tracks
+                    // a monotonic high-water-mark (best price reached since entry) on the reference trade so it
+                    // only ever tightens, even if price later pulls back - CopyTrade.TrailingHighWatermark is
+                    // exactly the field scaffolded for this. Skipped entirely if the live price can't be read
+                    // this sweep (retried next sweep, same posture as every other "missing data" skip above).
+                    // Both candidates are rounded to the symbol's price step BEFORE this comparison, so
+                    // whichever wins is already exchange-precision-safe - never compare a rounded value against
+                    // a raw one, which could let an unrounded price slip through untouched.
+                    if (link.TrailingSlPct != null)
+                    {
+                        var livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                        if (livePrice != null)
+                        {
+                            var watermark = desired.TrailingHighWatermark ?? desired.ChildEntryPrice.Value;
+                            watermark = isLong ? Math.Max(watermark, livePrice.Value) : Math.Min(watermark, livePrice.Value);
+                            if (watermark != desired.TrailingHighWatermark)
+                                desired.TrailingHighWatermark = watermark;
+                            desired.SlMode = CopyTradeSlMode.EngineManaged;
+
+                            var trailingSlPrice = watermark * (1 + (isLong ? -1 : 1) * link.TrailingSlPct.Value / 100m);
+                            trailingSlPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, trailingSlPrice, ct);
+
+                            desiredSlPrice = desiredSlPrice == null
+                                ? trailingSlPrice
+                                : isLong ? Math.Max(desiredSlPrice.Value, trailingSlPrice) : Math.Min(desiredSlPrice.Value, trailingSlPrice);
+                        }
+                    }
+
                     var childPositionMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
 
                     await ReconcileOneSideAsync(group, link, symbolSideGroup, desiredTpPrice, childPosition.TakeProfitPrice, isTakeProfit: true, baseAsset, quoteAsset, childPositionMode, positionSide, db, ct);

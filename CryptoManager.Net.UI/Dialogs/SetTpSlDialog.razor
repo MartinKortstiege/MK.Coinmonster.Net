@@ -1,0 +1,75 @@
+@using CryptoExchange.Net.SharedApis
+@using CryptoManager.Net.UI.Services.Rest
+@inject CopyService CopyService
+
+<MudDialog>
+    <TitleContent>
+        TP/SL setzen - @Symbol (@(Side == SharedPositionSide.Long ? "Long" : "Short"))
+    </TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3">
+            Setzt nur das <b>Child</b>-TP/SL direkt auf der Börse - der Master wird dabei nie angefasst.
+            Sobald hier gespeichert wird, schaltet dieses Symbol automatisch auf <b>Soft-Stop</b> (nur Close
+            wird vom Master noch mitkopiert), damit der automatische Abgleich diesen manuell gesetzten Wert
+            nicht innerhalb von Sekunden wieder überschreibt.
+        </MudAlert>
+
+        <MudNumericField @bind-Value="_tpPrice" Label="Take Profit" Placeholder="leer lassen = unverändert" Format="0.########" Class="mb-3" />
+        <MudNumericField @bind-Value="_slPrice" Label="Stop Loss" Placeholder="leer lassen = unverändert" Format="0.########" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Abbrechen</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || (_tpPrice == null && _slPrice == null))" OnClick="SaveAsync">
+            @if (_saving)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+            }
+            else
+            {
+                @:Speichern
+            }
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public int ChildAccountId { get; set; }
+    [Parameter] public SharedPositionSide Side { get; set; }
+    [Parameter] public decimal? CurrentChildTpPrice { get; set; }
+    [Parameter] public decimal? CurrentChildSlPrice { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private decimal? _tpPrice;
+    private decimal? _slPrice;
+    private bool _saving;
+
+    protected override void OnInitialized()
+    {
+        _tpPrice = CurrentChildTpPrice;
+        _slPrice = CurrentChildSlPrice;
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        StateHasChanged();
+
+        var succeeded = false;
+        await CopyService.SetPositionTpSlAsync(
+            () => { succeeded = true; return Task.CompletedTask; },
+            null, // default CopyService error toast is enough here
+            GroupId, Symbol, ChildAccountId, Side, _tpPrice, _slPrice);
+
+        _saving = false;
+        if (succeeded)
+            MudDialog?.Close(DialogResult.Ok(true));
+        else
+            StateHasChanged();
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

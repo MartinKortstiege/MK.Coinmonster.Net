@@ -1,0 +1,18 @@
+/* Blazor CSS isolation ("::deep") scopes these rules to just this component's render tree, including into
+   MudDialog's own internal markup - a plain global <style> block would have affected every dialog in the app.
+   MudBlazor's default .mud-dialog-content has its own padding + overflow:auto, which fought the 90vh sizing
+   on <MudDialog> above (the content's natural size could exceed the fixed dialog height, so MudBlazor made
+   the content area itself scroll) - forcing it into the flex-column chain here instead lets the chart+panel
+   row's height:100% resolve against a real, fully-accounted-for space, so the chart fits without any
+   scrollbar of its own. */
+::deep .mud-dialog {
+    display: flex;
+    flex-direction: column;
+}
+
+::deep .mud-dialog-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    padding: 8px;
+}

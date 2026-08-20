@@ -66,6 +66,8 @@ namespace CryptoManager.Net
         public static ApiError SignalCorrelationPendingApprovalInvalidCandidate { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 57).ToString(), "The selected position is not one of this approval's candidates, or is no longer open");
         public static ApiError TelegramBotTokenNotConfigured { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 58).ToString(), "No Telegram bot token configured on the server");
         public static ApiError SignalLinkLeverageValueRequired { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 59).ToString(), "LeverageValue is required unless LeverageMode is None");
+        public static ApiError TpSlNotApplicableToSpot { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 60).ToString(), "TP/SL is a Futures-only concept - this group's Master trading mode is Spot");
+        public static ApiError TpSlRequiresAtLeastOneValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 61).ToString(), "At least one of tpPrice/slPrice must be provided");
     }
 
 }

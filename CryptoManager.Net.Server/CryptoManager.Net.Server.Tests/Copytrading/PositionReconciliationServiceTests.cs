@@ -920,6 +920,221 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(200m));
         }
 
+        // --- Trailing SL (opt-in via CopyLink.TrailingSlPct) ---
+        //
+        // Sits inside the same ReconcileTpSlAsync sweep, right after the master-ratio/DefaultSlPct
+        // "desired" SL is computed - the trailing candidate only ever tightens that value (Math.Max for
+        // Long, Math.Min for Short), never loosens it, and the monotonic high-water-mark lives on
+        // CopyTrade.TrailingHighWatermark so a later pullback can't undo an already-earned tighter SL.
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlNotConfigured_WatermarkStaysNullAndSlUntouched()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m; // would be a favorable move if trailing were configured
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.Null);
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.Native));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlConfigured_LongFavorableMove_SeedsWatermarkAndSetsSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m; // Child entry was 100 - a favorable move for a Long
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // watermark = max(entry 100, live 110) = 110; SL = 110 * (1 - 5%) = 104.5
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.EqualTo(110m));
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.EngineManaged));
+            Assert.That(trade.SlPrice, Is.EqualTo(104.5m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlWatermark_PullbackDoesNotLoosenSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            fixture.ExchangeState.LastPrice = 110m;
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+
+            fixture.ExchangeState.LastPrice = 105m; // pulled back - watermark and SL must not loosen
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT")).TrailingHighWatermark, Is.EqualTo(110m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_MasterRatioTighter_MasterWins()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            // Master SL translates 1:1 to 108 (Child entry also 100) - tighter than the 104.5 trailing would give.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, sl: 108m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(108m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_TighterThanMasterRatio_TrailingWins()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            // Master SL translates 1:1 to 90 - looser than the 104.5 trailing SL, which must win instead.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, sl: 90m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_LivePriceUnavailable_SkipsTrailingThisSweep()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            // ExchangeState.LastPrice left at its default null - live price unreadable this sweep
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.Null);
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.Native));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_SymbolBlocked_NotApplied()
+        {
+            // Regression guard: trailing must inherit the same SoftStop/Paused skip as the rest of
+            // ReconcileTpSlAsync (it sits after the existing block check, so this should already hold "for
+            // free" - but an explicit test pins the behavior down).
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow });
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT")).TrailingHighWatermark, Is.Null);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_ShortFavorableMove_SeedsWatermarkAndSetsSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+                var trade = OpenTrade(linkId, "BTCUSDT", "m-1");
+                trade.Side = SharedOrderSide.Sell;
+                db.CopyTrades.Add(trade);
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short));
+            fixture.ExchangeState.LastPrice = 90m; // Child entry was 100 - a favorable move for a Short
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // watermark = min(entry 100, live 90) = 90; SL = 90 * (1 + 5%) = 94.5
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(94.5m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var updatedTrade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(updatedTrade.TrailingHighWatermark, Is.EqualTo(90m));
+            Assert.That(updatedTrade.SlMode, Is.EqualTo(CopyTradeSlMode.EngineManaged));
+        }
+
         // --- Open-order safety net (Prompt 2.4) ---
 
         [Test]

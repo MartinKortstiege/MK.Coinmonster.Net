@@ -110,6 +110,13 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>PositionReconciliationService's orphan safety net (Warning level) - the Master no longer holds a position for a (link, symbol, side) the Child still has a real, tracked position open for (most commonly a lost/missed ExitFilled event), confirmed for 3 consecutive sweeps in a row. Logged once per detection cycle, whether or not it was also auto-closed (see OrphanedPositionAutoClosed) - a negative/zero UnrealizedPnl at detection time means it's left open and re-checked every sweep, not force-closed at a loss.</summary>
         OrphanedPositionDetected,
         /// <summary>PositionReconciliationService auto-closed a confirmed orphaned position (Warning level, see OrphanedPositionDetected) because it was profitable (UnrealizedPnl > 0) at the moment the 3-sweep confirmation completed or on a later sweep once it turned profitable - via a synthetic ExitFilled event through the normal CopyTradeExecutor.HandleExitFilledAsync pipeline (so Soft-Stop/Paused are still respected). Never fires for a position at a loss - see OrphanedPositionDetected.</summary>
-        OrphanedPositionAutoClosed
+        OrphanedPositionAutoClosed,
+
+        /// <summary>User-triggered manual Take-Profit/Stop-Loss set on the positions dashboard
+        /// (CopyController.SetPositionTpSlAsync) - an absolute Child-only price the user chose themselves,
+        /// bypassing the normal Master-mirrored ratio translation. Always paired with a SoftStop block for
+        /// the same (link, symbol, side) so the TP/SL reconciliation sweep doesn't revert it - see
+        /// SymbolCopyingStopped, logged alongside this on the same request.</summary>
+        ManualTpSlSet
     }
 }

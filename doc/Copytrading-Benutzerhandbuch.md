@@ -1,6 +1,6 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.20.0805, UI-Version 2026.8.20.0805
+> **Stand:** Server-Version 2026.8.20.1801, UI-Version 2026.8.20.1801
 
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
@@ -114,6 +114,34 @@ Kosten mit eingerechnet werden:
   volatilen/einseitig positionierten Symbolen kann Funding zeitweise auf 0,05–0,1 %+/8h steigen und dann
   bereits nach wenigen Stunden die Open/Close-Gebühr übertreffen. Kurz: Bei kurzen Trades (Stunden) dominiert
   meist die Open/Close-Gebühr, bei mehrtägig gehaltenen Positionen oft das Funding.
+
+### Detailansicht per Doppelklick
+
+Ein Doppelklick auf eine beliebige Zelle einer Positionszeile (außer Symbol-Spalte und Aktions-Buttons) öffnet
+ein Popup-Fenster (ca. 90 % der Bildschirmgröße) mit:
+
+- Einem eingebetteten TradingView-Chart des Symbols (Candles + MACD/RSI-Indikatoren automatisch aktiviert;
+  das Volumen-Histogramm ist bewusst ausgeblendet, da es bereits im Candle-Chart selbst sichtbar ist).
+- Einer Info-Leiste rechts daneben mit je einem Block pro offener Positionsseite (bei Hedge-Symbolen Long und
+  Short gestapelt untereinander): Einstiegspreis, Live-Preis, Gewinn/Verlust (absolut und in %), Breakeven,
+  TP, SL und Trailing SL – jeweils getrennt für Master und Child.
+- Denselben Aktions-Buttons wie in der Haupttabelle (Sync, Close, Historie, Soft-Stop/Pause-Umschaltung sowie
+  „TP/SL setzen") – ein Klick wirkt sich exakt genauso aus wie der gleichnamige Button in der Tabelle selbst,
+  es handelt sich um dieselbe Funktion, nur an einer anderen Stelle aufrufbar.
+
+**Hinweis zum eingebetteten Chart**: Es wird die kostenlose, öffentlich eingebettete TradingView-Widget-Variante
+verwendet. Diese erlaubt kein programmatisches Einzeichnen von Preis-Linien (Entry/TP/SL/Breakeven direkt auf
+dem Chart) und keine Kontrolle über die Höhe der MACD/RSI-Indikator-Panes – beides ist technisch nur mit dem
+separat lizenzierten, kostenpflichtigen „Charting Library"-Produkt von TradingView möglich. Die entsprechenden
+Werte stehen deshalb stattdessen als Zahlen in der Info-Leiste neben dem Chart.
+
+**Warum kein externer Tab mehr?** Der bisherige „In TradingView öffnen"-Link öffnete bei jedem Klick einen
+neuen Browser-Tab statt einen bestehenden wiederzuverwenden – anders als bei den Börsen-Links (Bybit, Bitget,
+Bitunix), die zuverlässig denselben Tab wiederverwenden. Ursache ist ein von TradingView selbst gesetzter
+Sicherheits-Header (`Cross-Origin-Opener-Policy: same-origin-allow-popups`), der eine Tab-Wiederverwendung für
+genau diese Domain grundsätzlich verhindert – unabhängig vom eigenen Code, technisch nicht umgehbar. Die neue
+eingebettete Detailansicht löst dieses Problem, indem sie den Chart direkt in der Anwendung anzeigt statt in
+einem externen Tab zu öffnen.
 
 ---
 
@@ -267,12 +295,44 @@ Ist `MaxSlPct` konfiguriert, wirkt es doppelt:
    erlaubt, wird das Child-SL nur bis zur Obergrenze mitgezogen – es wird also nie riskanter als eingestellt,
    selbst wenn der Master selbst mehr Risiko eingeht.
 
-### Trailing Stop-Loss – Hinweis
+### Manuelles TP/SL setzen (Dialog)
 
-In den Link-Einstellungen existiert ein Feld **„Trailing SL %"**. Dieses Feld wird gespeichert, ist aber
-**aktuell ohne Funktion** – es findet keine automatische Nachführung eines Trailing-Stops statt. Sich darauf
-zu verlassen, würde eine Position ungeschützt lassen. Diese Funktion ist als zukünftige Erweiterung vorgesehen,
-aber noch nicht umgesetzt.
+Über den Button „TP/SL setzen" (in der Detailansicht, siehe Abschnitt 2, „Detailansicht per Doppelklick") lässt
+sich für eine offene Position ein eigener Take-Profit und/oder Stop-Loss eintragen, unabhängig vom
+automatischen Nachbilden des Master-TP/SL.
+
+Wichtig:
+
+- Es wird **ausschließlich das TP/SL auf dem Child** gesetzt – der Master wird dabei nie angefasst.
+- Sobald gespeichert wird, schaltet die Anwendung dieses Symbol/diese Seite automatisch auf **Soft-Stop**
+  (siehe Abschnitt 8) – ein Close vom Master wird also weiterhin mitkopiert, ein Auf-/Ausbau der Position
+  aber nicht mehr. Das verhindert, dass der automatische 15-Sekunden-Abgleich (siehe oben, „Automatisches
+  Nachbilden des Master-TP/SL") den gerade manuell gesetzten Wert innerhalb von Sekunden wieder überschreibt.
+- Take-Profit und Stop-Loss können unabhängig voneinander gesetzt werden – ein leeres Feld lässt den
+  jeweils bestehenden Wert unverändert.
+
+### Trailing Stop-Loss
+
+Über die Link-Einstellungen lässt sich ein **Trailing SL %** hinterlegen. Ist dieser Wert gesetzt, zieht der
+Hintergrunddienst (derselbe 15-Sekunden-Abgleich wie beim übrigen TP/SL) das Stop-Loss laufend nach, sobald
+sich der Kurs zugunsten der Position bewegt:
+
+- Es wird laufend der beste seit Einstieg erreichte Preis gemerkt (bei Long der höchste, bei Short der
+  niedrigste). Dieser Wert kann sich nur in die günstige Richtung bewegen – ein Kursrücksetzer verschiebt ihn
+  nie zurück.
+- Das Trailing-SL berechnet sich als **Trailing-SL-%-Abstand von diesem besten Preis** – nicht vom
+  Einstiegspreis.
+- Das tatsächlich gesetzte Stop-Loss ist immer der **strengere (schützendere)** Wert aus Trailing-SL und dem
+  regulär nachgebildeten Master-TP/SL bzw. Standard-SL (siehe oben): Ist der Master-Wert enger, gilt weiterhin
+  dieser; ist das Trailing-SL enger, gewinnt das Trailing-SL. Das Trailing-SL kann ein bestehendes SL also nur
+  enger ziehen, niemals lockern.
+- Konnte in einem Durchlauf kein aktueller Live-Preis abgerufen werden, wird das Trailing-SL für diesen
+  Durchlauf übersprungen und beim nächsten erneut versucht – der zuletzt gesetzte Wert bleibt in der
+  Zwischenzeit unverändert bestehen.
+- Für Symbole im Soft-Stop- oder Pause-Modus wird auch die Trailing-SL-Pflege ausgesetzt (siehe Abschnitt 8).
+
+**Trailing Take-Profit** existiert in der Detailansicht als Button, ist aber weiterhin **nicht umgesetzt** – er
+ist bewusst deaktiviert und mit einem entsprechenden Hinweis versehen.
 
 ---
 

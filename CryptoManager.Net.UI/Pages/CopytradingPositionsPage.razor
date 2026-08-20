@@ -180,8 +180,8 @@
                     }
                     else
                     {
-                        <MudTooltip Text="@StatusTooltip(context.Data.IsInSync)">
-                            <MudIcon Icon="@StatusIcon" Color="@StatusColor(context.Data.IsInSync)" Size="Size.Small" />
+                        <MudTooltip Text="@StatusTooltip(context.Data.IsInSync, SelectedLinkRecoveryMode)">
+                            <MudIcon Icon="@StatusIcon(SelectedLinkRecoveryMode)" Color="@StatusColor(context.Data.IsInSync, SelectedLinkRecoveryMode)" Size="Size.Small" />
                         </MudTooltip>
                     }
                 </MudTd>
@@ -194,37 +194,37 @@
                         </MudStack>
                     </span>
                 </MudTd>
-                <MudTd DataLabel="Entry">
+                <MudTd DataLabel="Entry" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudText Typo="Typo.body2">@(Formatters.FormatPrice(context.Data.MasterEntryPrice)?.ToString() ?? "-")</MudText>
                 </MudTd>
-                <MudTd DataLabel="Cost">
+                <MudTd DataLabel="Cost" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudText Typo="Typo.body2">@FormatMoney(context.MasterCost) @context.Data.QuoteAsset</MudText>
                 </MudTd>
-                <MudTd DataLabel="TP/SL">
+                <MudTd DataLabel="TP/SL" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudStack Spacing="0">
                         <MudText Typo="Typo.caption">TP @(context.Data.MasterTpPrice?.ToString("0.####") ?? "-")</MudText>
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.Data.MasterSlPrice?.ToString("0.####") ?? "-")</MudText>
                     </MudStack>
                 </MudTd>
-                <MudTd DataLabel="PnL">
+                <MudTd DataLabel="PnL" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudStack Spacing="0">
                         <MudText Typo="Typo.body2" Color="@PnlColor(context.MasterPnl)">@FormatMoney(context.MasterPnl)</MudText>
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(context.MasterPnlPct)</MudText>
                     </MudStack>
                 </MudTd>
-                <MudTd DataLabel="Child entry">
+                <MudTd DataLabel="Child entry" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudText Typo="Typo.body2">@(Formatters.FormatPrice(context.Data.ChildEntryPrice)?.ToString() ?? "-")</MudText>
                 </MudTd>
-                <MudTd DataLabel="Child cost">
+                <MudTd DataLabel="Child cost" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudText Typo="Typo.body2">@FormatMoney(context.ChildCost)</MudText>
                 </MudTd>
-                <MudTd DataLabel="Child TP/SL">
+                <MudTd DataLabel="Child TP/SL" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudStack Spacing="0">
                         <MudText Typo="Typo.caption">TP @(context.Data.ChildTpPrice?.ToString("0.####") ?? "-")</MudText>
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.Data.ChildSlPrice?.ToString("0.####") ?? "-")</MudText>
                     </MudStack>
                 </MudTd>
-                <MudTd DataLabel="Child PnL">
+                <MudTd DataLabel="Child PnL" @ondblclick="@(() => OpenChartDialogAsync(context))" Style="cursor:pointer">
                     <MudStack Spacing="0">
                         <MudText Typo="Typo.body2" Color="@PnlColor(context.ChildPnl)">@FormatMoney(context.ChildPnl)</MudText>
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(context.ChildPnlPct)</MudText>
@@ -233,7 +233,7 @@
                 <MudTd Style="text-align:right">
                     <MudStack Row="true" Justify="Justify.FlexEnd" AlignItems="AlignItems.Center">
                         <MudTooltip Text="Close Child">
-                            <MudButton Size="Size.Small" Disabled="@(context.Data.MasterQty == 0 && context.Data.ChildQty == 0)" OnClick="@(() => CloseAsync(context))">Close</MudButton>
+                            <MudButton Size="Size.Small" Disabled="@(context.Data.ChildQty == 0)" OnClick="@(() => CloseAsync(context))">Close</MudButton>
                         </MudTooltip>
                         <MudTooltip Text="@(!context.Data.ChildSymbolTradable ? $"{context.Data.Symbol} is not tradable on the Child exchange - see Detail history" : "Synchronize child")">
                             <MudButton Size="Size.Small" Disabled="@(!CanCopy(context))" OnClick="@(() => SyncAsync(context))">
@@ -328,7 +328,10 @@ else if (_connectionIssues)
     // positions table - a button lets the user switch to the table.
     private MobileView _mobileView = MobileView.Dashboard;
 
-    private class PositionRow
+    // Public (not private) so PositionChartDialog can take these same live instances as a parameter and
+    // reuse their Pnl/PnlPct/LivePrice instead of duplicating the calculation and running a second,
+    // redundant ticker subscription for the same symbol.
+    public class PositionRow
     {
         public ApiCopyPosition Data { get; set; } = null!;
 
@@ -463,22 +466,52 @@ else if (_connectionIssues)
             await ExternalTradingLinks.OpenExchangeAsync(JS, ChildExchange, row.Data.Symbol);
     }
 
-    private Color StatusColor(bool isInSync) => isInSync
+    // POC: in-app chart instead of an external TradingView tab - sidesteps the tab-reuse/frame-ancestors
+    // restrictions the external TradingView site itself enforces (see ExternalTradingLinks), since this uses
+    // the same free, iframe-embeddable widget ChartComponent/CompactSymbolComponent already use elsewhere.
+    private async Task OpenChartDialogAsync(PositionRow row)
+    {
+        if (ChildExchange == null || _selectedChildAccountId == null)
+            return;
+
+        // Both sides (Hedge mode can have Long and Short open on the same symbol simultaneously) go into one
+        // dialog, stacked - explicit ask, not two separate dialogs per side.
+        var sameSymbolRows = _rows.Where(x => x.Data.Symbol == row.Data.Symbol).ToList();
+
+        await DialogService.ShowAsync<PositionChartDialog>(row.Data.Symbol, parameters: new DialogParameters<PositionChartDialog>
+        {
+            { x => x.Exchange, ChildExchange },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.Rows, sameSymbolRows },
+            { x => x.RecoveryMode, SelectedLinkRecoveryMode },
+            { x => x.GroupId, GroupId },
+            { x => x.ChildAccountId, _selectedChildAccountId.Value },
+            { x => x.OnSync, EventCallback.Factory.Create<PositionRow>(this, r => SyncAsync(r)) },
+            { x => x.OnClose, EventCallback.Factory.Create<PositionRow>(this, CloseAsync) },
+            { x => x.OnHistory, EventCallback.Factory.Create<PositionRow>(this, ShowHistoryAsync) },
+            { x => x.OnCycleStopMode, EventCallback.Factory.Create<PositionRow>(this, CycleSymbolStopModeAsync) },
+            { x => x.OnTpSlSet, EventCallback.Factory.Create<PositionRow>(this, async r => await LoadPositionsAsync()) }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.False, FullWidth = true, CloseButton = true });
+    }
+
+    // Static (not instance-bound to SelectedLinkRecoveryMode) so PositionChartDialog can reuse the exact same
+    // status logic as the main table instead of duplicating it - recoveryMode passed in explicitly.
+    public static Color StatusColor(bool isInSync, CopyLinkRecoveryMode recoveryMode) => isInSync
         ? Color.Success
-        : SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
+        : recoveryMode == CopyLinkRecoveryMode.Automatic ? Color.Warning : Color.Error;
 
     // Shape signals mode (checkmark = Automatic recovery is on, plain dot = Manual), color signals current
     // state (in/out of sync) - same split as the NavMenu's 5-state group icon, kept consistent across both
     // places rather than only showing the checkmark for one specific combination.
-    private string StatusIcon => SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+    public static string StatusIcon(CopyLinkRecoveryMode recoveryMode) => recoveryMode == CopyLinkRecoveryMode.Automatic
         ? Icons.Material.Filled.CheckCircle
         : Icons.Material.Filled.Circle;
 
-    private string StatusTooltip(bool isInSync)
+    public static string StatusTooltip(bool isInSync, CopyLinkRecoveryMode recoveryMode)
     {
         if (isInSync)
             return "In sync";
-        return SelectedLinkRecoveryMode == CopyLinkRecoveryMode.Automatic
+        return recoveryMode == CopyLinkRecoveryMode.Automatic
             ? "Out of sync - wird automatisch synchronisiert, sobald der Preis günstig ist"
             : "Out of sync - manual Copy required";
     }
@@ -963,8 +996,9 @@ else if (_connectionIssues)
     }
 
     // Active -> SoftStop -> Paused -> Active. StopMode is null (Active), "SoftStop" or "Paused"
-    // (CopySymbolStopMode.ToString() as sent by the server - see ApiCopyPosition.StopMode).
-    private static string StopModeTooltip(string? stopMode) => stopMode switch
+    // (CopySymbolStopMode.ToString() as sent by the server - see ApiCopyPosition.StopMode). Public (not
+    // private) so PositionChartDialog can reuse the same icon/color/tooltip instead of duplicating it.
+    public static string StopModeTooltip(string? stopMode) => stopMode switch
     {
         "SoftStop" => "Soft-Stop active: no new opens, no TP/SL changes. Closes are still copied. Click to pause completely.",
         "Paused" => "Paused: nothing is copied for this position, not even closes. Click to resume normal copying.",
@@ -973,14 +1007,14 @@ else if (_connectionIssues)
 
     // Normal = white play triangle, SoftStop = yellow pause bars, Paused (Hardstop) = red stop square -
     // each inside a circle, matching the button's original look.
-    private static string StopModeIcon(string? stopMode) => stopMode switch
+    public static string StopModeIcon(string? stopMode) => stopMode switch
     {
         "SoftStop" => Icons.Material.Filled.PauseCircle,
         "Paused" => Icons.Material.Filled.StopCircle,
         _ => Icons.Material.Filled.PlayCircle
     };
 
-    private static Color StopModeColor(string? stopMode) => stopMode switch
+    public static Color StopModeColor(string? stopMode) => stopMode switch
     {
         "SoftStop" => Color.Warning,
         "Paused" => Color.Error,
@@ -989,7 +1023,7 @@ else if (_connectionIssues)
 
     // MudBlazor's Color enum has no plain "White" - Color.Inherit above avoids the theme's
     // slightly-off-white TextPrimary (Colors.Gray.Lighten2) so this explicit style can force true white.
-    private static string StopModeStyle(string? stopMode) => stopMode == null ? "color:#fff;" : "";
+    public static string StopModeStyle(string? stopMode) => stopMode == null ? "color:#fff;" : "";
 
     private async Task CycleSymbolStopModeAsync(PositionRow row)
     {

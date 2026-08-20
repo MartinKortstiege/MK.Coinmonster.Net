@@ -337,6 +337,24 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Sync Copy Position", x)), true);
         }
 
+        public async Task SetPositionTpSlAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            SharedPositionSide side,
+            decimal? tpPrice,
+            decimal? slPrice)
+        {
+            var path = $"copy/groups/{groupId}/positions/{symbol}/set-tpsl?childAccountId={childAccountId}&side={side}";
+            if (tpPrice != null)
+                path += $"&tpPrice={tpPrice.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            if (slPrice != null)
+                path += $"&slPrice={slPrice.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Set Position TP/SL", x)), true);
+        }
+
         public async Task StopCopyingPositionAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,

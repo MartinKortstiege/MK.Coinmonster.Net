@@ -933,23 +933,123 @@ namespace CryptoManager.Net.Controllers
             if (error != null)
                 return ApiResult.Error(error);
 
-            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            await ApplySoftStopBlockAsync(group!, link!, symbol, side);
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>Idempotent upsert of a SoftStop CopyLinkSymbolBlock for (link, symbol, side), journaling
+        /// SymbolCopyingStopped only when it actually changes something - shared by StopCopyingPositionAsync
+        /// and SetPositionTpSlAsync (which applies this automatically after a manual TP/SL set, so the
+        /// reconciliation sweep never reverts the value the user just chose).</summary>
+        private async Task ApplySoftStopBlockAsync(CopyGroup group, CopyLink link, string symbol, SharedPositionSide side)
+        {
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == side);
             if (block != null)
             {
                 if (block.Mode == CopySymbolStopMode.SoftStop)
-                    return ApiResult.Ok();
+                    return;
 
                 block.Mode = CopySymbolStopMode.SoftStop;
             }
             else
             {
-                block = new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow };
+                block = new CopyLinkSymbolBlock { CopyLinkId = link.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow };
                 _dbContext.CopyLinkSymbolBlocks.Add(block);
             }
             await _dbContext.SaveChangesAsync();
 
-            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
-                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id });
+            await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link.Id });
+        }
+
+        /// <summary>
+        /// Manually sets the Child's own Take Profit and/or Stop Loss directly, as an absolute price the user
+        /// chooses themselves - bypassing the normal Master-mirrored ratio translation entirely. The Master is
+        /// never touched (same posture as ClosePositionAsync's own doc comment: the Master is driven by an
+        /// external bot this app must not act back on) - this only ever places/replaces a trigger order on the
+        /// Child's own exchange position. Automatically applies a SoftStop block for this (link, symbol, side)
+        /// afterwards (explicit product requirement) so the background TP/SL reconciliation sweep - which
+        /// otherwise re-derives Child TP/SL from the Master every ~15s - doesn't silently revert this manual
+        /// value within seconds of setting it.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/set-tpsl")]
+        public async Task<ApiResult> SetPositionTpSlAsync(int id, string symbol, int childAccountId, SharedPositionSide side, decimal? tpPrice, decimal? slPrice)
+        {
+            if (tpPrice == null && slPrice == null)
+                return ApiResult.Error(ApiErrors.TpSlRequiresAtLeastOneValue);
+
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            if (group!.MasterTradingMode == TradingMode.Spot)
+                return ApiResult.Error(ApiErrors.TpSlNotApplicableToSpot);
+
+            var (_, childClient, clientError) = await CreateClientsAsync(group, childAccountId);
+            if (clientError != null)
+                return ApiResult.Error(clientError);
+
+            // Deliberately not HttpContext.RequestAborted - same reasoning as Close/Sync/ForceCopy: this
+            // places a real exchange order, a client-side disconnect must not cancel it mid-flight.
+            var ct = CancellationToken.None;
+
+            var childPosition = (await childClient!.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            if (childPosition == null)
+                return ApiResult.Error(ApiErrors.CopyPositionNotFound);
+
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(childPosition);
+            var positionMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            var cacheKey = $"{childAccountId}:{group.MasterTradingMode}";
+
+            decimal? roundedTp = null, roundedSl = null;
+            string? tpOrderId = null, slOrderId = null;
+
+            if (tpPrice != null)
+            {
+                roundedTp = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, tpPrice.Value, ct);
+                var tpResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: true, roundedTp.Value, positionMode, side, ct);
+                if (!tpResult.Success)
+                {
+                    await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualTpSlSet", Side = "TP", Symbol = symbol, PositionSide = side, LinkId = link!.Id, Message = tpResult.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(tpResult.Error?.Message));
+                }
+                tpOrderId = tpResult.Data;
+            }
+
+            if (slPrice != null)
+            {
+                roundedSl = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, slPrice.Value, ct);
+                var slResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: false, roundedSl.Value, positionMode, side, ct);
+                if (!slResult.Success)
+                {
+                    await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualTpSlSet", Side = "SL", Symbol = symbol, PositionSide = side, LinkId = link!.Id, Message = slResult.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(slResult.Error?.Message));
+                }
+                slOrderId = slResult.Data;
+            }
+
+            // Keep the app's own record of what's actually on the exchange in sync, same convention as
+            // CopyTradeExecutor.HandleTpSlEventAsync - every open Copied row for this (link, symbol, side)
+            // shares the same position-level TP/SL.
+            var entrySide = side == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+            var openTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide)
+                .ToListAsync();
+            foreach (var trade in openTrades)
+            {
+                if (roundedTp != null) { trade.TpPrice = roundedTp; trade.ChildTpOrderId = tpOrderId; }
+                if (roundedSl != null) { trade.SlPrice = roundedSl; trade.ChildSlOrderId = slOrderId; }
+            }
+            await _dbContext.SaveChangesAsync();
+
+            await ApplySoftStopBlockAsync(group, link!, symbol, side);
+
+            await _copyJournal.LogAsync(UserId, group.Id, openTrades.FirstOrDefault()?.Id, CopyJournalLevel.Info, CopyJournalEventType.ManualTpSlSet,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, TpPrice = roundedTp, SlPrice = roundedSl });
 
             return ApiResult.Ok();
         }
