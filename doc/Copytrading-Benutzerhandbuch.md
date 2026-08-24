@@ -1,6 +1,6 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.24.2139, UI-Version 2026.8.24.2139
+> **Stand:** Server-Version 2026.8.24.2152, UI-Version 2026.8.24.2152
 
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
