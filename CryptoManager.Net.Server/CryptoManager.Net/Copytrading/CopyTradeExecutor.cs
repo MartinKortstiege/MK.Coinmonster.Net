@@ -249,7 +249,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             // Null for a OneWay account/symbol (exchange infers everything from side/reduceOnly alone), the
             // actual Long/Short side for a Hedge one (Long and Short are independent positions there - see
@@ -589,7 +589,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
             var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
@@ -824,7 +824,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
             var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
@@ -1040,7 +1040,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
 
@@ -1120,7 +1120,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var cancelled = await childClient.CancelOrderAsync(evt.BaseAsset, evt.QuoteAsset, trade.ChildEntryOrderId, ct);
             if (!cancelled)
@@ -1214,7 +1214,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var cancelled = await childClient.CancelOrderAsync(evt.BaseAsset, evt.QuoteAsset, trade.ChildEntryOrderId, ct);
             if (!cancelled)
@@ -1392,7 +1392,7 @@ namespace CryptoManager.Net.Copytrading
             if (childAccount == null)
                 return false;
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var childPositions = await childClient.GetPositionsAsync(ct);
             var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
 
@@ -1448,7 +1448,7 @@ namespace CryptoManager.Net.Copytrading
                 return (SyncOutcome.MasterHasNoPosition, ApiErrors.NoApiKeyConfigured);
 
             var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var masterPositions = await masterClient.GetPositionsAsync(ct);
             var masterPosition = masterPositions

@@ -69,6 +69,7 @@ namespace CryptoManager.Net
         public static ApiError TpSlNotApplicableToSpot { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 60).ToString(), "TP/SL is a Futures-only concept - this group's Master trading mode is Spot");
         public static ApiError TpSlRequiresAtLeastOneValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 61).ToString(), "At least one of tpPrice/slPrice must be provided");
         public static ApiError TelegramTopicIdMustBeNumeric { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 62).ToString(), "Telegram topic id must be the numeric message_thread_id (use the Discover button, not the group name or a topic link)");
+        public static ApiError UnrecognizedSymbolFormat { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 63).ToString(), "Could not derive a base/quote asset from this symbol");
     }
 
 }

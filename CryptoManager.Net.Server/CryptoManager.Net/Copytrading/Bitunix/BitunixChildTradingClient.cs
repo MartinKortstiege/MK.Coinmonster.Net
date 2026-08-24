@@ -13,7 +13,9 @@ namespace CryptoManager.Net.Copytrading.Bitunix
 {
     public class BitunixChildTradingClientFactory : IChildTradingClientFactory
     {
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
         {
             var client = new BitunixRestClient(options =>
             {

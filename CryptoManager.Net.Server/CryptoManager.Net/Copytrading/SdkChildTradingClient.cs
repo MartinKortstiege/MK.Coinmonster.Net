@@ -23,7 +23,9 @@ namespace CryptoManager.Net.Copytrading
             _loggerFactory = loggerFactory;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             => new SdkChildTradingClient(_clientProvider, _loggerFactory.CreateLogger<SdkChildTradingClient>(), childAccount, tradingMode);
     }
 

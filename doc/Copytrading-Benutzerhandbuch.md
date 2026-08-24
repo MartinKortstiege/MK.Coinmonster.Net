@@ -1,6 +1,6 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.20.2244, UI-Version 2026.8.20.2244
+> **Stand:** Server-Version 2026.8.24.2139, UI-Version 2026.8.24.2139
 
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
@@ -183,14 +183,33 @@ mehrere Prüfungen – die erste zutreffende verhindert das Kopieren:
      – ist er weiter weg oder gar nicht gesetzt, wird abgelehnt.
    
    Diese drei Regeln sind optional; ist keine davon konfiguriert, wird nicht einmal geprüft.
-7. **Handelbarkeit auf der Child-Börse**: Existiert das Symbol dort nicht, nicht mit der passenden
-   Notierungswährung, oder ist der Handel aktuell ausgesetzt, wird abgelehnt.
+7. **Handelbarkeit auf der Child-Börse**: Existiert das Symbol dort nicht unter demselben Namen (und ist auch
+   kein Symbol-Mapping dafür hinterlegt, siehe unten), nicht mit der passenden Notierungswährung, oder ist der
+   Handel aktuell ausgesetzt, wird abgelehnt.
 8. **Mindestordergröße**: Ist die berechnete Menge zu klein (unter Mindeststückzahl oder Mindest-Ordervolumen
    der Börse), wird abgelehnt.
 
 Erst danach wird die tatsächliche Order auf dem Child platziert. Reicht das Guthaben auf dem Child-Account
 nicht aus, gibt es **keine vorherige Prüfung** – die Order wird versucht, die Börse lehnt sie ab, und die
 Position landet mit dem Fehlercode der Börse im Status „Error" (sichtbar in der Historie der Position).
+
+### Symbol-Mapping bei abweichenden Coin-Namen
+
+Manche Coins heißen auf verschiedenen Börsen unterschiedlich (z. B. „1000BONK" auf der einen, „BONKUSDT" auf
+der anderen). Kennt die Child-Börse den Master-Coin nicht unter seinem eigenen Namen, erscheint in der
+Positionstabelle statt des „Sync"-Buttons ein gelber **„Map"-Button** (auch in der Detailansicht per
+Doppelklick, siehe Abschnitt 2).
+
+Ein Klick öffnet einen Dialog mit einer durchsuchbaren Liste aller aktuell handelbaren Symbole der
+Child-Börse. Nach Auswahl des passenden Coins wird das Mapping gespeichert – und zwar sofort für **alle**
+eigenen Child-Accounts auf dieser Börse (nicht nur für den gerade angezeigten), sowie für jede bestehende und
+künftige Copy-Gruppe. Ab dann funktionieren Sync, Close, TP/SL und die automatische Synchronisation für diesen
+Coin ganz normal.
+
+Hat bereits ein **anderer** Nutzer der Anwendung für dieselbe Kombination aus Child-Börse und Master-Coin ein
+Mapping hinterlegt, wird dessen gewählter Coin im Dialog als Vorschlag oben angezeigt – so muss nicht erneut
+gesucht werden. Das eigene Mapping bleibt davon unabhängig: es wird nur als Vorschlag übernommen, wenn aktiv
+darauf geklickt wird, nie automatisch.
 
 ### Force Copy
 
@@ -563,6 +582,7 @@ abgelehnt.
 | Symbol Soft-Stop/Pause/Aktiv | ja | Button je Positionszeile |
 | Nicht handelbare Coins ausblenden | ja | Positionsübersicht |
 | Manueller Sync, manuelles Close, Force Copy, Slippage-Retry | ja (je Position, bei Bedarf) | Positionszeile |
+| Symbol-Mapping bei abweichenden Coin-Namen | ja (pro Nutzer & Börse, gilt für alle Gruppen/Accounts dort) | Map-Button je Positionszeile |
 | Link nach Equity-Guard-Auslösung reaktivieren | ja | Positionsseite / Link-Dialog |
 | Synchronisations-Erkennung, verwaiste-Positionen-Erkennung/Autoclose, TP/SL-Pflege, Duplikatschutz, Tageslimit, Standard-Slippage, Alterstoleranz-Rampe | automatisch, nur per Serverkonfiguration änderbar | Hintergrunddienste |
 | PnL-Anzeige gebührenbereinigt (Open/Close/Funding) | **geplant, noch nicht umgesetzt** | Positionsübersicht |

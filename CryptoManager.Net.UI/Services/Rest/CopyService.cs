@@ -355,6 +355,30 @@ namespace CryptoManager.Net.UI.Services.Rest
             await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Set Position TP/SL", x)), true);
         }
 
+        public async Task GetChildSymbolCandidatesAsync(
+            Func<ApiChildSymbolCandidates, Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId)
+        {
+            var parameters = new Dictionary<string, string> { ["childAccountId"] = childAccountId.ToString() };
+            await GetAsync($"copy/groups/{groupId}/positions/{symbol}/child-symbol-candidates", onSuccess, onError ?? (x => NotifyError("Get Child Symbol Candidates", x)), true, parameters);
+        }
+
+        public async Task SetSymbolMappingAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int groupId,
+            string symbol,
+            int childAccountId,
+            string childBaseAsset,
+            string childQuoteAsset)
+        {
+            var path = $"copy/groups/{groupId}/positions/{symbol}/symbol-mapping?childAccountId={childAccountId}&childBaseAsset={Uri.EscapeDataString(childBaseAsset)}&childQuoteAsset={Uri.EscapeDataString(childQuoteAsset)}";
+            await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Set Symbol Mapping", x)), true);
+        }
+
         public async Task StopCopyingPositionAsync(
             Func<Task> onSuccess,
             Func<ApiError, Task>? onError,

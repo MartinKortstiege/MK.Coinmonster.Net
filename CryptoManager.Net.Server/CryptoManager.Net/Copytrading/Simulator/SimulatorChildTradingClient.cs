@@ -15,7 +15,9 @@ namespace CryptoManager.Net.Copytrading.Simulator
             _dbContextFactory = dbContextFactory;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             => new SimulatorChildTradingClient(_dbContextFactory, childAccount.Id, tradingMode);
     }
 

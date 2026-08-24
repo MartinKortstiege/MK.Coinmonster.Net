@@ -256,6 +256,48 @@ namespace CryptoManager.Net.Database.Migrations
                     b.ToTable("CopyLinkSymbolBlocks");
                 });
 
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopySymbolMapping", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ChildBaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ChildExchange")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ChildQuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("MasterBaseAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("MasterQuoteAsset")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "ChildExchange", "MasterBaseAsset", "MasterQuoteAsset")
+                        .IsUnique();
+
+                    b.ToTable("CopySymbolMappings");
+                });
+
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>
                 {
                     b.Property<int>("Id")
@@ -2096,6 +2138,17 @@ namespace CryptoManager.Net.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("CopyLink");
+                });
+
+            modelBuilder.Entity("CryptoManager.Net.Database.Models.CopySymbolMapping", b =>
+                {
+                    b.HasOne("CryptoManager.Net.Database.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("CryptoManager.Net.Database.Models.CopyTrade", b =>

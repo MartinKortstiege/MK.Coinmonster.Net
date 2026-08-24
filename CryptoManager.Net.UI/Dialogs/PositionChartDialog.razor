@@ -99,17 +99,26 @@
                             </table>
 
                             <MudStack Row="true" Justify="Justify.Center" Spacing="2" Class="mt-3" Wrap="Wrap.Wrap">
-                                <MudTooltip Text="Sync">
-                                    @if (row.IsSyncing)
-                                    {
-                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="ma-2" />
-                                    }
-                                    else
-                                    {
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SyncAlt" Color="Color.Primary"
-                                                       Disabled="@(!CanCopy(row))" OnClick="@(() => OnSync.InvokeAsync(row))" />
-                                    }
-                                </MudTooltip>
+                                @if (row.Data.ChildSymbolTradable)
+                                {
+                                    <MudTooltip Text="Sync">
+                                        @if (row.IsSyncing)
+                                        {
+                                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="ma-2" />
+                                        }
+                                        else
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SyncAlt" Color="Color.Primary"
+                                                           Disabled="@(!CanCopy(row))" OnClick="@(() => OnSync.InvokeAsync(row))" />
+                                        }
+                                    </MudTooltip>
+                                }
+                                else
+                                {
+                                    <MudTooltip Text="@($"{row.Data.Symbol} ist auf der Child-Börse unter diesem Namen nicht gelistet - Coin zuordnen")">
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SwapHoriz" Color="Color.Warning" OnClick="@(() => OpenSymbolMappingDialogAsync(row))" />
+                                    </MudTooltip>
+                                }
                                 <MudTooltip Text="Close">
                                     <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error"
                                                    Disabled="@(row.Data.ChildQty == 0)" OnClick="@(() => OnClose.InvokeAsync(row))" />
@@ -161,6 +170,7 @@
     [Parameter] public EventCallback<PositionRow> OnHistory { get; set; }
     [Parameter] public EventCallback<PositionRow> OnCycleStopMode { get; set; }
     [Parameter] public EventCallback<PositionRow> OnTpSlSet { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnSymbolMappingSet { get; set; }
 
     [CascadingParameter]
     private IMudDialogInstance? MudDialog { get; set; }
@@ -230,6 +240,20 @@
         var result = await dialogRef.Result;
         if (result?.Canceled != true)
             await OnTpSlSet.InvokeAsync(row);
+    }
+
+    private async Task OpenSymbolMappingDialogAsync(PositionRow row)
+    {
+        var dialogRef = await DialogService.ShowAsync<SymbolMappingDialog>(null, parameters: new DialogParameters<SymbolMappingDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, ChildAccountId }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await OnSymbolMappingSet.InvokeAsync(row);
     }
 
     private void Close() => MudDialog?.Close();

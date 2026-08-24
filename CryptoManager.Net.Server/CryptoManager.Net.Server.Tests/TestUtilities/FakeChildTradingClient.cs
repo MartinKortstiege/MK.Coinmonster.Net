@@ -332,6 +332,6 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             _state = state;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode) => new FakeChildTradingClient(_state, childAccount.Id);
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false) => new FakeChildTradingClient(_state, childAccount.Id);
     }
 }

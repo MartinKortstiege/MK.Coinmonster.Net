@@ -238,7 +238,7 @@ namespace CryptoManager.Net.Copytrading
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     childPositions = await childClient.GetPositionsAsync(ct);
                 }
                 catch (Exception ex)
@@ -331,7 +331,7 @@ namespace CryptoManager.Net.Copytrading
                         decimal? referencePrice = null;
                         try
                         {
-                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                             referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                         }
                         catch (Exception ex)
@@ -426,7 +426,7 @@ namespace CryptoManager.Net.Copytrading
                     decimal? childEntryPrice = null;
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         var childPosition = (await childClient.GetPositionsAsync(ct))
                             .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide);
                         childQty = childPosition?.PositionSize ?? 0m;
@@ -524,7 +524,7 @@ namespace CryptoManager.Net.Copytrading
                 {
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         childPositions = await childClient.GetPositionsAsync(ct);
                     }
                     catch (Exception ex)
@@ -658,7 +658,7 @@ namespace CryptoManager.Net.Copytrading
                 decimal? livePrice;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                 }
                 catch (Exception ex)
@@ -844,7 +844,7 @@ namespace CryptoManager.Net.Copytrading
                 if (openTrades.Count == 0)
                     continue;
 
-                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
@@ -1017,7 +1017,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
             var side = isTakeProfit ? "TP" : "SL";
 
             if (desiredPrice == null)

@@ -42,13 +42,18 @@ namespace CryptoManager.Net.Copytrading
         /// correct as long as that assumption holds.
         /// </summary>
         public static (string BaseAsset, string QuoteAsset) SplitUsdtQuotedSymbol(SharedPosition position)
-        {
-            if (position.SharedSymbol != null)
-                return (position.SharedSymbol.BaseAsset, position.SharedSymbol.QuoteAsset);
+            => position.SharedSymbol != null
+                ? (position.SharedSymbol.BaseAsset, position.SharedSymbol.QuoteAsset)
+                : SplitUsdtQuotedSymbol(position.Symbol);
 
+        /// <summary>Same "USDT"-suffix-split convention as the SharedPosition overload, for a caller that only
+        /// has the raw combined symbol string on hand (e.g. a route parameter) and no SharedPosition/
+        /// SharedSymbol to prefer instead.</summary>
+        public static (string BaseAsset, string QuoteAsset) SplitUsdtQuotedSymbol(string symbol)
+        {
             const string quoteAsset = "USDT";
-            return position.Symbol.EndsWith(quoteAsset, StringComparison.OrdinalIgnoreCase)
-                ? (position.Symbol[..^quoteAsset.Length], quoteAsset)
+            return symbol.EndsWith(quoteAsset, StringComparison.OrdinalIgnoreCase)
+                ? (symbol[..^quoteAsset.Length], quoteAsset)
                 : (string.Empty, string.Empty);
         }
 

@@ -27,7 +27,9 @@ namespace CryptoManager.Net.Copytrading.Simulator
             _bitunixFactory = bitunixFactory;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this dispatcher
+        // always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             => string.Equals(childAccount.Exchange, "Simulator", StringComparison.OrdinalIgnoreCase) ? _simulatorFactory.Create(childAccount, tradingMode)
                 : string.Equals(childAccount.Exchange, "Bitunix", StringComparison.OrdinalIgnoreCase) ? _bitunixFactory.Create(childAccount, tradingMode)
                 : _sdkFactory.Create(childAccount, tradingMode);

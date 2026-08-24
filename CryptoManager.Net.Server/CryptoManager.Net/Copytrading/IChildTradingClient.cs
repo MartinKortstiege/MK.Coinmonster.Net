@@ -198,6 +198,15 @@ namespace CryptoManager.Net.Copytrading
 
     public interface IChildTradingClientFactory
     {
-        IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode);
+        /// <summary>
+        /// applySymbolMapping wraps the result in a CopySymbolMapping-aware translating decorator when true -
+        /// ONLY set this for a genuine Child-role resolution (the account whose native asset names may differ
+        /// from the Master's). Defaults to false so every existing call - including every Master-role
+        /// resolution, which must never be translated since the Master's own names ARE the reference the
+        /// mapping translates against - keeps behaving exactly as before without needing to change. childAccount
+        /// is used for both roles historically (see call sites) despite the parameter name; nothing here
+        /// infers role from it, the caller must say so explicitly.
+        /// </summary>
+        IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false);
     }
 }
