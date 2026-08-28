@@ -139,24 +139,278 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(Array.Empty<ApiFuturePosition>());
             }
 
-            var rows = positions.Where(x => x.PositionSize != 0).Select(x => new ApiFuturePosition
+            var trailingTpBySymbolSide = await _dbContext.FuturesTrailingTps
+                .Where(x => x.UserApiKeyId == id)
+                .ToDictionaryAsync(x => (x.Symbol, x.PositionSide), x => new { x.ActivationPrice, x.TrailingDistance }, ct);
+
+            var rows = positions.Where(x => x.PositionSize != 0).Select(x =>
             {
-                ApiKeyId = id,
-                ApiKeyName = account!.Name,
-                Exchange = account.Exchange,
-                PositionId = BalancesController.GetPositionSymbol(x),
-                TradingMode = Mode.ToString(),
-                PositionSide = BalancesController.GetPositionSide(x),
-                MarginMode = BalancesController.GetMarginMode(x),
-                PositionSize = x.PositionSize,
-                AverageOpenPrice = x.AverageOpenPrice,
-                UnrealizedPnl = x.UnrealizedPnl,
-                LiquidationPrice = BalancesController.GetLiquidationPrice(x),
-                Leverage = x.Leverage,
-                UpdateTime = x.UpdateTime
+                var trailingTp = trailingTpBySymbolSide.GetValueOrDefault((x.Symbol, x.PositionSide));
+                // Prefers whatever's actually LIVE on the exchange right now (Bybit only - native trailing
+                // stop, set either through our own dialog or directly on the exchange itself) over our own
+                // remembered DB config - this is the fix for a trailing stop set directly on Bybit not
+                // showing up here at all. Falls back to the DB config for exchanges with no native read-back
+                // (Bitget/Bitunix, where the app-side polling emulation is the only source of truth) or
+                // whenever nothing is currently live (not yet activated).
+                var liveDistance = BalancesController.GetTrailingStopDistance(x);
+                return new ApiFuturePosition
+                {
+                    ApiKeyId = id,
+                    ApiKeyName = account!.Name,
+                    Exchange = account.Exchange,
+                    PositionId = BalancesController.GetPositionSymbol(x),
+                    TradingMode = Mode.ToString(),
+                    PositionSide = BalancesController.GetPositionSide(x),
+                    MarginMode = BalancesController.GetMarginMode(x),
+                    PositionSize = x.PositionSize,
+                    AverageOpenPrice = x.AverageOpenPrice,
+                    UnrealizedPnl = x.UnrealizedPnl,
+                    LiquidationPrice = BalancesController.GetLiquidationPrice(x),
+                    Leverage = x.Leverage,
+                    UpdateTime = x.UpdateTime,
+                    Cost = x.AverageOpenPrice != null ? Margin(x.AverageOpenPrice.Value, Math.Abs(x.PositionSize), x.Leverage) : null,
+                    Breakeven = Breakeven(x.AverageOpenPrice, x.PositionSide),
+                    // Best effort - not every exchange adapter's raw position model carries TP/SL back reliably
+                    // (e.g. Bitget's never does, see PositionReconciliationService.cs's own comment on this).
+                    TpPrice = x.TakeProfitPrice,
+                    SlPrice = x.StopLossPrice,
+                    RealizedPnl = BalancesController.GetRealizedPnl(x),
+                    // Keyed on the raw x.Symbol, NOT BalancesController.GetPositionSymbol(x) (which PositionId
+                    // above uses) - the trailing-tp endpoint matches positions the same way ClosePositionAsync/
+                    // SetPositionTpSlAsync already do (x.Symbol.Equals(symbol, ...)), so the lookup key here must
+                    // match that exact convention, not the display-oriented PositionId fallback chain.
+                    TrailingTpActivationPrice = trailingTp?.ActivationPrice,
+                    TrailingTpDistance = liveDistance ?? trailingTp?.TrailingDistance,
+                    // Left null here on purpose - populated client-side by FuturesPositionsTable's own ~1s
+                    // price-polling timer (GetPricesAsync below), not on every position-list load.
+                    Price = null
+                };
             });
 
             return ApiResult<IEnumerable<ApiFuturePosition>>.Ok(rows);
+        }
+
+        /// <summary>
+        /// Live prices for this account's currently open positions only (not every symbol on the exchange) -
+        /// backs FuturesPositionsTable's ~1s-polled "Price" column. One bulk ticker call via
+        /// IChildTradingClient.GetLastPricesAsync, not one REST call per symbol - see that method's own doc
+        /// comment for why (SdkChildTradingClient/BitunixChildTradingClient both fetch in bulk).
+        /// </summary>
+        [HttpGet("apikeys/{id}/prices")]
+        public async Task<ApiResult<Dictionary<string, decimal>>> GetPricesAsync(int id)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult<Dictionary<string, decimal>>.Error(error);
+
+            var ct = HttpContext.RequestAborted;
+            var client = _clientFactory.Create(account!, Mode);
+
+            IReadOnlyList<SharedPosition> positions;
+            try
+            {
+                positions = await client.GetPositionsAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "FuturesController: GetPricesAsync failed to fetch positions for account {AccountId}", id);
+                return ApiResult<Dictionary<string, decimal>>.Ok(new Dictionary<string, decimal>());
+            }
+
+            var symbols = positions.Where(x => x.PositionSize != 0)
+                .Select(x => CopySyncCalculator.SplitUsdtQuotedSymbol(x))
+                .Where(x => x.BaseAsset.Length > 0)
+                .Distinct()
+                .ToList();
+            if (symbols.Count == 0)
+                return ApiResult<Dictionary<string, decimal>>.Ok(new Dictionary<string, decimal>());
+
+            var prices = await client.GetLastPricesAsync(symbols, ct);
+            return ApiResult<Dictionary<string, decimal>>.Ok(new Dictionary<string, decimal>(prices, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Manual "Close" for a plain Futures position - unlike CopyController.ClosePositionAsync there's no
+        /// Master leg to leave alone and no CopyLink/journal semantics to preserve, just a direct reduce-only
+        /// market close via the same IChildTradingClient this controller already uses for GetPositionsAsync.
+        /// </summary>
+        [HttpPost("apikeys/{id}/positions/{symbol}/close")]
+        public async Task<ApiResult> ClosePositionAsync(int id, string symbol, SharedPositionSide side)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            // Deliberately not HttpContext.RequestAborted - this places a real reduce-only close order, a
+            // client-side disconnect must not cancel an order already committed to the exchange.
+            var ct = CancellationToken.None;
+            var client = _clientFactory.Create(account!, Mode);
+
+            var position = (await client.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            if (position == null)
+                return ApiResult.Error(ApiErrors.PositionNotFound);
+
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(position);
+            // Closing side is always the opposite of the position's own side - Sell closes a Long, Buy closes a Short.
+            var closeSide = side == SharedPositionSide.Short ? SharedOrderSide.Buy : SharedOrderSide.Sell;
+            var positionMode = await client.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            var orderPositionSide = positionMode == SharedPositionMode.HedgeMode ? side : (SharedPositionSide?)null;
+            var clientOrderId = CopyOrderIds.BuildManual(account!.Id, CopyOrderTag.ManualClose);
+
+            var result = await client.PlaceMarketOrderAsync(baseAsset, quoteAsset, closeSide, position.PositionSize, clientOrderId, position.AverageOpenPrice, reduceOnly: true, orderPositionSide, ct);
+            if (!result.Success)
+            {
+                _logger.LogWarning("FuturesController: manual close failed for account {AccountId} symbol {Symbol} side {Side}: {Error}", id, symbol, side, result.Error?.Message);
+                return ApiResult.Error(ApiErrors.OrderPlacementFailed(result.Error?.Message));
+            }
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Manual TP/SL for a plain Futures position - same underlying IChildTradingClient.SetPositionTpSlAsync
+        /// calls as CopyController.SetPositionTpSlAsync, without the Copytrading-specific auto-Soft-Stop side
+        /// effect (there's no copy relationship here that could revert a manually-set price).
+        /// </summary>
+        [HttpPost("apikeys/{id}/positions/{symbol}/set-tpsl")]
+        public async Task<ApiResult> SetPositionTpSlAsync(int id, string symbol, SharedPositionSide side, decimal? tpPrice, decimal? slPrice)
+        {
+            if (tpPrice == null && slPrice == null)
+                return ApiResult.Error(ApiErrors.TpSlRequiresAtLeastOneValue);
+
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var ct = CancellationToken.None; // real order - client disconnect must not cancel it
+            var client = _clientFactory.Create(account!, Mode);
+
+            var position = (await client.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            if (position == null)
+                return ApiResult.Error(ApiErrors.PositionNotFound);
+
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(position);
+            var positionMode = await client.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+
+            if (tpPrice != null)
+            {
+                var tpResult = await client.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: true, tpPrice.Value, positionMode, side, ct);
+                if (!tpResult.Success)
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(tpResult.Error?.Message));
+            }
+            if (slPrice != null)
+            {
+                var slResult = await client.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: false, slPrice.Value, positionMode, side, ct);
+                if (!slResult.Success)
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(slResult.Error?.Message));
+            }
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Enables/updates (activationPrice+distance both provided) or disables (distance omitted/&lt;=0)
+        /// Trailing TP for one plain Futures position. distance is an ABSOLUTE price distance (not a
+        /// percentage - see IChildTradingClient.SetNativeTrailingStopAsync). Two very different mechanisms
+        /// depending on the exchange: Bybit (client.SupportsNativeTrailingStop) sets/clears a genuine
+        /// exchange-native trailing stop directly here, right away - the exchange then tracks it itself, no
+        /// background sweep involved. Every other exchange has no such position attribute, so this only ever
+        /// writes the FuturesTrailingTpService config row - the actual TP price is nudged by that separate
+        /// background sweep once the live price reaches activationPrice, never guessed here.
+        /// </summary>
+        [HttpPost("apikeys/{id}/positions/{symbol}/trailing-tp")]
+        public async Task<ApiResult> SetTrailingTpAsync(int id, string symbol, SharedPositionSide side, decimal? activationPrice, decimal? distance)
+        {
+            var (account, error) = await ResolveAccountAsync(id);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            // Deliberately not HttpContext.RequestAborted - the native-trailing-stop branch below places a
+            // real exchange order, a client-side disconnect must not cancel it.
+            var ct = CancellationToken.None;
+            var client = _clientFactory.Create(account!, Mode);
+            var position = (await client.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            if (position == null)
+                return ApiResult.Error(ApiErrors.PositionNotFound);
+
+            var existing = await _dbContext.FuturesTrailingTps.SingleOrDefaultAsync(x => x.UserApiKeyId == id && x.Symbol == position.Symbol && x.PositionSide == side);
+
+            if (distance == null || distance <= 0m)
+            {
+                if (client.SupportsNativeTrailingStop)
+                {
+                    var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(position);
+                    if (baseAsset.Length > 0)
+                    {
+                        var positionMode = await client.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+                        var clearResult = await client.SetNativeTrailingStopAsync(baseAsset, quoteAsset, null, null, positionMode, side, ct);
+                        if (!clearResult.Success)
+                            return ApiResult.Error(ApiErrors.OrderPlacementFailed(clearResult.Error?.Message));
+                    }
+                }
+
+                if (existing != null)
+                {
+                    _dbContext.FuturesTrailingTps.Remove(existing);
+                    await _dbContext.SaveChangesAsync();
+                }
+                return ApiResult.Ok();
+            }
+
+            if (activationPrice == null || activationPrice <= 0m)
+                return ApiResult.Error(ApiErrors.TrailingTpRequiresActivationPrice);
+
+            if (client.SupportsNativeTrailingStop)
+            {
+                var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(position);
+                if (baseAsset.Length == 0)
+                    return ApiResult.Error(ApiErrors.UnrecognizedSymbolFormat);
+
+                // Bybit's own native trading-stop endpoint rejects an activePrice that isn't already
+                // strictly beyond BOTH the position's average entry price and the current live price, in
+                // the favorable direction - confirmed live (Bybit Demo, error -10020: "TrailingProfit:X set
+                // for Buy position should [be] greater than session_average_price:Y ... last_price:Z").
+                // Checked up front so the user gets a clear message instead of Bybit's own raw error text.
+                var isLong = side != SharedPositionSide.Short;
+                var livePrice = await client.GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                var referencePrices = new[] { position.AverageOpenPrice, livePrice }.Where(x => x != null).Select(x => x!.Value).ToList();
+                if (referencePrices.Count > 0)
+                {
+                    var threshold = isLong ? referencePrices.Max() : referencePrices.Min();
+                    var violatesThreshold = isLong ? activationPrice.Value <= threshold : activationPrice.Value >= threshold;
+                    if (violatesThreshold)
+                        return ApiResult.Error(ApiErrors.TrailingTpActivationPriceNotBeyondCurrentPrice(threshold, isLong));
+                }
+
+                var positionMode = await client.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+                var setResult = await client.SetNativeTrailingStopAsync(baseAsset, quoteAsset, distance.Value, activationPrice.Value, positionMode, side, ct);
+                if (!setResult.Success)
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(setResult.Error?.Message));
+            }
+
+            if (existing != null)
+            {
+                existing.ActivationPrice = activationPrice.Value;
+                existing.TrailingDistance = distance.Value;
+            }
+            else
+            {
+                _dbContext.FuturesTrailingTps.Add(new FuturesTrailingTp
+                {
+                    UserApiKeyId = id,
+                    Symbol = position.Symbol,
+                    PositionSide = side,
+                    ActivationPrice = activationPrice.Value,
+                    TrailingDistance = distance.Value,
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            await _dbContext.SaveChangesAsync();
+
+            return ApiResult.Ok();
         }
 
         [HttpGet("apikeys/{id}/performance")]
@@ -292,6 +546,20 @@ namespace CryptoManager.Net.Controllers
         private static decimal Margin(decimal entryPrice, decimal qty, decimal? leverage)
             => leverage is > 0 ? entryPrice * qty / leverage.Value : entryPrice * qty;
 
+        // Same simple estimated-round-trip-fee convention as Copytrading's PositionChartDialog.Breakeven
+        // (CryptoManager.Net.UI/Dialogs/PositionChartDialog.razor) - deliberately not a per-account real-fee
+        // calculation, for consistency with what the user already sees there.
+        private const decimal EstimatedRoundTripFeePct = 0.11m;
+
+        private static decimal? Breakeven(decimal? entryPrice, SharedPositionSide side)
+        {
+            if (entryPrice == null)
+                return null;
+
+            var sign = side == SharedPositionSide.Short ? -1m : 1m;
+            return entryPrice.Value * (1 + sign * EstimatedRoundTripFeePct / 100m);
+        }
+
         // Single source of truth for "closed-trade PnL grouped by day" - both the Trading Calendar and the
         // Performance Chart's cumulative total (and the number displayed above it) are built from this exact
         // query, so the two views can never again disagree on what a given day's PnL was. Materializes the
@@ -345,14 +613,15 @@ namespace CryptoManager.Net.Controllers
             return ApiResult<IEnumerable<ApiFuturesSymbolPnl>>.Ok(bySymbol.OrderByDescending(x => Math.Abs(x.RealizedPnl)));
         }
 
-        /// <summary>Closed trades only - the P&amp;L tab.</summary>
+        /// <summary>Closed trades only - the P&amp;L tab. Optional symbol filter backs the Positions table's
+        /// "History" button (FuturesTradeHistoryDialog) - one symbol's own past trades on this account.</summary>
         [HttpGet("apikeys/{id}/pnl-history")]
-        public async Task<ApiResult<ApiFuturesTradePage>> GetPnlHistoryAsync(int id, int page = 1, int pageSize = 50)
+        public async Task<ApiResult<ApiFuturesTradePage>> GetPnlHistoryAsync(int id, int page = 1, int pageSize = 50, string? symbol = null)
         {
             var (account, error) = await ResolveAccountAsync(id);
             if (error != null)
                 return ApiResult<ApiFuturesTradePage>.Error(error);
-            return await GetTradePageAsync([account!], includeOpen: false, page, pageSize);
+            return await GetTradePageAsync([account!], includeOpen: false, page, pageSize, symbol);
         }
 
         /// <summary>Closed trades plus this account's currently-open positions (Status = Open) - the
@@ -425,7 +694,7 @@ namespace CryptoManager.Net.Controllers
             return (matching, null);
         }
 
-        private async Task<ApiResult<ApiFuturesTradePage>> GetTradePageAsync(List<UserApiKey> accounts, bool includeOpen, int page, int pageSize)
+        private async Task<ApiResult<ApiFuturesTradePage>> GetTradePageAsync(List<UserApiKey> accounts, bool includeOpen, int page, int pageSize, string? symbol = null)
         {
             var ct = HttpContext.RequestAborted;
             foreach (var account in accounts)
@@ -439,6 +708,8 @@ namespace CryptoManager.Net.Controllers
             var feeByAccountId = accounts.ToDictionary(x => x.Id, x => x.ForeignFeePct);
 
             var closedQuery = _dbContext.FuturesTrades.Where(x => ids.Contains(x.UserApiKeyId));
+            if (!string.IsNullOrWhiteSpace(symbol))
+                closedQuery = closedQuery.Where(x => x.Symbol == symbol);
             var totalClosed = await closedQuery.CountAsync(ct);
             var windowStart = (page - 1) * pageSize;
 
@@ -461,8 +732,8 @@ namespace CryptoManager.Net.Controllers
                 ProfitPct = Margin(x.EntryPrice, x.Qty, x.Leverage) > 0 ? ProfitFeeCalculator.Apply(x.RealizedPnl, feeByAccountId[x.UserApiKeyId]) / Margin(x.EntryPrice, x.Qty, x.Leverage) * 100m : null,
                 OpenFee = x.OpenFee,
                 CloseFee = x.CloseFee,
-                OpenTime = x.OpenTime,
                 CloseTime = x.CloseTime,
+                Leverage = x.Leverage,
                 Status = ApiFuturesTradeStatus.Closed
             }).ToList();
 
@@ -488,6 +759,7 @@ namespace CryptoManager.Net.Controllers
                             Qty = Math.Abs(x.PositionSize),
                             Value = x.AverageOpenPrice != null ? Math.Abs(x.PositionSize) * x.AverageOpenPrice.Value : null,
                             ProfitAbs = x.UnrealizedPnl,
+                            Leverage = x.Leverage,
                             Status = ApiFuturesTradeStatus.Open
                         });
                         items = openRows.Concat(items).ToList();

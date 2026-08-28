@@ -1,0 +1,180 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@implements IDisposable
+@inject IDialogService DialogService
+
+<MudDialog Style="width:90vw; height:90vh; max-width:90vw; max-height:90vh;">
+    <TitleContent>
+        @Symbol - @Exchange
+    </TitleContent>
+    <DialogContent>
+        @{ var row = GetRow(); }
+        @if (row == null)
+        {
+            <MudText>Position nicht mehr offen.</MudText>
+        }
+        else
+        {
+            <div style="display:flex; gap:12px; height:100%; min-height:0;">
+                <div id="@_containerId" style="flex:1 1 0%; min-width:0; min-height:0;"></div>
+                <div style="flex:0 0 260px; min-height:0; overflow-y:auto;">
+                    <MudPaper Class="pa-3" Outlined="true">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                            <MudText Typo="Typo.subtitle1">@Symbol</MudText>
+                            <MudText Typo="Typo.subtitle2" Color="@(row.PositionSide == "Long" ? Color.Success : Color.Error)">
+                                @row.PositionSide.ToLowerInvariant() @(row.Leverage != null ? $"{row.Leverage:0.#}x" : "")
+                            </MudText>
+                        </MudStack>
+
+                        <table style="width:100%; border-collapse:collapse;">
+                            <tbody>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Entry</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.AverageOpenPrice)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Live</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.Price)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Gewinn</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2" Color="@PnlColor(row.UnrealizedPnl)">@FormatMoney(row.UnrealizedPnl)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Breakeven</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.Breakeven)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Liq. Price</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.LiquidationPrice)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">TP</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Success">@Fmt(row.TpPrice)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">SL</MudText></td>
+                                    <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Error">@Fmt(row.SlPrice)</MudText></td>
+                                </tr>
+                                <tr>
+                                    <td><MudText Typo="Typo.body2">Trailing TP</MudText></td>
+                                    <td style="text-align:right;">
+                                        @if (row.TrailingTpDistance != null)
+                                        {
+                                            <MudStack Spacing="0">
+                                                <MudText Typo="Typo.body2">Active: @(row.TrailingTpActivationPrice?.ToString("0.########") ?? "-")</MudText>
+                                                <MudText Typo="Typo.body2" Class="mud-text-secondary">Retracement: @(RetracementPct(row)?.ToString("0.0") ?? "-")%</MudText>
+                                            </MudStack>
+                                        }
+                                        else
+                                        {
+                                            <MudText Typo="Typo.body2">-</MudText>
+                                        }
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+
+                        <MudStack Row="true" Justify="Justify.Center" Spacing="2" Class="mt-3" Wrap="Wrap.Wrap">
+                            <MudTooltip Text="Close">
+                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error" OnClick="@(() => OnClose.InvokeAsync(row))" />
+                            </MudTooltip>
+                            <MudTooltip Text="TP/SL setzen">
+                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.TrendingFlat" OnClick="@(() => OpenSetTpSlDialogAsync(row))" />
+                            </MudTooltip>
+                            <MudTooltip Text="Trailing TP setzen">
+                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ShowChart" OnClick="@(() => OpenTrailingTpDialogAsync(row))" />
+                            </MudTooltip>
+                            <MudTooltip Text="History">
+                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => OnHistory.InvokeAsync(row))" />
+                            </MudTooltip>
+                        </MudStack>
+                    </MudPaper>
+                </div>
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public string Exchange { get; set; } = string.Empty;
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public int ApiKeyId { get; set; }
+    // Live closure over the parent table's own _rows - not a snapshot, same reasoning as Copytrading's
+    // PositionChartDialog.GetRows: a snapshot would freeze the moment the parent reloads after Close/TP-SL.
+    [Parameter] public Func<ApiFuturePosition?> GetRow { get; set; } = () => null;
+    [Parameter] public EventCallback<ApiFuturePosition> OnClose { get; set; }
+    [Parameter] public EventCallback<ApiFuturePosition> OnTpSlSet { get; set; }
+    [Parameter] public EventCallback<ApiFuturePosition> OnHistory { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private readonly string _containerId = Guid.NewGuid().ToString();
+    private bool _initialized;
+    private System.Threading.Timer? _renderTimer;
+
+    protected override void OnInitialized()
+    {
+        _renderTimer = new System.Threading.Timer(async _ => await InvokeAsync(StateHasChanged), null, TimeSpan.FromMilliseconds(1000), TimeSpan.FromMilliseconds(1000));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_initialized)
+            return;
+
+        _initialized = true;
+        await JS.InvokeVoidAsync("window.chart.show", $"{Exchange.ToUpperInvariant()}:{Symbol}", _containerId, false,
+            new[] { "MACD@tv-basicstudies", "RSI@tv-basicstudies" }, true);
+    }
+
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+
+    private static Color PnlColor(decimal? value) => value == null ? Color.Default : value.Value >= 0 ? Color.Success : Color.Error;
+    private static string FormatMoney(decimal? value) => value == null ? "-" : value.Value.ToString("0.##");
+    private static string Fmt(decimal? value) => value == null ? "-" : Formatters.FormatPrice(value)?.ToString() ?? "-";
+    private static decimal? RetracementPct(ApiFuturePosition row) => row.TrailingTpDistance != null && row.Price is > 0 ? row.TrailingTpDistance.Value / row.Price.Value * 100m : null;
+
+    private async Task OpenSetTpSlDialogAsync(ApiFuturePosition row)
+    {
+        var side = row.PositionSide == "Short" ? CryptoExchange.Net.SharedApis.SharedPositionSide.Short : CryptoExchange.Net.SharedApis.SharedPositionSide.Long;
+        var dialogRef = await DialogService.ShowAsync<FuturesSetTpSlDialog>(null, parameters: new DialogParameters<FuturesSetTpSlDialog>
+        {
+            { x => x.ApiKeyId, ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.Side, side },
+            { x => x.CurrentTpPrice, row.TpPrice },
+            { x => x.CurrentSlPrice, row.SlPrice }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await OnTpSlSet.InvokeAsync(row);
+    }
+
+    private async Task OpenTrailingTpDialogAsync(ApiFuturePosition row)
+    {
+        var side = row.PositionSide == "Short" ? CryptoExchange.Net.SharedApis.SharedPositionSide.Short : CryptoExchange.Net.SharedApis.SharedPositionSide.Long;
+        var dialogRef = await DialogService.ShowAsync<FuturesTrailingTpDialog>(null, parameters: new DialogParameters<FuturesTrailingTpDialog>
+        {
+            { x => x.ApiKeyId, ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.Side, side },
+            { x => x.CurrentActivationPrice, row.TrailingTpActivationPrice },
+            { x => x.CurrentTrailingDistance, row.TrailingTpDistance },
+            { x => x.CurrentPrice, row.Price },
+            { x => x.CurrentEntryPrice, row.AverageOpenPrice }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await OnTpSlSet.InvokeAsync(row);
+    }
+
+    private void Close() => MudDialog?.Close();
+
+    public void Dispose() => _renderTimer?.Dispose();
+}

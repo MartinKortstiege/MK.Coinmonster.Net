@@ -1,6 +1,6 @@
 ---
 name: trading-docs
-description: Keeps this repo's German end-user handbooks (doc/Copytrading-Benutzerhandbuch.md, doc/Signal-Trading-Benutzerhandbuch.md) accurate and stamped with the current release version. Use proactively whenever Copytrading or Signal-Trading behavior changes on the server or in the corresponding UI area, and whenever the user asks to update/check either handbook. If a comparable new user-facing feature area gets its own German handbook in the future (e.g. a Futures-Dashboard handbook once that area is reworked), add it to the table below and this skill covers it too.
+description: Keeps this repo's German end-user handbooks (doc/Copytrading-Benutzerhandbuch.md, doc/Signal-Trading-Benutzerhandbuch.md, doc/Futures-Benutzerhandbuch.md) accurate and stamped with the current release version. Use proactively whenever Copytrading, Signal-Trading, or Futures-dashboard behavior changes on the server or in the corresponding UI area, and whenever the user asks to update/check any of these handbooks. If a comparable new user-facing feature area gets its own German handbook in the future, add it to the table below and this skill covers it too.
 ---
 
 # Trading-Benutzerhandbücher aktuell halten
@@ -13,6 +13,7 @@ falsche oder veraltete Aussagen sind schlimmer als keine Doku.
 |---|---|---|
 | `doc/Copytrading-Benutzerhandbuch.md` | Copytrading (Master-Account wird live gespiegelt) | `CryptoManager.Net.Server/CryptoManager.Net/Copytrading/**`, `CryptoManager.Net.Server/CryptoManager.Net.Database/Models/CopyGroup.cs` / `CopyLink.cs` / `CopyTrade.cs` / `CopyLinkSymbolBlock.cs`, `CryptoManager.Net.Server/CryptoManager.Net/Controllers/CopyController.cs`, `CryptoManager.Net.UI/Pages/Copytrading*.razor`, `CryptoManager.Net.UI/Components/Copytrading/**` |
 | `doc/Signal-Trading-Benutzerhandbuch.md` | Signal-Trading (Signale aus Telegram/manueller Eingabe, kein Master-Account) | `CryptoManager.Net.Server/CryptoManager.Net/Signals/**`, `CryptoManager.Net.Server/CryptoManager.Net.Database/Models/Signal*.cs`, `CryptoManager.Net.Server/CryptoManager.Net/Controllers/Signal*.cs`, `CryptoManager.Net.UI/Pages/Signal*.razor`, `CryptoManager.Net.UI/Components/Signal/**`. Für die Telegram-Quellen-Einrichtung/Parse-Vorlagen selbst siehe stattdessen `doc/TELEGRAM_SOURCE_SETUP.md` / `doc/TELEGRAM_TEMPLATES.md` (eigene, bereits gepflegte Dokumente - im Signal-Trading-Handbuch nur verlinkt, nicht dupliziert) |
+| `doc/Futures-Benutzerhandbuch.md` | Futures-Dashboard (ein eigener, direkter Futures-Account - kein Master, keine Signalquelle) | `CryptoManager.Net.Server/CryptoManager.Net/Controllers/FuturesController.cs`, `CryptoManager.Net.Server/CryptoManager.Net/Futures/**`, `CryptoManager.Net.Server/CryptoManager.Net.Database/Models/FuturesTrade.cs`, `CryptoManager.Net.UI/Pages/Futures*.razor`, `CryptoManager.Net.UI/Components/Futures/**`, `CryptoManager.Net.UI/Dialogs/Futures*.razor` |
 
 Reine Refactorings ohne Verhaltensänderung brauchen keine Doku-Anpassung. Auch anwenden, wenn der Nutzer
 explizit danach fragt ("aktualisiere die Copytrading/Signal-Trading-Doku", "ist die Doku noch aktuell", o.ä.).

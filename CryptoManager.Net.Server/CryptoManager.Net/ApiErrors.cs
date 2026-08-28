@@ -70,6 +70,14 @@ namespace CryptoManager.Net
         public static ApiError TpSlRequiresAtLeastOneValue { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 61).ToString(), "At least one of tpPrice/slPrice must be provided");
         public static ApiError TelegramTopicIdMustBeNumeric { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 62).ToString(), "Telegram topic id must be the numeric message_thread_id (use the Discover button, not the group name or a topic link)");
         public static ApiError UnrecognizedSymbolFormat { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 63).ToString(), "Could not derive a base/quote asset from this symbol");
+        public static ApiError PositionNotFound { get; } = new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 64).ToString(), "No open position found for this symbol/side");
+        public static ApiError TrailingTpRequiresActivationPrice { get; } = new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 65).ToString(), "activationPrice is required when enabling Trailing TP");
+        /// <summary>Bybit's own native trading-stop endpoint rejects an activePrice that isn't already past
+        /// the current market for a Long ("greater than session_average_price ... and last_price") or Short
+        /// (the mirror, "less than") - confirmed live (Bybit Demo, -10020) and via Bybit's own help center.
+        /// Validated up front so the user gets this message instead of Bybit's own confusing raw error text.</summary>
+        public static ApiError TrailingTpActivationPriceNotBeyondCurrentPrice(decimal threshold, bool isLong) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 66).ToString(),
+            $"Activation price must be {(isLong ? "greater" : "less")} than the current entry/market price ({(isLong ? ">" : "<")} {threshold})");
     }
 
 }

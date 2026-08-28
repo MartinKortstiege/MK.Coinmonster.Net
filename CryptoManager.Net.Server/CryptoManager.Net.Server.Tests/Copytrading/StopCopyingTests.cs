@@ -473,6 +473,55 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(positions.Data!.Single().IsOrphaned, Is.False);
         }
 
+        // --- GetPositionsAsync.ChildClosedIndependently (mirror of IsOrphaned: Master still open, Child was
+        // closed independently on the exchange - e.g. a native TP/SL/Trailing-stop) ---
+
+        [Test]
+        public async Task GetPositionsAsync_ChildClosedIndependently_MasterStillOpen_FlagTrue()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId, MasterOrderId = "m1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 50000m, ChildQty = 1m, ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Closed, ClosedIndependentlyOfMaster = true, ClosedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            var masterAccountId = (await db.CopyGroups.SingleAsync(x => x.Id == groupId)).MasterAccountId;
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 50000m });
+            // Child deliberately left flat - closed independently on the exchange.
+
+            var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+
+            Assert.That(positions.Data!.Single().ChildClosedIndependently, Is.True);
+        }
+
+        [Test]
+        public async Task GetPositionsAsync_ChildClosedIndependently_NewCopiedTradeExists_FlagClearsAutomatically()
+        {
+            // Once a fresh entry (e.g. Automatic recovery re-syncing on the Master's next entry) creates a
+            // new Copied trade for the same (symbol, side), the old independently-closed row must no longer
+            // surface the marker - the link is back in sync.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, childAccountId) = await SeedGroupWithLinkAsync(db);
+            db.CopyTrades.AddRange(
+                new CopyTrade { CopyLinkId = linkId, MasterOrderId = "m1", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 50000m, ChildQty = 1m, ChildEntryPrice = 50000m, Status = CopyTradeStatus.Closed, ClosedIndependentlyOfMaster = true, ClosedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow.AddMinutes(-10) },
+                new CopyTrade { CopyLinkId = linkId, MasterOrderId = "m2", Symbol = "BTCUSDT", BaseAsset = "BTC", QuoteAsset = "USDT", Side = SharedOrderSide.Buy, MasterQty = 1m, MasterEntryPrice = 51000m, ChildQty = 1m, ChildEntryPrice = 51000m, Status = CopyTradeStatus.Copied, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+
+            var fixture = new ControllerFixture(db, userId: 1);
+            var masterAccountId = (await db.CopyGroups.SingleAsync(x => x.Id == groupId)).MasterAccountId;
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 51000m });
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, "BTC", "USDT"), "BTCUSDT", 1m, DateTime.UtcNow) { PositionSide = SharedPositionSide.Long, AverageOpenPrice = 51000m });
+
+            var positions = await fixture.Controller.GetPositionsAsync(groupId, childAccountId);
+
+            Assert.That(positions.Data!.Single().ChildClosedIndependently, Is.False);
+        }
+
         [Test]
         public async Task StopCopyingPositionAsync_OnExistingPausedRow_DowngradesToSoftStop()
         {

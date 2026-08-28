@@ -178,6 +178,12 @@
                             <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />
                         </MudTooltip>
                     }
+                    else if (context.Data.ChildClosedIndependently)
+                    {
+                        <MudTooltip Text="@($"Child-Position für {context.Data.Symbol} wurde unabhängig vom Master geschlossen (z. B. durch TP/SL, Trailing TP oder eine manuelle Aktion direkt an der Börse) - Master hält die Position noch")">
+                            <MudIcon Icon="@Icons.Material.Filled.Cancel" Color="Color.Warning" Size="Size.Small" />
+                        </MudTooltip>
+                    }
                     else
                     {
                         <MudTooltip Text="@StatusTooltip(context.Data.IsInSync, SelectedLinkRecoveryMode)">

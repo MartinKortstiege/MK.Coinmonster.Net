@@ -177,6 +177,14 @@ namespace CryptoManager.Net.Copytrading
             return await _inner.CancelPositionTpSlAsync(childBase, childQuote, isTakeProfit, positionMode, positionSide, ct);
         }
 
+        public bool SupportsNativeTrailingStop => _inner.SupportsNativeTrailingStop;
+
+        public async Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        {
+            var (childBase, childQuote) = await ToChildAsync(baseAsset, quoteAsset, ct);
+            return await _inner.SetNativeTrailingStopAsync(childBase, childQuote, trailingDistance, activePrice, positionMode, positionSide, ct);
+        }
+
         public async Task<SharedPositionMode> GetPositionModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)
         {
             var (childBase, childQuote) = await ToChildAsync(baseAsset, quoteAsset, ct);
@@ -211,6 +219,34 @@ namespace CryptoManager.Net.Copytrading
         {
             var (childBase, childQuote) = await ToChildAsync(baseAsset, quoteAsset, ct);
             return await _inner.GetLastPriceAsync(childBase, childQuote, ct);
+        }
+
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            if (symbols.Count == 0)
+                return new Dictionary<string, decimal>();
+
+            var childSymbols = new List<(string BaseAsset, string QuoteAsset)>(symbols.Count);
+            foreach (var (baseAsset, quoteAsset) in symbols)
+                childSymbols.Add(await ToChildAsync(baseAsset, quoteAsset, ct));
+
+            var childPrices = await _inner.GetLastPricesAsync(childSymbols, ct);
+            if (childPrices.Count == 0)
+                return childPrices;
+
+            await EnsureLoadedAsync(ct);
+            if (_reverse!.Count == 0)
+                return childPrices;
+
+            var result = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (childSymbol, price) in childPrices)
+            {
+                var masterSymbol = _reverse.TryGetValue(childSymbol.ToUpperInvariant(), out var master)
+                    ? $"{master.BaseAsset}{master.QuoteAsset}".ToUpperInvariant()
+                    : childSymbol;
+                result[masterSymbol] = price;
+            }
+            return result;
         }
 
         public async Task<bool> TrySetHedgeModeAsync(string baseAsset, string quoteAsset, CancellationToken ct)

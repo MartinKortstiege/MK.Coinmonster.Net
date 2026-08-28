@@ -1,10 +1,9 @@
 # Copytrading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.24.2152, UI-Version 2026.8.24.2152
-
 Dieses Dokument beschreibt alle Regeln und Funktionen, nach denen CryptoManager.Net Trades von einem
 **Master-Account** auf einen oder mehrere **Child-Accounts** kopiert. Es richtet sich an Nutzer der Anwendung,
-nicht an Entwickler.
+nicht an Entwickler, und beschreibt ausschließlich den **aktuellen** Stand – vergangene Änderungen und
+behobene Fehler stehen in der [Versionshistorie](/guide/Versionshistorie), Begriffe im [Glossar](/guide/Glossar).
 
 ## Inhalt
 
@@ -37,7 +36,9 @@ Child-Account kann nur in genau einer Gruppe verwendet werden.
 
 Jeder Link hat seine eigenen Einstellungen (Factor, Regeln, Hebel-Obergrenze, Verlustschutz, …) – mehrere
 Links derselben Gruppe können also völlig unterschiedlich konfiguriert sein, obwohl sie alle demselben
-Master folgen.
+Master folgen. Alle Link-Einstellungen liegen in einem einzigen Dialog (Button „EDIT" bei einem Child-Link):
+
+![Link-Dialog mit allen Einstellungen: Factor, Copy-Regeln, Trailing SL, Hebel, Stop-Copying, Equity Guard, Default TP/SL](Copytrading-Benutzerhandbuch-images/link-edit-dialog.png)
 
 ### Der Factor
 
@@ -54,6 +55,8 @@ Der Factor muss größer als 0 sein, eine Obergrenze gibt es nicht.
 
 ## 2. PnL-Anzeige in der Positionstabelle
 
+![Positionstabelle mit Master- und Child-Spalten](Copytrading-Benutzerhandbuch-images/positions-table.png)
+
 ### Aktualisierungsintervall
 
 Der Preis, aus dem die PnL live berechnet wird, kommt nicht in Echtzeit an, sondern wird serverseitig
@@ -65,55 +68,12 @@ Wichtig: Das betrifft nur den *Preis*. Menge, Einstiegspreis, TP/SL usw. je Zeil
 periodisch neu geladen, sondern nur beim Seitenaufruf, Kontowechsel, Klick auf „Refresh" oder nach einer
 Aktion (Sync/Close/Force Copy).
 
-### Behobener Fehler: eingefrorene PnL (behoben in UI-Version 2026.8.17.1413)
+### Aktuelle Einschränkung: PnL ohne Gebühren
 
-Bis einschließlich UI-Version 2026.8.16.1222 konnte die Live-Preisanzeige einer Positionszeile dauerhaft
-einfrieren, obwohl sich der tatsächliche Marktpreis weiter bewegte – die PnL-Zahl blieb dann bei einem alten
-Stand stehen, ohne dass ein Fehler sichtbar war. Ursache war ein interner Buchführungsfehler bei der
-Preis-Abonnements-Verwaltung: Wurde ein Symbol vorübergehend nicht mehr benötigt (z. B. weil zwischen zwei
-Child-Accounts gewechselt oder eine Position zwischenzeitlich geschlossen und später erneut eröffnet wurde),
-wurde das zugehörige Preis-Abonnement zwar serverseitig beendet, aber beim erneuten Bedarf **nicht wieder
-aktiviert**. Betroffen waren sowohl die Copytrading- als auch die Signal-Trading-Positionsseite. Der Fehler
-ist behoben; seither wird ein Abonnement in jedem Fall korrekt erneuert, sobald ein Symbol wieder in der
-Tabelle erscheint.
-
-### Zweiter, unabhängiger Fehler (behoben in UI-Version 2026.8.18.1738)
-
-Der oben beschriebene Fix hat das Problem nicht vollständig behoben – ein zweiter, unabhängiger Fehler in
-derselben Preis-Abonnements-Verwaltung konnte ebenfalls zu dauerhaft eingefrorenen Preisen führen: Das erste
-Abonnieren eines Symbols beim Laden der Seite lief parallel zum Verbindungsaufbau der Live-Verbindung selbst
-(direkt nach dem Login, bevor diese Verbindung fertig aufgebaut war). Traf das Abonnement diesen kurzen
-Moment, schlug es fehl – wurde intern aber trotzdem als „abonniert" gebucht, wodurch es nie wieder versucht
-wurde, auch nicht nach einem Klick auf „Refresh". Das erklärt, warum das Problem nach dem ersten Fix weiterhin
-gelegentlich auftrat (abhängig von Zeitpunkt/Verbindungsgeschwindigkeit beim Laden der Seite, nicht bei jedem
-Aufruf). Jetzt wird ein Abonnement nur noch bei tatsächlichem Erfolg als aktiv gebucht, und die Seite versucht
-es zusätzlich automatisch erneut, sobald die Verbindung (wieder-)hergestellt ist – ganz ohne Zutun des Nutzers.
-Auch dieser Fehler betraf beide Positionsseiten (Copytrading und Signal-Trading).
-
-### Geplant: gebührenbereinigte PnL (noch nicht umgesetzt)
-
-Ziel: Eine grün/positiv angezeigte PnL soll zuverlässig bedeuten, dass beim Schließen tatsächlich ein Gewinn
-übrig bleibt – nicht nur, dass sich der Kurs seit Einstieg positiv bewegt hat. Dafür sollen künftig alle
-Kosten mit eingerechnet werden:
-
-- **Open-Gebühr**: exakt ermittelbar aus den tatsächlichen Fill-Daten der Eröffnungsorder.
-- **Close-Gebühr**: da Schließungen immer als Market-Order ausgeführt werden, lässt sich das gut schätzen –
-  aktueller Taker-Gebührensatz des Accounts × aktueller Positionswert.
-- **Funding-Gebühr**: kann für eine offene Position nicht exakt berechnet werden, da es keine
-  börsenübergreifende, generische Datenquelle für das tatsächlich abgerechnete Funding gibt (nur die reine
-  Markt-Funding-*Rate* ist generisch verfügbar, nicht der Ist-Betrag pro Account). Geplanter Näherungsansatz:
-  Einmal täglich um 0 Uhr wird pro Symbol und Börse der **durchschnittliche Funding-Satz der letzten 30 Tage**
-  aus der Markt-Funding-Historie berechnet und für den restlichen Tag auf die Haltedauer offener Positionen
-  angewendet. Das ist nur eine Näherung, aber deutlich näher an der Realität als die aktuelle, komplett
-  gebührenfreie Anzeige.
-
-  **Größenordnung zur Einordnung** (allgemeine Richtwerte, keine Messwerte): Eine komplette Open+Close-Runde
-  kostet bei üblichen Taker-Gebühren auf USDT-Perpetuals ca. 0,1–0,15 % einmalig. Funding auf ruhigen
-  Hauptpaaren (BTC, ETH) liegt oft bei ca. 0,01 %/8h (≈0,03 %/Tag) – bei eintägiger Haltedauer vergleichbar
-  mit der einmaligen Open/Close-Gebühr, bei mehrtägigem Halten übersteigt Funding sie klar. Bei
-  volatilen/einseitig positionierten Symbolen kann Funding zeitweise auf 0,05–0,1 %+/8h steigen und dann
-  bereits nach wenigen Stunden die Open/Close-Gebühr übertreffen. Kurz: Bei kurzen Trades (Stunden) dominiert
-  meist die Open/Close-Gebühr, bei mehrtägig gehaltenen Positionen oft das Funding.
+Die angezeigte PnL berücksichtigt aktuell **keine Gebühren** (weder Open/Close-Handelsgebühr noch Funding) –
+eine grün angezeigte, positive PnL bedeutet also, dass sich der Kurs seit Einstieg positiv bewegt hat, nicht
+zwingend, dass beim Schließen nach Abzug aller Kosten tatsächlich ein Gewinn übrig bleibt. Das fällt vor allem
+bei kurz gehaltenen Positionen und bei Symbolen mit hohem Funding ins Gewicht.
 
 ### Detailansicht per Doppelklick
 
@@ -128,6 +88,8 @@ ein Popup-Fenster (ca. 90 % der Bildschirmgröße) mit:
 - Denselben Aktions-Buttons wie in der Haupttabelle (Sync, Close, Historie, Soft-Stop/Pause-Umschaltung sowie
   „TP/SL setzen") – ein Klick wirkt sich exakt genauso aus wie der gleichnamige Button in der Tabelle selbst,
   es handelt sich um dieselbe Funktion, nur an einer anderen Stelle aufrufbar.
+
+![Detailansicht mit Chart und Master-/Child-Info-Leiste](Copytrading-Benutzerhandbuch-images/position-detail-dialog.png)
 
 **Hinweis zum eingebetteten Chart**: Es wird die kostenlose, öffentlich eingebettete TradingView-Widget-Variante
 verwendet. Diese erlaubt kein programmatisches Einzeichnen von Preis-Linien (Entry/TP/SL/Breakeven direkt auf
@@ -397,6 +359,28 @@ eine verpasste Meldung), wird das erkannt:
   geschlossen.
 - Für Symbole, die per Pause blockiert sind, greift diese automatische Schließung nicht (siehe Abschnitt 8).
 
+### Unabhängig geschlossene Positionen (Child geschlossen, Master noch offen)
+
+Das Spiegelbild zum verwaisten Fall oben: Wurde die Child-Position **direkt an der Börse** geschlossen –
+z. B. durch ein dort nativ gesetztes TP/SL oder Trailing Stop, oder eine manuelle Aktion direkt auf der
+Börse, außerhalb dieser App – während der Master (aus Sicht der App) die Position noch hält, wird auch das
+erkannt:
+
+- Auf der Positionsseite erscheint statt des normalen Status-Punkts ein **gelber Kreis mit X**, solange
+  keine neue, synchron kopierte Position für dasselbe Symbol/Seite existiert. Sobald der Master erneut
+  einsteigt und automatisch nachsynchronisiert wird (Automatic Recovery), verschwindet das Symbol von
+  selbst.
+- In der P&L- bzw. Orderhistory-Tabelle erscheint derselbe gelbe Marker anstelle des normalen
+  Grün/Rot/Gelb-Punkts für diesen Trade.
+- In der Verlaufs-/Journal-Ansicht der Position steht ein klarer Hinweistext, dass die Position unabhängig
+  vom Master geschlossen wurde.
+- Anders als bei verwaisten Positionen wird hier **nichts automatisch geschlossen** – die Child-Position ist
+  ja bereits geschlossen, es gibt nichts mehr zu tun außer die eigene Buchhaltung nachzuziehen. Das passiert
+  sofort beim nächsten Abgleich (keine Wartezeit über mehrere Prüfungen wie beim verwaisten Fall).
+- **Realisierter Gewinn/Verlust und der tatsächliche Schlusskurs sind für so einen Trade nicht bekannt** –
+  die App hat den Exit nie selbst beobachtet, da er komplett außerhalb ihrer Kontrolle stattfand. Den echten
+  Gewinn/Verlust findest du nur direkt in der Historie der jeweiligen Börse.
+
 ---
 
 ## 7. Equity Guard (Verlustschutz)
@@ -460,10 +444,18 @@ nächste Abgleich eventuelle Abweichungen und markiert sie wie gewohnt als „Sy
 
 ### Symbole auf der Child-Börse ausblenden
 
-Der Umschalter „Nicht handelbare Coins ausblenden" ist eine reine Anzeige-Einstellung ohne Einfluss auf das
-Kopieren selbst – er blendet in der Tabelle nur Positionen aus, deren Symbol auf der Child-Börse aktuell nicht
-gehandelt werden kann (nicht gelistet oder Handel ausgesetzt). Solche Positionen sind zusätzlich mit einem
-Info-Symbol markiert, und der Sync-Button ist für sie deaktiviert.
+Der Umschalter „Nicht handelbare Coins ausblenden" hat keinen Einfluss auf das Kopieren selbst – er blendet in
+der Tabelle nur Positionen aus, deren Symbol auf der Child-Börse aktuell nicht gehandelt werden kann (nicht
+gelistet oder Handel ausgesetzt). Solche Positionen sind zusätzlich mit einem Info-Symbol markiert, und der
+Sync-Button ist für sie deaktiviert. Die Einstellung wird pro Link gespeichert (gilt also bei jedem erneuten
+Aufruf der Seite, nicht nur für die aktuelle Browser-Sitzung).
+
+### Gruppe oder Link löschen
+
+Eine Gruppe oder ein Link lässt sich nicht löschen, solange noch offene Positionen bestehen – die Anwendung
+lehnt das ab, statt Positionen zu verwaisen, die sie danach nicht mehr beobachten würde. Erst nach dem
+Schließen aller betroffenen Positionen (oder auf ausdrückliche Bestätigung eines entsprechenden Warnhinweises)
+lässt sich die Löschung durchführen.
 
 ### Hebel (Leverage)
 
@@ -495,7 +487,8 @@ Preisspanne ablehnt.
 
 Schlägt eine **manuelle** Synchronisation dennoch wegen einer Preisspannen-Ablehnung der Börse fehl, bietet
 die Oberfläche an, den Versuch mit einer größeren Toleranz (10 %) zu wiederholen – der Nutzer muss diesem
-Wiederholungsversuch explizit zustimmen, da er zu einem ungünstigeren Preis führen kann.
+Wiederholungsversuch explizit zustimmen, da er zu einem ungünstigeren Preis führen kann. Eine bewusste
+Ablehnung dieses Angebots wird im Journal der Position festgehalten.
 
 Größere Nachkäufe/Synchronisationen, die die von der Börse erlaubte maximale Ordergröße übersteigen, werden
 automatisch in mehrere aufeinanderfolgende Teilorders aufgeteilt.
@@ -519,21 +512,27 @@ Ereignisse, die zu genau dieser Position gehören – Kopierversuche, Ablehnunge
 Synchronisationen, Schließungen, Fehler der Börse usw., jeweils mit Zeitstempel und, wo zutreffend, dem
 verwendeten Preis bzw. der verwendeten Toleranz.
 
-Die wichtigsten Ablehnungsgründe, die dort auftauchen können:
+Die wichtigsten Ablehnungsgründe, die dort auftauchen können. **Hinweis:** Der Code erscheint in der
+Anwendung wörtlich so (unübersetzt, in dieser Schreibweise) – die Bedeutungs-Spalte ist die Erklärung dazu,
+kein zweiter Anzeigetext:
 
-| Anzeige | Bedeutung |
+| Code | Bedeutung |
 |---|---|
-| Symbol-Copying gestoppt | Dieses Symbol/diese Seite ist per Soft-Stop oder Pause blockiert |
-| Manuelle Synchronisation erforderlich | Link ist out of sync, Modus „Manuell" – Sync-Button nötig |
-| Wartet auf besseren Preis | Automatik-Modus: Preis noch nicht gut genug (bzw. außerhalb der Alterstoleranz) |
-| Automatisch synchronisiert | Automatik-Modus hat erfolgreich nachgezogen |
-| Tageslimit erreicht | Zu viele Trades in den letzten 24h für diesen Link |
-| Mindest-Gewinnrate nicht erreicht | Master-TP zu nah/fehlt – force-copyable |
-| Mindest-Gewinnbetrag nicht erreicht | erwarteter Gewinn zu gering – force-copyable |
-| Max. SL-Risiko überschritten | Master-SL zu weit weg/fehlt – force-copyable |
-| Mindestordergröße | Berechnete Menge zu klein für die Börse |
-| Symbol nicht handelbar | Symbol auf Child-Börse nicht gelistet/nicht aktiv |
-| Child-Account nicht im Hedge-Modus | Umschalten in den Hedge-Modus fehlgeschlagen |
+| SymbolCopyingStopped | Dieses Symbol/diese Seite ist per Soft-Stop oder Pause blockiert |
+| ManualSyncRequired | Link ist out of sync, Modus „Manuell" – Sync-Button nötig |
+| AutoRecoveryWaitingForBetterPrice | Automatik-Modus: Preis noch nicht gut genug (bzw. außerhalb der Alterstoleranz) |
+| AutoRecoverySynced | Automatik-Modus hat erfolgreich nachgezogen |
+| DailyLimit | Zu viele Trades in den letzten 24h für diesen Link |
+| MinProfitRateNotMet | Master-TP zu nah/fehlt – force-copyable |
+| MinProfitAmountNotMet | erwarteter Gewinn zu gering – force-copyable |
+| MaxSlExceeded | Master-SL zu weit weg/fehlt – force-copyable |
+| MinOrderSize | Berechnete Menge zu klein für die Börse |
+| SymbolNotTradable | Symbol auf Child-Börse nicht gelistet/nicht aktiv |
+| QuoteMismatch | Symbol existiert auf der Child-Börse, aber nicht mit der passenden Notierungswährung |
+| ChildAccountNotFound | Der hinterlegte Child-API-Key ist nicht mehr auffindbar |
+| ChildAccountNotInHedgeMode | Umschalten in den Hedge-Modus fehlgeschlagen |
+| RaceEscalationPlaceFailed | Master-Order füllte sich, während die nachgezogene Child-Limit-Order noch offen war – die daraufhin ausgelöste Market-Order ist fehlgeschlagen |
+| *(Fehlercode der Börse)* | Die Order wurde direkt von der Börse abgelehnt (z. B. unzureichendes Guthaben) – der Text stammt unverändert von der Börsen-API |
 
 Zusätzlich gibt es eine gruppenweite Journal-Ansicht mit Filtermöglichkeiten nach Zeitraum und Ereignistyp.
 

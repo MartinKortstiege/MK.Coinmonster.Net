@@ -156,6 +156,7 @@ builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<PositionCloseNotifier>();
 builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddScoped<FuturesTradeSyncService>();
+builder.Services.AddAsSingletonAndBackgroundService<FuturesTrailingTpService>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();

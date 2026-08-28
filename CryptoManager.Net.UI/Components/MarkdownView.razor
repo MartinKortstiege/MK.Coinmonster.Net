@@ -1,0 +1,58 @@
+@using System.Text.RegularExpressions
+@using Markdig
+
+<div id="markdown-guide-container" class="markdown-guide">
+    @((MarkupString)_html)
+</div>
+
+@code {
+    [Parameter] public string? Content { get; set; }
+
+    private string? _oldContent;
+    private string _html = string.Empty;
+
+    // UseAdvancedExtensions brings pipe tables (the handbooks are full of them) and autolinks. Heading ids
+    // are NOT left to Markdig's own AutoIdentifiers extension - confirmed live it doesn't match GitHub's own
+    // slug algorithm closely enough (e.g. it drops the leading "4-"/"3-" numbering and mangles umlauts:
+    // "4. Größenanpassung & Synchronisation" -> "groenanpassung-synchronisation", not GitHub's own
+    // "4-größenanpassung--synchronisation" that the handbooks' hand-written TOC anchors already assume).
+    // ApplyGitHubHeadingIds below overwrites every heading's id with a from-scratch GitHub-compatible slug
+    // instead, verified against every anchor already in Copytrading-Benutzerhandbuch.md's own TOC.
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UseAdvancedExtensions()
+        .Build();
+
+    private static readonly Regex HeadingRegex = new(@"<(h[1-6])([^>]*)>(.*?)</\1>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex TagRegex = new("<[^>]+>", RegexOptions.Compiled);
+    private static readonly Regex ExistingIdRegex = new(@"\s*id=""[^""]*""", RegexOptions.Compiled);
+    // GitHub's real slugger: lowercase, drop a fixed set of punctuation, keep everything else (letters -
+    // including umlauts/ß, digits, spaces, hyphens, underscores) as-is, then turn spaces into hyphens -
+    // deliberately does NOT collapse repeated hyphens (confirmed: "Größenanpassung & Synchronisation"'s own
+    // real GitHub anchor has a double hyphen where the removed "&" left two spaces behind). Also strips
+    // Unicode en-/em-dash (–/—, as opposed to a plain ASCII "-") - confirmed the same way: a heading using
+    // " – " as a separator (Signal-Trading-Benutzerhandbuch.md's own "Bekannte Eigenheiten – bitte beachten")
+    // needs the dash character itself removed, leaving the two now-adjacent spaces to become a double hyphen,
+    // exactly like the "&" case - keeping the dash character literally in the slug (as this regex used to)
+    // produced a slug the hand-written TOC anchor never matched.
+    private static readonly Regex StripCharsRegex = new("[.:,()&!?\"';/#%*+=<>\\[\\]{}|\\\\^~`–—]", RegexOptions.Compiled);
+
+    private static string Slugify(string text) => StripCharsRegex.Replace(text.ToLowerInvariant(), "").Replace(' ', '-');
+
+    private static string ApplyGitHubHeadingIds(string html) => HeadingRegex.Replace(html, m =>
+    {
+        var tag = m.Groups[1].Value;
+        var otherAttributes = ExistingIdRegex.Replace(m.Groups[2].Value, "");
+        var inner = m.Groups[3].Value;
+        var plainText = System.Net.WebUtility.HtmlDecode(TagRegex.Replace(inner, ""));
+        return $"<{tag} id=\"{Slugify(plainText)}\"{otherAttributes}>{inner}</{tag}>";
+    });
+
+    protected override void OnParametersSet()
+    {
+        if (Content == _oldContent)
+            return;
+
+        _oldContent = Content;
+        _html = ApplyGitHubHeadingIds(Markdown.ToHtml(Content ?? string.Empty, Pipeline));
+    }
+}

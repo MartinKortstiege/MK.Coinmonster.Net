@@ -1,0 +1,26 @@
+@using CryptoManager.Net.UI.Components.Futures
+
+<MudDialog>
+    <TitleContent>
+        History - @Symbol
+    </TitleContent>
+    <DialogContent>
+        <div style="min-height:300px;">
+            <FuturesTradeTable ApiKeyId="ApiKeyId" Symbol="Symbol" Exchange="Exchange" Active="true" IncludeOpen="false" />
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int ApiKeyId { get; set; }
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public string Exchange { get; set; } = string.Empty;
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private void Close() => MudDialog?.Close();
+}

@@ -1135,6 +1135,63 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(updatedTrade.SlMode, Is.EqualTo(CopyTradeSlMode.EngineManaged));
         }
 
+        // --- Child closed independently while Master still open (LaptopMK/Copy02 live gap) ---
+        //
+        // Distinct from the exit-divergence pass's own "both sides genuinely flat" cleanup above (which only
+        // ever looks at (symbol,side) pairs where the MASTER doesn't hold the position) - this covers the
+        // opposite case: the Master still holds it, but the Child was closed independently on the exchange
+        // (e.g. a native TP/SL/Trailing-stop set directly there, or a manual close). Lives inside
+        // ReconcileTpSlAsync, right where it already fetches both masterPositions and childPositions for the
+        // symbol/side.
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildClosedIndependentlyWhileMasterStillOpen_MarksTradeClosedAndFlagged()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, _) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            // Child deliberately left flat - nothing seeded - simulating a close that happened directly on
+            // the exchange (e.g. a native Trailing TP), independent of the app.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
+            Assert.That(trade.ClosedIndependentlyOfMaster, Is.True);
+            Assert.That(trade.ClosedAt, Is.Not.Null);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0), "pure DB bookkeeping - nothing left to close, no order should be attempted");
+
+            var journalEntry = await verifyDb.CopyJournalEntries.SingleAsync(x => x.CopyTradeId == trade.Id);
+            Assert.That(journalEntry.EventType, Is.EqualTo(CopyJournalEventType.Closed));
+            Assert.That(journalEntry.Level, Is.EqualTo(CopyJournalLevel.Warning));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_BothMasterAndChildFlat_NewIndependentCloseCheckDoesNotFire()
+        {
+            // The "both flat" case stays owned by the exit-divergence pass's existing cleanup (asserted
+            // elsewhere in this file) - the new check added to ReconcileTpSlAsync must never also touch it or
+            // double-flag it, since that pass runs first and this trade is no longer "Copied" (and therefore
+            // not even in ReconcileTpSlAsync's openTrades query) by the time ReconcileTpSlAsync runs.
+            using var fixture = new Fixture();
+            int linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, _, _) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            // Neither Master nor Child seeded - both genuinely flat.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed)); // still closed - via the pre-existing "both flat" path
+            Assert.That(trade.ClosedIndependentlyOfMaster, Is.False); // but NOT flagged as independently closed - a different code path handled it
+        }
+
         // --- Open-order safety net (Prompt 2.4) ---
 
         [Test]

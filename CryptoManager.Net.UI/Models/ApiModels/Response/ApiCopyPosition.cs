@@ -50,5 +50,10 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         /// service auto-closes this after 3 consecutive confirmed sweeps if it can be closed at a profit;
         /// this flag reflects the live state immediately, not that 3x-confirmed threshold.</summary>
         public bool IsOrphaned { get; set; }
+
+        /// <summary>The mirror image of IsOrphaned: the Master still holds this position, but it was closed
+        /// independently on the exchange (e.g. a native TP/SL/Trailing-stop, or a manual close) and hasn't
+        /// been re-entered since.</summary>
+        public bool ChildClosedIndependently { get; set; }
     }
 }

@@ -229,6 +229,12 @@ namespace CryptoManager.Net.Copytrading.Simulator
             return Success(string.Empty); // mirrors Bybit's real adapter - no separate order id for a position-level TP/SL
         }
 
+        // No native trailing-stop concept in the Simulator - Phase 1 doesn't model exchange-side trailing.
+        public bool SupportsNativeTrailingStop => false;
+
+        public Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+            => throw new NotSupportedException("Simulator has no native trailing-stop position attribute - check SupportsNativeTrailingStop before calling this.");
+
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
@@ -271,6 +277,20 @@ namespace CryptoManager.Net.Copytrading.Simulator
                 .Select(x => (decimal?)x.Price)
                 .FirstOrDefaultAsync(ct);
             return latest;
+        }
+
+        // No bulk ticker source to speak of - Simulator's "prices" are just recorded plan entries, so this
+        // falls back to GetLastPriceAsync per requested symbol rather than a real batched call.
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            var result = new Dictionary<string, decimal>();
+            foreach (var (baseAsset, quoteAsset) in symbols)
+            {
+                var price = await GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                if (price != null)
+                    result[$"{baseAsset}{quoteAsset}"] = price.Value;
+            }
+            return result;
         }
 
         // No real per-symbol Market-order cap to enforce for a Simulator account.

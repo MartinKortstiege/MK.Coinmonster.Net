@@ -593,6 +593,14 @@ namespace CryptoManager.Net.Controllers
                 .Select(x => new { x.Symbol, x.Side, x.TpPrice, x.SlPrice })
                 .AsNoTracking()
                 .ToListAsync();
+            // Backs ChildClosedIndependently below - the mirror image of the IsOrphaned signal. "openCopyTrade
+            // == null" (checked alongside this) is what makes the flag clear itself automatically once a
+            // fresh entry re-establishes a Copied trade for the same (symbol, side) - no cleanup needed here.
+            var closedIndependentTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Closed && x.ClosedIndependentlyOfMaster)
+                .Select(x => new { x.Symbol, x.Side })
+                .AsNoTracking()
+                .ToListAsync();
             var forceCopyableTrades = await _dbContext.CopyTrades
                 .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Rejected && ruleCodeNames.Contains(x.RejectReasonCode!))
                 .AsNoTracking()
@@ -680,7 +688,9 @@ namespace CryptoManager.Net.Controllers
                     StopMode = blockedSymbols.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Mode.ToString(),
                     ForceCopyableTradeId = forceCopyTrade?.Id,
                     ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode,
-                    IsOrphaned = m == null && openCopyTrade != null
+                    IsOrphaned = m == null && openCopyTrade != null,
+                    ChildClosedIndependently = c == null && openCopyTrade == null
+                        && closedIndependentTrades.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.Side == entrySideForRow)
                 });
             }
 
@@ -1881,6 +1891,7 @@ namespace CryptoManager.Net.Controllers
                 ChildFeesUsdt = childFees,
                 ChildClosedAt = child?.ClosedAt,
                 ChildCreatedAt = child?.CreatedAt ?? default,
+                ChildClosedIndependently = child?.ClosedIndependentlyOfMaster ?? false,
 
                 Status = status
             };

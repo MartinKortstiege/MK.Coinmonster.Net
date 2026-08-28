@@ -695,6 +695,7 @@ namespace CryptoManager.Net.Copytrading
                         {
                             trade.Status = CopyTradeStatus.Closed;
                             trade.ClosedAt = DateTime.UtcNow;
+                            trade.ClosedIndependentlyOfMaster = true;
                             await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Closed,
                                 before: null, after: new { Reason = "AlreadyFlatOnChild", Message = placeResult.Error?.Message }, ct);
                             continue;

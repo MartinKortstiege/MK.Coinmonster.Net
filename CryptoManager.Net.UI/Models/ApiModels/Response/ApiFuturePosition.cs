@@ -15,5 +15,13 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? LiquidationPrice { get; set; }
         public decimal? Leverage { get; set; }
         public DateTime? UpdateTime { get; set; }
+        public decimal? Cost { get; set; }
+        public decimal? Breakeven { get; set; }
+        public decimal? TpPrice { get; set; }
+        public decimal? SlPrice { get; set; }
+        public decimal? RealizedPnl { get; set; }
+        public decimal? TrailingTpActivationPrice { get; set; }
+        public decimal? TrailingTpDistance { get; set; }
+        public decimal? Price { get; set; }
     }
 }

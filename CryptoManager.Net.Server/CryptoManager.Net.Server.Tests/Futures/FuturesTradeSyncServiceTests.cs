@@ -25,7 +25,7 @@ namespace CryptoManager.Net.Server.Tests.Futures
         }
 
         private static ClosedPnlEntry Entry(string orderId, string symbol, decimal pnl, DateTime closeTime)
-            => new ClosedPnlEntry(orderId, symbol, SharedOrderSide.Buy, 1m, 100m, 110m, pnl, 0.1m, 0.1m, closeTime.AddMinutes(-30), closeTime);
+            => new ClosedPnlEntry(orderId, symbol, SharedOrderSide.Buy, 1m, 100m, 110m, pnl, 0.1m, 0.1m, closeTime);
 
         [Test]
         public async Task SyncAsync_FirstSyncNoPriorRows_PersistsFetchedTrades()
@@ -113,7 +113,7 @@ namespace CryptoManager.Net.Server.Tests.Futures
             var state = new FakeExchangeState();
             // No ClosedPnlByAccountId entry seeded at all -> GetClosedPnlAsync returns (null, null), simulating a failed call.
 
-            db.FuturesTrades.Add(new FuturesTrade { UserApiKeyId = account.Id, ExchangeOrderId = "existing", Symbol = "BTCUSDT", RealizedPnl = 5m, OpenTime = DateTime.UtcNow.AddDays(-2), CloseTime = DateTime.UtcNow.AddDays(-1) });
+            db.FuturesTrades.Add(new FuturesTrade { UserApiKeyId = account.Id, ExchangeOrderId = "existing", Symbol = "BTCUSDT", RealizedPnl = 5m, CloseTime = DateTime.UtcNow.AddDays(-1) });
             await db.SaveChangesAsync();
 
             var service = CreateService(db, state);

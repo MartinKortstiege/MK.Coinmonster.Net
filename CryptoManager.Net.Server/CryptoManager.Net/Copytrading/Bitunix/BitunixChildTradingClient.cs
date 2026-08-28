@@ -234,6 +234,14 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         }
 
         /// <summary>See SetPositionTpSlAsync's doc comment - same best-effort/unverified caveat applies.</summary>
+        // No position-level trailing-stop concept on Bitunix - only TP/SL exist, and even those are
+        // best-effort (see this class's own SetPositionTpSlAsync doc comment). Callers must check
+        // SupportsNativeTrailingStop and fall back to FuturesTrailingTpService's polling emulation.
+        public bool SupportsNativeTrailingStop => false;
+
+        public Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+            => throw new NotSupportedException("Bitunix has no native trailing-stop position attribute - check SupportsNativeTrailingStop before calling this.");
+
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
@@ -296,6 +304,23 @@ namespace CryptoManager.Net.Copytrading.Bitunix
             return result.Data[0].LastPrice > 0 ? result.Data[0].LastPrice : result.Data[0].MarkPrice;
         }
 
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            if (symbols.Count == 0)
+                return new Dictionary<string, decimal>();
+
+            // Unlike Bybit/Bitget's shared "all tickers" call, Bitunix's native ticker endpoint accepts the
+            // exact symbol list - no need to overfetch and filter client-side.
+            var symbolStrings = symbols.Select(x => $"{x.BaseAsset}{x.QuoteAsset}".ToUpperInvariant()).ToList();
+            var result = await _futuresApi.ExchangeData.GetTickersAsync(symbolStrings, ct);
+            if (!result.Success)
+                return new Dictionary<string, decimal>();
+
+            return result.Data
+                .Where(x => x.LastPrice > 0 || x.MarkPrice > 0)
+                .ToDictionary(x => x.Symbol.ToUpperInvariant(), x => x.LastPrice > 0 ? x.LastPrice : x.MarkPrice, StringComparer.OrdinalIgnoreCase);
+        }
+
         // Account-wide (not per-symbol like Bybit) and blocked while any position/order is open anywhere on
         // the account (confirmed via IBitunixRestClientFuturesApiAccount's own doc comment) - fails safe per
         // the interface's own "leaves the account as it was" contract; predictably returns false whenever the
@@ -345,7 +370,6 @@ namespace CryptoManager.Net.Copytrading.Bitunix
                 x.RealizedPnl ?? 0m,
                 null,
                 x.Fee,
-                x.CreateTime ?? DateTime.UtcNow,
                 x.UpdateTime ?? DateTime.UtcNow,
                 x.Leverage)).ToList();
 
