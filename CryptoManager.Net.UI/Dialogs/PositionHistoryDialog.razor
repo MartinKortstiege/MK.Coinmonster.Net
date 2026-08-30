@@ -102,6 +102,12 @@
 
     private static string ActionLabel(ApiCopyJournalEntry entry)
     {
+        // "Child was already flat when we checked" (set directly on the exchange, bypassing the app
+        // entirely - a native TP/SL/Trailing-stop, or a manual close) gets its own clear label instead of
+        // rendering as a generic "Closed", which would look identical to a normal Master-mirrored exit.
+        if (entry.EventType == CopyJournalEventType.Closed && ExtractReason(entry.MessageJson) == "AlreadyFlatOnChild")
+            return "Unabhängig geschlossen";
+
         // The payload's own "Action" field (ManualSync/ManualClose/AutoSync - see CopyTradeExecutor/
         // CopyController) is more specific than the generic EventType an error/rejection gets logged under
         // (e.g. a failed manual sync is logged as EventType.Error, not something sync-specific) - prefer it
@@ -137,6 +143,22 @@
             if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object
                 && after.TryGetProperty("Action", out var action) && action.ValueKind == JsonValueKind.String)
                 return action.GetString();
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
+    private static string? ExtractReason(string messageJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(messageJson);
+            if (doc.RootElement.TryGetProperty("After", out var after) && after.ValueKind == JsonValueKind.Object
+                && after.TryGetProperty("Reason", out var reason) && reason.ValueKind == JsonValueKind.String)
+                return reason.GetString();
         }
         catch (JsonException)
         {
@@ -192,13 +214,23 @@
             // Malformed/unexpected payload - show nothing extra rather than breaking the whole popup.
         }
 
-        return fields
+        var ordered = fields
             .OrderBy(x =>
             {
                 var idx = Array.IndexOf(PriorityFields, x.Key);
                 return idx >= 0 ? idx : PriorityFields.Length;
             })
             .ToList();
+
+        // The raw Reason/Message fields above stay as diagnostic detail, but "AlreadyFlatOnChild" alone reads
+        // as an opaque error code to a non-technical user - prepend a plain-language explanation. The app
+        // genuinely can't know the exact cause (TP/SL, Trailing TP, a manual close, even a liquidation could
+        // all look identical from here - see this class's own ActionLabel), so this is deliberately generic
+        // rather than asserting a specific one.
+        if (ExtractReason(messageJson) == "AlreadyFlatOnChild")
+            ordered.Insert(0, ("Hinweis", "Child-Position wurde unabhängig vom Master geschlossen (z. B. durch TP/SL, Trailing TP oder eine manuelle Aktion direkt an der Börse)."));
+
+        return ordered;
     }
 
     private static string FormatValue(JsonElement value) => value.ValueKind switch

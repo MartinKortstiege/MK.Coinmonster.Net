@@ -20,8 +20,8 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public decimal? ProfitPct { get; set; }
         public decimal? OpenFee { get; set; }
         public decimal? CloseFee { get; set; }
-        public DateTime? OpenTime { get; set; }
         public DateTime? CloseTime { get; set; }
+        public decimal? Leverage { get; set; }
         public ApiFuturesTradeStatus Status { get; set; }
     }
 

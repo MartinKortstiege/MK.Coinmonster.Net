@@ -36,6 +36,10 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public DateTime? ChildClosedAt { get; set; }
         public DateTime ChildCreatedAt { get; set; }
 
+        /// <summary>True when the Child side was closed independently on the exchange (e.g. a native
+        /// TP/SL/Trailing-stop, or a manual close) rather than via a normal Master-mirrored exit.</summary>
+        public bool ChildClosedIndependently { get; set; }
+
         public CopyReconciliationStatus Status { get; set; }
     }
 

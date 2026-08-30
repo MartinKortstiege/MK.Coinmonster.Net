@@ -21,7 +21,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading.Simulator
         private class StubChildTradingClientFactory : IChildTradingClientFactory
         {
             public List<string> CreatedForExchanges { get; } = new();
-            public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+            public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             {
                 CreatedForExchanges.Add(childAccount.Exchange);
                 return new FakeChildTradingClient(new FakeExchangeState(), childAccount.Id);

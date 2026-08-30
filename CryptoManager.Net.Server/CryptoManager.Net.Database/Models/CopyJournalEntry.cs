@@ -117,6 +117,11 @@ namespace CryptoManager.Net.Database.Models
         /// bypassing the normal Master-mirrored ratio translation. Always paired with a SoftStop block for
         /// the same (link, symbol, side) so the TP/SL reconciliation sweep doesn't revert it - see
         /// SymbolCopyingStopped, logged alongside this on the same request.</summary>
-        ManualTpSlSet
+        ManualTpSlSet,
+
+        /// <summary>User set (or changed) their own CopySymbolMapping for a Master coin whose name doesn't
+        /// exist as-is on this Child exchange (CopyController.SetSymbolMappingAsync) - Info level, not a
+        /// warning, since this is a deliberate, one-time setup action, not an error condition.</summary>
+        SymbolMappingSet
     }
 }

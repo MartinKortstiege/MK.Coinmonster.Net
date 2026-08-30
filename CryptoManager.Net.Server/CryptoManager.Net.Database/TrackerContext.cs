@@ -26,9 +26,11 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyTrade> CopyTrades { get; set; }
         public DbSet<MasterTrade> MasterTrades { get; set; }
         public DbSet<CopyLinkSymbolBlock> CopyLinkSymbolBlocks { get; set; }
+        public DbSet<CopySymbolMapping> CopySymbolMappings { get; set; }
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
         public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
         public DbSet<FuturesTrade> FuturesTrades { get; set; }
+        public DbSet<FuturesTrailingTp> FuturesTrailingTps { get; set; }
         public DbSet<SimulatorPlan> SimulatorPlans { get; set; }
         public DbSet<SimulatorPlanEntry> SimulatorPlanEntries { get; set; }
         public DbSet<SimulatorPosition> SimulatorPositions { get; set; }
@@ -127,6 +129,12 @@ namespace CryptoManager.Net.Database
                 .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<CopyGroup>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<CopySymbolMapping>()
                 .HasOne(x => x.User)
                 .WithMany()
                 .HasForeignKey(x => x.UserId)

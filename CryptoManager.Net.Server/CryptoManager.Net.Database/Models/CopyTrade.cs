@@ -124,6 +124,13 @@ namespace CryptoManager.Net.Database.Models
         public DateTime CreatedAt { get; set; }
         public DateTime? ClosedAt { get; set; }
 
+        /// <summary>True when this trade was closed as "Child was already flat" (Reason "AlreadyFlatOnChild"
+        /// in the journal) instead of via a normal Master-mirrored exit - the Child position was closed
+        /// independently (e.g. an exchange-native TP/SL/Trailing-stop, or a manual close directly on the
+        /// exchange) while the Master (from the app's perspective) still held or was itself just closing the
+        /// position. No real exit price/RealizedPnl is known, since the app never observed the close itself.</summary>
+        public bool ClosedIndependentlyOfMaster { get; set; }
+
         public virtual List<CopyJournalEntry> JournalEntries { get; set; } = new List<CopyJournalEntry>();
     }
 

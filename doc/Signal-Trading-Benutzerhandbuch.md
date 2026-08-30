@@ -1,9 +1,9 @@
 # Signal-Trading – Benutzerhandbuch
 
-> **Stand:** Server-Version 2026.8.20.2244, UI-Version 2026.8.20.2244
-
 Dieses Dokument beschreibt alle Regeln und Funktionen von **Signal-Trading** – dem zweiten großen
-Ausführungsweg der App neben Copytrading. Es richtet sich an Nutzer der Anwendung, nicht an Entwickler.
+Ausführungsweg der App neben Copytrading. Es richtet sich an Nutzer der Anwendung, nicht an Entwickler, und
+beschreibt ausschließlich den **aktuellen** Stand – vergangene Änderungen stehen in der
+[Versionshistorie](/guide/Versionshistorie), Begriffe im [Glossar](/guide/Glossar).
 
 **Der zentrale Unterschied zu Copytrading**: Copytrading spiegelt einen echten, live überwachten
 Master-Börsenaccount. Signal-Trading hat **keinen** Master-Account – stattdessen liefert eine **Signalquelle**
@@ -14,10 +14,10 @@ und ohne live beobachtbaren Master-Zustand gibt es auch keine automatische Wiede
 (siehe Abschnitt 9) – beides wichtige praktische Unterschiede zu Copytrading.
 
 Für die Einrichtung einer Telegram-Signalquelle selbst (Bot anlegen, Chat verbinden) und für die
-Parse-Vorlagen, die Telegram-Nachrichten in Signale umwandeln, gibt es eigene, ausführliche Anleitungen:
-[TELEGRAM_SOURCE_SETUP.md](TELEGRAM_SOURCE_SETUP.md) und [TELEGRAM_TEMPLATES.md](TELEGRAM_TEMPLATES.md). Dieses
-Dokument setzt darauf auf und beschreibt, was **danach** passiert – sobald aus einer Nachricht (oder einer
-manuellen Eingabe) ein echtes Signal geworden ist.
+Parse-Vorlagen, die Telegram-Nachrichten in Signale umwandeln, gibt es eigene, ausführliche Anleitungen im
+Projekt-Repository: `TELEGRAM_SOURCE_SETUP.md` und `TELEGRAM_TEMPLATES.md` (technische Referenzdokumente, nicht
+Teil dieser Hilfe-Übersicht). Dieses Dokument setzt darauf auf und beschreibt, was **danach** passiert – sobald
+aus einer Nachricht (oder einer manuellen Eingabe) ein echtes Signal geworden ist.
 
 ## Inhalt
 
@@ -46,6 +46,8 @@ manuellen Eingabe) ein echtes Signal geworden ist.
 Vorlage geparst werden – siehe die beiden oben verlinkten Dokumente) oder **Manual** (eine Quelle, in die
 Signale nur von Hand über einen Dialog eingegeben werden, siehe Abschnitt 13).
 
+![Signal-Gruppen-Übersicht](Signal-Trading-Benutzerhandbuch-images/groups-list.png)
+
 **Signal-Gruppe**: verbindet genau **eine** Signalquelle mit einem oder mehreren Child-Accounts. Die Quelle
 wird bei der Erstellung festgelegt und kann danach **nicht mehr geändert werden**. Wichtig, weil unintuitiv:
 **eine Quelle kann mehrere Gruppen speisen** – ein einzelner Telegram-Kanal kann also gleichzeitig mehrere
@@ -53,7 +55,9 @@ unabhängige Gruppen mit unterschiedlichen Children und unterschiedlichem Risiko
 Gruppe aber immer nur an genau einer Quelle hängen; um zwei Kanäle zu kombinieren, sind zwei Gruppen nötig.
 
 **Positionsmodus der Gruppe** (Hedge / One-Way) – eine reine Korrelations-Einstellung, **keine
-Börsen-Einstellung**:
+Börsen-Einstellung**. Anders als der Handelsmodus (Spot/Futures) einer Copytrading-Gruppe lässt er sich im
+Gruppen-Dialog **jederzeit nachträglich ändern** – wirkt sich dann sofort auf die Zuordnung künftiger Signale
+aus, bereits offene Positionen bleiben unangetastet:
 - **Hedge** (Standard): Long und Short desselben Symbols können gleichzeitig offen sein. Ein Close-Signal ohne
   eindeutige Seitenangabe kann dadurch nie sicher zugeordnet werden.
 - **One-Way**: Es wird angenommen, dass die Quelle pro Symbol nie mehr als eine Position gleichzeitig offen
@@ -72,7 +76,14 @@ Börsen-Einstellung**:
 | Freigabe erforderlich | Siehe Abschnitt 8 |
 | Opening gestoppt | Wird automatisch gesetzt (Tageslimit, Signal-Guard); Reaktivierung nur manuell |
 | Signal-Guard | Verlustschutz, siehe Abschnitt 10 |
-| Symbol-Blockliste | Pro Symbol+Seite sperrbar, wie bei Copytrading |
+
+Die **Symbol-Blockliste** (pro Symbol+Seite sperrbar, wie bei Copytrading) ist **kein Feld im Link-Dialog
+selbst**, sondern ein eigener Dialog, über einen separaten Button je Link erreichbar.
+
+Die Gruppen-Detailseite zeigt Child-Links, offene Freigaben (Abschnitt 8), mehrdeutige Zuordnungen (Abschnitt 7)
+und den Signal-Feed (Abschnitt 15) untereinander:
+
+![Gruppen-Detailseite mit Child-Links, Pending Approvals, Ambiguous Correlations und Signal-Feed](Signal-Trading-Benutzerhandbuch-images/group-detail.png)
 
 **Fehlt gegenüber Copytrading**: es gibt **keinen Factor** (keine Master-Menge, die multipliziert werden
 könnte), **keine Hebel-Übernahme vom Master**, **keine Standard-TP/SL-Prozentwerte** und **kein Trailing
@@ -430,24 +441,27 @@ Anders als bei Copytrading gibt es **keine eigene History-Ansicht pro einzelner 
 - **P&L-Tab** und **Orderhistory-Tab** auf der Positionsseite: wie bei Copytrading, mit Spalten für Status,
   Symbol/Seite, Menge, Wert, Gewinn (absolut/prozentual), Fees, Slippage und Ablehnungsgrund.
 
-Die wichtigsten Ablehnungsgründe:
+Die wichtigsten Ablehnungsgründe. **Hinweis:** Der Code erscheint in der Anwendung wörtlich so (unübersetzt,
+in dieser Schreibweise) – die Bedeutungs-Spalte ist die Erklärung dazu, kein zweiter Anzeigetext:
 
-| Anzeige | Bedeutung |
+| Code | Bedeutung |
 |---|---|
-| Symbol-Copying gestoppt | Symbol/Seite ist blockiert |
-| Mindestordergröße | Menge zu klein, oder Symbol auf dem Child nicht handelbar |
-| Keine Menge ermittelbar | Größenmodus „Aus dem Signal", aber das Signal enthält keine Mengenangabe |
-| Kein Child-Account | Der hinterlegte Child-API-Key ist nicht auffindbar |
-| Duplikat-Signal | Für diese Position existiert auf diesem Link bereits ein Trade |
-| Order-Platzierung fehlgeschlagen | Die Börse hat die Order abgelehnt (Fehlercode wird mitgeloggt) |
-| Keine offene Position | Ein Close/Modify-Signal fand keinen passenden offenen Trade auf diesem Link |
-| Mehrdeutige Mengenangabe | Teilschließung ohne gültige Prozentangabe |
-| Child nicht im Hedge-Modus | Umschalten in den Hedge-Modus fehlgeschlagen |
-| Opening gestoppt | Tageslimit erreicht oder Signal-Guard ausgelöst |
-| Tageslimit | Zu viele Trade-Versuche in den letzten 24h für diesen Link |
-| Max. SL-Distanz überschritten | SL im Signal zu weit vom Einstieg entfernt |
-| Kein SL definiert | Max. SL-Distanz ist konfiguriert, Signal enthält aber gar kein SL |
-| Freigabe abgelehnt / abgelaufen | Manuell abgelehnt, oder die Freigabe-Frist ist ungenutzt verstrichen |
+| SymbolCopyingStopped | Symbol/Seite ist blockiert |
+| MinOrderSize | Menge zu klein, oder Symbol auf dem Child nicht handelbar |
+| NoQty | Größenmodus „Aus dem Signal", aber das Signal enthält keine Mengenangabe |
+| NoChildAccount | Der hinterlegte Child-API-Key ist nicht auffindbar |
+| DuplicateSignal | Für diese Position existiert auf diesem Link bereits ein Trade |
+| NoReferencePrice | Kein brauchbarer Live- oder Signal-Preis ermittelbar |
+| OrderPlacementFailed | Die Börse hat die Order abgelehnt – meist erscheint stattdessen direkt deren eigener Fehlercode |
+| NoOpenPosition | Ein Close/Modify-Signal fand keinen passenden offenen Trade auf diesem Link |
+| AmbiguousQtySpec | Teilschließung ohne gültige Prozentangabe |
+| ChildAccountNotInHedgeMode | Umschalten in den Hedge-Modus fehlgeschlagen |
+| OpeningStopped | Tageslimit bereits erreicht oder Signal-Guard bereits ausgelöst |
+| DailyLimit | Dieses Signal hat das Tageslimit gerade überschritten (setzt zusätzlich OpeningStopped) |
+| MaxSlExceeded | SL im Signal zu weit vom Einstieg entfernt |
+| NoSlDefined | Max. SL-Distanz ist konfiguriert, Signal enthält aber gar kein SL |
+| ApprovalRejected | Manuell abgelehnt |
+| ApprovalExpired | Die Freigabe-Frist ist ungenutzt verstrichen |
 
 ---
 

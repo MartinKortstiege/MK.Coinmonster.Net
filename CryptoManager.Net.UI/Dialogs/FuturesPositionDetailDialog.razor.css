@@ -1,0 +1,12 @@
+/* Same fix as PositionChartDialog.razor.css - see that file's own comment for why this is needed. */
+::deep .mud-dialog {
+    display: flex;
+    flex-direction: column;
+}
+
+::deep .mud-dialog-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    padding: 8px;
+}

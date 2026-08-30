@@ -238,7 +238,7 @@ namespace CryptoManager.Net.Copytrading
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     childPositions = await childClient.GetPositionsAsync(ct);
                 }
                 catch (Exception ex)
@@ -331,7 +331,7 @@ namespace CryptoManager.Net.Copytrading
                         decimal? referencePrice = null;
                         try
                         {
-                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                             referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                         }
                         catch (Exception ex)
@@ -426,7 +426,7 @@ namespace CryptoManager.Net.Copytrading
                     decimal? childEntryPrice = null;
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         var childPosition = (await childClient.GetPositionsAsync(ct))
                             .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide);
                         childQty = childPosition?.PositionSize ?? 0m;
@@ -524,7 +524,7 @@ namespace CryptoManager.Net.Copytrading
                 {
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         childPositions = await childClient.GetPositionsAsync(ct);
                     }
                     catch (Exception ex)
@@ -658,7 +658,7 @@ namespace CryptoManager.Net.Copytrading
                 decimal? livePrice;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                 }
                 catch (Exception ex)
@@ -844,7 +844,7 @@ namespace CryptoManager.Net.Copytrading
                 if (openTrades.Count == 0)
                     continue;
 
-                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
@@ -872,11 +872,47 @@ namespace CryptoManager.Net.Copytrading
                     // Mirrors HandleTpSlEventAsync's own choice of basis when multiple aggregation-window
                     // buildout rows exist for the same (link, symbol, side) - see that method's doc comment.
                     var desired = symbolSideGroup.OrderByDescending(x => x.CreatedAt).First();
+                    var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     if (childPosition == null)
-                        continue; // no matching open Child position at all - the Exit-divergence pass above is what handles that mismatch
+                    {
+                        // The exit-divergence pass above only ever looks at (symbol,side) pairs where the
+                        // MASTER doesn't hold the position anymore - it never covers the opposite case: the
+                        // Master still holds it, but the Child was closed independently on the exchange (e.g.
+                        // a native TP/SL/Trailing-stop set directly there, or a manual close) - confirmed live
+                        // on LaptopMK/Copy02, where this went undetected for hours until an unrelated Master
+                        // exit event happened to trigger CopyTradeExecutor's own AlreadyFlatOnChild fallback.
+                        // Detect and correct it right here instead, using the exact snapshots already fetched
+                        // this sweep (no extra REST call) - pure DB bookkeeping, no order placed (there's
+                        // nothing left to close), same low-risk posture as the "both sides flat" cleanup above.
+                        //
+                        // Only trades that were actually confirmed filled on the Child (ChildQty > 0) qualify -
+                        // a freshly-bootstrapped "tracked but never yet entered" row (ChildQty == 0, awaiting
+                        // manual/auto sync - see the untracked-Master-position bootstrap pass above) was never
+                        // really open to begin with, so it isn't "closed independently", it's just not synced
+                        // yet. Conflating the two incorrectly marked a brand-new bootstrap row Closed the very
+                        // same sweep it was created (regression caught by
+                        // ReconcileAllAsync_MasterHoldsUntrackedPosition_StillUntrackedOnSecondSweep_BootstrapsCopyTradeReflectingRealState).
+                        if (masterPosition != null)
+                        {
+                            var everFilledTrades = symbolSideGroup.Where(x => x.ChildQty > 0).ToList();
+                            if (everFilledTrades.Count > 0)
+                            {
+                                var closedIndependentlyJournal = new CopyJournal(db);
+                                foreach (var trade in everFilledTrades)
+                                {
+                                    trade.Status = CopyTradeStatus.Closed;
+                                    trade.ClosedAt = DateTime.UtcNow;
+                                    trade.ClosedIndependentlyOfMaster = true;
+                                    await closedIndependentlyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Closed,
+                                        before: null, after: new { Reason = "AlreadyFlatOnChild" }, ct);
+                                }
+                                await db.SaveChangesAsync(ct);
+                            }
+                        }
+                        continue; // Master also flat -> the exit-divergence pass above owns that case, nothing to do here
+                    }
 
-                    var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     if (masterPosition == null)
                         continue; // Master doesn't (or no longer) hold this symbol/side - leave the Child's TP/SL untouched (an orphaned Child stays open with its own safety net intact, per the exit-divergence pass's "manual review" decision above, not stripped of TP/SL here)
 
@@ -1017,7 +1053,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
             var side = isTakeProfit ? "TP" : "SL";
 
             if (desiredPrice == null)

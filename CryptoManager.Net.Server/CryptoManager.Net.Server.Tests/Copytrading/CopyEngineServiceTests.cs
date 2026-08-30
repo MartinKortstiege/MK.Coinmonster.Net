@@ -500,6 +500,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var verifyDb = fixture.CreateDbContext();
             var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
             Assert.That(trade.ClosedAt, Is.Not.Null);
+            Assert.That(trade.ClosedIndependentlyOfMaster, Is.True);
 
             var journalTypes = await verifyDb.CopyJournalEntries.Where(x => x.CopyGroupId == groupId).Select(x => x.EventType).ToListAsync();
             Assert.That(journalTypes, Does.Contain(CopyJournalEventType.Closed));

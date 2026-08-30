@@ -450,6 +450,41 @@ namespace CryptoManager.Net.Controllers
             return null;
         }
 
+        /// <summary>Realized PnL accumulated so far on a still-OPEN position (e.g. from prior partial closes) -
+        /// SharedPosition has no such field at all (only UnrealizedPnl), so this falls back to whatever the
+        /// native per-exchange position model happens to expose, same reflection approach as GetLiquidationPrice/
+        /// GetMarginMode. Best-effort: null (displayed as "-") when the exchange's adapter doesn't carry it.</summary>
+        internal static decimal? GetRealizedPnl(SharedPosition position)
+        {
+            var type = position.GetType();
+            var realizedPnlPropertyNames = new[] { "CumRealisedPnl", "CumRealizedPnl", "RealisedPnl", "RealizedPnl" };
+            foreach (var propertyName in realizedPnlPropertyNames)
+            {
+                var prop = type.GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+                if (prop != null)
+                {
+                    var value = prop.GetValue(position);
+                    if (value != null && decimal.TryParse(value.ToString(), out var realizedPnl))
+                        return realizedPnl;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The currently live, exchange-set native trailing-stop distance (an absolute price, not a
+        /// percentage - see IChildTradingClient.SetNativeTrailingStopAsync's own doc comment), same
+        /// reflection approach as GetRealizedPnl above - null for any exchange whose adapter doesn't carry
+        /// one (everything except Bybit today, and Bybit itself whenever no trailing stop is currently set).
+        /// Reads whatever's ACTUALLY live on the exchange right now, regardless of whether this app or the
+        /// user set it directly there.</summary>
+        internal static decimal? GetTrailingStopDistance(SharedPosition position)
+        {
+            var prop = position.GetType().GetProperty("TrailingStopDistance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+            var value = prop?.GetValue(position);
+            return value != null && decimal.TryParse(value.ToString(), out var distance) ? distance : null;
+        }
+
         internal static string GetMarginMode(SharedPosition position)
         {
             var type = position.GetType();

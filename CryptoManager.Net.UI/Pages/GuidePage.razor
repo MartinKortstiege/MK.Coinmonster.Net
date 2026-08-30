@@ -1,50 +1,106 @@
 @page "/guide"
-@using Markdig
+@page "/guide/{DocName}"
+@using CryptoManager.Net.UI.Components
 @inject NavigationManager NavigationManager
+@inject IJSRuntime JS
 
-<PageTitle>Anleitung | CoinMonster.Net</PageTitle>
+<PageTitle>@_title | CoinMonster.Net</PageTitle>
 
-<MudPaper Style="padding: 24px 32px;" MaxWidth="900px" Class="markdown-guide">
+<MudPaper Style="padding: 24px 32px;" MaxWidth="900px" Class="mx-auto">
     @if (_loading)
     {
         <LoaderComponent />
     }
-    else if (_html == null)
+    else if (_markdown == null)
     {
         <MudText>Die Anleitung konnte nicht geladen werden.</MudText>
     }
     else
     {
-        @((MarkupString)_html)
+        <MarkdownView Content="@_markdown" />
     }
 </MudPaper>
 
 @code {
-    private bool _loading = true;
-    private string? _html;
+    // Which doc.md this page shows - null (plain "/guide") means Quickstart, the original single-doc route
+    // Home.razor's own "Anleitung" link still points at. "/guide/{DocName}" (no ".md") covers the two
+    // handbooks, linked from the Help overview page (HelpPage.razor).
+    [Parameter] public string? DocName { get; set; }
 
-    // Rendered from doc/Quickstart.md (copied to wwwroot/guide/ - not linked/read from the repo's doc/
-    // folder directly, since that's not shipped as part of the published WASM app). Keep both copies in
-    // sync by hand when Quickstart.md changes - there's no build step wiring them together.
-    protected override async Task OnInitializedAsync()
+    private static readonly Dictionary<string, string> Titles = new()
     {
+        ["Quickstart"] = "Anleitung",
+        ["Copytrading-Benutzerhandbuch"] = "Copytrading-Benutzerhandbuch",
+        ["Futures-Benutzerhandbuch"] = "Futures-Benutzerhandbuch",
+        ["Signal-Trading-Benutzerhandbuch"] = "Signal-Trading-Benutzerhandbuch",
+        ["Glossar"] = "Glossar",
+        ["Versionshistorie"] = "Versionshistorie"
+    };
+
+    private bool _loading = true;
+    private string? _markdown;
+    private string _title = "Anleitung";
+    // Which doc was last fetched - Blazor's Router reuses the SAME GuidePage instance across
+    // "/guide/{DocName}" navigations (same routable component type), so OnInitializedAsync (which only ever
+    // runs once per component instance) never re-ran on a later in-app link click: the URL/breadcrumb
+    // changed but the rendered content silently stayed on whatever doc loaded first - reported live as
+    // "links to other documents always land on Quickstart" and, as a direct consequence, "screenshots only
+    // show in Quickstart" (every doc was actually still rendering Quickstart's own content). Fixed by moving
+    // the fetch into OnParametersSetAsync (which DOES re-run on every navigation, including within the same
+    // component instance) and skipping it only when DocName truly hasn't changed.
+    private string? _loadedFor;
+
+    // Rendered from doc/*.md (copied to wwwroot/guide/ - not linked/read from the repo's doc/ folder
+    // directly, since that's not shipped as part of the published WASM app). Keep every copy in sync by
+    // hand when the source doc changes - there's no build step wiring them together.
+    protected override async Task OnParametersSetAsync()
+    {
+        var fileName = string.IsNullOrEmpty(DocName) ? "Quickstart" : DocName;
+        if (fileName == _loadedFor)
+            return;
+
+        _loadedFor = fileName;
+        _title = Titles.GetValueOrDefault(fileName, fileName);
+        _loading = true;
+        _markdown = null;
+        StateHasChanged();
+
+        // Blazor's client-side routing never resets scroll position on navigation (unlike a real page load) -
+        // the new document just inherits whatever pixel offset the old one was scrolled to. Quickstart's own
+        // cross-document links live at the very bottom of the page ("Wie es weitergeht"), so this was reported
+        // live as "clicking a link scrolls to the end" - the target doc is usually shorter, so that same
+        // pixel offset lands at or near its bottom instead of at the top where a fresh page should start.
+        await JS.InvokeVoidAsync("window.scrollTo", 0, 0);
+
         try
         {
             // Not the app's own injected HttpClient (that one's BaseAddress points at the API server, not
             // this WASM host's own static files - see Program.cs) - a fresh client against the page's own
             // origin instead, purely to fetch the static Markdown file from wwwroot.
             using var client = new HttpClient { BaseAddress = new Uri(NavigationManager.BaseUri) };
-            var markdown = await client.GetStringAsync("guide/Quickstart.md");
-            _html = Markdown.ToHtml(markdown);
+            _markdown = await client.GetStringAsync($"guide/{fileName}.md");
         }
         catch
         {
-            _html = null;
+            _markdown = null;
         }
         finally
         {
             _loading = false;
             StateHasChanged();
         }
+    }
+
+    // Blazor WASM's own click interception resolves "#some-heading" hrefs against <base href="/"> instead of
+    // the current URL - a click on any table-of-contents link was silently navigating to "/" instead of
+    // scrolling (and, for a logged-in user, "/" immediately redirects on to /futures/dashboard, per
+    // Home.razor). This is a platform quirk independent of how the markdown itself gets rendered - it would
+    // hit any Blazor WASM SPA. guideAnchors.js attaches its own capture-phase listener directly on
+    // MarkdownView's container (id="markdown-guide-container", see MarkdownView.razor) to intercept and
+    // handle those clicks itself before Blazor's document-level listener ever sees them.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_markdown != null)
+            await JS.InvokeVoidAsync("guideAnchors.init", "markdown-guide-container");
     }
 }

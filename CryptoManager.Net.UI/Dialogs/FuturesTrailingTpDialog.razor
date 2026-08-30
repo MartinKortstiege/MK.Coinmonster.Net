@@ -1,0 +1,121 @@
+@using CryptoExchange.Net.SharedApis
+@using CryptoManager.Net.UI.Services.Rest
+@inject FuturesService FuturesService
+
+<MudDialog>
+    <TitleContent>
+        Trailing TP - @Symbol (@(Side == SharedPositionSide.Long ? "Long" : "Short"))
+    </TitleContent>
+    <DialogContent>
+        <MudNumericField @bind-Value="_activationPrice" Label="Aktivierungspreis" Placeholder="leer lassen = deaktiviert" Format="0.########" Step="0.0001m" Error="@(ActivationPriceError() != null)" ErrorText="@ActivationPriceError()" Class="mb-3" />
+        <MudNumericField T="decimal?" Value="_distancePct" ValueChanged="OnPctChanged" Label="Abstand (%)" Placeholder="leer lassen = deaktiviert" Format="0.####" Min="0m" Step="0.01m" Class="mb-3" />
+        <MudNumericField T="decimal?" Value="_distanceAbs" ValueChanged="OnAbsChanged" Label="Abstand (absolut)" Placeholder="leer lassen = deaktiviert" Format="0.########" Min="0m" Step="0.0001m" />
+        @if (CurrentPrice == null)
+        {
+            <MudText Typo="Typo.caption" Class="mud-text-secondary mt-1">Aktueller Preis noch nicht bekannt - Umrechnung zwischen % und absolut ist erst nach dem ersten Preis-Update möglich.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Abbrechen</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || _unchanged || ActivationPriceError() != null)" OnClick="SaveAsync">
+            @if (_saving)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+            }
+            else
+            {
+                @:Speichern
+            }
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int ApiKeyId { get; set; }
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public SharedPositionSide Side { get; set; }
+    [Parameter] public decimal? CurrentActivationPrice { get; set; }
+    /// <summary>The stored ABSOLUTE distance (matches Bybit's own native trailingStop unit) - the canonical
+    /// value this dialog sends to the server. The % field is purely an input convenience, converted to/from
+    /// this using CurrentPrice.</summary>
+    [Parameter] public decimal? CurrentTrailingDistance { get; set; }
+    /// <summary>The row's own live-polled price (FuturesPositionsTable's ~1s price timer) - lets the user
+    /// enter the trailing distance either as an absolute price or as a percentage, kept in sync against each
+    /// other via this reference price. Null until the first price tick lands (see the dialog's own hint text
+    /// for that case).</summary>
+    [Parameter] public decimal? CurrentPrice { get; set; }
+    /// <summary>The position's own average entry price - Bybit's native trailing stop rejects an
+    /// activePrice that isn't already strictly beyond BOTH the current live price and this (see
+    /// ActivationPriceError). Purely a client-side pre-check mirroring the server's own validation, for
+    /// immediate feedback instead of a round-trip Bybit error.</summary>
+    [Parameter] public decimal? CurrentEntryPrice { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private decimal? _activationPrice;
+    private decimal? _distanceAbs;
+    private decimal? _distancePct;
+    private bool _saving;
+
+    private bool _unchanged => _activationPrice == CurrentActivationPrice && _distanceAbs == CurrentTrailingDistance;
+
+    private string? ActivationPriceError()
+    {
+        if (_activationPrice == null || _distanceAbs == null)
+            return null; // only relevant while actually configuring a trailing stop, not when disabling
+
+        var references = new[] { CurrentPrice, CurrentEntryPrice }.Where(x => x != null).Select(x => x!.Value).ToList();
+        if (references.Count == 0)
+            return null; // nothing to validate against yet (price not loaded) - server still checks at save time
+
+        var isLong = Side != SharedPositionSide.Short;
+        var threshold = isLong ? references.Max() : references.Min();
+        var violates = isLong ? _activationPrice.Value <= threshold : _activationPrice.Value >= threshold;
+        return violates ? $"Muss {(isLong ? "über" : "unter")} dem aktuellen Preis liegen ({(isLong ? ">" : "<")} {threshold:0.########})" : null;
+    }
+
+    protected override void OnInitialized()
+    {
+        _activationPrice = CurrentActivationPrice;
+        _distanceAbs = CurrentTrailingDistance;
+        _distancePct = ToPct(_distanceAbs);
+    }
+
+    private decimal? ToPct(decimal? distance) => distance != null && CurrentPrice is > 0 ? distance.Value / CurrentPrice.Value * 100m : null;
+    private decimal? ToAbs(decimal? pct) => pct != null && CurrentPrice is > 0 ? CurrentPrice.Value * pct.Value / 100m : null;
+
+    private void OnPctChanged(decimal? value)
+    {
+        _distancePct = value;
+        if (CurrentPrice is > 0)
+            _distanceAbs = ToAbs(value);
+    }
+
+    private void OnAbsChanged(decimal? value)
+    {
+        _distanceAbs = value;
+        if (CurrentPrice is > 0)
+            _distancePct = ToPct(value);
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        StateHasChanged();
+
+        var succeeded = false;
+        await FuturesService.SetTrailingTpAsync(
+            () => { succeeded = true; return Task.CompletedTask; },
+            null, // default FuturesService error toast is enough here
+            ApiKeyId, Symbol, Side, _activationPrice, _distanceAbs);
+
+        _saving = false;
+        if (succeeded)
+            MudDialog?.Close(DialogResult.Ok(true));
+        else
+            StateHasChanged();
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

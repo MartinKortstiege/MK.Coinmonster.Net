@@ -70,5 +70,12 @@ namespace CryptoManager.Net.Models.Response
         /// CopyJournalEventType.OrphanedPositionDetected) - the background safety net is deliberately more
         /// cautious before auto-closing, this flag is purely for faster human visibility on the dashboard.</summary>
         public bool IsOrphaned { get; set; }
+
+        /// <summary>The mirror image of IsOrphaned: the Master still holds this exact (symbol, side), but the
+        /// most recent CopyTrade for it was closed independently on the exchange (CopyTrade.
+        /// ClosedIndependentlyOfMaster - e.g. a native TP/SL/Trailing-stop set directly there, or a manual
+        /// close), and no newer Copied trade has re-established sync since. Clears itself automatically once
+        /// a fresh entry (e.g. via Automatic recovery) creates a new Copied CopyTrade for this pair.</summary>
+        public bool ChildClosedIndependently { get; set; }
     }
 }

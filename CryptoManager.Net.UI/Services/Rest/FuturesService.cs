@@ -1,4 +1,5 @@
 using MudBlazor;
+using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.UI.Authorization;
 using CryptoManager.Net.UI.Models.ApiModels.Response;
 
@@ -31,6 +32,60 @@ namespace CryptoManager.Net.UI.Services.Rest
             int apiKeyId)
         {
             await GetAsync($"futures/apikeys/{apiKeyId}/positions", onSuccess, onError ?? (x => NotifyError("Get Futures Positions", x)), true);
+        }
+
+        public async Task ClosePositionAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int apiKeyId,
+            string symbol,
+            SharedPositionSide side)
+        {
+            await PostAsync($"futures/apikeys/{apiKeyId}/positions/{symbol}/close?side={side}", onSuccess, onError ?? (x => NotifyError("Close Futures Position", x)), true);
+        }
+
+        public async Task SetPositionTpSlAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int apiKeyId,
+            string symbol,
+            SharedPositionSide side,
+            decimal? tpPrice,
+            decimal? slPrice)
+        {
+            var path = $"futures/apikeys/{apiKeyId}/positions/{symbol}/set-tpsl?side={side}";
+            if (tpPrice != null)
+                path += $"&tpPrice={tpPrice.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            if (slPrice != null)
+                path += $"&slPrice={slPrice.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Set Futures Position TP/SL", x)), true);
+        }
+
+        public async Task SetTrailingTpAsync(
+            Func<Task> onSuccess,
+            Func<ApiError, Task>? onError,
+            int apiKeyId,
+            string symbol,
+            SharedPositionSide side,
+            decimal? activationPrice,
+            decimal? distance)
+        {
+            var path = $"futures/apikeys/{apiKeyId}/positions/{symbol}/trailing-tp?side={side}";
+            if (activationPrice != null)
+                path += $"&activationPrice={activationPrice.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            if (distance != null)
+                path += $"&distance={distance.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            await PostAsync(path, onSuccess, onError ?? (x => NotifyError("Set Futures Trailing TP", x)), true);
+        }
+
+        /// <summary>Live prices for this account's currently open positions - backs FuturesPositionsTable's
+        /// ~1s-polled "Price" column. Errors are swallowed (empty result) like every other GetAsync call in
+        /// this service - a failed price poll shouldn't spam an error toast every second.</summary>
+        public async Task GetPricesAsync(
+            Func<Dictionary<string, decimal>, Task> onSuccess,
+            int apiKeyId)
+        {
+            await GetAsync($"futures/apikeys/{apiKeyId}/prices", onSuccess, error => Task.CompletedTask, true);
         }
 
         public async Task GetPerformanceAsync(
@@ -84,9 +139,12 @@ namespace CryptoManager.Net.UI.Services.Rest
             Func<ApiError, Task>? onError,
             int apiKeyId,
             int page = 1,
-            int pageSize = 50)
+            int pageSize = 50,
+            string? symbol = null)
         {
             var parameters = new Dictionary<string, string> { ["page"] = page.ToString(), ["pageSize"] = pageSize.ToString() };
+            if (symbol != null)
+                parameters["symbol"] = symbol;
             await GetAsync($"futures/apikeys/{apiKeyId}/pnl-history", onSuccess, onError ?? (x => NotifyError("Get Futures Pnl History", x)), true, parameters);
         }
 

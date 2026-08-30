@@ -124,7 +124,7 @@ namespace CryptoManager.Net.Copytrading
 
         private async Task CheckLinkAsync(CopyGroup group, CopyLink link, CancellationToken ct)
         {
-            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
             var positions = await childClient.GetPositionsAsync(ct);
             var openPositions = positions.Where(x => x.PositionSize != 0).ToList();
             var unrealizedPnl = openPositions.Sum(x => x.UnrealizedPnl ?? 0m);

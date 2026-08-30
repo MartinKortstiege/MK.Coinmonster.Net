@@ -178,6 +178,12 @@
                             <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />
                         </MudTooltip>
                     }
+                    else if (context.Data.ChildClosedIndependently)
+                    {
+                        <MudTooltip Text="@($"Child-Position für {context.Data.Symbol} wurde unabhängig vom Master geschlossen (z. B. durch TP/SL, Trailing TP oder eine manuelle Aktion direkt an der Börse) - Master hält die Position noch")">
+                            <MudIcon Icon="@Icons.Material.Filled.Cancel" Color="Color.Warning" Size="Size.Small" />
+                        </MudTooltip>
+                    }
                     else
                     {
                         <MudTooltip Text="@StatusTooltip(context.Data.IsInSync, SelectedLinkRecoveryMode)">
@@ -235,18 +241,27 @@
                         <MudTooltip Text="Close Child">
                             <MudButton Size="Size.Small" Disabled="@(context.Data.ChildQty == 0)" OnClick="@(() => CloseAsync(context))">Close</MudButton>
                         </MudTooltip>
-                        <MudTooltip Text="@(!context.Data.ChildSymbolTradable ? $"{context.Data.Symbol} is not tradable on the Child exchange - see Detail history" : "Synchronize child")">
-                            <MudButton Size="Size.Small" Disabled="@(!CanCopy(context))" OnClick="@(() => SyncAsync(context))">
-                                @if (context.IsSyncing)
-                                {
-                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
-                                }
-                                else
-                                {
-                                    @:Sync
-                                }
-                            </MudButton>
-                        </MudTooltip>
+                        @if (context.Data.ChildSymbolTradable)
+                        {
+                            <MudTooltip Text="Synchronize child">
+                                <MudButton Size="Size.Small" Disabled="@(!CanCopy(context))" OnClick="@(() => SyncAsync(context))">
+                                    @if (context.IsSyncing)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                    }
+                                    else
+                                    {
+                                        @:Sync
+                                    }
+                                </MudButton>
+                            </MudTooltip>
+                        }
+                        else
+                        {
+                            <MudTooltip Text="@($"{context.Data.Symbol} ist auf der Child-Börse unter diesem Namen nicht gelistet - Coin zuordnen")">
+                                <MudButton Size="Size.Small" Color="Color.Warning" OnClick="@(() => OpenSymbolMappingDialogAsync(context))">Map</MudButton>
+                            </MudTooltip>
+                        }
                         @if (context.Data.ForceCopyableTradeId != null)
                         {
                             <MudTooltip Text="@($"Wurde durch eine Copy-Regel abgelehnt ({context.Data.ForceCopyReasonCode}) - trotzdem kopieren?")">
@@ -498,8 +513,26 @@ else if (_connectionIssues)
             { x => x.OnClose, EventCallback.Factory.Create<PositionRow>(this, CloseAsync) },
             { x => x.OnHistory, EventCallback.Factory.Create<PositionRow>(this, ShowHistoryAsync) },
             { x => x.OnCycleStopMode, EventCallback.Factory.Create<PositionRow>(this, CycleSymbolStopModeAsync) },
-            { x => x.OnTpSlSet, EventCallback.Factory.Create<PositionRow>(this, async r => await LoadPositionsAsync()) }
+            { x => x.OnTpSlSet, EventCallback.Factory.Create<PositionRow>(this, async r => await LoadPositionsAsync()) },
+            { x => x.OnSymbolMappingSet, EventCallback.Factory.Create<PositionRow>(this, async r => await LoadPositionsAsync()) }
         }, options: new DialogOptions { MaxWidth = MaxWidth.False, FullWidth = true, CloseButton = true });
+    }
+
+    private async Task OpenSymbolMappingDialogAsync(PositionRow row)
+    {
+        if (_selectedChildAccountId == null)
+            return;
+
+        var dialogRef = await DialogService.ShowAsync<SymbolMappingDialog>(null, parameters: new DialogParameters<SymbolMappingDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, _selectedChildAccountId.Value }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await LoadPositionsAsync();
     }
 
     // Static (not instance-bound to SelectedLinkRecoveryMode) so PositionChartDialog can reuse the exact same

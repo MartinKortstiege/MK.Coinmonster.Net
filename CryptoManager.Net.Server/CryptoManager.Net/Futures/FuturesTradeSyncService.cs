@@ -89,7 +89,6 @@ namespace CryptoManager.Net.Futures
                                 OpenFee = item.OpenFee,
                                 CloseFee = item.CloseFee,
                                 Leverage = item.Leverage,
-                                OpenTime = item.OpenTime,
                                 CloseTime = item.CloseTime
                             });
                         }

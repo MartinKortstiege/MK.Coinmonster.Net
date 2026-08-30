@@ -1,0 +1,49 @@
+@page "/help"
+
+<PageTitle>Hilfe | CoinMonster.Net</PageTitle>
+
+<MudPaper Style="padding: 20px;" MaxWidth="700px">
+    <h1>Hilfe</h1>
+
+    <MudList T="string" Class="mt-4">
+        <MudListItem T="string" Href="/guide" Icon="@Icons.Material.Filled.RocketLaunch">
+            <MudText Typo="Typo.subtitle1">Anleitung (Quickstart)</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Von der Registrierung bis zum ersten funktionierenden Copytrading-Setup, plus ein Rundgang
+                durch Equityguard, Default-TP/SL und Stop-Copying.
+            </MudText>
+        </MudListItem>
+        <MudListItem T="string" Href="/guide/Copytrading-Benutzerhandbuch" Icon="@Icons.Material.Filled.SwapHoriz">
+            <MudText Typo="Typo.subtitle1">Copytrading-Benutzerhandbuch</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Alle Details zu Gruppen, Links, Positions-Synchronisation, TP/SL, Equity Guard und mehr.
+            </MudText>
+        </MudListItem>
+        <MudListItem T="string" Href="/guide/Futures-Benutzerhandbuch" Icon="@Icons.Material.Filled.CandlestickChart">
+            <MudText Typo="Typo.subtitle1">Futures-Benutzerhandbuch</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Das Dashboard für einen eigenen, direkten Futures-Account - Positionen, P&amp;L, TP/SL und
+                Trailing TP.
+            </MudText>
+        </MudListItem>
+        <MudListItem T="string" Href="/guide/Signal-Trading-Benutzerhandbuch" Icon="@Icons.Material.Filled.Podcasts">
+            <MudText Typo="Typo.subtitle1">Signal-Trading-Benutzerhandbuch</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Trades anhand von Telegram- oder manuell eingegebenen Signalen ausführen, ohne einen
+                Master-Account zu beobachten.
+            </MudText>
+        </MudListItem>
+        <MudListItem T="string" Href="/guide/Glossar" Icon="@Icons.Material.Filled.MenuBook">
+            <MudText Typo="Typo.subtitle1">Glossar</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Begriffserklärungen zu Copytrading, Futures und Signal-Trading.
+            </MudText>
+        </MudListItem>
+        <MudListItem T="string" Href="/guide/Versionshistorie" Icon="@Icons.Material.Filled.History">
+            <MudText Typo="Typo.subtitle1">Versionshistorie</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                Bereits behobene Fehler und vergangene Änderungen.
+            </MudText>
+        </MudListItem>
+    </MudList>
+</MudPaper>

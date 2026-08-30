@@ -141,12 +141,22 @@ builder.Services.AddAsSingletonAndBackgroundService<ReliabilityWatchdogService>(
 builder.Services.AddSingleton<SdkChildTradingClientFactory>();
 builder.Services.AddSingleton<SimulatorChildTradingClientFactory>();
 builder.Services.AddSingleton<BitunixChildTradingClientFactory>();
-builder.Services.AddSingleton<IChildTradingClientFactory, DispatchingChildTradingClientFactory>();
+builder.Services.AddSingleton<DispatchingChildTradingClientFactory>();
+// MappingAwareChildTradingClientFactory is the actual registered IChildTradingClientFactory - wraps
+// DispatchingChildTradingClientFactory's result in a CopySymbolMapping-translating decorator whenever a
+// caller passes applySymbolMapping: true (Child-role resolutions only - see IChildTradingClientFactory.
+// Create's own doc comment for why Master-role resolutions must never opt in). Resolved via an explicit
+// factory lambda (not AddSingleton<IChildTradingClientFactory, MappingAwareChildTradingClientFactory>()) so
+// its own IChildTradingClientFactory constructor dependency binds to the concrete, un-decorated
+// DispatchingChildTradingClientFactory singleton instead of recursively resolving itself - same pattern as
+// CopyJournalTelegramDecorator's own registration below.
+builder.Services.AddSingleton<IChildTradingClientFactory>(x => new MappingAwareChildTradingClientFactory(x.GetRequiredService<DispatchingChildTradingClientFactory>(), x.GetRequiredService<IDbContextFactory<TrackerContext>>()));
 builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<PositionCloseNotifier>();
 builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddScoped<FuturesTradeSyncService>();
+builder.Services.AddAsSingletonAndBackgroundService<FuturesTrailingTpService>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();
