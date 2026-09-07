@@ -1,0 +1,75 @@
+﻿using System.Diagnostics;
+using System.Text.Json;
+
+namespace Mko.CryptoSeeker.DomainModel
+{
+    /// <summary>
+    /// Configuration for the app.
+    /// </summary>
+    public class AppConfiguration
+    {
+        /// <summary>
+        /// Root path for data files.
+        /// </summary>
+        public string DataPath { get; set; }
+
+        /// <summary>
+        /// Root path for test data files.
+        /// </summary>
+        public string DataPathTest { get; set; }
+        
+        /// <summary>
+        /// List of API credentials for exchanges.
+        /// </summary>
+        public List<ApiCredential> ApiCredentials { get; set; } = new List<ApiCredential>();
+
+        /// <summary>
+        /// If true, the app will run in offline mode. Default is false.
+        /// </summary>
+        public bool IsOfflineMode { get; set; } = false;
+
+        /// <summary>
+        /// Cryptocurrency that is set as the currency for the program e.g. USDT
+        /// </summary>
+        public string ExchangeCurrency { get; set; } = "USDT";
+
+
+        /// <summary>
+        /// Load the app configuration from file.
+        /// </summary>
+        /// <returns>Instance of AppConfiguration</returns>
+        public static AppConfiguration LoadAppConfiguration()
+        {
+            var appDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Mko.CryptoSeeker");
+
+            if (!Directory.Exists(appDataPath))
+            {
+                Directory.CreateDirectory(appDataPath);
+            }
+            var filePath = Path.Combine(appDataPath, "Mko.CryptoSeeker.json");
+            Debug.WriteLine($"App Config: {filePath}");
+            if (File.Exists(filePath))
+            {
+                using (StreamReader file = File.OpenText(filePath))
+                {
+                    var json = file.ReadToEnd();
+                    var data = JsonSerializer.Deserialize<AppConfiguration>(json);
+                    if (data == null)
+                    {
+                        return new AppConfiguration { DataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Mko.CryptoSeeker", "Data") };
+                    }
+                    Debug.WriteLine($"Data Path: {data.DataPath}");
+                    if (data.DataPath.Contains("%AppData%"))
+                    {
+                        data.DataPath = data.DataPath.Replace("%AppData%", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+                    }
+                    Debug.WriteLine($"Data Path: {data.DataPath}");
+                    return data;
+                }
+
+            }
+
+            return new AppConfiguration { DataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Mko.CryptoSeeker", "Data") };
+        }
+    }
+}

@@ -1,0 +1,141 @@
+﻿@page "/balance"
+@using Microsoft.JSInterop
+@using Radzen.Blazor
+@using CryptoSeeker.DomainModel
+@inject ISpotDataService SpotData
+@inject IJSRuntime JSRuntime
+
+
+<RadzenLayout Style="grid-template-columns: 1fr auto; grid-template-areas: 'rz-header rz-header' 'rz-body rz-sidebar';">
+    @*  <RadzenHeader>
+    <RadzenStack Orientation="Radzen.Orientation.Horizontal" JustifyContent="JustifyContent.End" AlignItems="AlignItems.Center" Gap="1rem">
+    <RadzenLabel Text="balanceAssets" />
+    <RadzenSidebarToggle Click="@(() => sideBar;)" Class="rz-m-0" />
+    </RadzenStack>
+    </RadzenHeader> *@
+    @*  <SideBarControl @ref=sideBar></SideBarControl> *@
+    <RadzenBody @ref="body"> 
+        <RadzenStack Orientation="Radzen.Orientation.Vertical" JustifyContent="JustifyContent.End" AlignItems="AlignItems.Center" Gap="1rem">
+            @if (balanceAssets != null)
+            {
+                <h3>Balance</h3>
+
+
+                @if (balances != null)
+                {
+
+                    <ApexChart @ref="balanceChart"
+                               TItem="Balance"
+                               XAxisType="XAxisType.Datetime"
+                               Width=1000
+                               Height=300>
+
+
+
+
+                        <ApexPointSeries @ref="balanceSeries"
+                                          TItem="Balance"
+                                          Items="balances"
+                                          Name="Balance"
+                                          SeriesType="SeriesType.Line"
+                                          XValue="@(e => e.Timestamp)"
+                                         YValue="@(e => (decimal?)e.ExchangeTotal)"
+                                         OrderByDescending="@(e=> e.X)"
+                                          Stroke="@(new SeriesStroke{ Width=1, DashSpace = 0, Color="#fa0511" })" />
+
+           
+
+                    </ApexChart>
+                }
+
+
+
+                <RadzenDataGrid @ref="gridBalanceAssets" AllowFiltering="true" AllowColumnResize="true" AllowAlternatingRows="false" FilterMode="FilterMode.Advanced" AllowSorting="true" PageSize="20" AllowPaging="true" PagerHorizontalAlign="HorizontalAlign.Left" ShowPagingSummary="true"
+                                Data="@balanceAssets" TItem="DomainModel.BalanceAsset" ColumnWidth="300px" LogicalFilterOperator="LogicalFilterOperator.Or" RowDoubleClick="OpenChart">
+                    <Columns>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="Exchange" Title="Exchange" Frozen="true" Width="80px" TextAlign="TextAlign.Center">
+                            <Template Context="data">
+                                @data.Exchange.ToString()
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="Symbol" Title="Symbol" Frozen="true" Width="80px" TextAlign="TextAlign.Center">
+                            <Template Context="data">
+                                @data.Symbol
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="Total" Title="Total" Width="100px">
+                            <Template Context="data">
+                                @data.Total.ToString("#0.00000")
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="ExchangeTotal" Title="Total USDT " Width="100px">
+                            <Template Context="data">
+                                @data.ExchangeTotal.ToString("#0.00 $")
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="CurrentPrice" Title="Current Price" Width="100px">
+                            <Template Context="data">
+                                @(data.CurrentPrice > 1 ? data.CurrentPrice.ToString("#0.00 $") : data.CurrentPrice.ToString("#0.00000 $")) 
+                                
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="AvgBuyPrice" Title="Buy Price" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="data">
+                                @(data.AvgBuyPrice > 1 ? data.AvgBuyPrice.ToString("#0.00 $") : data.AvgBuyPrice.ToString("#0.00000 $"))
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="ExchangeProfit" Title="Profit USDT" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="data">
+                                @(data.ExchangeProfit.ToString("#0.00 $"))
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="Profit" Title="Profit %" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="data" >
+                                <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-mb-0" Style="@(GetFontColor(data.Profit))">@((data.Profit / 100).ToString("#0.00 %"))</RadzenText>
+                                
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="DomainModel.BalanceAsset" Property="RealizedProfit" Title="Real Profit USDT" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="data">
+                                @(data.RealizedProfit.ToString("#0.00 $"))
+                            </Template>
+                        </RadzenDataGridColumn>
+                        @* <RadzenDataGridColumn TItem="Asset" Property="AvgPriceBuy" Title="Avg Price" Width="100px">
+                    <Template Context="data">
+                    @data.AvgPriceBuy.ToString("#0.00000")
+                    </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="Asset" Property="CurrentPrice" Title="Currnt Price" Width="100px">
+                    <Template Context="data">
+                    @data.CurrentPrice.ToString("#0.00000")
+                    </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="Asset" Property="ExchangeAmount" Title="Value" Width="100px">
+                    <Template Context="data">
+                    @data.ExchangeAmount.ToString("#0.00")
+                    </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="Asset" Property="ExchangeProfitRealized" Title="Grid Profit" Width="100px">
+                    <Template Context="data">
+                    @data.ExchangeProfitRealizedSum.ToString("#0.00")
+                    </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="Asset" Property="ExchangeProfitOpen" Title="Profit / Loss" Width="100px">
+                    <Template Context="data">
+                    @data.ExchangeProfitOpen.ToString("#0.00")
+                    </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="Asset" Property="SellPriceBep" Title="BEP" Width="100px">
+                    <Template Context="data">
+                    @data.SellPriceBep.ToString("#0.00000")
+                    </Template>
+                    </RadzenDataGridColumn>*@
+
+                    </Columns>
+                </RadzenDataGrid>
+            }
+        </RadzenStack>
+    </RadzenBody>
+</RadzenLayout>
+
+

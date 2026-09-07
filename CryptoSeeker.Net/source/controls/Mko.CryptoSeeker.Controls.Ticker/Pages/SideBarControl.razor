@@ -1,0 +1,26 @@
+﻿@using Microsoft.JSInterop
+@using Mko.CryptoSeeker.Contracts
+@using Mko.CryptoSeeker.DomainModel
+@using Radzen.Blazor
+@inject ISymbolDataService SymbolData
+@inject IWatchListService WatchList
+@inject IJSRuntime jsRuntime
+
+
+
+<RadzenSidebar @bind-Expanded="@SidebarExpanded" style="z-index: 2">
+    <RadzenPanelMenu>
+        <RadzenPanelMenuItem Text="Home" Icon="home" Path="" />
+        <RadzenPanelMenuItem Text="Balance" Path="balance" />
+        <RadzenPanelMenuItem Text="Chart" Path="chart" />
+        <RadzenPanelMenuItem Text="Live Bots" Path="ChartLiveBots" />
+        <RadzenPanelMenuItem Text="WatchList" Path="watchlist" />
+        <RadzenPanelMenuItem Text="LiveData" Path="livedata" />
+        <RadzenPanelMenuItem Text="TickerList" Path="tickerlist" />
+        <RadzenPanelMenuItem Text="SocketTest" Path="SocketTest" />
+        <RadzenPanelMenuItem Text="ChartV2" Path="chartv2" />
+    </RadzenPanelMenu>
+
+</RadzenSidebar>
+
+

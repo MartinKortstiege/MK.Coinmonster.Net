@@ -1,0 +1,32 @@
+﻿@page "/SocketTest"
+@inject IBinanceSocketClient binanceSocketClient
+@inject IBitgetSocketClient bitgetSocketClient
+@inject IBybitSocketClient bybitSocketClient
+@inject IOKXSocketClient okxSocketClient
+@inject ISpotDataService SpotData
+@using System.Collections.Concurrent
+@using Binance.Net.Interfaces.Clients
+@using Bitget.Net.Interfaces.Clients
+@using Bybit.Net.Interfaces.Clients
+@using CryptoExchange.Net.Objects
+@using CryptoExchange.Net.Objects.Sockets;
+@using CryptoExchange.Net.Sockets
+@using OKX.Net.Interfaces.Clients
+@implements IDisposable
+
+<h3>ETH-BTC prices, live updates:</h3>
+ <RadzenStack Orientation="Radzen.Orientation.Vertical">
+@foreach (var price in _prices.OrderBy(p => p.Key))
+{
+   
+    <RadzenRow>
+        <RadzenCol>
+            <RadzenLabel Text="@price.Key" />
+        </RadzenCol>
+        <RadzenCol>
+            <RadzenLabel Text="@price.Value.ToString()" />
+        </RadzenCol>
+        </RadzenRow>
+    @* <div>@price.Key: @price.Value</div> *@
+}
+</RadzenStack>

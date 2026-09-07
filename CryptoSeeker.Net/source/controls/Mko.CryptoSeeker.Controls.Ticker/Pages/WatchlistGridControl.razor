@@ -1,0 +1,56 @@
+﻿@page "/watchlist"
+@inject Microsoft.Extensions.Localization.IStringLocalizer<WatchlistGridControl> L
+
+<PageTitle>Watschlist</PageTitle>
+<RadzenContent Container="main">
+    <ChildContent>
+        <RadzenHeading Size="H1" Text="@L["pageTitle.Text"]">
+        </RadzenHeading>
+        <div class="row">
+            <div class="col-md-12">
+                <RadzenButton Id="btnAddWatchlist" Icon="add_circle_outline" style="margin-bottom: 10px" Text="@L["btnAddWatchlist.Text"]" Click="@btnAddWatchListClick">
+                </RadzenButton>
+               
+
+                @if (watchList != null)
+                {
+
+                    <RadzenDataGrid id="gridWatchlist" AllowFiltering="true" AllowColumnResize="true" AllowAlternatingRows="false" FilterMode="FilterMode.Advanced" AllowSorting="true" PageSize="300" AllowPaging="false" PagerHorizontalAlign="HorizontalAlign.Left" ShowPagingSummary="true"
+                                    Data="@watchList" TItem="DomainModel.WatchListEntry" ColumnWidth="300px" LogicalFilterOperator="LogicalFilterOperator.Or"
+                                    style="height: 81vh" RowDoubleClick="OpenChart">
+
+                        <Columns>
+                            <RadzenDataGridColumn TItem="DomainModel.WatchListEntry" Property="Symbol" Title="Symbol" Frozen="true" Width="80px" TextAlign="TextAlign.Center">
+                                <Template Context="data" >
+                                    @data.Symbol
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="DomainModel.WatchListEntry" Property="Rank" Title="Rank" Width="50px">
+                                <Template Context="data">
+                                    @data.Rank.ToString("#0")
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="DomainModel.WatchListEntry" Property="Exchange" Title="Exchange" Width="100px">
+                                <Template Context="data">
+                                    @data.Exchange.ToString()
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="DomainModel.WatchListEntry" Context="data">
+                                <Template>
+                                    <RadzenButton Text="@L["gridWatchlist.btnEdit.Text"]" Click="@(() => EditEntry(data))" />
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="DomainModel.WatchListEntry" Context="data">
+                                <Template>
+                                    <RadzenButton Text="@L["gridWatchlist.btnChart.Text"]" Click="@(() => OpenChart(data))" />
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+
+
+                }
+            </div>
+        </div>
+    </ChildContent>
+</RadzenContent>

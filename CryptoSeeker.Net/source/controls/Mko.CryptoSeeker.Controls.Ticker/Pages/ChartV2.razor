@@ -1,0 +1,157 @@
+﻿@page "/chartV2"
+@using Microsoft.JSInterop
+@using Mko.CryptoSeeker.Contracts
+@using Mko.CryptoSeeker.DomainModel
+@using Mko.CryptoSeeker.DomainModel.Enums
+
+@using Radzen.Blazor
+@inject ISymbolDataService SymbolData
+@inject IWatchListService WatchList
+@inject IBackTestService BackTest
+@inject IJSRuntime jsRuntime
+
+
+
+<RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap" Style="border: 1px solid rgba(0,0,0);">
+    <div class="rz-p-4" @ref=gridDiv>
+        @if (kLines == null && watchLists == null)
+        {
+            <p><em>Loading...</em></p>
+        }
+        else
+        {
+
+            if (watchLists != null)
+            {
+                <RadzenRow>
+                <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+                    <div name="ChartBar">
+                        <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+                            <RadzenLabel Text="Symbol" Component="SymbolDropDown" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedWatchList
+                                            Data=@watchLists
+                                            Style="width: 20vw"
+                                            Name="SymbolDropDown"
+                                            Change="@(args => SymbolChange(args))"
+                                            TextProperty="Symbol"
+                                            FilterOperator="StringFilterOperator.StartsWith"
+                                            AllowFiltering="true"
+                                            AllowClear="true"
+                                            @bind-SearchText=SearchText />
+                            <RadzenLabel Text="Timespan Candle" Component="TimeSpanDropDown" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedTimeSpan
+                                            Data=@timeSpans
+                                            Style="width: 10vw"
+                                            Name="TimeSpanDropDown"
+                                            Change="@(args => TimeSpanChange(args))" />
+
+                            <RadzenLabel Text="Timespan Line" Component="TimeSpanDropDownLine" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedTimeSpanLine
+                                            Data=@timeSpans
+                                            Style="width: 10vw"
+                                            Name="TimeSpanDropDownLine"
+                                            Change="@(args => TimeSpanChange(args))" />
+                            <RadzenLabel Text="CandleType" Component="CandelTypeDropDown" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedCandleType
+                                            Data=@candleTypes
+                                            Style="width: 10vw"
+                                            Name="CandleTypesDropDown"
+                                            Change="@(args => TimeSpanChange(args))" />
+                            <RadzenLabel Text="Trend" Component="TrendButton" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenSwitch @bind-Value=@_showMinMax
+                                          
+                                            Name="TrendButton"
+                                            Change="@(args => TimeSpanChange(args))" />
+                            <RadzenLabel Text="Trades" Component="TradeButton" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenSwitch @bind-Value=@_showTrades
+                                          
+                                          Name="TradeButton"
+                                          Change="@(args => TimeSpanChange(args))" />
+                        </RadzenStack>
+                    </div>
+
+                </RadzenStack>
+                </RadzenRow>
+                <RadzenRow>
+                    <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+                        <RadzenLabel Text="TP" Component="TpText" Style="margin-right: 8px; vertical-align: middle;" />
+                        <RadzenNumeric Name="TpText" @bind-Value=@_tpTradeCount></RadzenNumeric>
+
+                         <RadzenLabel Text="SL" Component="SlText" Style="margin-right: 8px; vertical-align: middle;" />
+                        <RadzenNumeric Component="SlText" @bind-Value=@_slTradeCount></RadzenNumeric>
+
+                        <RadzenLabel Text="Profit" Component="ProfitText" Style="margin-right: 8px; vertical-align: middle;" />
+                        <RadzenNumeric @bind-Value=@_profit></RadzenNumeric>
+                    </RadzenStack>
+                    </RadzenRow
+                >
+
+                
+                        <RadzenCard @ref=paneCandle Style="height: 80vh">
+                            @if (kLines != null)
+                            {
+                                <ApexChart @ref=chartCandle
+                                           TItem="Candle"
+                                           XAxisType="XAxisType.Datetime"
+                                           Width=@chartWidth
+                                           Height=@chartcandleHeight
+                                           Options="optionsCandle">
+
+                                    <ApexCandleSeries TItem="Candle"
+                                                      Items="kLines"
+                                                      Name="Candle"
+                                                      XValue="@(e => e.OpenTime)"
+                                                      Open="@(e => e.GetPrice(selectedCandleType, PriceTypeEnum.Open))"
+                                                      High="@(e => e.GetPrice(selectedCandleType, PriceTypeEnum.High))"
+                                                      Low="@(e => e.GetPrice(selectedCandleType, PriceTypeEnum.Low))"
+                                                      Close="@(e => e.GetPrice(selectedCandleType, PriceTypeEnum.Close))"
+                                                      OrderByDescending="e=> e.X"
+                                                      Stroke="@(new SeriesStroke{ Width=1 })" />
+
+                                    <ApexPointSeries TItem="Candle"
+                                                     Items="kLinesMinMax"
+                                                     Name="Dema20"
+                                                     SeriesType="SeriesType.Line"
+                                                     XValue="@(e => e.OpenTime)"
+                                                     YValue="@(e => e.GetDirectionMaxPrice())"
+                                                     OrderByDescending="@(e=> e.X)"
+                                                     Stroke="@(new SeriesStroke{ Width=1, DashSpace=0, Color="#213BFF" })" />
+
+
+
+
+                                    @*               <ApexCandleSeries TItem="Candle"
+                        Items="kLines"
+                        Name="Candle"
+                        XValue="@(e => e.OpenTime)"
+                        Open="@(e => (decimal)(e.GetValue<DomainModel.Indicators.Hama>(IndicatorTypeEnum.HAMA_20).Open))"
+                        High="@(e => (decimal)(e.GetValue<DomainModel.Indicators.Hama>(IndicatorTypeEnum.HAMA_20).High))"
+                        Low="@(e => (decimal)(e.GetValue<DomainModel.Indicators.Hama>(IndicatorTypeEnum.HAMA_20).Low))"
+                        Close="@(e => (decimal)(e.GetValue<DomainModel.Indicators.Hama>(IndicatorTypeEnum.HAMA_20).Close))"
+                        OrderByDescending="e=> e.X"
+                        Stroke="@(new SeriesStroke{ Width=1 })" />
+
+                        *@
+
+
+                                </ApexChart>
+                            }
+                            else
+                            {
+                                <p><em>Loading...</em></p>
+                            }
+
+                        </RadzenCard>
+
+                  
+                   
+                
+
+
+
+            }
+        }
+    </div>
+</RadzenStack>
+
+

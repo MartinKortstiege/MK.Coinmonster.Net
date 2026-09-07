@@ -1,0 +1,146 @@
+﻿@page "/ChartLiveBots"
+@using Microsoft.JSInterop
+@using Mko.CryptoSeeker.DomainModel
+@using Mko.CryptoSeeker.DomainModel.Enums
+@using Mko.Cryptoseeker.Contracts
+@using Radzen.Blazor
+@inject IBackTestService BackTestService
+@inject ISymbolDataService SymbolData
+@inject ISpotDataService SpotData
+@inject IWatchListService WatchList
+@inject IRepositoryService Repository
+@inject IJSRuntime jsRuntime
+
+
+
+<RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap">
+    <div class="rz-p-4" @ref=gridDiv>
+        @if (kLines == null && watchLists == null)
+        {
+            <p><em>Loading...</em></p>
+        }
+        else
+        {
+
+            if (watchLists != null)
+            {
+
+                <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+                    <div>
+                        <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+                            <RadzenLabel Text="Symbol" Component="SymbolDropDown" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedWatchList
+                                            Data=@watchLists
+                                            Style="width: 20vw"
+                                            Name="SymbolDropDown"
+                                            Change="@(args => SymbolChange(args))"
+                                            TextProperty="Symbol"
+                                            FilterOperator="StringFilterOperator.StartsWith"
+                                            AllowFiltering="true"
+                                            AllowClear="true"
+                                            @bind-SearchText=SearchText />
+                            <RadzenLabel Text="Timespan" Component="TimeSpanDropDown" Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenDropDown @bind-Value=@selectedTimeSpan
+                                            Data=@timeSpans
+                                            Style="width: 20vw"
+                                            Name="TimeSpanDropDown"
+                                            Change="@(args => TimeSpanChange(args))" />
+
+                            <RadzenLabel Text="Profit"
+                                         Component="Profit"
+                                         Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenLabel Text="@bt?.ProfitPercent.ToString("0.00 %")"></RadzenLabel>
+                            <RadzenLabel Text="Profit per Day"
+                                         Component="ProfitPerDay"
+                                         Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenText Text="@bt?.ProfitPercentPerDay.ToString("0.00 %")"></RadzenText>
+                            <RadzenLabel Text="Transactions"
+                                         Component="ProfitPerDay"
+                                         Style="margin-right: 8px; vertical-align: middle;" />
+                            <RadzenText Text="@bt?.Transactions.ToString("0")"></RadzenText>
+
+
+                        </RadzenStack>
+                    </div>
+
+                </RadzenStack>
+
+
+                <RadzenSplitter Style="border: 1px solid rgba(0,0,0); width=100%">
+                    <RadzenSplitterPane @ref=paneCandle Name="paneGrid" Size="82%" Min="30px" Max="90%">
+
+                        @* <RadzenSplitterPane @ref=paneCandle Size="35%" Min="30px" Max="90%"> *@
+                        @if (kLines != null)
+                        {
+                            <ApexChart @ref=chartCandle
+                                       TItem="Candle"
+                                       XAxisType="XAxisType.Datetime"
+                                       Width=@chartWidth
+                                       Height=@chartcandleHeight
+                                       Options=@optionsCandle>
+
+
+
+
+                                <ApexCandleSeries TItem="Candle"
+                                                  Items="kLines"
+                                                  Name="Candle"
+                                                  XValue="@(e => e.OpenTime)"
+                                                  Open="@(e => (decimal)e.OpenPrice)"
+                                                  High="@(e => (decimal)e.HighPrice)"
+                                                  Low="@(e => (decimal)e.LowPrice)"
+                                                  Close="@(e => (decimal)e.ClosePrice)"
+                                                  OrderByDescending="e=> e.X"
+                                                  Stroke="@(new SeriesStroke{ Width=1 })" />
+
+                                @*   @if (bt != null)
+                    {
+                    <ApexPointSeries TItem="Trade"
+                    Items="bt.Trades"
+                    Name="Trades"
+                    SeriesType="SeriesType.Scatter"
+                    XValue="@(e => e.TradeTime)"
+                    YValue="@(e => (decimal)(e.Price ))"
+                    OrderByDescending="@(e=> e.X)"
+                    PointColor="@(e => GetColorForTrade(e))" />
+
+                    } *@
+
+
+                            </ApexChart>
+                        }
+                    </RadzenSplitterPane>
+                    <RadzenSplitterPane Name="paneDataGrid">
+                        <div style="height:80vh; overflow: scroll">
+                        <RadzenAccordion @ref="accordion" AllowPaging="false" AllowVirtualization="true" >
+                            <Items>
+                                @foreach (var wl in watchListElements.OrderBy(x => x.CheckValue))
+                                {
+                                    <RadzenAccordionItem Text="@($"{wl.Symbol} ({wl.Rank})")"  >
+
+                                            <RadzenRow>
+                                                <RadzenLabel Text="CheckValue" />
+                                                <RadzenText Text="@wl.CheckValue.ToString()" />
+                                            </RadzenRow>
+                                            <RadzenRow>
+                                                <RadzenLabel Text="Rank" />
+                                                <RadzenText Text="@wl.Rank.ToString()" />
+                                            </RadzenRow>
+                                           
+
+                                    </RadzenAccordionItem>
+                                }
+
+                               
+                            </Items>
+                        </RadzenAccordion>
+                        </div>
+                    </RadzenSplitterPane>
+                </RadzenSplitter>
+
+            }
+        }
+    </div>
+</RadzenStack>
+
+
