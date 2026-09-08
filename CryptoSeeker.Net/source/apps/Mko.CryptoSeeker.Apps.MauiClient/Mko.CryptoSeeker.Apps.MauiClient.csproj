@@ -132,6 +132,7 @@
       <ProjectReference Include="..\..\domainmodel\Mko.CryptoSeeker.DomainModel\Mko.CryptoSeeker.DomainModel.csproj" />
       <ProjectReference Include="..\..\Mko.Cryptoseeker.Services.RepositoryService\Mko.Cryptoseeker.Services.RepositoryService.csproj" />
       <ProjectReference Include="..\..\services\Mko.CryptoSeeker.Services.TickerService\Mko.CryptoSeeker.Services.TickerService.csproj" />
+      <ProjectReference Include="..\..\services\Mko.CryptoSeeker.Services.CryptoManagerClient\Mko.CryptoSeeker.Services.CryptoManagerClient.csproj" />
     </ItemGroup>
 
     <ItemGroup>
