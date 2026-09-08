@@ -28,7 +28,7 @@ namespace Mko.CryptoSeeker.Services.TickerService.Tests
             AppConfiguration _appConfig = AppConfiguration.LoadAppConfiguration();
             _repositoryService = TestHelper.GetRepository();
             _symbolDataService = TestHelper.GetSymbolDataService();
-            _spotDataService = TestHelper.GetSpotDataServiceOnlyBinance();
+            _spotDataService = TestHelper.GetSpotDataService();
 
         }
 
@@ -168,7 +168,7 @@ namespace Mko.CryptoSeeker.Services.TickerService.Tests
                 new Candle { ClosePrice = (decimal)67 },//max
             };
 
-            var btService = new BackTestService(TestHelper.GetRepository(), TestHelper.GetSymbolDataService(), TestHelper.GetSpotDataServiceOnlyBinance());
+            var btService = new BackTestService(TestHelper.GetRepository(), TestHelper.GetSymbolDataService(), TestHelper.GetSpotDataService());
             // Act
             var result = await btService.GetResistancZonesCandles(klines, DomainModel.Enums.PriceTypeEnum.Close);
             Debug.WriteLine("--------------------------------");

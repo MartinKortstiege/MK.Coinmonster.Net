@@ -1,22 +1,23 @@
 
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.Contracts;
-using CryptoExchange.Net.Interfaces.CommonClients;
-using Binance.Net.Interfaces.Clients;
+using Mko.CryptoSeeker.DomainModel.Enums;
+using Mko.CryptoSeeker.Services.CryptoManagerClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Dto;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Mapping;
 
 using NetTrader.Indicator;
 using System.Reflection;
-using CryptoExchange.Net.Objects;
 using Mko.Cryptoseeker.Contracts;
 using Mko.CryptoSeeker.Extensions;
 using System.ComponentModel;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 
 /// <summary>
 /// Provides services for retrieving and processing financial symbol data, including candlestick information and technical indicators.
-/// This service integrates with external exchanges (e.g., Binance) and a local repository to provide comprehensive market data.
+/// This service integrates with the CryptoManager server (which backs onto the actual exchanges) and a local
+/// repository to provide comprehensive market data.
 /// </summary>
 /// <remarks>
 /// This is a partial class definition and implements the <see cref="ISymbolDataService"/> interface.
@@ -25,24 +26,24 @@ namespace Mko.CryptoSeeker.Services.TickerService
 {
     public partial class SymbolDataService : ISymbolDataService
     {
-        private readonly IBinanceRestClient spotClient;
+        private readonly CryptoManagerRestClient apiClient;
         private IRepositoryService repository;
         private AppConfiguration appConfig;
         /// <summary>
         /// Gets or sets a value indicating whether the service is operating in offline mode.
-        /// When true, data retrieval from external exchanges may be limited or bypassed.
+        /// When true, data retrieval from the server is skipped entirely - the local cache is the only source.
         /// </summary>
         public bool IsOfflineMode { get; set; } = false;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SymbolDataService"/> class.
         /// </summary>
-        /// <param name="spotClient">The Binance REST client used for interacting with the Binance Spot API.</param>
+        /// <param name="apiClient">The CryptoManager server API client used to back-fill missing candle ranges.</param>
         /// <param name="repository">The repository service used for loading and saving candlestick data.</param>
         /// <param name="appConfig">The application configuration settings.</param>
-        public SymbolDataService(IBinanceRestClient spotClient,IRepositoryService repository, AppConfiguration appConfig)
+        public SymbolDataService(CryptoManagerRestClient apiClient, IRepositoryService repository, AppConfiguration appConfig)
         {
-            this.spotClient = spotClient;
+            this.apiClient = apiClient;
             this.repository = repository;
             this.appConfig = appConfig;
             IsOfflineMode = appConfig.IsOfflineMode;
@@ -56,33 +57,33 @@ namespace Mko.CryptoSeeker.Services.TickerService
         /// <param name="timeSpan">The time interval for each candlestick (e.g., 5 minutes, 1 day).</param>
         /// <returns>A task that represents the asynchronous operation. The task result contains an enumerable collection of <see cref="Candle"/> objects.</returns>
         public async Task<IEnumerable<Candle>> GetSymbolPriceAsync(string symbol, TimeSpan timeSpan)
-        { 
-            return await GetSymbolPriceAsync(symbol, timeSpan, null);    
+        {
+            return await GetSymbolPriceAsync(symbol, timeSpan, null);
         }
 
         /// <summary>
         /// Asynchronously retrieves and processes candlestick data for a specified symbol, time interval, and date range.
-        /// This method integrates data from a local repository and fills missing or updated data from a cryptocurrency exchange,
-        /// then calculates and embeds various technical indicators into the candlestick data.
+        /// This method integrates data from a local repository and fills missing or updated data from the
+        /// CryptoManager server, then calculates and embeds various technical indicators into the candlestick data.
         /// </summary>
         /// <param name="symbol">The trading pair symbol (e.g., "BTCUSDT").</param>
         /// <param name="timeSpan">The time interval for each candlestick (e.g., 5 minutes, 1 day).</param>
         /// <param name="startDate">The optional start date for the data retrieval. If null, data will be fetched from the earliest available point or repository.</param>
-        /// <param name="endDate">The optional end date for the data retrieval. If null, data will be fetched up to the current server time.</param>
+        /// <param name="endDate">The optional end date for the data retrieval. If null, data will be fetched up to the current time.</param>
+        /// <param name="exchange">The exchange the symbol should be resolved against when the server needs to be consulted. Defaults to Binance, preserving this method's historical behavior for callers that don't yet track a symbol's exchange.</param>
         /// <returns>A task that represents the asynchronous operation. The task result contains an enumerable collection of <see cref="Candle"/> objects,
         /// each enriched with calculated technical indicators and check values.</returns>
         /// <exception cref="System.Exception">Thrown if there is an error retrieving data from the exchange.</exception>
-        public async Task<IEnumerable<Candle>> GetSymbolPriceAsync(string symbol, TimeSpan timeSpan, DateTime? startDate, DateTime? endDate = null)
+        public async Task<IEnumerable<Candle>> GetSymbolPriceAsync(string symbol, TimeSpan timeSpan, DateTime? startDate, DateTime? endDate = null, ExchangeEnum exchange = ExchangeEnum.Binance)
         {
             try
             {
-                var sp = (ISpotClient)spotClient.SpotApi;
                 var dataFull = await LoadKLinesFromRepository(symbol, timeSpan);
-                
-                dataFull = await FillDataFromExchange(symbol, timeSpan, startDate, dataFull, sp);
+
+                dataFull = await FillDataFromExchange(symbol, timeSpan, startDate, dataFull, exchange);
                 var firstElement = dataFull.LastOrDefault(x => x.OpenTime <= startDate);
                 var indexFirstElement = firstElement== null?0:Array.IndexOf(dataFull, firstElement);
-                
+
                 var data = indexFirstElement < 100?dataFull: dataFull.Skip(indexFirstElement-100).ToArray();
                 var rsi7 = new RSI(14);
                 rsi7.Load(data);
@@ -91,7 +92,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 var rsi14 = new RSI(7);
                 rsi14.Load(data);
                 var rsi14s = (rsi14.Calculate()).RSI.ToArray();
-                
+
                 var macd = new MACD();
                 macd.Load(data);
                 var macds = macd.Calculate();
@@ -170,8 +171,14 @@ namespace Mko.CryptoSeeker.Services.TickerService
             }
         }
 
-        private async Task<Candle[]> FillDataFromExchange(string symbol, TimeSpan timeSpan, DateTime? startDate, Candle[] data, ISpotClient sp)
+        private async Task<Candle[]> FillDataFromExchange(string symbol, TimeSpan timeSpan, DateTime? startDate, Candle[] data, ExchangeEnum exchange)
         {
+            // Offline mode (SI-3 AC3): the local cache, whatever it holds, is the only source - never reach
+            // out to the server. This mirrors IsOfflineMode's existing gating in SpotDataService; this method
+            // never actually checked it before, which was the gap this fixes.
+            if (IsOfflineMode)
+                return data ?? [];
+
             var minDate = startDate;
             if (data != null && data.Length >= 0 )
             {
@@ -182,36 +189,40 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 data = null;
             }
 
+            var symbolId = SymbolIdMapper.ToSymbolId(symbol.ToUpper(), exchange);
+            var interval = timeSpan.GetTimeSpanString();
+
             if (data == null || data.Length == 0 )
             {
-                var response = await GetKlinesAsync(symbol.ToUpper(), timeSpan, sp, startDate);
-                if (response.Error != null)
+                var response = await apiClient.GetKlinesAsync(symbolId, interval, startDate);
+                if (!response.Success || response.Data == null)
                 {
                     throw new Exception("Error call Data from exchange!");
                 }
-                data = response.Data.Select(x => MapBinanceToKline(x)).OrderBy(x => x.OpenTime).ToArray();
+                data = response.Data.Select(MapApiKlineToCandle).OrderBy(x => x.OpenTime).ToArray();
             }
 
-            var resp = await spotClient.SpotApi.ExchangeData.GetServerTimeAsync();
-            var sTime = (resp).Data;
-           
+            // No equivalent of the old ISpotClient.GetServerTimeAsync() round trip on the new API - the
+            // client's own clock is accurate enough at candle-interval granularity (minutes+).
+            var now = DateTime.UtcNow;
+
             var maxDate = data.Max(x => x.OpenTime);
             System.Diagnostics.Debug.WriteLine($"Symbol {symbol}");
             System.Diagnostics.Debug.WriteLine($"maxDate: {maxDate}\t intervall: {timeSpan.GetTimeSpanString()}");
-           
-            var deltaTime = sTime - maxDate;
+
+            var deltaTime = now - maxDate;
             do
             {
                 if (deltaTime > timeSpan)
                 {
-                    var response = await GetKlinesAsync(symbol, timeSpan, sp, maxDate.AddSeconds(1)); //Binance.Net.Enums.KlineInterval.FiveMinutes, limit: 100);
-                    if (response.Error != null)
+                    var response = await apiClient.GetKlinesAsync(symbolId, interval, maxDate.AddSeconds(1));
+                    if (!response.Success || response.Data == null)
                     {
-                        Console.WriteLine($"Error Symbol {symbol}: \n {response.Error}  ");
+                        Console.WriteLine($"Error Symbol {symbol}: \n {response.Errors.FirstOrDefault()?.Message}  ");
                         continue;
                         //throw new Exception("Error call Data from exchange!");
                     }
-                    var newData = response.Data.Where(x => x.OpenTime > maxDate).ToArray();
+                    var newData = response.Data.Where(x => x.OpenTime > maxDate).OrderBy(x => x.OpenTime).ToArray();
                     if (newData != null && newData.Length == 0 )
                     {
                         return data;
@@ -221,14 +232,13 @@ namespace Mko.CryptoSeeker.Services.TickerService
                     var i = 1;
                     foreach (var item in newData)
                     {
-                        data[oldLength + i - 1] = MapBinanceToKline(item);
+                        data[oldLength + i - 1] = MapApiKlineToCandle(item);
                         i++;
                     }
-                    resp = await spotClient.SpotApi.ExchangeData.GetServerTimeAsync();
-                    sTime = (resp).Data;
+                    now = DateTime.UtcNow;
                     maxDate = data.Max(x => x.OpenTime);
                     System.Diagnostics.Debug.WriteLine($"maxDate: {maxDate}\t intervall: {timeSpan.GetTimeSpanString()} count: {newData.Length} ");
-                    deltaTime = sTime - maxDate;
+                    deltaTime = now - maxDate;
                     if (deltaTime > timeSpan)
                     {
                         //Thread.Sleep(new TimeSpan(0, 0, 0, 1));
@@ -256,18 +266,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
             return (Candle[])(await repository.Execute(msg));
         }
 
-        private static async Task<WebCallResult<IEnumerable<CryptoExchange.Net.CommonObjects.Kline>>> GetKlinesAsync(string symbol, TimeSpan timeSpan, ISpotClient sp, DateTime? startTime)
-        {
-            if (startTime == null)
-            {
-                return sp.GetKlinesAsync(symbol, timeSpan).Result;
-            }
-            return sp.GetKlinesAsync(symbol, timeSpan, startTime:startTime).Result;
-
-
-        }
-
-        private static Candle MapBinanceToKline(CryptoExchange.Net.CommonObjects.Kline x)
+        private static Candle MapApiKlineToCandle(ApiKline x)
         {
             return new Candle
             {
@@ -282,7 +281,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
 
         protected async Task<string> SaveAsync(Candle[] data, string symbol, TimeSpan timeSpan)
         {
-           
+
             var msg = new RepostitoryMessage<IEnumerable<Candle>>()
             {
                 ActionType = ActionTypeEnum.Save,
@@ -294,14 +293,13 @@ namespace Mko.CryptoSeeker.Services.TickerService
                     {"TimeSpan", timeSpan },
                 }
             };
-           
-            var filePath = await repository.Execute(msg);           
+
+            var filePath = await repository.Execute(msg);
 
             return "success"; //todo return real result
         }
 
-       
+
     }
 }
-
 

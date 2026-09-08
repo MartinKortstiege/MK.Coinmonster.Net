@@ -24,6 +24,12 @@ namespace Mko.CryptoSeeker.DomainModel
         public List<ApiCredential> ApiCredentials { get; set; } = new List<ApiCredential>();
 
         /// <summary>
+        /// Base URL of the CryptoManager server that now backs all exchange/market-data access (see the
+        /// CryptoSeeker/CryptoManager integration feature).
+        /// </summary>
+        public string ServerUrl { get; set; } = "https://localhost:7098";
+
+        /// <summary>
         /// If true, the app will run in offline mode. Default is false.
         /// </summary>
         public bool IsOfflineMode { get; set; } = false;

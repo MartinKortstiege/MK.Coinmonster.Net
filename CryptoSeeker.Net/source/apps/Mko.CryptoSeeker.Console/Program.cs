@@ -15,12 +15,14 @@ using CryptoExchange.Net.CommonObjects;
 using Mko.CryptoSeeker.DomainModel.Indicators;
 using Mko.CryptoSeeker.Console;
 using System.Threading.Tasks;
+using Mko.CryptoSeeker.Services.CryptoManagerClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth;
 
 var appConfig = AppConfiguration.LoadAppConfiguration();
 
 var r = new RepositoryService(appConfig);
 var w = new WatchListService(r);
-var symbolService = GetSymbolDataService(appConfig);
+var symbolService = await GetSymbolDataServiceAsync(appConfig);
 var spotDataService = TestHelper.GetSpotDataService();
 var wl = await w.LoadWatchlistAsync();
 var sc = new SignalCheckService();
@@ -140,27 +142,36 @@ do
 
 
 /// <summary>
-/// Retrieves a configured BinanceRestClient instance.
+/// Logs into the CryptoManager server using CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD and returns a
+/// ready-to-use API client.
 /// </summary>
-/// <param name="appConfig">The application configuration containing API credentials for Binance.</param>
-/// <returns>A new instance of <see cref="BinanceRestClient"/> initialized with the provided API credentials.</returns>
-static BinanceRestClient GetBinanceClient(AppConfiguration appConfig)
+/// <param name="appConfig">The application configuration containing the server URL.</param>
+/// <returns>A logged-in <see cref="CryptoManagerRestClient"/>.</returns>
+static async Task<CryptoManagerRestClient> GetLoggedInApiClientAsync(AppConfiguration appConfig)
 {
-    var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.Binance);
-    return new BinanceRestClient(options =>
-    {
-        options.ApiCredentials = new ApiCredentials(b.Key, b.Secret);
-    });
+    var authStore = new EnvironmentVariableAuthStore();
+    var httpClient = new HttpClient { BaseAddress = new Uri(appConfig.ServerUrl) };
+    var apiClient = new CryptoManagerRestClient(httpClient, authStore);
+
+    var credentials = await authStore.GetCredentialsAsync()
+        ?? throw new InvalidOperationException("CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD must be set.");
+
+    var login = await apiClient.LoginAsync(credentials.Email, credentials.Password);
+    if (!login.Success)
+        throw new InvalidOperationException($"CryptoManager login failed: {login.Errors.FirstOrDefault()?.Message}");
+
+    return apiClient;
 }
 /// <summary>
 /// Retrieves a configured SymbolDataService instance.
 /// </summary>
-/// <param name="appConfig">The application configuration containing settings for data paths and exchange clients.</param>
-/// <returns>A new instance of <see cref="SymbolDataService"/> initialized with a Binance client and repository service.</returns>
-static SymbolDataService GetSymbolDataService(AppConfiguration appConfig)
+/// <param name="appConfig">The application configuration containing settings for data paths and the server URL.</param>
+/// <returns>A new instance of <see cref="SymbolDataService"/> initialized with the CryptoManager API client and repository service.</returns>
+static async Task<SymbolDataService> GetSymbolDataServiceAsync(AppConfiguration appConfig)
 {
     IRepositoryService repository = new RepositoryService(new Mko.CryptoSeeker.DomainModel.AppConfiguration { DataPath = appConfig.DataPath });
-    return new SymbolDataService(GetBinanceClient(appConfig), repository, appConfig);
+    var apiClient = await GetLoggedInApiClientAsync(appConfig);
+    return new SymbolDataService(apiClient, repository, appConfig);
 }
 
 /// <summary>

@@ -1,5 +1,6 @@
 
 using Mko.CryptoSeeker.DomainModel;
+using Mko.CryptoSeeker.DomainModel.Enums;
 using System.Numerics;
 
 namespace Mko.CryptoSeeker.Contracts
@@ -40,6 +41,7 @@ namespace Mko.CryptoSeeker.Contracts
         /// Thrown if <paramref name="timeSpan"/> is not a valid positive duration, or if <paramref name="startDate"/> is later than <paramref name="endDate"/>.
         /// </exception>
         /// <exception cref="InvalidOperationException">Thrown if the service is unable to retrieve data from the underlying source (e.g., due to network issues or API limits).</exception>
-        Task<IEnumerable<Candle>> GetSymbolPriceAsync(string symbol, TimeSpan timeSpan, DateTime? startDate, DateTime? endDate = null);
+        /// <param name="exchange">The exchange the symbol should be resolved against when the underlying data source needs to be consulted. Defaults to Binance for source compatibility with call sites that don't yet track a symbol's exchange.</param>
+        Task<IEnumerable<Candle>> GetSymbolPriceAsync(string symbol, TimeSpan timeSpan, DateTime? startDate, DateTime? endDate = null, ExchangeEnum exchange = ExchangeEnum.Binance);
     }
 }

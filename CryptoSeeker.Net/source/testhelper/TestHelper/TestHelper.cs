@@ -1,25 +1,17 @@
-using Binance.Net.Clients;
-using CryptoExchange.Net.Authentication;
 using Mko.Cryptoseeker.Contracts;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.Services.TickerService;
 using System.Text.Json;
-using OKX.Net.Clients;
-using OKX.Net.Objects;
-using Bybit.Net.Clients;
-using Mko.CryptoSeeker.Services.TickerService.Clients;
-using Mko.CryptoSeeker.DomainModel.Enums;
-using Bitget.Net.Clients;
-using Bitget.Net.Objects;
-using Mko.CryptoSeeker.Services.TickerService.SocketClients;
+using Mko.CryptoSeeker.Services.CryptoManagerClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth;
 
 
 /// <summary>
 /// Provides a collection of static helper methods primarily designed for testing purposes
 /// within the CryptoSeeker application. This includes methods for initializing application configuration,
-/// creating and configuring API client instances for various cryptocurrency exchanges,
-/// and facilitating data loading, saving, and service setup for tests.
+/// logging into the CryptoManager server for live tests, and facilitating data loading, saving, and
+/// service setup for tests.
 /// </summary>
 namespace Mko.CryptoSeeker.Test
 {
@@ -37,126 +29,25 @@ namespace Mko.CryptoSeeker.Test
         }
 
         /// <summary>
-        /// Retrieves a configured instance of the Binance Socket Client for real-time market data.
-        /// The client is initialized with API credentials obtained from the application configuration.
+        /// Logs into the CryptoManager server using CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD (same
+        /// environment variables the Console app uses) and returns a ready-to-use API client. These tests
+        /// are live/manual integration tests against a real server (same spirit as the server's own
+        /// *.LiveTests projects) - there's nothing to mock against here.
         /// </summary>
-        /// <returns>A new <see cref="BinanceSocketClient"/> instance.</returns>
-        public static BinanceSocketClient GetBinanceSocketClient()
+        public static CryptoManagerRestClient GetApiClient()
         {
-            var apiCredential = GetCredentials(ExchangeEnum.Binance);
-            return new BinanceSocketClient(options =>
-            {
-                options.ApiCredentials = new ApiCredentials(apiCredential.Key, apiCredential.Secret);
-            });
-        }
+            var authStore = new EnvironmentVariableAuthStore();
+            var httpClient = new HttpClient { BaseAddress = new Uri(GetAppConfiguration().ServerUrl) };
+            var apiClient = new CryptoManagerRestClient(httpClient, authStore);
 
-        /// <summary>
-        /// Retrieves a configured instance of the Binance REST Client for historical and account data.
-        /// The client is initialized with API credentials obtained from the application configuration.
-        /// </summary>
-        /// <returns>A new <see cref="BinanceRestClient"/> instance.</returns>
-        public static BinanceRestClient GetBinanceClient()
-        {
-           var apiCredential = GetCredentials(ExchangeEnum.Binance);
-            return new BinanceRestClient(options =>
-            {
-                options.ApiCredentials = new ApiCredentials(apiCredential.Key, apiCredential.Secret);
-            });
-        }
+            var credentials = authStore.GetCredentialsAsync().GetAwaiter().GetResult()
+                ?? throw new InvalidOperationException("CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD must be set to run live tests against the CryptoManager server.");
 
-        
+            var login = apiClient.LoginAsync(credentials.Email, credentials.Password).GetAwaiter().GetResult();
+            if (!login.Success)
+                throw new InvalidOperationException($"CryptoManager login failed: {login.Errors.FirstOrDefault()?.Message}");
 
-        /// <summary>
-        /// Retrieves a configured instance of the OKX REST Client for historical and account data.
-        /// The client is initialized with API credentials including a passphrase, obtained from the application configuration.
-        /// </summary>
-        /// <returns>A new <see cref="OKXRestClient"/> instance.</returns>
-        public static OKXRestClient GetOkxClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.OKX);
-            return new OKXRestClient(options =>
-            {
-                options.ApiCredentials = new OKXApiCredentials(apiCredential.Key, apiCredential.Secret, apiCredential.PassPhrase);
-            });
-        }
-        /// <summary>
-        /// Retrieves a configured instance of the OKX Socket Client for real-time market data.
-        /// The client is initialized with API credentials including a passphrase, obtained from the application configuration.
-        /// </summary>
-        /// <returns>A new <see cref="OKXSocketClient"/> instance.</returns>
-        public static OKXSocketClient GetOkxSocketClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.OKX);
-            return new OKXSocketClient(options =>
-            {
-                options.ApiCredentials = new OKXApiCredentials(apiCredential.Key, apiCredential.Secret, apiCredential.PassPhrase);
-            });
-        }
-
-        /// <summary>
-        /// Retrieves a configured instance of the Bybit REST Client for historical and account data.
-        /// The client is initialized with API credentials obtained from the application configuration.
-        /// Default options, including auto-timestamping, are set.
-        /// </summary>
-        /// <returns>A new <see cref="BybitRestClient"/> instance.</returns>
-        public static BybitRestClient GetBybitClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.Bybit);
-
-            BybitRestClient.SetDefaultOptions(options =>
-            {
-                options.AutoTimestamp = true;
-                options.ApiCredentials = new ApiCredentials(apiCredential.Key, apiCredential.Secret);
-                
-            });
-            return new BybitRestClient();
-        }
-
-        /// <summary>
-        /// Retrieves a configured instance of the Bybit Socket Client for real-time market data.
-        /// The client is initialized with API credentials obtained from the application configuration.
-        /// </summary>
-        /// <returns>A new <see cref="BybitSocketClient"/> instance.</returns>
-        public static BybitSocketClient GetBybitSocketClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.Bybit);
-
-            BybitRestClient.SetDefaultOptions(options =>
-            {
-                options.ApiCredentials = new ApiCredentials(apiCredential.Key, apiCredential.Secret);
-            });
-            return new BybitSocketClient();
-        }
-
-        private static BitgetRestClient GetBitgetClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.Bitget);
-
-            return new BitgetRestClient(options =>
-            {
-                options.ApiCredentials = new BitgetApiCredentials(apiCredential.Key, apiCredential.Secret, apiCredential.PassPhrase);
-            });
-        }
-
-        private static BitgetSocketClient GetBitgetSocketClient()
-        {
-            var apiCredential = GetCredentials(ExchangeEnum.Bitget);
-
-            return new BitgetSocketClient(options =>
-            {
-                options.ApiCredentials = new BitgetApiCredentials(apiCredential.Key, apiCredential.Secret, apiCredential.PassPhrase);
-            });
-        }
-
-        private static ApiCredential GetCredentials(ExchangeEnum exchange)
-        {
-            if (appConfig == null)
-            {
-                Init();
-            }
-            var apiCredential = appConfig.ApiCredentials.First(x => x.ExchangeType == exchange);
-            return apiCredential;
-
+            return apiClient;
         }
 
         /// <summary>
@@ -183,93 +74,30 @@ namespace Mko.CryptoSeeker.Test
         }
 
         /// <summary>
-        /// Provides an <see cref="ExchangeSocketClientCollection"/> configured specifically for Binance.
-        /// This is typically used for testing scenarios where only Binance socket data is relevant.
-        /// </summary>
-        /// <returns>An <see cref="ExchangeSocketClientCollection"/> instance with only the Binance socket client initialized.</returns>
-        public static ExchangeSocketClientCollection GetSpotDataServiceSocketOnlyBinance()
-        {
-            var clientCollection = new ExchangeSocketClientCollection(TestHelper.GetBinanceSocketClient(), null, null, null);
-            return clientCollection;
-           //return new SpotDataService(clientCollection, GetRepository(), TestHelper.GetAppConfiguration());
-        }
-
-
-        /// <summary>
-        /// Creates and returns a fully configured <see cref="SpotDataService"/> instance.
-        /// This instance includes REST and Socket clients for all supported exchanges (Binance, OKX, Bybit, Bitget),
-        /// along with a repository service and the application configuration.
+        /// Creates and returns a fully configured <see cref="SpotDataService"/> instance, backed by the
+        /// CryptoManager server (which itself talks to whichever exchanges the logged-in test account has
+        /// API keys for).
         /// </summary>
         /// <returns>A new <see cref="SpotDataService"/> instance.</returns>
         public static SpotDataService GetSpotDataService()
         {
-            var clientRestCollection = new ExchangeRestClientCollection(TestHelper.GetBinanceClient(), TestHelper.GetOkxClient(), TestHelper.GetBybitClient(), TestHelper.GetBitgetClient());
-            var clientSocketCollection = new ExchangeSocketClientCollection(TestHelper.GetBinanceSocketClient(),TestHelper.GetOkxSocketClient(), TestHelper.GetBybitSocketClient(), TestHelper.GetBitgetSocketClient());
-            return new SpotDataService(clientRestCollection,clientSocketCollection, GetRepository(), TestHelper.GetAppConfiguration());
-        }
-        /// <summary>
-        /// Creates and returns a <see cref="SpotDataService"/> instance configured to only use Bybit clients (REST and Socket).
-        /// This is useful for testing scenarios focused solely on Bybit exchange data.
-        /// </summary>
-        /// <returns>A new <see cref="SpotDataService"/> instance with Bybit clients.</returns>
-        public static SpotDataService GetSpotDataServiceOnlyBybit()
-        {
-            var clientRestCollection = new ExchangeRestClientCollection(null, null, TestHelper.GetBybitClient(), null);
-            var clientSocketCollection = new ExchangeSocketClientCollection(null, null, TestHelper.GetBybitSocketClient(), null);
-            return new SpotDataService(clientRestCollection, clientSocketCollection, GetRepository(), TestHelper.GetAppConfiguration());
-        }
-        /// <summary>
-        /// Creates and returns a <see cref="SpotDataService"/> instance configured to only use Bitget clients (REST and Socket).
-        /// This is useful for testing scenarios focused solely on Bitget exchange data.
-        /// </summary>
-        /// <returns>A new <see cref="SpotDataService"/> instance with Bitget clients.</returns>
-        public static SpotDataService GetSpotDataServiceOnlyBitGet()
-        {
-            var clientRestCollection = new ExchangeRestClientCollection(null, null, null, TestHelper.GetBitgetClient());
-            var clientSocketCollection = new ExchangeSocketClientCollection(null, null, null, TestHelper.GetBitgetSocketClient());
-            return new SpotDataService(clientRestCollection, clientSocketCollection, GetRepository(), TestHelper.GetAppConfiguration());
-        }
-
-      
-
-        /// <summary>
-        /// Creates and returns a <see cref="SpotDataService"/> instance configured to only use OKX clients (REST and Socket).
-        /// This is useful for testing scenarios focused solely on OKX exchange data.
-        /// </summary>
-        /// <returns>A new <see cref="SpotDataService"/> instance with OKX clients.</returns>
-        public static SpotDataService GetSpotDataServiceOnlyOkx()
-        {
-            var clientRestCollection = new ExchangeRestClientCollection(null, TestHelper.GetOkxClient(), null, null);
-            var clientSocketCollection = new ExchangeSocketClientCollection(null, TestHelper.GetOkxSocketClient(), null, null);
-            return new SpotDataService(clientRestCollection, clientSocketCollection, GetRepository(), TestHelper.GetAppConfiguration());
-        }
-        /// <summary>
-        /// Creates and returns a <see cref="SpotDataService"/> instance configured to only use Binance clients (REST and Socket).
-        /// This is useful for testing scenarios focused solely on Binance exchange data.
-        /// </summary>
-        /// <returns>A new <see cref="SpotDataService"/> instance with Binance clients.</returns>
-        public static SpotDataService GetSpotDataServiceOnlyBinance()
-        {
-            var clientRestCollection = new ExchangeRestClientCollection(TestHelper.GetBinanceClient(), null, null, null);
-            var clientSocketCollection = new ExchangeSocketClientCollection(TestHelper.GetBinanceSocketClient(),null, null, null );
-            return new SpotDataService(clientRestCollection, clientSocketCollection, GetRepository(), TestHelper.GetAppConfiguration());
+            var apiClient = GetApiClient();
+            var webSocketClient = new CryptoManagerWebSocketClient(new Uri(GetAppConfiguration().ServerUrl), new EnvironmentVariableAuthStore());
+            return new SpotDataService(apiClient, webSocketClient, GetRepository(), TestHelper.GetAppConfiguration());
         }
 
         /// <summary>
-        /// Creates and returns a <see cref="SymbolDataService"/> instance.
-        /// This service is configured with a Binance REST client, a repository, and the application configuration,
-        /// suitable for managing and fetching symbol-related data.
+        /// Creates and returns a <see cref="SymbolDataService"/> instance backed by the CryptoManager server.
         /// </summary>
         /// <returns>A new <see cref="SymbolDataService"/> instance.</returns>
         public static SymbolDataService GetSymbolDataService()
         {
-            
-            return new SymbolDataService(TestHelper.GetBinanceClient(), GetRepository(), TestHelper.GetAppConfiguration());
+            return new SymbolDataService(GetApiClient(), GetRepository(), TestHelper.GetAppConfiguration());
         }
 
         /// <summary>
         /// Generates and returns a default <see cref="AppConfiguration"/> object for testing.
-        /// This configuration includes a hardcoded test data path and dummy API credentials for various exchanges.
+        /// This configuration includes a hardcoded test data path and the local CryptoManager server URL.
         /// </summary>
         /// <returns>A new <see cref="AppConfiguration"/> object populated with test data.</returns>
         public static AppConfiguration GetAppConfiguration()
@@ -278,14 +106,7 @@ namespace Mko.CryptoSeeker.Test
             {
                 DataPath = GetDataPath(),
                 IsOfflineMode = false,
-                ApiCredentials = new List<ApiCredential>
-                {
-                    new ApiCredential( ExchangeEnum.Binance, "Key", "Secret", null),
-                    new ApiCredential( ExchangeEnum.Bybit, "Key", "Secret", null),
-                    new ApiCredential( ExchangeEnum.OKX, "Key", "Secret", "Pass Phrase"),
-                    new ApiCredential( ExchangeEnum.Bitget, "Key", "Secret", "Pass Phrase")
-
-                }
+                ServerUrl = Environment.GetEnvironmentVariable("CRYPTOMANAGER_SERVER_URL") ?? "https://localhost:7098",
             };
 
             return c;
@@ -327,7 +148,7 @@ namespace Mko.CryptoSeeker.Test
         /// <param name="filePath">The full path to the file where the JSON data will be saved.</param>
         /// <exception cref="System.UnauthorizedAccessException">Thrown if the user does not have permission to write to the specified <paramref name="filePath"/>.</exception>
         /// <exception cref="System.IO.DirectoryNotFoundException">Thrown if the directory specified in <paramref name="filePath"/> does not exist.</exception>
-        public static void SaveFile<T>( T data, string filePath) 
+        public static void SaveFile<T>( T data, string filePath)
         {
             var jsonOptions = new JsonSerializerOptions
             {
@@ -348,4 +169,3 @@ namespace Mko.CryptoSeeker.Test
         }
     }
 }
-

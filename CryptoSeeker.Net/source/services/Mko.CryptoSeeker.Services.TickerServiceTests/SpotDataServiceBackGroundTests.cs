@@ -61,15 +61,13 @@ namespace Mko.CryptoSeeker.Services.TickerService.Tests
         [Fact()]
         public async void CheckSymbolIsAvailableOnExchangeTest()
         {
-            var s = TestHelper.GetSpotDataServiceOnlyBinance();
+            var apiClient = TestHelper.GetApiClient();
             var r = new RepositoryService(TestHelper.GetAppConfiguration());
             var w = new WatchListService(r);
             var y = TestHelper.GetSymbolDataService();
             var wl = await w.LoadWatchlistAsync();
-            var binanceRestClient = TestHelper.GetBinanceClient();
-            var tickerResult = (await binanceRestClient.SpotApi.ExchangeData.GetTickersAsync()).Data;
-            var symbols1 = tickerResult.Where(x => x.FirstTradeId != -1 && x.LastTradeId != -1).ToList();
-            var symbols = symbols1.Select(x => x.Symbol).ToList();
+            var symbolsResult = await apiClient.GetSymbolsAsync("Binance");
+            var symbols = symbolsResult.Data?.Select(x => $"{x.BaseAsset}{x.QuoteAsset}").ToList() ?? new List<string>();
             var i = 0;
             foreach (var we in wl.Where(x => symbols.Contains(x.Symbol)))
             {

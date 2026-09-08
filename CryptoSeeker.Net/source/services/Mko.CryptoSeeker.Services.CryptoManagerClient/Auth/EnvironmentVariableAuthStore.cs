@@ -1,11 +1,10 @@
-using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth;
-
-namespace Mko.CryptoSeeker.Console.Auth
+namespace Mko.CryptoSeeker.Services.CryptoManagerClient.Auth
 {
     /// <summary>
-    /// Console-only auth store: reads CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD once and keeps the JWT
-    /// in memory for the process's lifetime (SI-2 AC3). There is no refresh cookie to persist across a
-    /// short-lived batch process, so a 401 always falls back to a fresh login via GetCredentialsAsync.
+    /// Auth store for non-interactive processes (Console, live tests via TestHelper): reads
+    /// CRYPTOMANAGER_EMAIL/CRYPTOMANAGER_PASSWORD once and keeps the JWT in memory for the process's
+    /// lifetime (SI-2 AC3). There is no refresh cookie to persist across a short-lived batch process, so a
+    /// 401 always falls back to a fresh login via GetCredentialsAsync.
     /// </summary>
     public class EnvironmentVariableAuthStore : ICryptoManagerAuthStore
     {

@@ -70,33 +70,40 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient
             return await ReadAsync<ApiResult<ApiSymbol>>(response, ct);
         }
 
-        public async Task<ApiResultPaged<IEnumerable<ApiBalance>>> GetBalancesAsync(string? exchange = null, CancellationToken ct = default)
+        public async Task<ApiResultPaged<IEnumerable<ApiBalance>>> GetBalancesAsync(string? exchange = null, int pageSize = 100, CancellationToken ct = default)
         {
-            var query = string.IsNullOrEmpty(exchange) ? string.Empty : $"?exchange={Uri.EscapeDataString(exchange)}";
+            var query = new QueryStringBuilder()
+                .Add("exchange", exchange)
+                .Add("pageSize", pageSize.ToString());
+
             var response = await httpClient.GetAsync($"Balances/exchange{query}", ct);
             return await ReadAsync<ApiResultPaged<IEnumerable<ApiBalance>>>(response, ct);
         }
 
-        public async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetOpenOrdersAsync(string? exchange = null, string? baseAsset = null, string? quoteAsset = null, CancellationToken ct = default)
-            => await GetOrdersAsync("orders/open", exchange, baseAsset, quoteAsset, ct);
+        public async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetOpenOrdersAsync(string? exchange = null, string? baseAsset = null, string? quoteAsset = null, int pageSize = 100, CancellationToken ct = default)
+            => await GetOrdersAsync("orders/open", exchange, baseAsset, quoteAsset, pageSize, ct);
 
-        public async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetClosedOrdersAsync(string? exchange = null, string? baseAsset = null, string? quoteAsset = null, CancellationToken ct = default)
-            => await GetOrdersAsync("orders/closed", exchange, baseAsset, quoteAsset, ct);
+        public async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetClosedOrdersAsync(string? exchange = null, string? baseAsset = null, string? quoteAsset = null, int pageSize = 100, CancellationToken ct = default)
+            => await GetOrdersAsync("orders/closed", exchange, baseAsset, quoteAsset, pageSize, ct);
 
-        private async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetOrdersAsync(string path, string? exchange, string? baseAsset, string? quoteAsset, CancellationToken ct)
+        private async Task<ApiResultPaged<IEnumerable<ApiOrder>>> GetOrdersAsync(string path, string? exchange, string? baseAsset, string? quoteAsset, int pageSize, CancellationToken ct)
         {
             var query = new QueryStringBuilder()
                 .Add("exchange", exchange)
                 .Add("baseAsset", baseAsset)
-                .Add("quoteAsset", quoteAsset);
+                .Add("quoteAsset", quoteAsset)
+                .Add("pageSize", pageSize.ToString());
 
             var response = await httpClient.GetAsync($"{path}{query}", ct);
             return await ReadAsync<ApiResultPaged<IEnumerable<ApiOrder>>>(response, ct);
         }
 
-        public async Task<ApiResultPaged<IEnumerable<ApiUserTrade>>> GetTradesAsync(string? symbolId = null, CancellationToken ct = default)
+        public async Task<ApiResultPaged<IEnumerable<ApiUserTrade>>> GetTradesAsync(string? symbolId = null, int pageSize = 100, CancellationToken ct = default)
         {
-            var query = string.IsNullOrEmpty(symbolId) ? string.Empty : $"?symbolId={Uri.EscapeDataString(symbolId)}";
+            var query = new QueryStringBuilder()
+                .Add("symbolId", symbolId)
+                .Add("pageSize", pageSize.ToString());
+
             var response = await httpClient.GetAsync($"Trades{query}", ct);
             return await ReadAsync<ApiResultPaged<IEnumerable<ApiUserTrade>>>(response, ct);
         }

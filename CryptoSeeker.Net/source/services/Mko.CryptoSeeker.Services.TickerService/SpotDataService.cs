@@ -4,24 +4,29 @@ using Mko.CryptoSeeker.Contracts;
 using Mko.Cryptoseeker.Contracts;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;
 using Mko.CryptoSeeker.DomainModel.Enums;
-using Binance.Net.Clients;
 using Mko.CryptoSeeker.Services.TickerService.Logic;
-using Mko.CryptoSeeker.DomainModel.Messages.ExchangeRestClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Dto;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Mapping;
 
 
 
 /// <summary>
 /// Provides services for retrieving and managing cryptocurrency spot data, including balances, trades, and orders,
-/// interacting with various exchanges and a local data repository.
+/// interacting with the CryptoManager server (which itself talks to the exchanges on the user's behalf) and a
+/// local data repository.
 /// </summary>
 namespace Mko.CryptoSeeker.Services.TickerService
 {
     public class SpotDataService : ISpotDataService
     {
-        IExchangeRestClientCollection _exchangeRestClientCollection;
-        IExchangeSocketClientCollection _exchangeSocketClientCollection;
+        private readonly CryptoManagerRestClient _apiClient;
+        private readonly CryptoManagerWebSocketClient _webSocketClient;
         private IRepositoryService _repository;
         private AppConfiguration _appConfig;
+
+        private static readonly ExchangeEnum[] _allExchanges = Enum.GetValues<ExchangeEnum>().Where(x => x != ExchangeEnum.None).ToArray();
+
         /// <summary>
         /// Gets or sets a value indicating whether the service is operating in offline mode.
         /// </summary>
@@ -33,40 +38,59 @@ namespace Mko.CryptoSeeker.Services.TickerService
         /// <summary>
         /// Initializes a new instance of the <see cref="SpotDataService"/> class.
         /// </summary>
-        /// <param name="exchangeRestClientCollection">The collection of REST client interfaces for different exchanges.</param>
-        /// <param name="exchangeSocketClientCollection">The collection of socket client interfaces for different exchanges.</param>
+        /// <param name="apiClient">The CryptoManager server REST client.</param>
+        /// <param name="webSocketClient">The CryptoManager server WebSocket client.</param>
         /// <param name="repository">The repository service for data persistence and retrieval.</param>
         /// <param name="appConfig">The application configuration settings.</param>
-        public SpotDataService(IExchangeRestClientCollection exchangeRestClientCollection, IExchangeSocketClientCollection exchangeSocketClientCollection, IRepositoryService repository, AppConfiguration appConfig)
+        public SpotDataService(CryptoManagerRestClient apiClient, CryptoManagerWebSocketClient webSocketClient, IRepositoryService repository, AppConfiguration appConfig)
         {
-            _exchangeRestClientCollection = exchangeRestClientCollection;
-            _exchangeSocketClientCollection = exchangeSocketClientCollection;
+            _apiClient = apiClient;
+            _webSocketClient = webSocketClient;
             _repository = repository;
             _appConfig = appConfig;
             IsOfflineMode = appConfig.IsOfflineMode;
         }
 
         /// <summary>
-        /// Asynchronously retrieves the current balance of all assets across all configured exchanges.
+        /// Asynchronously retrieves the current balance of all assets across all of the user's exchanges (as
+        /// configured on the CryptoManager server).
         /// </summary>
         /// <returns>A <see cref="Task"/> that represents the asynchronous operation, containing a <see cref="DomainModel.Balance"/> object with the aggregated balance information.</returns>
         public async Task<DomainModel.Balance> GetBalancecAsync()
         {
             var balanceAssets = new List<DomainModel.BalanceAsset>();
-            var tasks = new List<Task<ExchangeRestClientResponse<IEnumerable<DomainModel.BalanceAsset>>>>();
-            foreach (var client in _exchangeRestClientCollection.Clients.Where(x => x.Value.RestClient != null))
+            if (!IsOfflineMode)
             {
-                tasks.Add(client.Value.GetBalancecAsync());
-            }
-            await Task.WhenAll(tasks);
-            foreach (var task in tasks.Where(x => x.Result.Success))
-            {
-                balanceAssets.AddRange(task.Result.Data.Where(x => x.ExchangeTotal > 1.0));
+                var result = await _apiClient.GetBalancesAsync();
+                if (result.Success && result.Data != null)
+                {
+                    balanceAssets.AddRange(result.Data
+                        .Where(x => x.Total > 1.0m)
+                        .Select(MapBalanceAsset));
+                }
             }
 
             var balance = new DomainModel.Balance(DateTime.UtcNow, _appConfig.ExchangeCurrency, balanceAssets);
             return balance;
         }
+
+        private static DomainModel.BalanceAsset MapBalanceAsset(ApiBalance x) => new()
+        {
+            Timestamp = DateTime.UtcNow,
+            Exchange = ParseExchange(x.Exchange),
+            Symbol = x.Asset,
+            Total = (double)x.Total,
+            Free = (double)(x.Available ?? x.Total),
+            Locked = (double)(x.Total - (x.Available ?? x.Total)),
+            // The server doesn't return a per-asset spot price, only an already-computed UsdValue for the
+            // whole holding - dividing recovers an equivalent "current price" (ExchangeCurrency defaults to
+            // USDT, close enough to USD for this purpose, same as the old per-exchange clients hard-coding 1
+            // for the exchange currency itself and a fetched price for everything else).
+            CurrentPrice = x.Total != 0 && x.UsdValue.HasValue ? (double)(x.UsdValue.Value / x.Total) : 0,
+        };
+
+        private static ExchangeEnum ParseExchange(string? exchange)
+            => !string.IsNullOrEmpty(exchange) && Enum.TryParse<ExchangeEnum>(exchange, true, out var parsed) ? parsed : ExchangeEnum.None;
 
         /// <summary>
         /// Asynchronously retrieves the current price of a specified trading symbol from a specific exchange.
@@ -76,10 +100,12 @@ namespace Mko.CryptoSeeker.Services.TickerService
         /// <returns>A <see cref="Task"/> that represents the asynchronous operation, containing the current price as a <see cref="decimal"/>.</returns>
         public async Task<decimal> GetPriceAsync(string Symbol, ExchangeEnum exchange)
         {
-            var client = _exchangeRestClientCollection.GetClient(exchange);
-            var lastPrice = (await client.GetPriceAsync(Symbol));
-            return lastPrice;
+            if (IsOfflineMode)
+                return 0;
 
+            var symbolId = SymbolIdMapper.ToSymbolId(Symbol, exchange == ExchangeEnum.None ? ExchangeEnum.Binance : exchange);
+            var result = await _apiClient.GetSymbolAsync(symbolId);
+            return result.Success ? result.Data?.LastPrice ?? 0 : 0;
         }
 
         /// <summary>
@@ -144,15 +170,15 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 storedTrades = storedTradeResult.ToList();
             }
 
-            var tasks = new List<Task<List<DomainModel.Trade>>>(); //[spotClients.Count];
-            foreach (var client in _exchangeRestClientCollection.Clients.Where(x => x.Value.RestClient != null && (exchange == ExchangeEnum.None || x.Key == exchange)))
+            if (!IsOfflineMode)
             {
-                tasks.Add(GetTradesAsync(client.Value, symbol, startTime, storedTrades));
-            }
-            await Task.WhenAll(tasks);
-            foreach (var task in tasks.Where(x => x.Result.Count > 0))
-            {
-                storedTrades.AddRange(task.Result);
+                var exchanges = exchange == ExchangeEnum.None ? _allExchanges : [exchange];
+                var tasks = exchanges.Select(ex => GetTradesAsync(symbol, ex, storedTrades)).ToList();
+                var results = await Task.WhenAll(tasks);
+                foreach (var newTrades in results.Where(x => x.Count > 0))
+                {
+                    storedTrades.AddRange(newTrades);
+                }
             }
 
             rm.Data = storedTrades.OrderBy(x => x.TradeTime);
@@ -162,42 +188,49 @@ namespace Mko.CryptoSeeker.Services.TickerService
             return storedTrades.Where(x => x.TradeTime >= startTime).OrderBy(x => x.TradeTime);
         }
 
-        private async Task<List<DomainModel.Trade>> GetTradesAsync(IExchangeRestClient spotClient, string symbol, DateTime? startTime, List<DomainModel.Trade> storedTrades)
+        private async Task<List<DomainModel.Trade>> GetTradesAsync(string symbol, ExchangeEnum exchange, List<DomainModel.Trade> storedTrades)
         {
-            var newTrades = new List<DomainModel.Trade>();
-            IEnumerable<DomainModel.Trade> trades = null;
-            var queryTime = startTime < DateTime.UtcNow.AddYears(-2) || startTime == null ? DateTime.UtcNow.AddYears(-2).AddMinutes(1) : startTime;
-            if (storedTrades?.Count > 0)
+            string symbolId;
+            try
             {
-                var exTrades = storedTrades.Where(x => x.Exchange == spotClient.Exchange);
-                DateTime maxTradeTime = (DateTime)queryTime;
-                DateTime minTradeTime;
-                if (exTrades != null && exTrades.Count() > 0 )
-                {
-                    queryTime = exTrades.Max(x => x.TradeTime);
-                }
+                symbolId = SymbolIdMapper.ToSymbolId(symbol, exchange);
+            }
+            catch (ArgumentException)
+            {
+                // This exchange doesn't trade this symbol (e.g. a quote asset this exchange doesn't list) -
+                // same as the old per-exchange loop simply not including a client for it.
+                return [];
             }
 
-            if (storedTrades.Count == 0 && queryTime == null && !IsOfflineMode)
-            {
-                trades = await spotClient.GetUserTradesAsync(symbol, null);
-            }
-            else if (!IsOfflineMode)
-            {
-                trades = await spotClient.GetUserTradesAsync(symbol, startTime: queryTime);
-            }
-            if (trades != null)
-            {
-                if (storedTrades == null)
-                {
-                    storedTrades = new List<DomainModel.Trade>();
-                }
+            var result = await _apiClient.GetTradesAsync(symbolId);
+            if (!result.Success || result.Data == null)
+                return [];
 
-                newTrades = trades.Where(x => !storedTrades.Any(y => y.Id == x.Id)).ToList();
+            var trades = result.Data.Select(MapTrade).ToList();
+            return trades.Where(x => !storedTrades.Any(y => y.Id == x.Id)).ToList();
+        }
 
-            }
+        private static DomainModel.Trade MapTrade(ApiUserTrade t)
+        {
+            var parts = t.SymbolId.Split('-');
+            var baseAsset = parts.Length == 3 ? parts[1] : string.Empty;
+            var quoteAsset = parts.Length == 3 ? parts[2] : string.Empty;
 
-            return newTrades;
+            return new DomainModel.Trade
+            {
+                Exchange = ParseExchange(t.Exchange),
+                Id = t.Id,
+                OrderId = string.Empty,
+                Symbol = $"{baseAsset}{quoteAsset}",
+                Price = t.Price ?? 0,
+                Quantity = t.Quantity ?? 0,
+                TradeTime = t.CreateTime ?? DateTime.MinValue,
+                IsBuyer = string.Equals(t.OrderSide, "Buy", StringComparison.OrdinalIgnoreCase),
+                Fee = t.Fee ?? 0,
+                FeeCurrency = t.FeeAsset ?? string.Empty,
+                ExchangeCurrency = quoteAsset,
+                BaseCurrency = baseAsset,
+            };
         }
 
 
@@ -214,46 +247,85 @@ namespace Mko.CryptoSeeker.Services.TickerService
             var rm = new RepostitoryMessage<IEnumerable<Order>> { ActionType = ActionTypeEnum.Load, DataType = DataTypeEnum.Order, Params = new Dictionary<string, object> { { "Categorie", "Orders" }, { "Symbol", symbol } } };
             List<Order> storedOrders = new List<Order>();
 
-            var storedOrderResult = await _repository.Execute(rm);
-            if (storedOrderResult != null)
-            {
-                //storedOrders = storedOrderResult.ToList();
-            }
-
             List<Order> orders = new List<Order>();
-
-
 
             if (!IsOfflineMode)
             {
-                var tasks = new List<Task<IEnumerable<Order>>>();
-                foreach (var client in _exchangeRestClientCollection.Clients.Where(x => x.Value.RestClient != null && (exchange == ExchangeEnum.None || x.Key == exchange)))
+                var exchanges = exchange == ExchangeEnum.None ? _allExchanges : [exchange];
+                var tasks = exchanges.Select(ex => GetOrdersAsync(symbol, ex)).ToList();
+                var results = await Task.WhenAll(tasks);
+                foreach (var exchangeOrders in results.Where(x => x.Count > 0))
                 {
-                    tasks.Add(client.Value.GetOrdersAsync(symbol: symbol, startTime: startTime));
-                }
-                await Task.WhenAll(tasks);
-                foreach (var task in tasks.Where(x => x.Result.Count() > 0))
-                {
-                    orders.AddRange(task.Result);
+                    orders.AddRange(exchangeOrders);
                 }
             }
-            if (orders != null)
-            {
-                if (storedOrders == null)
-                {
-                    storedOrders = new List<Order>();
-                }
-                var oldOrders = storedOrders.Where(x => !orders.Any(y => y.Id == x.Id));
-                orders.AddRange(oldOrders);
 
-                rm.ActionType = ActionTypeEnum.Save;
+            var oldOrders = storedOrders.Where(x => !orders.Any(y => y.Id == x.Id));
+            orders.AddRange(oldOrders);
 
-                rm.Data = orders.OrderBy(x => x.Timestamp).ToArray();
-                rm.ActionType = ActionTypeEnum.Save;
-                _repository.Execute(rm);
-            }
+            rm.Data = orders.OrderBy(x => x.Timestamp).ToArray();
+            rm.ActionType = ActionTypeEnum.Save;
+            _repository.Execute(rm);
+
             return orders.Where(x => startTime == null ? true : x.Timestamp >= startTime && string.IsNullOrEmpty(symbol) ? true : x.Symbol == symbol).OrderBy(x => x.Price);
         }
+
+        private async Task<List<Order>> GetOrdersAsync(string symbol, ExchangeEnum exchange)
+        {
+            string symbolId;
+            try
+            {
+                symbolId = SymbolIdMapper.ToSymbolId(symbol, exchange);
+            }
+            catch (ArgumentException)
+            {
+                return [];
+            }
+
+            var parts = symbolId.Split('-');
+            var exchangeName = parts[0];
+            var baseAsset = parts[1];
+            var quoteAsset = parts[2];
+
+            var openResult = await _apiClient.GetOpenOrdersAsync(exchangeName, baseAsset, quoteAsset);
+            var closedResult = await _apiClient.GetClosedOrdersAsync(exchangeName, baseAsset, quoteAsset);
+
+            var orders = new List<Order>();
+            if (openResult.Success && openResult.Data != null)
+                orders.AddRange(openResult.Data.Select(x => MapOrder(x, symbol)));
+            if (closedResult.Success && closedResult.Data != null)
+                orders.AddRange(closedResult.Data.Select(x => MapOrder(x, symbol)));
+
+            return orders;
+        }
+
+        private static Order MapOrder(ApiOrder o, string symbol) => new()
+        {
+            Exchange = ParseExchange(o.Exchange),
+            Id = o.Id,
+            Symbol = symbol,
+            Price = o.OrderPrice,
+            Quantity = o.OrderQuantityBase,
+            QuantityFilled = o.QuantityFilledBase,
+            Status = ParseOrderStatus(o.Status),
+            Side = string.Equals(o.OrderSide, "Sell", StringComparison.OrdinalIgnoreCase) ? OrderSideEnum.Sell : OrderSideEnum.Buy,
+            Type = ParseOrderType(o.OrderType),
+            Timestamp = o.CreateTime ?? DateTime.MinValue,
+        };
+
+        private static OrderStatusEnum ParseOrderStatus(string status) => status switch
+        {
+            "Filled" => OrderStatusEnum.Filled,
+            "Canceled" or "Cancelled" or "Expired" or "Rejected" => OrderStatusEnum.Canceled,
+            _ => OrderStatusEnum.Active,
+        };
+
+        private static OrderTypeEnum ParseOrderType(string type) => type switch
+        {
+            "Limit" => OrderTypeEnum.Limit,
+            "Market" => OrderTypeEnum.Market,
+            _ => OrderTypeEnum.Other,
+        };
 
         /// <summary>
         /// Subscribes to real-time ticker updates for a specified symbol from a particular exchange.
@@ -262,11 +334,29 @@ namespace Mko.CryptoSeeker.Services.TickerService
         /// <param name="callback">An <see cref="Action{T}"/> to be invoked when a new ticker update is received.</param>
         /// <param name="exchange">The specific exchange from which to receive ticker updates.</param>
         /// <returns>A <see cref="Task"/> that represents the asynchronous operation, containing a <see cref="List{T}"/> of <see cref="IMiniTick"/> objects representing initial or historical ticker data.</returns>
-        public Task<List<IMiniTick>> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None)
+        public async Task<List<IMiniTick>> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None)
         {
-            var socketClient = _exchangeSocketClientCollection.GetClient(exchange);
-            return socketClient.GetTickerUpdates(symbol, callback);
+            if (IsOfflineMode)
+                return [];
+
+            var resolvedExchange = exchange == ExchangeEnum.None ? ExchangeEnum.Binance : exchange;
+            var symbolId = SymbolIdMapper.ToSymbolId(symbol, resolvedExchange);
+            await _webSocketClient.SubscribeTickerAsync(symbolId, ticker => callback(MapMiniTick(ticker, symbol, resolvedExchange)));
+            return [];
         }
+
+        private static MiniTick MapMiniTick(ApiTicker t, string symbol, ExchangeEnum exchange) => new()
+        {
+            Symbol = symbol,
+            Exchange = exchange,
+            LastPrice = t.LastPrice ?? 0,
+            HighPrice = t.HighPrice ?? 0,
+            LowPrice = t.LowPrice ?? 0,
+            OpenPrice = 0,
+            Volume = t.Volume ?? 0,
+            QuoteVolume = t.QuoteVolume ?? 0,
+            Timestamp = DateTime.UtcNow,
+        };
 
 
         private async Task<BalanceTradeInfo> CalculateAVGPriceByTrades(string pairSymbol, DateTime startTime, decimal currentPrice, ExchangeEnum exchange)
@@ -364,4 +454,3 @@ namespace Mko.CryptoSeeker.Services.TickerService
 
     }
 }
-

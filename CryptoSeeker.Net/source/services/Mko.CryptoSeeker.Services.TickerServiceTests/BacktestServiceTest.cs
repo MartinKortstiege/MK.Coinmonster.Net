@@ -31,7 +31,7 @@ namespace Mko.CryptoSeeker.Services.TickerService.Tests
 
             SymbolService = TestHelper.GetSymbolDataService();
 
-            BtService = new BackTestService(TestHelper.GetRepository(), TestHelper.GetSymbolDataService(), TestHelper.GetSpotDataServiceOnlyBinance());
+            BtService = new BackTestService(TestHelper.GetRepository(), TestHelper.GetSymbolDataService(), TestHelper.GetSpotDataService());
 
 
         }

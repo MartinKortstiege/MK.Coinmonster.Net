@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\domainmodel\Mko.CryptoSeeker.DomainModel\Mko.CryptoSeeker.DomainModel.csproj" />
     <ProjectReference Include="..\..\extensions\Mko.CryptoSeeker.Extensions\Mko.CryptoSeeker.Extensions.csproj" />
     <ProjectReference Include="..\..\external\NetTrader.Indicator-master\NetTrader.Indicator\NetTrader.Indicator.csproj" />
+    <ProjectReference Include="..\Mko.CryptoSeeker.Services.CryptoManagerClient\Mko.CryptoSeeker.Services.CryptoManagerClient.csproj" />
   </ItemGroup>
 
 </Project>

@@ -35,7 +35,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
 
         public BackTestService(IRepositoryService repository, ISymbolDataService symbolService, ISpotDataService spotdataService)
         {
-            this._repositoryService = _repositoryService;
+            this._repositoryService = repository;
             this._symbolService = symbolService;
             this._spotService = spotdataService;
 
