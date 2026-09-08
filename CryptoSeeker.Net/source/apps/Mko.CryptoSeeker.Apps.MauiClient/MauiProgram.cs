@@ -74,6 +74,10 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
 
                 });
             }
+            else
+            {
+                builder.Services.AddSingleton<IBinanceRestClient>(_ => new BinanceRestClient());
+            }
             if (appConfig != null && appConfig.ApiCredentials.Any(x => x.ExchangeType == ExchangeEnum.OKX))
             {
                 var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.OKX);
