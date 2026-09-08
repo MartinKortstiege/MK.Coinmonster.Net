@@ -10,7 +10,6 @@ using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.DomainModel.Enums;
 using System.Diagnostics;
 using Mko.Cryptoseeker.Contracts;
-using CryptoExchange.Net.Testing;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;
 
 namespace Mko.CryptoSeeker.Services.TickerService.Clients

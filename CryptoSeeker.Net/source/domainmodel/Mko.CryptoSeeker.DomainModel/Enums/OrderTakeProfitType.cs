@@ -6,7 +6,6 @@
 /// distinguishing between a standalone take-profit order and a combined
 /// take-profit/stop-loss order.
 /// </remarks>
-using CryptoExchange.Net.Attributes;
 using System;
 using System.Collections.Generic;
 using System.Linq;

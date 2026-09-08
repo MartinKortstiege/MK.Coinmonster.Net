@@ -7,10 +7,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="CryptoExchange.Net" Version="8.8.0" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\..\extensions\Mko.CryptoSeeker.Extensions\Mko.CryptoSeeker.Extensions.csproj" />
   </ItemGroup>
 

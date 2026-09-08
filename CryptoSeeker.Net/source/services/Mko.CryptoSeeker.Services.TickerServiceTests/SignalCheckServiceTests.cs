@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Mko.CryptoSeeker.Test;
-using Binance.Net.Enums;
 
 namespace Mko.CryptoSeeker.Services.TickerService.Tests
 {

@@ -5,8 +5,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using CryptoExchange.Net.Authentication;
-using OKX.Net.Objects.Public;
 using Mko.CryptoSeeker.Test;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;

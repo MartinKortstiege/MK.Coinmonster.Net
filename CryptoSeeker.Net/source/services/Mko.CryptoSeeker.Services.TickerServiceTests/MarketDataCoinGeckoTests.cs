@@ -1,15 +1,12 @@
 ﻿using Xunit;
 using System.Text;
 using Mko.Cryptoseeker.Services.RepositoryService;
-using Binance.Net.Clients;
 using Mko.Cryptoseeker.Contracts;
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.Services.TickerService.Logic;
-using OKX.Net.Clients;
 using Mko.CryptoSeeker.DomainModel.Enums;
 using Mko.CryptoSeeker.Services.TickerService.Clients;
 using Mko.CryptoSeeker.Test;
-using CryptoExchange.Net.Interfaces.CommonClients;
 using static System.Net.Mime.MediaTypeNames;
 using System.Xml.Linq;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;

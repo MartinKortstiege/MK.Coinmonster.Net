@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Mko.CryptoSeeker.Test;
-using Binance.Net.Enums;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.DomainModel.Messages.Repository;
 using Mko.CryptoSeeker.DomainModel;

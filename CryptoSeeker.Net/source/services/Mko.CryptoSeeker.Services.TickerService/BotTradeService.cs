@@ -3,15 +3,12 @@ using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.DomainModel.Enums;
 using Mko.CryptoSeeker.Extensions;
 using Mko.Cryptoseeker.Contracts;
-using Bybit.Net.Objects.Models.V5;
 using System.Diagnostics;
 using Mko.CryptoSeeker.Contracts;
-using Binance.Net.Objects.Models.Spot;
 using System.Numerics;
 using NetTrader.Indicator;
 using System.Text;
 using Mko.CryptoSeeker.DomainModel.Indicators;
-using CryptoExchange.Net.CommonObjects;
 using Mko.CryptoSeeker.Services.TickerService.Logic;
 
 namespace Mko.CryptoSeeker.Controls.Ticker.Pages

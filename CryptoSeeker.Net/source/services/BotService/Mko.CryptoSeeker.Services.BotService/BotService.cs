@@ -1,4 +1,3 @@
-using CryptoExchange.Net.CommonObjects;
 using Mko.Cryptoseeker.Contracts;
 using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.DomainModel;

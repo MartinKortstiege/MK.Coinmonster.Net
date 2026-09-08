@@ -111,12 +111,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Binance.Net" Version="10.19.0" />
         <PackageReference Include="Blazor-ApexCharts" Version="6.0.0" />
-        <PackageReference Include="Bybit.Net" Version="4.4.1" />
-        <PackageReference Include="CryptoExchange.Net" Version="8.8.0" />
-        <PackageReference Include="JK.Bitget.Net" Version="1.22.1" />
-        <PackageReference Include="JK.OKX.Net" Version="2.16.0" />
         <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.0" />
         <PackageReference Include="Microsoft.Extensions.Localization" Version="10.0.0" />
         <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.0" />

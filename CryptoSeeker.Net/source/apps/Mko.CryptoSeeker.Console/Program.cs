@@ -1,17 +1,13 @@
 // See https://aka.ms/new-console-template for more information
-using Binance.Net.Clients;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.DomainModel.Enums;
 using Mko.CryptoSeeker.Services.TickerService;
-using CryptoExchange.Net.Authentication;
 using Mko.Cryptoseeker.Contracts;
 using Mko.CryptoSeeker.Extensions;
 using System.Text;
-using CryptoExchange.Net.Testing;
 using Mko.CryptoSeeker.Test;
 using System.Collections.Concurrent;
-using CryptoExchange.Net.CommonObjects;
 using Mko.CryptoSeeker.DomainModel.Indicators;
 using Mko.CryptoSeeker.Console;
 using System.Threading.Tasks;
