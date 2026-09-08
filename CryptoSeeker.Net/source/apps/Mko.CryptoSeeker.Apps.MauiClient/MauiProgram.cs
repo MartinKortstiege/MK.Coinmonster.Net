@@ -1,31 +1,21 @@
 using ApexCharts;
-using Binance.Net;
-using Binance.Net.Clients;
-using Binance.Net.Clients.SpotApi;
-using Binance.Net.Interfaces.Clients;
-using Bitget.Net.Objects;
-using Bybit.Net;
-using CryptoExchange.Net.Authentication;
-using CryptoExchange.Net.Interfaces.CommonClients;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Mko.CryptoSeeker.Apps.MauiClient.Auth;
 using Mko.Cryptoseeker.Contracts;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.Controls.Ticker.Pages;
 using Mko.CryptoSeeker.DomainModel;
-using Mko.CryptoSeeker.DomainModel.Enums;
+using Mko.CryptoSeeker.Services.CryptoManagerClient;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth;
+using Mko.CryptoSeeker.Services.CryptoManagerClient.Internal;
 using Mko.CryptoSeeker.Services.TickerService;
-using Mko.CryptoSeeker.Services.TickerService.Clients;
-using Mko.CryptoSeeker.Services.TickerService.SocketClients;
-using OKX.Net;
-using OKX.Net.Clients;
-using OKX.Net.Objects;
 using Radzen;
 
 /// <summary>
-/// Initializes and configures the Maui application, including dependency injection for various services
-/// and API clients for cryptocurrency exchanges.
+/// Initializes and configures the Maui application, including dependency injection for the CryptoManager
+/// server API client and the app's own services.
 /// </summary>
 namespace Mko.CryptoSeeker.Apps.MauiClient
 {
@@ -33,10 +23,9 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
     {
         /// <summary>
         /// Creates and configures the Maui application.
-        /// This method sets up the application's UI framework, fonts, logging,
-        /// and registers services for interacting with cryptocurrency exchanges
-        /// and managing application data. It loads API credentials from configuration
-        /// and conditionally registers exchange-specific clients.
+        /// This method sets up the application's UI framework, fonts, logging, and registers services for
+        /// interacting with the CryptoManager server (which itself talks to the exchanges) and managing
+        /// application data.
         /// </summary>
         /// <returns>A configured <see cref="MauiApp"/> instance ready to be run.</returns>
         public static MauiApp CreateMauiApp()
@@ -59,58 +48,18 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
 #endif
             builder.Services.AddRadzenComponents();
 
+            builder.Services.AddSingleton(appConfig);
 
-            builder.Services.AddSingleton<AppConfiguration>(appConfig);
-            if (appConfig != null && appConfig.ApiCredentials.Any(x => x.ExchangeType == ExchangeEnum.Binance))
+            builder.Services.AddSingleton<ICryptoManagerAuthStore, SecureStorageAuthStore>();
+            builder.Services.AddTransient<JwtAuthDelegatingHandler>(sp =>
+                new JwtAuthDelegatingHandler(sp.GetRequiredService<ICryptoManagerAuthStore>(), new Uri(appConfig.ServerUrl)));
+            builder.Services.AddHttpClient<CryptoManagerRestClient>(client =>
             {
-                var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.Binance);
-                builder.Services.AddBinance(restOptions =>
-                {
-                    restOptions.ApiCredentials = new ApiCredentials(b.Key, b.Secret);
-                    ;
-                }, socketOptions =>
-                {
-                    socketOptions.ApiCredentials = new ApiCredentials(b.Key, b.Secret);
-
-                });
-            }
-            else
-            {
-                builder.Services.AddSingleton<IBinanceRestClient>(_ => new BinanceRestClient());
-            }
-            if (appConfig != null && appConfig.ApiCredentials.Any(x => x.ExchangeType == ExchangeEnum.OKX))
-            {
-                var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.OKX);
-                builder.Services.AddOKX(options =>
-                {
-                    options.ApiCredentials = new OKXApiCredentials(b.Key, b.Secret, b.PassPhrase);
-                });
-            }
-
-            if (appConfig != null && appConfig.ApiCredentials.Any(x => x.ExchangeType == ExchangeEnum.Bybit))
-            {
-                var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.Bybit);
-                builder.Services.AddBybit(options =>
-                {
-                    options.AutoTimestamp = true;
-                    options.ApiCredentials = new ApiCredentials(b.Key, b.Secret );
-                });
-            }
-            if (appConfig != null && appConfig.ApiCredentials.Any(x => x.ExchangeType == ExchangeEnum.Bitget))
-            {
-                var b = appConfig.ApiCredentials.First(x => x.ExchangeType == ExchangeEnum.Bitget);
-                builder.Services.AddBitget(options =>
-                {
-                    options.ApiCredentials = new BitgetApiCredentials(b.Key, b.Secret, b.PassPhrase);
-                });
-            }
-
-
-            builder.Services.AddSingleton<IExchangeRestClientCollection, ExchangeRestClientCollection>();
-            builder.Services.AddSingleton<IExchangeSocketClientCollection, ExchangeSocketClientCollection>();
+                client.BaseAddress = new Uri(appConfig.ServerUrl);
+            }).AddHttpMessageHandler<JwtAuthDelegatingHandler>();
+            builder.Services.AddSingleton(sp => new CryptoManagerWebSocketClient(new Uri(appConfig.ServerUrl), sp.GetRequiredService<ICryptoManagerAuthStore>()));
 
             builder.Services.AddSingleton<ISpotDataService, SpotDataService>();
-           // builder.Services.AddSingleton<ISpotDataService, SpotDataService>();
             builder.Services.AddSingleton<IWatchListService, WatchListService>();
             builder.Services.AddTransient<ISymbolDataService, SymbolDataService>();
             builder.Services.AddSingleton<IRepositoryService, RepositoryService>();
@@ -118,8 +67,5 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
             builder.Services.AddLocalization();
             return builder.Build();
         }
-
-      
     }
 }
-

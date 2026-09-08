@@ -1,0 +1,28 @@
+@page "/login"
+@using Mko.CryptoSeeker.Services.CryptoManagerClient
+@using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth
+@using Radzen.Blazor
+@inject CryptoManagerRestClient ApiClient
+@inject ICryptoManagerAuthStore AuthStore
+@inject NavigationManager NavigationManager
+
+<RadzenStack Gap="1rem" Style="max-width: 360px; margin: 4rem auto;">
+    <RadzenText TextStyle="Radzen.Blazor.TextStyle.H4">Sign in to CryptoManager</RadzenText>
+
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat">@errorMessage</RadzenAlert>
+    }
+
+    <RadzenTemplateForm TItem="LoginModel" Data="@model" Submit="@OnSubmitAsync">
+        <RadzenStack Gap="0.75rem">
+            <RadzenFormField Text="Email" Style="width: 100%;">
+                <RadzenTextBox @bind-Value="model.Email" Name="Email" Style="width: 100%;" />
+            </RadzenFormField>
+            <RadzenFormField Text="Password" Style="width: 100%;">
+                <RadzenPassword @bind-Value="model.Password" Name="Password" Style="width: 100%;" />
+            </RadzenFormField>
+            <RadzenButton ButtonType="ButtonType.Submit" Text="Sign in" IsBusy="@isBusy" Disabled="@isBusy" />
+        </RadzenStack>
+    </RadzenTemplateForm>
+</RadzenStack>

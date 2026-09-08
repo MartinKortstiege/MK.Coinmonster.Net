@@ -19,8 +19,11 @@ namespace Mko.CryptoSeeker.DomainModel
         public string DataPathTest { get; set; }
         
         /// <summary>
-        /// List of API credentials for exchanges.
+        /// Formerly the list of per-exchange API credentials used to talk to exchanges directly. Replaced by
+        /// <see cref="ServerUrl"/> now that the CryptoManager server holds API keys centrally. Kept (not
+        /// removed) purely so an old config file that still has this field deserializes without error.
         /// </summary>
+        [Obsolete("Replaced by ServerUrl - the CryptoManager server now holds API keys centrally.")]
         public List<ApiCredential> ApiCredentials { get; set; } = new List<ApiCredential>();
 
         /// <summary>
