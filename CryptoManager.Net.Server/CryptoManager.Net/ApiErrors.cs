@@ -78,6 +78,8 @@ namespace CryptoManager.Net
         /// Validated up front so the user gets this message instead of Bybit's own confusing raw error text.</summary>
         public static ApiError TrailingTpActivationPriceNotBeyondCurrentPrice(decimal threshold, bool isLong) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 66).ToString(),
             $"Activation price must be {(isLong ? "greater" : "less")} than the current entry/market price ({(isLong ? ">" : "<")} {threshold})");
+        public static ApiError InvalidKlineInterval(string interval) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 67).ToString(), $"Unsupported interval '{interval}' - expected one of 1m, 5m, 15m, 1h, 4h, 1d");
+        public static ApiError InvalidKlineLimit(int max) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 68).ToString(), $"limit must be between 1 and {max}");
     }
 
 }
