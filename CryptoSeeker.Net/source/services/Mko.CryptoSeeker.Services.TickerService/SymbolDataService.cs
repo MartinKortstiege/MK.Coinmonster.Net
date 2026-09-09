@@ -116,6 +116,34 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 hama.Load(data);
                 var hamas = hama.Calculate();
 
+                var vwapDay = new PeriodicVwap(VwapResetPeriod.Day);
+                vwapDay.Load(data);
+                var vwapDays = vwapDay.Calculate();
+                var vwapWeek = new PeriodicVwap(VwapResetPeriod.Week);
+                vwapWeek.Load(data);
+                var vwapWeeks = vwapWeek.Calculate();
+                var vwapMonth = new PeriodicVwap(VwapResetPeriod.Month);
+                vwapMonth.Load(data);
+                var vwapMonths = vwapMonth.Calculate();
+
+                // "Significant" swing high/low = at least 2% away from the prior pivot (see
+                // SwingAnchoredVwap's own remarks) - a plain zigzag with no minimum size would treat almost
+                // every candle as a fresh pivot.
+                var swingVwap = new SwingAnchoredVwap(minSwingPercent: 2.0);
+                swingVwap.Load(data);
+                var swingVwaps = swingVwap.Calculate();
+
+                var athVwap = new AllTimeHighAnchoredVwap();
+                athVwap.Load(data);
+                var athVwaps = athVwap.Calculate();
+
+                var pocDay = new PriorPeriodVolumeProfile(VolumeProfilePeriod.Day);
+                pocDay.Load(data);
+                var pocDays = pocDay.Calculate();
+                var pocWeek = new PriorPeriodVolumeProfile(VolumeProfilePeriod.Week);
+                pocWeek.Load(data);
+                var pocWeeks = pocWeek.Calculate();
+
                 for (int i = 0; i < data.Length; i++)
                 {
                     var upperBand = i < bols.UpperBand.Count ? bols.UpperBand[i] : null;
@@ -149,6 +177,15 @@ namespace Mko.CryptoSeeker.Services.TickerService
                     var hamaHigh = i < hamas.High.Count ? hamas.High[i] : null;
                     var hamaLow = i < hamas.Low.Count ? hamas.Low[i] : null;
 
+                    var vwapDayValue = i < vwapDays.Values.Count ? vwapDays.Values[i] : null;
+                    var vwapWeekValue = i < vwapWeeks.Values.Count ? vwapWeeks.Values[i] : null;
+                    var vwapMonthValue = i < vwapMonths.Values.Count ? vwapMonths.Values[i] : null;
+                    var vwapSwingHighValue = i < swingVwaps.FromLastSwingHigh.Count ? swingVwaps.FromLastSwingHigh[i] : null;
+                    var vwapSwingLowValue = i < swingVwaps.FromLastSwingLow.Count ? swingVwaps.FromLastSwingLow[i] : null;
+                    var vwapAllTimeHighValue = i < athVwaps.Values.Count ? athVwaps.Values[i] : null;
+                    var pocDayValue = i < pocDays.Values.Count ? pocDays.Values[i] : null;
+                    var pocWeekValue = i < pocWeeks.Values.Count ? pocWeeks.Values[i] : null;
+
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.BollingerBand_20_2, (object)new DomainModel.Indicators.BollingerBand(upperBand, midBand, lowerBand, bandWidth, bPercent));
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.MACD_12_26_9, (object)new DomainModel.Indicators.Macd(macdSignal, macdTrend, macdHistogram));
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.RSI_7, rsi7Value == null ? null : rsi7Value);
@@ -158,6 +195,14 @@ namespace Mko.CryptoSeeker.Services.TickerService
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_20, new DomainModel.Indicators.Hama(hama20Open, hama20Close, hama20High, hama20Low));
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_5, new DomainModel.Indicators.Hama(hama5Open, hama5Close, hama5High, hama5Low));
                     data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA, new DomainModel.Indicators.Hama(hamaOpen, hamaClose, hamaHigh, hamaLow));
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_Day, vwapDayValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_Week, vwapWeekValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_Month, vwapMonthValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_SwingHigh, vwapSwingHighValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_SwingLow, vwapSwingLowValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VWAP_AllTimeHigh, vwapAllTimeHighValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VolumeProfilePoc_Day, pocDayValue);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.VolumeProfilePoc_Week, pocWeekValue);
                 }
 
                 var checksRsi = new ChecksRsi();
