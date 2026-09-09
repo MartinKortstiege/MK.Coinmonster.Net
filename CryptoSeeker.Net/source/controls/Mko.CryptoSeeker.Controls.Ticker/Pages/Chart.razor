@@ -12,7 +12,7 @@
 
 
 <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap" Style="border: 1px solid rgba(0,0,0);">
-    <div class="rz-p-4" @ref=gridDiv>
+    <div class="rz-p-4" @ref=gridDiv style="width:100%;">
         @if (kLines == null && watchLists == null)
         {
             <p><em>Loading...</em></p>
@@ -63,7 +63,7 @@
                 </RadzenStack>
 
 
-                <RadzenSplitter Style="border: 1px solid rgba(0,0,0); width=100%">
+                <RadzenSplitter Style="border: 1px solid rgba(0,0,0); width:100%;">
                     <RadzenSplitterPane Name="paneGrid" Size="82%" Min="30px" Max="90%">
                         <RadzenSplitter Orientation="Radzen.Orientation.Vertical" Collapse=@OnCollapse Expand=@OnExpand Resize=@OnResize>
                             <RadzenSplitterPane @ref=paneCandle Size="35%" Min="30px" Max="70%">
@@ -72,7 +72,6 @@
                                     <ApexChart @ref=chartCandle
                                                TItem="Candle"
                                                XAxisType="XAxisType.Datetime"
-                                               Width=@chartWidth
                                                Height=@chartcandleHeight
                                                Options="optionsCandle">
 
@@ -154,7 +153,6 @@
                                     <ApexChart @ref="chartMacd" 
                                                TItem="Candle"
                                                XAxisType="XAxisType.Datetime"
-                                               Width=@chartWidth
                                                Height=@chartMacdHeight
                                                Options="optionsMACD">
 
@@ -200,7 +198,6 @@
                                     <ApexChart @ref=chartRsi
                                                TItem="Candle"
                                                XAxisType="XAxisType.Datetime"
-                                               Width=@chartWidth
                                                Height=@chartMacdHeight
                                                Options="optionsRSI">
 
@@ -236,7 +233,6 @@
                                     <ApexChart @ref=chartCheck
                                                TItem="Candle"
                                                XAxisType="XAxisType.Datetime"
-                                               Width=@chartWidth
                                                Height=@chartCheckHeight
                                                Options="optionsCheck">
 

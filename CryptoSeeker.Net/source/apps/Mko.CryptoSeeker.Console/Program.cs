@@ -32,7 +32,7 @@ do
     Console.Write($"{("Symbol                  ").Substring(0, 10)}\tRank");
     Console.WriteLine($"\tChanged\tGreen\tRed");
 
-    await Task.WhenAll(wl.Where(x => x.AvailableOnExchanges.Contains(ExchangeEnum.Binance) && x.Rank <=300).OrderBy(x => x.Rank).Select(async we =>
+    await Task.WhenAll(wl.Where(x => x.AvailableOnExchanges.Contains(ExchangeEnum.Binance) && x.Rank <=30).OrderBy(x => x.Rank).Select(async we =>
     //foreach (var we in wl.Where(x => x.AvailableOnExchanges.Contains(ExchangeEnum.Binance)).OrderBy(x => x.Rank))
     {
         try

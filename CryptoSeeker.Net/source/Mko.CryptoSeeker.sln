@@ -67,6 +67,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Mko.CryptoSeeker.Contracts.
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mko.CryptoSeeker.Services.CryptoManagerClientTests", "services\Mko.CryptoSeeker.Services.CryptoManagerClientTests\Mko.CryptoSeeker.Services.CryptoManagerClientTests.csproj", "{1E98649E-F4E9-42BD-A223-EAF2731F02E9}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mko.CryptoSeeker.PlaywrightTests", "tests\Mko.CryptoSeeker.PlaywrightTests\Mko.CryptoSeeker.PlaywrightTests.csproj", "{1FAD824F-25E7-44AE-837E-ECC3E79933A4}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -283,6 +287,18 @@ Global
 		{1E98649E-F4E9-42BD-A223-EAF2731F02E9}.Release|x64.Build.0 = Release|Any CPU
 		{1E98649E-F4E9-42BD-A223-EAF2731F02E9}.Release|x86.ActiveCfg = Release|Any CPU
 		{1E98649E-F4E9-42BD-A223-EAF2731F02E9}.Release|x86.Build.0 = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|x64.Build.0 = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Debug|x86.Build.0 = Debug|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|x64.ActiveCfg = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|x64.Build.0 = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|x86.ActiveCfg = Release|Any CPU
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -311,6 +327,7 @@ Global
 		{EBD1BBC4-4103-48B2-A7D5-2B78B353FA39} = {F366D584-E48C-4316-86D1-7DF01CAAF93F}
 		{F20CC60D-009C-885D-8D51-3696C880A529} = {1414239B-3BEB-4B62-BDAA-CA6B7E02975B}
 		{1E98649E-F4E9-42BD-A223-EAF2731F02E9} = {F366D584-E48C-4316-86D1-7DF01CAAF93F}
+		{1FAD824F-25E7-44AE-837E-ECC3E79933A4} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {CC8ADA98-AB16-4E49-B0B9-5BAF620397B8}

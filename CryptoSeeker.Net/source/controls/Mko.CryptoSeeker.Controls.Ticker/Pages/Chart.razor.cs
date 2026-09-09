@@ -124,8 +124,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             RenderCandleChart();
             RenderMacdChart();
             RenderCheckChart();
-            await ResizeCharts();
-            this.ShouldRender();
+            await InvokeAsync(StateHasChanged);
         }
 
         private void RenderCheckChart()
@@ -366,6 +365,11 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
 
         private async Task ResizeCharts()
         {
+            if (paneCandle == null || paneMacd == null || paneRsi == null || paneCheck == null)
+            {
+                return;
+            }
+
             try
             {
                 var rectCandle = await jsRuntime.InvokeAsync<Model.ElementBoundingRectangle>("window.getRectangle", paneCandle.UniqueID);
@@ -375,10 +379,9 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                     chartcandleHeight = (int)rectCandle.Height;
                     if (chartCandle != null)
                     {
-                        chartCandle.UpdateOptionsAsync(false, false, true);
+                        await chartCandle.UpdateOptionsAsync(false, false, true);
                     }
                 }
-
 
                 var rectMacd = await jsRuntime.InvokeAsync<Model.ElementBoundingRectangle>("window.getRectangle", paneMacd.UniqueID);
                 if (rectMacd != null)
@@ -386,7 +389,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                     chartMacdHeight = (int)rectMacd.Height;
                     if (chartMacd != null)
                     {
-                        chartMacd.UpdateOptionsAsync(false, false, true);
+                        await chartMacd.UpdateOptionsAsync(false, false, true);
                     }
                 }
 
@@ -396,7 +399,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                     chartRsiHeight = (int)rectRsi.Height;
                     if (chartRsi != null)
                     {
-                        chartRsi.UpdateOptionsAsync(false, false, true);
+                        await chartRsi.UpdateOptionsAsync(false, false, true);
                     }
 
                 }
@@ -414,8 +417,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             }
             catch (Exception)
             {
-
-                // throw;
+                // ignored intentionally to prevent UI resize jitter from interrupting rendering
             }
 
 
@@ -433,7 +435,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             //console.Log($"Pane {args.PaneIndex} Resize (New size {args.NewSize}) programmatically disabled");
         }
 
-        private async Task OnAfterRenderAsync(bool firstRender)
+        protected override async Task OnAfterRenderAsync(bool firstRender)
         {
 
             await ResizeCharts();
