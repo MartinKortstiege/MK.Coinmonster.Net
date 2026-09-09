@@ -68,6 +68,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
         private int _tpTradeCount = 0;
         private int _slTradeCount = 0;
         private decimal _profit = 0;
+        private bool pendingZoomToRecent;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ChartV2"/> class.
@@ -99,10 +100,38 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
         }
 
 
-        private async Task TimeSpanChange(object selectedObject)
+        /// <summary>
+        /// For toggles/dropdowns that only affect how the already-loaded data is drawn (candle type, the
+        /// resistance-zone/trade annotation switches) - just redraws the existing kLines/bt without a server
+        /// round-trip or backtest recompute.
+        /// </summary>
+        private async Task RefreshView(object selectedObject)
         {
-            await ReloadKlines();
+            RenderCandleChart();
+            // Deliberately not calling ResizeCharts() here directly - it (and the pan-mode/zoom logic that
+            // now lives alongside it) runs from OnAfterRenderAsync, which Blazor calls automatically once
+            // this StateHasChanged's render has actually been applied. Calling it explicitly here would run
+            // it too early, against the chart's still-current (pre-update) state.
+            await InvokeAsync(StateHasChanged);
+        }
 
+        /// <summary>
+        /// Picking a different candle/line interval reloads just the candles/resistance-zones for that
+        /// interval and redraws - it does NOT re-run the backtest, so the trade markers on the chart still
+        /// reflect whatever was last computed by "Calculate" (possibly at a different interval) until that's
+        /// pressed again.
+        /// </summary>
+        private async Task IntervalChanged(object selectedObject)
+        {
+            if (selectedWatchList == null)
+            {
+                return;
+            }
+
+            await LoadCandlesAsync();
+            RenderCandleChart();
+            pendingZoomToRecent = true;
+            await InvokeAsync(StateHasChanged);
         }
 
 
@@ -113,12 +142,22 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
 
         }
 
-        private async Task ReloadKlines()
+        /// <summary>
+        /// Fetches candles/resistance-zones for the currently selected interval, covering the same 30-day
+        /// window RunBacktestAsync uses (regardless of the selected interval) - previously this loaded only
+        /// _countCandles-ish candles (5 hours at "1m", ~300 days at "1d"), while the backtest already covered
+        /// a fixed 30 days independent of interval. That mismatch left most trade/resistance-zone annotations
+        /// positioned on dates entirely outside the loaded candle range, which is the most likely cause of
+        /// the chart going blank on mouse-wheel zoom (ApexCharts recalculating pixel positions for
+        /// annotations far outside the visible domain).
+        /// </summary>
+        private async Task LoadCandlesAsync()
         {
-            var intervallMinutes = selectedTimeSpan.GetTimeSpanMinutes() * (_countCandles + 100); //max 250 candles
-            
+            var backtestEndDate = DateTime.UtcNow.Date;
+            var backtestStartDate = backtestEndDate.AddDays(-30);
+
             kLines = null;
-            kLines = (await SymbolData.GetSymbolPriceAsync(selectedWatchList.Symbol, selectedTimeSpan.GetTimeSpan(), DateTime.UtcNow.AddMinutes(-intervallMinutes)))
+            kLines = (await SymbolData.GetSymbolPriceAsync(selectedWatchList.Symbol, selectedTimeSpan.GetTimeSpan(), backtestStartDate, backtestEndDate))
                 .Where(x => x.GetValue<double?>(IndicatorTypeEnum.DEMA_20) != null && x.GetValue<double?>(IndicatorTypeEnum.DEMA_50) != null );
             kLinesMinMax = null;
 
@@ -130,7 +169,6 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             kLinesMinMax = (await BackTest.GetResistancZonesCandles(kLinesMemory, PriceTypeEnum.DirectionMax)).ToList();
             MapMinMaxToLowerTimeframe(kLines, kLinesMinMax);
             CalculateMkoBos(kLinesMinMax);
-
 
             var maxOpenTime = lineKLines.Max(x => x.OpenTime);
             var lastCandles = kLines.Where(x => x.OpenTime > maxOpenTime);
@@ -148,43 +186,62 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                 };
                 kLinesMinMax.Add(lastCandle);
             }
-            
-            
-            optionsMACD.Chart.Group = "MainCharts";
 
-            //var startTime = new DateTime(2024, 1, 1);
-            //var endTime = new DateTime(2024, 1, 2).AddSeconds(-1);
+            optionsMACD.Chart.Group = "MainCharts";
+        }
+
+        /// <summary>
+        /// Runs the actual backtest over the same 30-day window as LoadCandlesAsync, independent of whatever
+        /// timeframe is selected for the displayed candle chart (selectedTimeSpan) - only its entry/exit
+        /// evaluation interval (the last argument to BackTest.Load) follows selectedTimeSpan.
+        /// </summary>
+        private async Task RunBacktestAsync()
+        {
+            var backtestEndDate = DateTime.UtcNow.Date;
+            var backtestStartDate = backtestEndDate.AddDays(-30);
 
             var backtestConfig = new BackTestBot
             {
                 BotConfig = new BotConfig
                 {
                     Symbol = selectedWatchList.Symbol,
-                    StartDate = kLines.First().OpenTime,
-                    EndDate = kLines.Last().OpenTime.Add(selectedTimeSpan.GetTimeSpan()).AddMinutes(-1) ,
+                    StartDate = backtestStartDate,
+                    EndDate = backtestEndDate,
                     ExAmount = 100,
                     ExCurrency = "USDT",
-                    BreakEvenPercent = 0.03,
-                    MaxDrawDownPercent = .5 ,
+                    // SL -0.5%, Breakeven +0.4%, then a 0.4%-trailing take-profit behind the peak once
+                    // breakeven is reached (see BackTestService.ProcessTrade's ratcheting-stop comment).
+                    MaxDrawDownPercent = 0.5,
+                    BreakEvenPercent = 0.4,
+                    TralingDeltaPercent = 0.4,
                 }
             };
 
-            await BackTest.Load(backtestConfig.BotConfig.Symbol, backtestConfig.BotConfig.StartDate, backtestConfig.BotConfig.EndDate);
-          
+            // selectedTimeSpan is the smaller of the two chart intervals (selectedTimeSpanLine, default 30m,
+            // only drives the resistance-zone overlay) - HAMA trend changes for entries/exits are evaluated
+            // on this timeframe, matching whatever the user has the main candle chart set to.
+            await BackTest.Load(backtestConfig.BotConfig.Symbol, backtestConfig.BotConfig.StartDate, backtestConfig.BotConfig.EndDate, selectedTimeSpan.GetTimeSpan());
 
-            bt = BackTest.CalculateBot(backtestConfig).Result;
+            bt = await BackTest.CalculateBot(backtestConfig);
             _lastAsset = bt.Assets.LastOrDefault();
             _tpTradeCount = bt.TpTradesCount;
             _slTradeCount = bt.SlTradesCount;
             _profit = bt.Profit;
+        }
 
-
+        /// <summary>
+        /// Full reload: candles AND backtest, both at the currently selected interval. Used for the initial
+        /// load, switching symbol, and the "Calculate" button - NOT for switching intervals alone, which
+        /// goes through IntervalChanged/LoadCandlesAsync so it doesn't re-run the backtest.
+        /// </summary>
+        private async Task ReloadKlines()
+        {
+            await LoadCandlesAsync();
+            await RunBacktestAsync();
 
             RenderCandleChart();
-            
-            
-            await ResizeCharts();
-            this.ShouldRender();
+            pendingZoomToRecent = true;
+            await InvokeAsync(StateHasChanged);
         }
 
         private void CalculateMkoBos(IEnumerable<Candle> kLinesMinMax)
@@ -245,7 +302,18 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             var max = (double)kLines.Max(x => x.HighPrice);
             var min = (double)kLines.Min(x => x.LowPrice);
             optionsCandle = new ApexChartOptions<Candle>();
+            optionsCandle.Chart.Id = "chartV2Candle";
             optionsCandle.Chart.Group = "MainCharts";
+            // AutoSelected = Pan + explicit Tools (see ChartV3's CreatePanToolbar for why Tools must be
+            // populated, not left null) makes left-drag pan instead of the default box-select-to-zoom.
+            // window.chartApplyPanMode (called from ResizeCharts, which OnAfterRenderAsync invokes after
+            // every render) additionally forces this directly via the JS chart instance, since the config
+            // alone wasn't reliably taking effect.
+            optionsCandle.Chart.Toolbar = new Toolbar
+            {
+                AutoSelected = AutoSelected.Pan,
+                Tools = new Tools { Pan = true, Zoom = true, Zoomin = true, Zoomout = true, Selection = true, Reset = true, Download = true }
+            };
             if (selectedWatchList.GridBotConfig != null)
             {
                 optionsCandle.Annotations = new Annotations
@@ -287,6 +355,15 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             });
             optionsCandle.Tooltip = ToolTipTemplateData;
 
+            // kLines now always holds the full 30-day window (see LoadCandlesAsync); the chart still opens
+            // zoomed in to just the last _countCandles of them, but that's applied at runtime via
+            // ZoomToRecentCandles()/ZoomXAsync (triggered from OnMounted/OnUpdated below) instead of setting
+            // Xaxis.Min/Max here. Setting Xaxis.Min/Max directly in the options makes ApexCharts treat that
+            // narrow range as the chart's entire pan/zoom boundary (globals.initialMinX/initialMaxX) - not
+            // the full loaded data range - which is what made mouse-wheel zoom and drag-pan both stop
+            // working (there was nothing beyond the artificially narrow boundary to zoom/pan into).
+            // ZoomXAsync performs a normal runtime zoom instead, which doesn't touch that boundary.
+
             if (_showTrades)
             {
 
@@ -296,26 +373,53 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             {
                 var trade = bt.Trades[i];
                 var text = "";
-                if (i > 1 && !trade.IsBuyer)
+                if (!trade.IsBuyer)
                 {
-                    var lastTrade = bt.Trades[i - 1];
-                    if (lastTrade.Price < trade.Price)
+                    // Match by trade time against the Asset CalulateBalanceByTrades produced for this exact
+                    // trade (Asset.Timestamp = Trade.TradeTime) and use its fee-adjusted ExchangeProfitTrade -
+                    // the same field _tpTradeCount/_slTradeCount (bt.TpTradesCount/SlTradesCount) are counted
+                    // from. This used to compare this trade's raw price against the immediately preceding
+                    // trade's raw price instead, which ignores exchange fees entirely: a trade whose exit
+                    // price was only marginally above its entry price still showed as a green "TP" on the
+                    // chart even though the fee-adjusted result was actually a loss (or breakeven), which is
+                    // why the chart visibly showed far more TPs than the reported TP count.
+                    var asset = bt.Assets.FirstOrDefault(x => x.Timestamp == trade.TradeTime);
+                    if (asset != null)
                     {
-                        text = $"TP";
+                        if (asset.ExchangeProfitTrade > 0)
+                        {
+                            text = "TP";
+                        }
+                        else if (asset.ExchangeProfitTrade < 0)
+                        {
+                            text = "SL";
+                        }
                     }
-                    if (lastTrade.Price > trade.Price)
-                    {
-                        text = $"SL";
-                    }
-                }
-                else
-                {
-                    text = ""; // trade.IsBuyer ?$"Buy" : "Sell";
                 }
                 optionsCandle.Annotations.Points.Add(CreatePointAnnotation(bt.Trades[i], text));
             }
             }
 
+        }
+
+        private async Task ZoomToRecentCandles()
+        {
+            if (chartCandle == null || kLines == null)
+            {
+                return;
+            }
+
+            var orderedKLines = kLines.OrderBy(x => x.OpenTime).ToArray();
+            if (orderedKLines.Length <= _countCandles)
+            {
+                return;
+            }
+
+            var visibleStart = orderedKLines[orderedKLines.Length - _countCandles].OpenTime;
+            var visibleEnd = orderedKLines[orderedKLines.Length - 1].OpenTime.Add(selectedTimeSpan.GetTimeSpan());
+            var minMs = (decimal)new DateTimeOffset(visibleStart, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            var maxMs = (decimal)new DateTimeOffset(visibleEnd, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            await chartCandle.ZoomXAsync(minMs, maxMs);
         }
 
         private AnnotationsPoint CreatePointAnnotation(DomainModel.Trade trade, string text = "")
@@ -459,12 +563,9 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                     chartcandleHeight = (int)rectCandle.Height;
                     if (chartCandle != null)
                     {
-                        chartCandle.UpdateOptionsAsync(false, false, true);
+                        await chartCandle.UpdateOptionsAsync(false, false, true);
                     }
                 }
-
-
-              
             }
             catch (Exception)
             {
@@ -472,7 +573,21 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                 // throw;
             }
 
+            // Runs from OnAfterRenderAsync (called right below, and explicitly after every data
+            // reload/redraw) - a framework-guaranteed hook that fires only once Blazor has actually applied
+            // the chart's current Options/series parameters, unlike ApexCharts' own OnMounted/OnUpdated
+            // events, whose timing relative to Blazor's own parameter binding wasn't reliable enough (this
+            // is what was causing the chart to render zoomed into an empty range right after loading).
+            if (chartCandle != null)
+            {
+                await jsRuntime.InvokeVoidAsync("chartApplyPanMode", "chartV2Candle");
 
+                if (pendingZoomToRecent)
+                {
+                    pendingZoomToRecent = false;
+                    await ZoomToRecentCandles();
+                }
+            }
         }
 
         void OnCollapseDisabled(RadzenSplitterEventArgs args)
@@ -487,7 +602,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
             //console.Log($"Pane {args.PaneIndex} Resize (New size {args.NewSize}) programmatically disabled");
         }
 
-        private async Task OnAfterRenderAsync(bool firstRender)
+        protected override async Task OnAfterRenderAsync(bool firstRender)
         {
 
             await ResizeCharts();

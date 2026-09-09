@@ -43,30 +43,31 @@
                                             Data=@timeSpans
                                             Style="width: 10vw"
                                             Name="TimeSpanDropDown"
-                                            Change="@(args => TimeSpanChange(args))" />
+                                            Change="@(args => IntervalChanged(args))" />
 
                             <RadzenLabel Text="Timespan Line" Component="TimeSpanDropDownLine" Style="margin-right: 8px; vertical-align: middle;" />
                             <RadzenDropDown @bind-Value=@selectedTimeSpanLine
                                             Data=@timeSpans
                                             Style="width: 10vw"
                                             Name="TimeSpanDropDownLine"
-                                            Change="@(args => TimeSpanChange(args))" />
+                                            Change="@(args => IntervalChanged(args))" />
+                            <RadzenButton Text="Calculate" Click="@(async () => await ReloadKlines())" Style="margin-right: 8px;" />
                             <RadzenLabel Text="CandleType" Component="CandelTypeDropDown" Style="margin-right: 8px; vertical-align: middle;" />
                             <RadzenDropDown @bind-Value=@selectedCandleType
                                             Data=@candleTypes
                                             Style="width: 10vw"
                                             Name="CandleTypesDropDown"
-                                            Change="@(args => TimeSpanChange(args))" />
+                                            Change="@(args => RefreshView(args))" />
                             <RadzenLabel Text="Trend" Component="TrendButton" Style="margin-right: 8px; vertical-align: middle;" />
                             <RadzenSwitch @bind-Value=@_showMinMax
-                                          
+
                                             Name="TrendButton"
-                                            Change="@(args => TimeSpanChange(args))" />
+                                            Change="@(args => RefreshView(args))" />
                             <RadzenLabel Text="Trades" Component="TradeButton" Style="margin-right: 8px; vertical-align: middle;" />
                             <RadzenSwitch @bind-Value=@_showTrades
-                                          
+
                                           Name="TradeButton"
-                                          Change="@(args => TimeSpanChange(args))" />
+                                          Change="@(args => RefreshView(args))" />
                         </RadzenStack>
                     </div>
 
