@@ -28,6 +28,34 @@
                 return rect;
             }
         };
+        // Forces plain left-mouse-drag to pan an ApexCharts chart instead of the default box-select-to-zoom.
+        // Setting Chart.Toolbar.AutoSelected via the C# options wasn't reliably taking effect (ApexCharts only
+        // computes w.globals.panEnabled/zoomEnabled/selectionEnabled from chart.toolbar.autoSelected once, at
+        // the chart's own internal init - a later Blazor-side options update doesn't recompute them). Calling
+        // this once after mount (chartId matches the Chart.Id set in the C# options) sets that internal state
+        // directly, which is more reliable than depending on the config-driven path, and it persists across
+        // later options/data updates.
+        //
+        // ApexCharts.getChartByID is the library's own public static lookup (used internally by itself, e.g.
+        // in brush-chart wiring) - window.ApexCharts is what blazor-apexcharts.js's get_apexcharts() actually
+        // exposes on window. A bare "Apex" global (as used inside apexcharts.esm.js's own source, and copied
+        // into an earlier version of this function) does NOT exist on window - only ApexCharts does - so that
+        // first attempt silently no-op'ed on every call.
+        window.chartApplyPanMode = function (chartId) {
+            if (!window.ApexCharts || typeof window.ApexCharts.getChartByID !== "function") {
+                console.warn("chartApplyPanMode: window.ApexCharts not available yet for", chartId);
+                return;
+            }
+            var chart = window.ApexCharts.getChartByID(chartId);
+            if (!chart || !chart.w) {
+                console.warn("chartApplyPanMode: no chart found for id", chartId);
+                return;
+            }
+            var globals = chart.w.globals;
+            globals.panEnabled = true;
+            globals.zoomEnabled = false;
+            globals.selectionEnabled = false;
+        };
         //window.getRectangle = function (divName) {
         //     alert( divName);
         //    //var elem = document.getElementById(divName);
