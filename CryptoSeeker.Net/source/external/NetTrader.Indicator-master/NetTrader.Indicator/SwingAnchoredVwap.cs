@@ -107,21 +107,7 @@ namespace NetTrader.Indicator
         /// </summary>
         private void FillAnchoredVwap(List<double?> output, List<int> pivotIndices)
         {
-            for (int p = 0; p < pivotIndices.Count; p++)
-            {
-                var segmentStart = pivotIndices[p];
-                var segmentEnd = p + 1 < pivotIndices.Count ? pivotIndices[p + 1] - 1 : OhlcList.Count - 1;
-
-                double cumulativePriceVolume = 0;
-                double cumulativeVolume = 0;
-                for (int i = segmentStart; i <= segmentEnd; i++)
-                {
-                    var typicalPrice = (OhlcList[i].High + OhlcList[i].Low + OhlcList[i].Close) / 3;
-                    cumulativePriceVolume += typicalPrice * OhlcList[i].Volume;
-                    cumulativeVolume += OhlcList[i].Volume;
-                    output[i] = cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : (double?)null;
-                }
-            }
+            VwapMath.FillSegments(OhlcList, output, pivotIndices);
         }
     }
 }

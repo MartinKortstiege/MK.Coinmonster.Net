@@ -30,24 +30,26 @@ namespace NetTrader.Indicator
         public override SingleDoubleSerie Calculate()
         {
             var serie = new SingleDoubleSerie();
-            double cumulativePriceVolume = 0;
-            double cumulativeVolume = 0;
-
             for (int i = 0; i < OhlcList.Count; i++)
             {
-                if (i > 0 && IsNewPeriod(OhlcList[i - 1].Date, OhlcList[i].Date))
-                {
-                    cumulativePriceVolume = 0;
-                    cumulativeVolume = 0;
-                }
-
-                var typicalPrice = (OhlcList[i].High + OhlcList[i].Low + OhlcList[i].Close) / 3;
-                cumulativePriceVolume += typicalPrice * OhlcList[i].Volume;
-                cumulativeVolume += OhlcList[i].Volume;
-
-                serie.Values.Add(cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : (double?)null);
+                serie.Values.Add(null);
             }
 
+            if (OhlcList.Count == 0)
+            {
+                return serie;
+            }
+
+            var periodStarts = new List<int> { 0 };
+            for (int i = 1; i < OhlcList.Count; i++)
+            {
+                if (IsNewPeriod(OhlcList[i - 1].Date, OhlcList[i].Date))
+                {
+                    periodStarts.Add(i);
+                }
+            }
+
+            VwapMath.FillSegments(OhlcList, serie.Values, periodStarts);
             return serie;
         }
 

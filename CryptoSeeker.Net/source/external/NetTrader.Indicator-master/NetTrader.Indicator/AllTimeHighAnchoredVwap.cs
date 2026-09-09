@@ -37,22 +37,7 @@ namespace NetTrader.Indicator
                 serie.Values.Add(null);
             }
 
-            for (int a = 0; a < anchorIndices.Count; a++)
-            {
-                var segmentStart = anchorIndices[a];
-                var segmentEnd = a + 1 < anchorIndices.Count ? anchorIndices[a + 1] - 1 : OhlcList.Count - 1;
-
-                double cumulativePriceVolume = 0;
-                double cumulativeVolume = 0;
-                for (int i = segmentStart; i <= segmentEnd; i++)
-                {
-                    var typicalPrice = (OhlcList[i].High + OhlcList[i].Low + OhlcList[i].Close) / 3;
-                    cumulativePriceVolume += typicalPrice * OhlcList[i].Volume;
-                    cumulativeVolume += OhlcList[i].Volume;
-                    serie.Values[i] = cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : (double?)null;
-                }
-            }
-
+            VwapMath.FillSegments(OhlcList, serie.Values, anchorIndices);
             return serie;
         }
     }

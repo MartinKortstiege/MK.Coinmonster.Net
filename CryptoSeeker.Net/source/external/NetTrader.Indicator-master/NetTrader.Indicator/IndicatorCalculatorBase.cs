@@ -64,16 +64,7 @@ namespace NetTrader.Indicator
 
         public virtual void Load(Candle[] kLines)
         {
-            this.OhlcList = kLines.Select(x => new Ohlc
-            {
-                AdjClose = (double)x.ClosePrice,
-                High = (double)x.HighPrice,
-                Low = (double)x.LowPrice,
-                Open = (double)x.OpenPrice,
-                Date = x.OpenTime,
-                Volume = (double)x.Volume,
-                Close = (double)x.ClosePrice,
-            }).OrderBy(x => x.Date).ToList();
+            this.OhlcList = OhlcMapper.FromCandles(kLines);
         }
 
         public abstract T Calculate();
