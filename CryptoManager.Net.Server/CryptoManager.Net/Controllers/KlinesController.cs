@@ -22,6 +22,7 @@ public class KlinesController : ApiController
         ["1m"] = SharedKlineInterval.OneMinute,
         ["5m"] = SharedKlineInterval.FiveMinutes,
         ["15m"] = SharedKlineInterval.FifteenMinutes,
+        ["30m"] = SharedKlineInterval.ThirtyMinutes,
         ["1h"] = SharedKlineInterval.OneHour,
         ["4h"] = SharedKlineInterval.FourHours,
         ["1d"] = SharedKlineInterval.OneDay,
