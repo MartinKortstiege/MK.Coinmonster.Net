@@ -19,7 +19,7 @@ namespace Mko.CryptoSeeker.Contracts
         Task<BackTestGridBot> CalculateGridBot(GridBotConfig botConfig);
 
         Task<bool> Load(GridBotConfig botConfig);
-        Task<bool> Load(string symbol, DateTime startDate, DateTime endDate);
+        Task<bool> Load(string symbol, DateTime startDate, DateTime endDate, TimeSpan? entryInterval = null);
 
         Task<List<Candle>> GetResistancZonesCandles(Memory<Candle> klines, PriceTypeEnum priceType);
     }
