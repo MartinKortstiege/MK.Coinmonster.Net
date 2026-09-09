@@ -3,6 +3,7 @@ using Mko.CryptoSeeker.Services.CryptoManagerClient.Dto;
 using Mko.CryptoSeeker.Services.CryptoManagerClient.Dto.Requests;
 using Mko.CryptoSeeker.Services.CryptoManagerClient.Internal;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace Mko.CryptoSeeker.Services.CryptoManagerClient
 {
@@ -14,7 +15,8 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient
     {
         public async Task<ApiResult<ApiUser>> LoginAsync(string email, string password, CancellationToken ct = default)
         {
-            var response = await httpClient.PostAsJsonAsync("users/login", new LoginRequest { Email = email, Password = password }, CryptoManagerJson.Options, ct);
+            using var content = JsonContent.Create(new LoginRequest { Email = email, Password = password }, options: CryptoManagerJson.Options);
+            using var response = await SendWithLocalhostFallbackAsync(HttpMethod.Post, "users/login", content, ct);
             var result = await ReadAsync<ApiResult<ApiUser>>(response, ct);
             if (result.Success && result.Data != null)
                 await authStore.SetJwtAsync(result.Data.Jwt);
@@ -53,7 +55,7 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient
                 .Add("endTime", endTime?.ToString("O"))
                 .Add("limit", limit?.ToString());
 
-            var response = await httpClient.GetAsync($"Klines{query}", ct);
+            using var response = await SendWithLocalhostFallbackAsync(HttpMethod.Get, $"Klines{query}", null, ct);
             return await ReadAsync<ApiResult<IEnumerable<ApiKline>>>(response, ct);
         }
 
@@ -108,16 +110,184 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient
             return await ReadAsync<ApiResultPaged<IEnumerable<ApiUserTrade>>>(response, ct);
         }
 
+        private async Task<HttpResponseMessage> SendWithLocalhostFallbackAsync(HttpMethod method, string relativePath, HttpContent? content, CancellationToken ct)
+        {
+            byte[]? payload = null;
+            if (content != null)
+            {
+                payload = await content.ReadAsByteArrayAsync(ct);
+            }
+
+            HttpResponseMessage? fallbackResponse = null;
+            Exception? lastException = null;
+
+            foreach (var uri in BuildCandidateUris(relativePath))
+            {
+                try
+                {
+                    using var request = new HttpRequestMessage(method, uri);
+                    if (payload != null)
+                    {
+                        request.Content = new ByteArrayContent(payload);
+                        if (content != null)
+                        {
+                            foreach (var header in content.Headers)
+                            {
+                                request.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                            }
+                        }
+                    }
+
+                    var response = await httpClient.SendAsync(request, ct);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        fallbackResponse?.Dispose();
+                        return response;
+                    }
+
+                    if (IsLikelyWrongEndpoint(response) && IsLocalhostUri(uri))
+                    {
+                        fallbackResponse?.Dispose();
+                        fallbackResponse = response;
+                        continue;
+                    }
+
+                    fallbackResponse?.Dispose();
+                    return response;
+                }
+                catch (HttpRequestException ex)
+                {
+                    lastException = ex;
+                }
+            }
+
+            if (fallbackResponse != null)
+            {
+                return fallbackResponse;
+            }
+
+            throw lastException ?? new HttpRequestException("No reachable localhost endpoint found.");
+        }
+
+        private IEnumerable<Uri> BuildCandidateUris(string relativePath)
+        {
+            var normalizedPath = relativePath.TrimStart('/');
+            var candidatePaths = new[] { normalizedPath, $"api/{normalizedPath}" };
+
+            var baseAddress = httpClient.BaseAddress;
+            if (baseAddress == null)
+            {
+                foreach (var path in candidatePaths)
+                {
+                    yield return new Uri(path, UriKind.Relative);
+                }
+                yield break;
+            }
+
+            foreach (var path in candidatePaths)
+            {
+                yield return new Uri(baseAddress, path);
+            }
+
+            if (!IsLocalhostUri(baseAddress))
+            {
+                yield break;
+            }
+
+            var candidates = new[]
+            {
+                // Runtime deployment (Start-Runtime.ps1): server on 7300/5300, UI on 7301. 7300 is
+                // HTTPS-only - "http://localhost:7300" doesn't have a listener at all, it's 5300 that
+                // carries the HTTP binding. This previously meant none of these candidates could ever
+                // reach the actual Runtime server, silently falling through to the UI host's 405s instead.
+                "https://localhost:7300/",
+                "http://localhost:5300/",
+                "https://localhost:7301/",
+                "https://localhost:7098/",
+                "http://localhost:5253/"
+            };
+
+            foreach (var candidate in candidates)
+            {
+                var root = new Uri(candidate);
+                if (root.Scheme == baseAddress.Scheme && root.Port == baseAddress.Port)
+                {
+                    continue;
+                }
+
+                foreach (var path in candidatePaths)
+                {
+                    yield return new Uri(root, path);
+                }
+            }
+        }
+
+        private static bool IsLikelyWrongEndpoint(HttpResponseMessage response)
+            => response.StatusCode == System.Net.HttpStatusCode.NotFound
+                || response.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed;
+
+        private static bool IsLocalhostUri(Uri uri)
+            => uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.Equals("127.0.0.1");
+
         private static async Task<T> ReadAsync<T>(HttpResponseMessage response, CancellationToken ct) where T : ApiResult, new()
         {
-            var result = await response.Content.ReadFromJsonAsync<T>(CryptoManagerJson.Options, ct);
-            if (result != null)
-                return result;
+            var content = response.Content == null
+                ? string.Empty
+                : await response.Content.ReadAsStringAsync(ct);
+
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                return new T
+                {
+                    Success = false,
+                    Errors =
+                    [
+                        new ApiError
+                        {
+                            Type = ErrorType.Unknown,
+                            Message = $"Empty response from server ({(int)response.StatusCode} {response.ReasonPhrase})."
+                        }
+                    ]
+                };
+            }
+
+            try
+            {
+                var result = JsonSerializer.Deserialize<T>(content, CryptoManagerJson.Options);
+                if (result != null)
+                {
+                    return result;
+                }
+            }
+            catch (JsonException ex)
+            {
+                var preview = content.Length > 400 ? content[..400] : content;
+                return new T
+                {
+                    Success = false,
+                    Errors =
+                    [
+                        new ApiError
+                        {
+                            Type = ErrorType.Unknown,
+                            Message = $"Invalid server response ({(int)response.StatusCode} {response.ReasonPhrase}): {ex.Message}. Body: {preview}"
+                        }
+                    ]
+                };
+            }
 
             return new T
             {
                 Success = false,
-                Errors = [new ApiError { Type = ErrorType.Unknown, Message = $"Unexpected empty response ({(int)response.StatusCode})" }]
+                Errors =
+                [
+                    new ApiError
+                    {
+                        Type = ErrorType.Unknown,
+                        Message = $"Unexpected response from server ({(int)response.StatusCode} {response.ReasonPhrase})."
+                    }
+                ]
             };
         }
 

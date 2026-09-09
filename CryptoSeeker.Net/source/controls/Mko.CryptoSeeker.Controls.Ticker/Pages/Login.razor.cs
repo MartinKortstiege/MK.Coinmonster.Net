@@ -8,10 +8,6 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
 
         protected override async Task OnInitializedAsync()
         {
-            // Silent-login path: a stored token (survives an app restart via SecureStorage) is enough to
-            // skip straight past the form - MainLayout's route guard already got us here only because no
-            // token was present when navigation started, so re-check in case one was just set (e.g. a
-            // background refresh completed while this page was loading).
             var jwt = await AuthStore.GetJwtAsync();
             if (!string.IsNullOrEmpty(jwt))
             {
@@ -33,6 +29,18 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                 }
 
                 NavigationManager.NavigateTo("/", replace: true);
+            }
+            catch (HttpRequestException ex)
+            {
+                errorMessage = $"Server not reachable: {ex.Message}";
+            }
+            catch (TaskCanceledException)
+            {
+                errorMessage = "Login timeout. Please try again.";
+            }
+            catch (Exception ex)
+            {
+                errorMessage = $"Login failed: {ex.Message}";
             }
             finally
             {

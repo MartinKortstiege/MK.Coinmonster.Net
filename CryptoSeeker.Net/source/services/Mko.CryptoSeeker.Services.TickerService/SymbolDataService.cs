@@ -1,4 +1,3 @@
-
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.DomainModel.Enums;
@@ -82,9 +81,9 @@ namespace Mko.CryptoSeeker.Services.TickerService
 
                 dataFull = await FillDataFromExchange(symbol, timeSpan, startDate, dataFull, exchange);
                 var firstElement = dataFull.LastOrDefault(x => x.OpenTime <= startDate);
-                var indexFirstElement = firstElement== null?0:Array.IndexOf(dataFull, firstElement);
+                var indexFirstElement = firstElement == null ? 0 : Array.IndexOf(dataFull, firstElement);
 
-                var data = indexFirstElement < 100?dataFull: dataFull.Skip(indexFirstElement-100).ToArray();
+                var data = indexFirstElement < 100 ? dataFull : dataFull.Skip(indexFirstElement - 100).ToArray();
                 var rsi7 = new RSI(14);
                 rsi7.Load(data);
                 var rsi7s = (rsi7.Calculate()).RSI.ToArray();
@@ -115,19 +114,50 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 var hama5s = hama5.Calculate();
                 var hama = new HAMA(1);
                 hama.Load(data);
-                var hamas = hama5.Calculate();
+                var hamas = hama.Calculate();
 
                 for (int i = 0; i < data.Length; i++)
                 {
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.BollingerBand_20_2, (object)new DomainModel.Indicators.BollingerBand(bols.UpperBand[i], bols.MidBand[i], bols.LowerBand[i], bols.BandWidth[i], bols.BPercent[i]));
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.MACD_12_26_9, (object)new DomainModel.Indicators.Macd(macds.Signal[i], macds.MACDLine[i], macds.MACDHistogram[i]));
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.RSI_7, rsi7s[i] == null ? null : rsi7s[i]);
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.RSI_14, rsi14s[i] == null ? null : rsi14s[i]);
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.DEMA_20, dema20s.Values[i]);
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.DEMA_50, dema50s.Values[i]);
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_20, new DomainModel.Indicators.Hama(hama20s.Open[i], hama20s.Close[i], hama20s.High[i], hama20s.Low[i]));
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_5, new DomainModel.Indicators.Hama(hama5s.Open[i], hama5s.Close[i], hama5s.High[i], hama5s.Low[i]));
-                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA, new DomainModel.Indicators.Hama(hamas.Open[i], hamas.Close[i], hamas.High[i], hamas.Low[i]));
+                    var upperBand = i < bols.UpperBand.Count ? bols.UpperBand[i] : null;
+                    var midBand = i < bols.MidBand.Count ? bols.MidBand[i] : null;
+                    var lowerBand = i < bols.LowerBand.Count ? bols.LowerBand[i] : null;
+                    var bandWidth = i < bols.BandWidth.Count ? bols.BandWidth[i] : null;
+                    var bPercent = i < bols.BPercent.Count ? bols.BPercent[i] : null;
+
+                    var macdSignal = i < macds.Signal.Count ? macds.Signal[i] : null;
+                    var macdTrend = i < macds.MACDLine.Count ? macds.MACDLine[i] : null;
+                    var macdHistogram = i < macds.MACDHistogram.Count ? macds.MACDHistogram[i] : null;
+
+                    var rsi7Value = i < rsi7s.Length ? rsi7s[i] : null;
+                    var rsi14Value = i < rsi14s.Length ? rsi14s[i] : null;
+
+                    var dema20Value = i < dema20s.Values.Count ? dema20s.Values[i] : null;
+                    var dema50Value = i < dema50s.Values.Count ? dema50s.Values[i] : null;
+
+                    var hama20Open = i < hama20s.Open.Count ? hama20s.Open[i] : null;
+                    var hama20Close = i < hama20s.Close.Count ? hama20s.Close[i] : null;
+                    var hama20High = i < hama20s.High.Count ? hama20s.High[i] : null;
+                    var hama20Low = i < hama20s.Low.Count ? hama20s.Low[i] : null;
+
+                    var hama5Open = i < hama5s.Open.Count ? hama5s.Open[i] : null;
+                    var hama5Close = i < hama5s.Close.Count ? hama5s.Close[i] : null;
+                    var hama5High = i < hama5s.High.Count ? hama5s.High[i] : null;
+                    var hama5Low = i < hama5s.Low.Count ? hama5s.Low[i] : null;
+
+                    var hamaOpen = i < hamas.Open.Count ? hamas.Open[i] : null;
+                    var hamaClose = i < hamas.Close.Count ? hamas.Close[i] : null;
+                    var hamaHigh = i < hamas.High.Count ? hamas.High[i] : null;
+                    var hamaLow = i < hamas.Low.Count ? hamas.Low[i] : null;
+
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.BollingerBand_20_2, (object)new DomainModel.Indicators.BollingerBand(upperBand, midBand, lowerBand, bandWidth, bPercent));
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.MACD_12_26_9, (object)new DomainModel.Indicators.Macd(macdSignal, macdTrend, macdHistogram));
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.RSI_7, rsi7Value == null ? null : rsi7Value);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.RSI_14, rsi14Value == null ? null : rsi14Value);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.DEMA_20, dema20Value);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.DEMA_50, dema50Value);
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_20, new DomainModel.Indicators.Hama(hama20Open, hama20Close, hama20High, hama20Low));
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA_5, new DomainModel.Indicators.Hama(hama5Open, hama5Close, hama5High, hama5Low));
+                    data[i].Indicators.UpsertValue(DomainModel.Enums.IndicatorTypeEnum.HAMA, new DomainModel.Indicators.Hama(hamaOpen, hamaClose, hamaHigh, hamaLow));
                 }
 
                 var checksRsi = new ChecksRsi();
@@ -137,18 +167,17 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 checksMacd.Load(data);
                 var resultsMacd = checksMacd.Calculate();
 
-
                 for (int i = 0; i < data.Length; i++)
                 {
 
-                    if (resultsRsi != null && resultsRsi[i] != null && resultsRsi[i].Checks != null)
+                    if (resultsRsi != null && i < resultsRsi.Length && resultsRsi[i] != null && resultsRsi[i].Checks != null)
                     {
                         foreach (var r in resultsRsi[i].Checks)
                         {
                             data[i].CheckValues.UpsertValue(r.Key, r.Value);
                         }
                     }
-                    if (resultsMacd != null && resultsMacd[i] != null && resultsMacd[i].Checks != null)
+                    if (resultsMacd != null && i < resultsMacd.Length && resultsMacd[i] != null && resultsMacd[i].Checks != null)
                     {
                         foreach (var r in resultsMacd[i].Checks)
                         {
@@ -167,7 +196,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
             }
             catch (Exception ex)
             {
-                throw new Exception($"Error Symbol: {symbol} Interval: {timeSpan.GetTimeSpanString()}");
+                throw new Exception($"Error Symbol: {symbol} Interval: {timeSpan.GetTimeSpanString()} | {ex.Message}", ex);
             }
         }
 
@@ -180,7 +209,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
                 return data ?? [];
 
             var minDate = startDate;
-            if (data != null && data.Length >= 0 )
+            if (data != null && data.Length > 0)
             {
                 minDate = data.Min(x => x.OpenTime);
             }
@@ -192,7 +221,7 @@ namespace Mko.CryptoSeeker.Services.TickerService
             var symbolId = SymbolIdMapper.ToSymbolId(symbol.ToUpper(), exchange);
             var interval = timeSpan.GetTimeSpanString();
 
-            if (data == null || data.Length == 0 )
+            if (data == null || data.Length == 0)
             {
                 var response = await apiClient.GetKlinesAsync(symbolId, interval, startDate);
                 if (!response.Success || response.Data == null)

@@ -30,7 +30,7 @@ namespace Mko.CryptoSeeker.DomainModel
         /// Base URL of the CryptoManager server that now backs all exchange/market-data access (see the
         /// CryptoSeeker/CryptoManager integration feature).
         /// </summary>
-        public string ServerUrl { get; set; } = "https://localhost:7098";
+        public string ServerUrl { get; set; } = "https://localhost:7300";
 
         /// <summary>
         /// If true, the app will run in offline mode. Default is false.
@@ -72,6 +72,12 @@ namespace Mko.CryptoSeeker.DomainModel
                     {
                         data.DataPath = data.DataPath.Replace("%AppData%", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
                     }
+
+                    if (string.IsNullOrWhiteSpace(data.ServerUrl))
+                    {
+                        data.ServerUrl = "https://localhost:7300";
+                    }
+
                     Debug.WriteLine($"Data Path: {data.DataPath}");
                     return data;
                 }
