@@ -1,0 +1,17 @@
+@page "/markets"
+@page "/markets/{SymbolId}"
+@using CryptoManager.Net.Charts
+@using CryptoManager.Net.Charts.Abstractions
+@inject IChartDataProvider ChartDataProvider
+@inject IWatchlistProvider WatchlistProvider
+
+<PageTitle>Markets</PageTitle>
+
+<div class="trading-chart-host" style="height:calc(100vh - 160px);">
+	<TradingChartPage DataProvider="ChartDataProvider" WatchlistProvider="WatchlistProvider" InitialSymbol="@SymbolId" />
+</div>
+
+@code {
+	[Parameter]
+	public string? SymbolId { get; set; }
+}

@@ -1,0 +1,10 @@
+/* Scoped (Blazor CSS isolation) - forces this page's own box to take the full width/height available and
+   sit at the start of the cross axis regardless of the surrounding MudContainer/layout defaults. See
+   CryptoSeeker.Net's Chart.razor.css for the same fix on the other host of TradingChartPage. */
+.trading-chart-host {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1 1 auto !important;
+    align-self: stretch !important;
+    justify-self: stretch !important;
+}

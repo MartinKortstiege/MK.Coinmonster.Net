@@ -235,7 +235,7 @@
     bool FullWidth()
     {
         var path = new Uri(NavigationManager.Uri).AbsolutePath;
-        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/"
+        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path.StartsWith("/markets") || path == "/"
             || path.EndsWith("/positions", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/copytrading/", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/dashboard", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/futures/", StringComparison.OrdinalIgnoreCase);
     }

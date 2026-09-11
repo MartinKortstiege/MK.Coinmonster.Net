@@ -12,6 +12,7 @@
        of its own "Futures" group (which had no other children left after Trading/QuickView were hidden) to
        a plain top-level link, first in the menu. *@
     <MudNavLink Href="/futures/dashboard" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">Dashboard</MudNavLink>
+    <MudNavLink Href="/markets" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.CandlestickChart">Markets</MudNavLink>
     @* MudNavGroup has no Href - its whole header is only ever an expand/collapse toggle, with no way to
        also make it a link. The dashboard now lives at the group's own root ("/copytrading"), so the header
        needs to navigate there directly (explicit ask) while still expanding/collapsing the per-group list -
