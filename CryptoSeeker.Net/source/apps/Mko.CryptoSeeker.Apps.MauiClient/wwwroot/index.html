@@ -13,7 +13,14 @@
     <!--<link rel="stylesheet" href="_content/Radzen.Blazor/css/dark-base.css">-->
     <!--<link rel="stylesheet" href="css/material3-dark-base.css">-->
     <link rel="stylesheet" href="css/bootstrap/bootstrap.min.css" />
+    <!-- MudBlazor - only used by the new shared TradingChartPage (CryptoManager.Net.Charts, route /chart) -
+         matches CryptoManager.Net.UI's own index.html. -->
+    <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
     <script src="_content/Radzen.Blazor/Radzen.Blazor.js"></script>
+    <!-- ChartV4 POC (LightweightCharts.Blazor) - unlike Blazor-ApexCharts, this library doesn't auto-inject
+         its JS via a lib.module.js convention; it needs these included manually per its own README. -->
+    <script src="_content/LightweightCharts.Blazor/lightweight-charts.scripts.js"></script>
+    <script src="_content/LightweightCharts.Blazor/lightweight-charts.standalone.js"></script>
     <script type="text/javascript">
         window.getDimensionsX = function () {
             return {
@@ -82,6 +89,7 @@
     </div>
 
     <script src="_framework/blazor.webview.js" autostart="false"></script>
+    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
 
 </body>
 

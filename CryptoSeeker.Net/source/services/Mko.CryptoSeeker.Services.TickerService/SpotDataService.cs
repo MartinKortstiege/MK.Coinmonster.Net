@@ -333,16 +333,21 @@ namespace Mko.CryptoSeeker.Services.TickerService
         /// <param name="symbol">The trading symbol for which to subscribe to ticker updates (e.g., "BTCUSDT").</param>
         /// <param name="callback">An <see cref="Action{T}"/> to be invoked when a new ticker update is received.</param>
         /// <param name="exchange">The specific exchange from which to receive ticker updates.</param>
-        /// <returns>A <see cref="Task"/> that represents the asynchronous operation, containing a <see cref="List{T}"/> of <see cref="IMiniTick"/> objects representing initial or historical ticker data.</returns>
-        public async Task<List<IMiniTick>> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None)
+        /// <returns>A <see cref="Task"/> that represents the asynchronous operation, containing an <see cref="IDisposable"/> handle - dispose it to unsubscribe.</returns>
+        public async Task<IDisposable> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None)
         {
             if (IsOfflineMode)
-                return [];
+                return NoopSubscription.Instance;
 
             var resolvedExchange = exchange == ExchangeEnum.None ? ExchangeEnum.Binance : exchange;
             var symbolId = SymbolIdMapper.ToSymbolId(symbol, resolvedExchange);
-            await _webSocketClient.SubscribeTickerAsync(symbolId, ticker => callback(MapMiniTick(ticker, symbol, resolvedExchange)));
-            return [];
+            return await _webSocketClient.SubscribeTickerAsync(symbolId, ticker => callback(MapMiniTick(ticker, symbol, resolvedExchange)));
+        }
+
+        private sealed class NoopSubscription : IDisposable
+        {
+            public static readonly NoopSubscription Instance = new();
+            public void Dispose() { }
         }
 
         private static MiniTick MapMiniTick(ApiTicker t, string symbol, ExchangeEnum exchange) => new()

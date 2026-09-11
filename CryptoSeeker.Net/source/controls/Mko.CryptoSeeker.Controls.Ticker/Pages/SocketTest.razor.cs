@@ -1,5 +1,3 @@
-using CryptoExchange.Net.Objects.Sockets;
-using CryptoExchange.Net.Objects;
 using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.DomainModel;
 using System.Collections.Concurrent;
@@ -14,7 +12,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
     public partial class SocketTest
     {
         private ConcurrentDictionary<string, decimal> _prices = new ConcurrentDictionary<string, decimal>();
-        private UpdateSubscription[] _subs = Array.Empty<UpdateSubscription>();
+        private IDisposable[] _subs = Array.Empty<IDisposable>();
 
     /// <summary>
     /// Initializes the component asynchronously by subscribing to ticker updates from various cryptocurrency exchanges.
@@ -23,7 +21,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
         protected override async Task OnInitializedAsync()
         {
-            var tasks = new Task<List<IMiniTick>>[]
+            var tasks = new Task<IDisposable>[]
             {
                 SpotData.SubscribeTickerUpdates("BTCUSDT", data => UpdateData("Binance", data.LastPrice), ExchangeEnum.Binance),
                 SpotData.SubscribeTickerUpdates("BTCUSDT", data => UpdateData("Bitget", data.LastPrice), ExchangeEnum.Bitget),
@@ -31,8 +29,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
                 SpotData.SubscribeTickerUpdates("BTCUSDT", data => UpdateData("OKX", data.LastPrice), ExchangeEnum.OKX)
             };
 
-            var results = await Task.WhenAll(tasks);
-            //_subs = results.SelectMany(x => x).ToArray();
+            _subs = await Task.WhenAll(tasks);
         }
 
         private void UpdateData(string exchange, decimal price)
@@ -48,7 +45,7 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
         public void Dispose()
         {
             foreach (var sub in _subs)
-                _ = sub.CloseAsync();
+                sub.Dispose();
         }
     }
 

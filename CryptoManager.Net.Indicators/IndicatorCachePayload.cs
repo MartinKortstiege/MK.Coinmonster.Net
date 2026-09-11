@@ -1,4 +1,4 @@
-namespace CoinMonsterMaui.Net.Indicators
+namespace CryptoManager.Net.Indicators
 {
     /// <summary>
     /// Everything IndicatorMath/IndicatorChecks can compute for one (symbol, interval)'s currently cached

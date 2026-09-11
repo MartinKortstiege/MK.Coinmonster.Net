@@ -12,3 +12,9 @@
 @using Mko.CryptoSeeker.Contracts;
 @using Radzen
 @using Radzen.Blazor
+@* MudBlazor is deliberately NOT globally @using'd here - MudBlazor.AlignItems/Orientation collide with
+   Radzen's own same-named enums, which every existing Radzen page already uses unqualified. Only
+   Chart.razor (which hosts TradingChartPage) and MainLayout.razor (root MudBlazor providers) reference
+   MudBlazor types, each scoped locally - see those files. *@
+@using CryptoManager.Net.Charts
+@using CryptoManager.Net.Charts.Abstractions

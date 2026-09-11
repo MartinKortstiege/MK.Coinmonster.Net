@@ -17,9 +17,17 @@
 
   <ItemGroup>
     <PackageReference Include="Blazor-ApexCharts" Version="6.0.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.0" />
+    <!-- ChartV4 POC: evaluating this as a possible ApexCharts replacement - TradingView's own open-source
+         chart library, wrapped for Blazor. Native multi-pane support (ISeriesApi.MoveToPane) and
+         cross-chart timescale/crosshair sync (VisibleLogicalRangeChanged/CrosshairMoved) replace the
+         Chart.Id/Group + JS-force workarounds ChartV2/V3 needed for ApexCharts. -->
+    <PackageReference Include="LightweightCharts.Blazor" Version="5.2.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.10" />
     <PackageReference Include="Microsoft.Extensions.Localization" Version="10.0.0" />
     <PackageReference Include="Radzen.Blazor" Version="6.5.2" />
+    <!-- Only for the new TradingChartPage (CryptoManager.Net.Charts) - matches CryptoManager.Net.UI's own
+         UI component library. Existing Radzen pages (ChartV2/V3/V4 etc.) are untouched. -->
+    <PackageReference Include="MudBlazor" Version="8.14.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -32,6 +40,7 @@
     <ProjectReference Include="..\..\extensions\Mko.CryptoSeeker.Extensions\Mko.CryptoSeeker.Extensions.csproj" />
     <ProjectReference Include="..\..\external\NetTrader.Indicator-master\NetTrader.Indicator\NetTrader.Indicator.csproj" />
     <ProjectReference Include="..\..\services\Mko.CryptoSeeker.Services.TickerService\Mko.CryptoSeeker.Services.TickerService.csproj" />
+    <ProjectReference Include="..\..\..\..\CryptoManager.Net.Charts\CryptoManager.Net.Charts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

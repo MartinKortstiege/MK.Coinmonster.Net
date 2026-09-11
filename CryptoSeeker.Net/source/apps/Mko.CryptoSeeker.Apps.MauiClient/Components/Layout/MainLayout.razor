@@ -1,5 +1,16 @@
 ﻿@inherits LayoutComponentBase
+@using CryptoManager.Net.Charts.Theme
 <RadzenComponents />
+
+@* MudBlazor root providers - only the new TradingChartPage (route /chart) uses MudBlazor components;
+   existing Radzen pages are unaffected by having these mounted alongside RadzenComponents. Dark theme
+   matches CryptoManager.Net.UI's own MainLayout.razor (shared via CryptoManager.Net.Charts.Theme.AppTheme).
+   Fully-qualified (no "@using MudBlazor" here) because MudBlazor.AlignItems/Orientation would otherwise
+   collide with the bare Radzen.AlignItems/Orientation usages already in this file below. *@
+<MudBlazor.MudThemeProvider Theme="AppTheme.Dark" IsDarkMode="true" />
+<MudBlazor.MudPopoverProvider />
+<MudBlazor.MudDialogProvider />
+<MudBlazor.MudSnackbarProvider />
 
 <RadzenLayout Style="grid-template-columns: 1fr auto; grid-template-areas: 'rz-header rz-header' 'rz-body rz-sidebar'">
     <RadzenHeader>

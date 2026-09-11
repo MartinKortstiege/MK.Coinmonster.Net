@@ -1,4 +1,5 @@
 using ApexCharts;
+using CryptoManager.Net.Charts.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Mko.CryptoSeeker.Apps.MauiClient.Auth;
@@ -6,11 +7,13 @@ using Mko.Cryptoseeker.Contracts;
 using Mko.Cryptoseeker.Services.RepositoryService;
 using Mko.CryptoSeeker.Contracts;
 using Mko.CryptoSeeker.Controls.Ticker.Pages;
+using Mko.CryptoSeeker.Controls.Ticker.Services.ChartAdapters;
 using Mko.CryptoSeeker.DomainModel;
 using Mko.CryptoSeeker.Services.CryptoManagerClient;
 using Mko.CryptoSeeker.Services.CryptoManagerClient.Auth;
 using Mko.CryptoSeeker.Services.CryptoManagerClient.Internal;
 using Mko.CryptoSeeker.Services.TickerService;
+using MudBlazor.Services;
 using Radzen;
 
 /// <summary>
@@ -47,6 +50,7 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
             builder.Logging.AddDebug();
 #endif
             builder.Services.AddRadzenComponents();
+            builder.Services.AddMudServices();
 
             builder.Services.AddSingleton(appConfig);
 
@@ -64,6 +68,14 @@ namespace Mko.CryptoSeeker.Apps.MauiClient
             builder.Services.AddTransient<ISymbolDataService, SymbolDataService>();
             builder.Services.AddSingleton<IRepositoryService, RepositoryService>();
             builder.Services.AddSingleton<IBackTestService, BackTestService>();
+
+            // TradingChartPage (CryptoManager.Net.Charts, shared with CryptoManager.Net.UI) - full
+            // functionality here (candles+indicators+checks+Heikin-Ashi+live), unlike CryptoManager.Net.UI
+            // which only registers IChartDataProvider/IWatchlistProvider (no indicator pipeline there yet).
+            builder.Services.AddTransient<IChartDataProvider, SeekerChartDataProvider>();
+            builder.Services.AddTransient<IIndicatorDataProvider, SeekerIndicatorDataProvider>();
+            builder.Services.AddTransient<IWatchlistProvider, SeekerWatchlistProvider>();
+
             builder.Services.AddLocalization();
             return builder.Build();
         }

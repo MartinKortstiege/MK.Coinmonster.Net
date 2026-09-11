@@ -1,16 +1,21 @@
 using CryptoManager.Net.Charts.Abstractions;
 
-namespace CoinMonsterMaui.Net.Indicators
+namespace CryptoManager.Net.Indicators
 {
     /// <summary>
-    /// Standalone DEMA/RSI/MACD/Heikin-Ashi math, hand-written for this app rather than referencing
+    /// Standalone DEMA/RSI/MACD/Heikin-Ashi math, hand-written for CoinMonsterMaui.Net rather than referencing
     /// CryptoSeeker.Net's vendored NetTrader.Indicator library - that library's project file has a hard
     /// ProjectReference on Mko.CryptoSeeker.DomainModel (only needed for one convenience overload,
-    /// Load(Candle[])), which would drag CryptoSeeker's whole domain model into this app's dependency graph
-    /// for no functional reason. The formulas themselves are standard (Wilder RSI, EMA-based MACD/DEMA,
-    /// unsmoothed Heikin-Ashi) and match what SymbolDataService.cs computes via NetTrader.Indicator.
+    /// Load(Candle[])), which would drag CryptoSeeker's whole domain model into this dependency graph for no
+    /// functional reason. The formulas themselves are standard (Wilder RSI, EMA-based MACD/DEMA, unsmoothed
+    /// Heikin-Ashi) and match what SymbolDataService.cs computes via NetTrader.Indicator.
     /// Operates on doubles (not decimal) - indicators are inherently approximate/statistical, matching how
     /// NetTrader.Indicator itself works.
+    ///
+    /// Originally lived inside CoinMonsterMaui.Net itself; moved into this standalone library (referencing
+    /// only CryptoManager.Net.Charts for <see cref="ChartCandle"/>, nothing MAUI/host-specific) so a second
+    /// host - the Blazor WASM CryptoManager.Net.UI app, and later CryptoManager.Net's own server - can
+    /// compute the exact same indicators client-side instead of reimplementing this math.
     /// </summary>
     public static class IndicatorMath
     {

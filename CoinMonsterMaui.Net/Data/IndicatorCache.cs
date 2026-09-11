@@ -1,5 +1,5 @@
 using System.Text.Json;
-using CoinMonsterMaui.Net.Indicators;
+using CryptoManager.Net.Indicators;
 using Microsoft.Data.Sqlite;
 
 namespace CoinMonsterMaui.Net.Data

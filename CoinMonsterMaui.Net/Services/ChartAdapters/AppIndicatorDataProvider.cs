@@ -1,5 +1,5 @@
 using CoinMonsterMaui.Net.Data;
-using CoinMonsterMaui.Net.Indicators;
+using CryptoManager.Net.Indicators;
 using CoinMonsterMaui.Net.Models;
 using CoinMonsterMaui.Net.Services.Rest;
 using CryptoManager.Net.Charts.Abstractions;

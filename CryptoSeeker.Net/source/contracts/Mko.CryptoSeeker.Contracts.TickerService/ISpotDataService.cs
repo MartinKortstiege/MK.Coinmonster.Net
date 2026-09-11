@@ -52,8 +52,8 @@ namespace Mko.CryptoSeeker.Contracts
         /// <param name="symbol">The trading pair symbol (e.g., "BTC/USDT").</param>
         /// <param name="callback">An <see cref="Action{T}"/> to be invoked with each new <see cref="IMiniTick"/> update.</param>
         /// <param name="exchange">Optional. The exchange for which to subscribe to updates. If <see cref="ExchangeEnum.None"/>, a default exchange may be used.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation, which upon successful subscription returns an initial <see cref="List{T}"/> of <see cref="IMiniTick"/> data or an empty list.</returns>
-        Task<List<IMiniTick>> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None);
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation, which upon successful subscription returns an <see cref="IDisposable"/> handle - dispose it to unsubscribe (e.g. when the caller switches symbols or is torn down).</returns>
+        Task<IDisposable> SubscribeTickerUpdates(string symbol, Action<IMiniTick> callback, ExchangeEnum exchange = ExchangeEnum.None);
 
         
     }

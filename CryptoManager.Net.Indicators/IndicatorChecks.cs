@@ -1,4 +1,4 @@
-namespace CoinMonsterMaui.Net.Indicators
+namespace CryptoManager.Net.Indicators
 {
     /// <summary>
     /// Ported from CryptoSeeker.Net's ChecksRsi.cs/ChecksMacd.cs (Mko.CryptoSeeker.Services.TickerService) -

@@ -99,14 +99,10 @@ namespace Mko.CryptoSeeker.Services.TickerService
                     return selectValues(calculator.Calculate());
                 }
 
-                // NOTE: RSI_7/RSI_14 here preserve a pre-existing quirk - the value stored under RSI_7 is
-                // actually computed with period 14, and RSI_14 with period 7 (the enum names and the periods
-                // passed to `new RSI(...)` have always been swapped). Left as-is since this is a refactor,
-                // not a behavior change; worth its own separate fix/decision.
                 var simpleIndicators = new (IndicatorTypeEnum Key, List<double?> Values)[]
                 {
-                    (IndicatorTypeEnum.RSI_7, Compute(new RSI(14), s => s.RSI)),
-                    (IndicatorTypeEnum.RSI_14, Compute(new RSI(7), s => s.RSI)),
+                    (IndicatorTypeEnum.RSI_7, Compute(new RSI(7), s => s.RSI)),
+                    (IndicatorTypeEnum.RSI_14, Compute(new RSI(14), s => s.RSI)),
                     (IndicatorTypeEnum.DEMA_20, Compute(new DEMA(20), s => s.Values)),
                     (IndicatorTypeEnum.DEMA_50, Compute(new DEMA(50), s => s.Values)),
                     (IndicatorTypeEnum.VWAP_Day, Compute(new PeriodicVwap(VwapResetPeriod.Day), s => s.Values)),

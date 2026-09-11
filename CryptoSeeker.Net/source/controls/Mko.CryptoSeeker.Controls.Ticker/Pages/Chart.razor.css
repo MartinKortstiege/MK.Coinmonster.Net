@@ -1,0 +1,12 @@
+/* Scoped (Blazor CSS isolation) so it can't leak to other Radzen pages. Forces this page's own box to take
+   the full width/height available and sit at the start of the cross axis, regardless of whatever
+   align-items/justify-content the surrounding RadzenLayout/RadzenRow flex chrome defaults to - repeated
+   layout reports (chart squeezed to ~1/3 width, watchlist vertically centered) suggest something upstream
+   in that shell was overriding a plain unscoped width/height, so !important here is intentional. */
+.trading-chart-host {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1 1 auto !important;
+    align-self: stretch !important;
+    justify-self: stretch !important;
+}
