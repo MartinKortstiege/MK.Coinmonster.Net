@@ -1,0 +1,68 @@
+@* display:flex + flex-wrap (rather than MudStack's non-wrapping row) so that when the toolbar is too
+   narrow for every control (search + intervals + menus), it wraps onto the next line instead of
+   overflowing off-screen - and search+intervals are grouped in their own inner flex so they always stay
+   adjacent and left-aligned as a unit, immediately next to each other, regardless of what wraps. *@
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:flex-start;padding:8px;background:var(--mud-palette-surface);">
+	<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+		<MudAutocomplete T="string"
+						  Value="@SelectedSymbol"
+						  ValueChanged="OnSymbolChanged"
+						  SearchFunc="SearchSymbols"
+						  ToStringFunc="@DisplayNameFor"
+						  Placeholder="Symbol suchen..."
+						  Dense="true"
+						  Clearable="true"
+						  Style="width:200px;"
+						  Adornment="Adornment.Start"
+						  AdornmentIcon="@Icons.Material.Filled.Search" />
+
+		<MudButtonGroup Variant="Variant.Text" Size="Size.Small" OverrideStyles="false">
+			@foreach (var interval in Intervals)
+			{
+				<MudButton Color="@(interval == SelectedInterval ? Color.Primary : Color.Default)"
+						   OnClick="@(() => OnIntervalChanged(interval))"
+						   Style="min-width:0;padding:0 8px;">
+					@IntervalLabel(interval)
+				</MudButton>
+			}
+		</MudButtonGroup>
+	</div>
+
+	<MudMenu Label="@ChartTypeLabel(Settings.ChartType)" Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.CandlestickChart">
+		<MudMenuItem OnClick="@(() => SetChartType(ChartDisplayType.Candlestick))">Candles</MudMenuItem>
+		<MudMenuItem OnClick="@(() => SetChartType(ChartDisplayType.Line))">Line</MudMenuItem>
+		@if (HeikinAshiAvailable)
+		{
+			<MudMenuItem OnClick="@(() => SetChartType(ChartDisplayType.HeikinAshi))">Heikin-Ashi</MudMenuItem>
+		}
+	</MudMenu>
+
+	@* Data-driven: each entry comes from whatever IIndicatorDataProvider actually returned (see
+	   TradingChartPage.RegisterIndicatorEntry), grouped into a submenu per indicator family so e.g. "RSI 7"
+	   and "RSI 14" can be shown/hidden independently instead of one shared "RSI" switch. *@
+	<MudMenu Label="Indikatoren" Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.ShowChart">
+		@foreach (var group in IndicatorGroups())
+		{
+			<MudMenu Label="@group.Key">
+				@foreach (var entry in group)
+				{
+					<MudMenuItem>
+						<MudCheckBox T="bool" Value="Settings.IsSeriesVisible(entry.Key)" ValueChanged="@(v => ToggleIndicator(entry.Key, v))" Label="@entry.DisplayName" Dense="true" />
+					</MudMenuItem>
+				}
+			</MudMenu>
+		}
+	</MudMenu>
+
+	@* Layout-level settings, as opposed to "Indikatoren"'s per-series show/hide - a separate menu so the
+	   two concerns (which data is shown vs. how it's presented) don't get mixed into one long list. *@
+	<MudMenu Icon="@Icons.Material.Filled.Settings" Variant="Variant.Text" Size="Size.Small">
+		<MudMenuItem>
+			<MudCheckBox T="bool" Value="Settings.ShowIndicatorLabels" ValueChanged="@(v => SetFlag(v, x => x.ShowIndicatorLabels = v))" Label="Linien-Beschriftungen anzeigen" Dense="true" />
+		</MudMenuItem>
+	</MudMenu>
+
+	<MudTooltip Text="Kerzen ab der ersten sichtbaren Candle neu laden">
+		<MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="OnRefreshClicked" Disabled="Refreshing" />
+	</MudTooltip>
+</div>

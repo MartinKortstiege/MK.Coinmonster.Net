@@ -1,0 +1,416 @@
+using CryptoManager.Net.Charts.Abstractions;
+
+namespace CoinMonsterMaui.Net.Indicators
+{
+    /// <summary>
+    /// Standalone DEMA/RSI/MACD/Heikin-Ashi math, hand-written for this app rather than referencing
+    /// CryptoSeeker.Net's vendored NetTrader.Indicator library - that library's project file has a hard
+    /// ProjectReference on Mko.CryptoSeeker.DomainModel (only needed for one convenience overload,
+    /// Load(Candle[])), which would drag CryptoSeeker's whole domain model into this app's dependency graph
+    /// for no functional reason. The formulas themselves are standard (Wilder RSI, EMA-based MACD/DEMA,
+    /// unsmoothed Heikin-Ashi) and match what SymbolDataService.cs computes via NetTrader.Indicator.
+    /// Operates on doubles (not decimal) - indicators are inherently approximate/statistical, matching how
+    /// NetTrader.Indicator itself works.
+    /// </summary>
+    public static class IndicatorMath
+    {
+        /// <summary>
+        /// Exponential moving average over a (possibly already-nullable, e.g. chained on top of another
+        /// indicator's output) series. Seeds at the first point where <paramref name="period"/> consecutive
+        /// non-null values are available (a simple average of that window), then continues the standard EMA
+        /// recurrence from there - every index before the seed is null, matching a normal EMA's warm-up gap.
+        /// </summary>
+        public static double?[] Ema(IReadOnlyList<double?> source, int period)
+        {
+            var result = new double?[source.Count];
+            var multiplier = 2.0 / (period + 1);
+
+            var consecutive = 0;
+            var seedIndex = -1;
+            for (var i = 0; i < source.Count; i++)
+            {
+                if (source[i].HasValue)
+                {
+                    consecutive++;
+                    if (consecutive == period)
+                    {
+                        seedIndex = i;
+                        break;
+                    }
+                }
+                else
+                {
+                    consecutive = 0;
+                }
+            }
+
+            if (seedIndex == -1)
+            {
+                return result;
+            }
+
+            var sum = 0.0;
+            for (var i = seedIndex - period + 1; i <= seedIndex; i++)
+            {
+                sum += source[i]!.Value;
+            }
+
+            var ema = sum / period;
+            result[seedIndex] = ema;
+
+            for (var i = seedIndex + 1; i < source.Count; i++)
+            {
+                if (!source[i].HasValue)
+                {
+                    continue;
+                }
+
+                ema = (source[i]!.Value - ema) * multiplier + ema;
+                result[i] = ema;
+            }
+
+            return result;
+        }
+
+        public static double?[] Ema(IReadOnlyList<double> source, int period) =>
+            Ema(source.Select(x => (double?)x).ToArray(), period);
+
+        /// <summary>DEMA = 2*EMA - EMA(EMA) - reduces the lag of a plain EMA.</summary>
+        public static double?[] Dema(IReadOnlyList<double> closes, int period)
+        {
+            var ema1 = Ema(closes, period);
+            var ema2 = Ema(ema1, period);
+
+            var result = new double?[closes.Count];
+            for (var i = 0; i < closes.Count; i++)
+            {
+                if (ema1[i].HasValue && ema2[i].HasValue)
+                {
+                    result[i] = 2 * ema1[i]!.Value - ema2[i]!.Value;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>Wilder-smoothed RSI - first <paramref name="period"/> entries are null (no seed yet).</summary>
+        public static double?[] Rsi(IReadOnlyList<double> closes, int period)
+        {
+            var result = new double?[closes.Count];
+            if (closes.Count <= period)
+            {
+                return result;
+            }
+
+            var gainSum = 0.0;
+            var lossSum = 0.0;
+            for (var i = 1; i <= period; i++)
+            {
+                var change = closes[i] - closes[i - 1];
+                if (change > 0)
+                {
+                    gainSum += change;
+                }
+                else
+                {
+                    lossSum -= change;
+                }
+            }
+
+            var avgGain = gainSum / period;
+            var avgLoss = lossSum / period;
+            result[period] = ToRsi(avgGain, avgLoss);
+
+            for (var i = period + 1; i < closes.Count; i++)
+            {
+                var change = closes[i] - closes[i - 1];
+                var gain = change > 0 ? change : 0;
+                var loss = change < 0 ? -change : 0;
+                avgGain = (avgGain * (period - 1) + gain) / period;
+                avgLoss = (avgLoss * (period - 1) + loss) / period;
+                result[i] = ToRsi(avgGain, avgLoss);
+            }
+
+            return result;
+        }
+
+        private static double ToRsi(double avgGain, double avgLoss)
+        {
+            if (avgLoss == 0)
+            {
+                return 100;
+            }
+
+            var rs = avgGain / avgLoss;
+            return 100 - 100 / (1 + rs);
+        }
+
+        /// <summary>Standard MACD(12,26,9): Line = fastEMA-slowEMA, Signal = EMA(Line), Histogram = Line-Signal.</summary>
+        public static (double?[] Line, double?[] Signal, double?[] Histogram) Macd(IReadOnlyList<double> closes, int fast = 12, int slow = 26, int signal = 9)
+        {
+            var fastEma = Ema(closes, fast);
+            var slowEma = Ema(closes, slow);
+
+            var line = new double?[closes.Count];
+            for (var i = 0; i < closes.Count; i++)
+            {
+                if (fastEma[i].HasValue && slowEma[i].HasValue)
+                {
+                    line[i] = fastEma[i]!.Value - slowEma[i]!.Value;
+                }
+            }
+
+            var signalLine = Ema(line, signal);
+
+            var histogram = new double?[closes.Count];
+            for (var i = 0; i < closes.Count; i++)
+            {
+                if (line[i].HasValue && signalLine[i].HasValue)
+                {
+                    histogram[i] = line[i]!.Value - signalLine[i]!.Value;
+                }
+            }
+
+            return (line, signalLine, histogram);
+        }
+
+        public enum VwapResetPeriod
+        {
+            Day,
+            Week,
+            Month
+        }
+
+        /// <summary>
+        /// Cumulative typical-price VWAP, restarting the sum at each index in <paramref name="anchorIndices"/>
+        /// (running to just before the next anchor, or to the end of the data for the last one). Ported from
+        /// NetTrader.Indicator's VwapMath.FillSegments/FillSegment - shared by every VWAP variant below, which
+        /// only differ in how they pick anchor points. <paramref name="firstSegmentBaseline"/> seeds the very
+        /// first segment's running sums (see PeriodicVwap's own doc comment on why that's needed) - every
+        /// other segment always starts fresh at zero since its anchor IS the true reset point.
+        /// </summary>
+        private static double?[] FillVwapSegments(IReadOnlyList<ChartCandle> candles, IReadOnlyList<int> anchorIndices, (double PriceVolume, double Volume)? firstSegmentBaseline = null)
+        {
+            var result = new double?[candles.Count];
+            for (var a = 0; a < anchorIndices.Count; a++)
+            {
+                var segmentStart = anchorIndices[a];
+                var segmentEnd = a + 1 < anchorIndices.Count ? anchorIndices[a + 1] - 1 : candles.Count - 1;
+
+                var cumulativePriceVolume = 0.0;
+                var cumulativeVolume = 0.0;
+                if (a == 0 && firstSegmentBaseline is { } baseline)
+                {
+                    cumulativePriceVolume = baseline.PriceVolume;
+                    cumulativeVolume = baseline.Volume;
+                }
+
+                for (var i = segmentStart; i <= segmentEnd; i++)
+                {
+                    var c = candles[i];
+                    var typicalPrice = ((double)c.High + (double)c.Low + (double)c.Close) / 3.0;
+                    var volume = (double)c.Volume;
+                    cumulativePriceVolume += typicalPrice * volume;
+                    cumulativeVolume += volume;
+                    result[i] = cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : null;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// VWAP restarting its cumulative sum at the first candle of each UTC calendar day / Monday-start
+        /// week / calendar month - a true session VWAP, not a rolling window.
+        /// </summary>
+        /// <param name="firstSegmentBaseline">
+        /// A pre-computed (sum of typicalPrice*volume, sum of volume) covering the gap between the period's
+        /// real start and <paramref name="candles"/>' own first entry, when the caller's loaded window
+        /// doesn't reach back that far - which is the common case for "Month"/"Week" at a fine display
+        /// interval (candles is whatever the chart currently has loaded, e.g. ~400 1-minute candles = a few
+        /// hours, nowhere near a full month). Without this, index 0 of whatever window happens to be loaded
+        /// is silently treated as the period's start, computing "VWAP since the window began" while still
+        /// labeled "VWAP Month" - reported live as VWAP Month showing a wildly wrong value (drawn well below
+        /// the real price) right after switching from a coarse interval (15m, whose wider window happened to
+        /// reach the true month start) to a fine one (1m, whose narrow window doesn't). Omit this (or pass
+        /// null) when the window already covers the whole period.
+        /// </param>
+        public static double?[] PeriodicVwap(IReadOnlyList<ChartCandle> candles, VwapResetPeriod period, (double PriceVolume, double Volume)? firstSegmentBaseline = null)
+        {
+            if (candles.Count == 0)
+            {
+                return [];
+            }
+
+            var periodStarts = new List<int> { 0 };
+            for (var i = 1; i < candles.Count; i++)
+            {
+                if (IsNewVwapPeriod(candles[i - 1].OpenTime, candles[i].OpenTime, period))
+                {
+                    periodStarts.Add(i);
+                }
+            }
+
+            return FillVwapSegments(candles, periodStarts, firstSegmentBaseline);
+        }
+
+        private static bool IsNewVwapPeriod(DateTime previous, DateTime current, VwapResetPeriod period) => period switch
+        {
+            VwapResetPeriod.Day => previous.Date != current.Date,
+            VwapResetPeriod.Week => StartOfWeek(previous) != StartOfWeek(current),
+            VwapResetPeriod.Month => previous.Year != current.Year || previous.Month != current.Month,
+            _ => throw new ArgumentOutOfRangeException(nameof(period))
+        };
+
+        /// <summary>The real calendar boundary a period-reset VWAP should start accumulating from, given
+        /// some reference point in time (typically "now", i.e. the most recent loaded candle) - used to
+        /// figure out whether the loaded window reaches back far enough, and if not, how far back a baseline
+        /// fetch needs to cover (see PeriodicVwap's firstSegmentBaseline).</summary>
+        public static DateTime GetPeriodStart(DateTime reference, VwapResetPeriod period) => period switch
+        {
+            VwapResetPeriod.Day => reference.Date,
+            VwapResetPeriod.Week => StartOfWeek(reference),
+            VwapResetPeriod.Month => new DateTime(reference.Year, reference.Month, 1, 0, 0, 0, DateTimeKind.Utc),
+            _ => throw new ArgumentOutOfRangeException(nameof(period))
+        };
+
+        private static DateTime StartOfWeek(DateTime date)
+        {
+            var diff = ((int)date.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
+            return date.Date.AddDays(-diff);
+        }
+
+        /// <summary>
+        /// VWAP re-anchored every time a new high is made within the currently loaded candle window - not a
+        /// true whole-history all-time-high (this only ever sees whatever candles were passed in).
+        /// </summary>
+        public static double?[] AllTimeHighAnchoredVwap(IReadOnlyList<ChartCandle> candles)
+        {
+            if (candles.Count == 0)
+            {
+                return [];
+            }
+
+            var anchorIndices = new List<int> { 0 };
+            var runningHigh = candles[0].High;
+            for (var i = 1; i < candles.Count; i++)
+            {
+                if (candles[i].High > runningHigh)
+                {
+                    runningHigh = candles[i].High;
+                    anchorIndices.Add(i);
+                }
+            }
+
+            return FillVwapSegments(candles, anchorIndices);
+        }
+
+        /// <summary>
+        /// Two VWAP series, each re-anchored at the last confirmed zigzag swing high/low (a pivot is only
+        /// confirmed once price has since moved at least <paramref name="minSwingPercent"/> away from it in
+        /// the opposite direction). Candles before the first confirmed pivot are null. Ported from
+        /// NetTrader.Indicator's SwingAnchoredVwap - see its own doc comment on why this is necessarily a
+        /// hindsight/batch computation (candle k isn't known to be a pivot until a later candle confirms it),
+        /// same as TradingView's own pivot-anchored VWAP.
+        /// </summary>
+        public static (double?[] FromLastSwingHigh, double?[] FromLastSwingLow) SwingAnchoredVwap(IReadOnlyList<ChartCandle> candles, double minSwingPercent = 2.0)
+        {
+            if (candles.Count == 0)
+            {
+                return ([], []);
+            }
+
+            var pivots = FindSwingPivots(candles, minSwingPercent);
+            var highs = FillVwapSegments(candles, pivots.Where(p => p.IsHigh).Select(p => p.Index).ToArray());
+            var lows = FillVwapSegments(candles, pivots.Where(p => !p.IsHigh).Select(p => p.Index).ToArray());
+            return (highs, lows);
+        }
+
+        private static List<(int Index, bool IsHigh)> FindSwingPivots(IReadOnlyList<ChartCandle> candles, double minSwingPercent)
+        {
+            var pivots = new List<(int Index, bool IsHigh)>();
+            var direction = 0; // 0 = undetermined, 1 = tracking a candidate high, -1 = tracking a candidate low
+            var extremeIndex = 0;
+            var extremeHigh = (double)candles[0].High;
+            var extremeLow = (double)candles[0].Low;
+
+            for (var i = 1; i < candles.Count; i++)
+            {
+                var high = (double)candles[i].High;
+                var low = (double)candles[i].Low;
+
+                if (direction >= 0)
+                {
+                    if (high >= extremeHigh)
+                    {
+                        extremeHigh = high;
+                        extremeIndex = i;
+                        direction = 1;
+                        continue;
+                    }
+
+                    if (extremeHigh > 0 && low <= extremeHigh * (1 - minSwingPercent / 100))
+                    {
+                        pivots.Add((extremeIndex, true));
+                        direction = -1;
+                        extremeLow = low;
+                        extremeIndex = i;
+                        continue;
+                    }
+                }
+
+                if (direction <= 0)
+                {
+                    if (low <= extremeLow)
+                    {
+                        extremeLow = low;
+                        extremeIndex = i;
+                        direction = -1;
+                        continue;
+                    }
+
+                    if (extremeLow > 0 && high >= extremeLow * (1 + minSwingPercent / 100))
+                    {
+                        pivots.Add((extremeIndex, false));
+                        direction = 1;
+                        extremeHigh = high;
+                        extremeIndex = i;
+                    }
+                }
+            }
+
+            return pivots;
+        }
+
+        /// <summary>
+        /// Unsmoothed Heikin-Ashi (matches NetTrader.Indicator's HAMA with period 1, which is what
+        /// SymbolDataService uses for the chart's actual Heikin-Ashi candle display - the smoothed
+        /// HAMA_20/HAMA_5 variants are a different, EMA-pre-smoothed indicator this app doesn't need).
+        /// </summary>
+        public static (double?[] Open, double?[] High, double?[] Low, double?[] Close) HeikinAshi(IReadOnlyList<ChartCandle> candles)
+        {
+            var open = new double?[candles.Count];
+            var high = new double?[candles.Count];
+            var low = new double?[candles.Count];
+            var close = new double?[candles.Count];
+
+            for (var i = 0; i < candles.Count; i++)
+            {
+                var c = candles[i];
+                var haClose = ((double)c.Open + (double)c.High + (double)c.Low + (double)c.Close) / 4.0;
+                var haOpen = i == 0
+                    ? ((double)c.Open + (double)c.Close) / 2.0
+                    : (open[i - 1]!.Value + close[i - 1]!.Value) / 2.0;
+                var haHigh = Math.Max((double)c.High, Math.Max(haOpen, haClose));
+                var haLow = Math.Min((double)c.Low, Math.Min(haOpen, haClose));
+
+                open[i] = haOpen;
+                high[i] = haHigh;
+                low[i] = haLow;
+                close[i] = haClose;
+            }
+
+            return (open, high, low, close);
+        }
+    }
+}

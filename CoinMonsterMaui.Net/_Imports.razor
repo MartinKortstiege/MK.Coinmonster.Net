@@ -1,0 +1,18 @@
+@using System.Net.Http
+@using System.Net.Http.Json
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+@using Microsoft.JSInterop
+@using CoinMonsterMaui.Net
+@using CoinMonsterMaui.Net.Data
+@using CoinMonsterMaui.Net.Models
+@using CoinMonsterMaui.Net.Services
+@using CoinMonsterMaui.Net.Services.Rest
+@using CoinMonsterMaui.Net.Services.ChartAdapters
+@using CryptoManager.Net.Charts
+@using CryptoManager.Net.Charts.Abstractions
+@* No Radzen in this project (unlike CryptoSeeker.Net), so MudBlazor.AlignItems/Orientation etc. have no
+   competing type to collide with - safe to @using globally here, unlike CryptoSeeker.Net's MAUI client. *@
+@using MudBlazor

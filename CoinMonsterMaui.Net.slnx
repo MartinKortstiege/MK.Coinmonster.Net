@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="CoinMonsterMaui.Net/CoinMonsterMaui.Net.csproj" />
+  <Project Path="CryptoManager.Net.Charts/CryptoManager.Net.Charts.csproj" />
+  <Project Path="CryptoManager.Net.CoinGecko/CryptoManager.Net.CoinGecko.csproj" />
+</Solution>

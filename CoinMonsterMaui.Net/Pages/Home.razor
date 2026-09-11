@@ -1,0 +1,21 @@
+@page "/"
+@inject IChartDataProvider ChartDataProvider
+@inject IWatchlistProvider WatchlistProvider
+@inject IIndicatorDataProvider IndicatorProvider
+@inject IChartSettingsStore SettingsStore
+@inject CandleCache CandleCache
+@inject AppStatusService StatusService
+
+@* 48px app bar + 30px bottom status bar (MainLayout.razor), both fixed/out of normal flow. *@
+<div class="trading-chart-host" style="height:calc(100vh - 48px - 30px);">
+	<TradingChartPage DataProvider="ChartDataProvider" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
+					   SettingsStore="SettingsStore"
+					   StatusChanged="StatusService.SetStatus"
+					   InitialSymbol="@($"{AppWatchlistProvider.DefaultExchange}-BTC-{AppWatchlistProvider.DefaultQuoteAsset}")" />
+</div>
+
+@code {
+	// Fire-and-forget: the periodic cache-wide cleanup sweep (see CandleCache.RunScheduledCleanupIfDueAsync)
+	// is a maintenance concern, not something the chart needs to wait on before it can render.
+	protected override void OnInitialized() => _ = CandleCache.RunScheduledCleanupIfDueAsync();
+}

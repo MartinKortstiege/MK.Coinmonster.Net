@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <SupportedPlatform Include="browser" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shared TradingView-style chart+watchlist page, referenced by both CryptoManager.Net.UI (candles
+         only) and CryptoSeeker.Net (full indicator/check/live functionality). Deliberately depends on
+         neither host app's concrete data services - see Abstractions/ for the provider interfaces each
+         host implements instead. -->
+    <PackageReference Include="LightweightCharts.Blazor" Version="5.2.0.1" />
+    <PackageReference Include="MudBlazor" Version="8.14.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.10" />
+  </ItemGroup>
+
+</Project>
