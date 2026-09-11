@@ -157,10 +157,32 @@ public partial class TradingChartPage : IAsyncDisposable
     private WatchlistItem? SelectedWatchlistItem =>
         SelectedSymbol != null && _watchlistBySymbol.TryGetValue(SelectedSymbol, out var item) ? item : null;
 
+    /// <summary>True while ReloadDataAsync is fetching a freshly selected symbol/interval from the server -
+    /// drives the full-overlay spinner in TradingChartPage.razor and, via <see cref="_symbolLoadStatus"/>,
+    /// the status bar text (see <see cref="StatusChanged"/>).</summary>
+    private bool _isLoadingSymbol;
+
+    /// <summary>"Lade BTCUSDT..." while a symbol switch is in flight, else null - takes priority over
+    /// <see cref="_indicatorBackgroundStatus"/> in <see cref="PublishStatusAsync"/> since a fresh symbol
+    /// still loading is more relevant to the user than a background VWAP calc left over from the PREVIOUS
+    /// symbol.</summary>
+    private string? _symbolLoadStatus;
+
+    /// <summary>Last status text IIndicatorBackgroundStatus reported - tracked separately from
+    /// <see cref="_symbolLoadStatus"/> so the two sources can be combined in <see cref="PublishStatusAsync"/>
+    /// instead of one silently overwriting the other.</summary>
+    private string? _indicatorBackgroundStatus;
+
+    private Task PublishStatusAsync() => StatusChanged.InvokeAsync(_symbolLoadStatus ?? _indicatorBackgroundStatus);
+
     /// <summary>Forwards IIndicatorBackgroundStatus's status text to whoever's listening via
     /// <see cref="StatusChanged"/> - see that parameter's own doc comment for why this doesn't just render
     /// the status inline itself.</summary>
-    private void OnIndicatorStatusChanged(string? status) => SafeInvoke(() => StatusChanged.InvokeAsync(status));
+    private void OnIndicatorStatusChanged(string? status) => SafeInvoke(() =>
+    {
+        _indicatorBackgroundStatus = status;
+        return PublishStatusAsync();
+    });
 
     private void OnIndicatorDataReady() => SafeInvoke(async () =>
     {
@@ -520,35 +542,53 @@ public partial class TradingChartPage : IAsyncDisposable
             return;
         }
 
-        _noMoreHistoryAvailable = false;
+        // Set BEFORE the first await so the full-overlay spinner (TradingChartPage.razor) and the status bar
+        // text both reflect it from the very start of the fetch, not just once something is already slow.
+        _isLoadingSymbol = true;
+        _symbolLoadStatus = $"Lade {SelectedSymbol}...";
+        _ = PublishStatusAsync();
 
-        var start = DateTime.UtcNow - TimeSpan.FromTicks(SelectedInterval.Ticks * (DefaultCandleCount + 100));
-        _candles = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, start);
+        try
+        {
+            _noMoreHistoryAvailable = false;
 
-        _heikinAshiAvailable = IndicatorProvider != null
-            && await IndicatorProvider.GetHeikinAshiAsync(SelectedSymbol, SelectedInterval, _candles) != null;
+            var start = DateTime.UtcNow - TimeSpan.FromTicks(SelectedInterval.Ticks * (DefaultCandleCount + 100));
+            _candles = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, start);
 
-        await PushAllDataAsync();
+            _heikinAshiAvailable = IndicatorProvider != null
+                && await IndicatorProvider.GetHeikinAshiAsync(SelectedSymbol, SelectedInterval, _candles) != null;
 
-        // Re-fit the visible range to the freshly loaded data on every symbol/interval switch, not just the
-        // very first load - without this, switching symbols kept whatever bar range/zoom the PREVIOUS
-        // symbol's view was left at, which for a very different price range or a much finer interval (e.g.
-        // switching to 1m/5m) could leave the view pointing at a slice of the new data that doesn't include
-        // the most recent bar at all. That in turn was reported live as both "scale doesn't adjust to the
-        // new coin" and "no labels/VWAP show up on the 5-minute chart" - the last-point labels/markers are
-        // anchored at the true last bar, which was simply outside the (stale) visible range.
-        await ShowRecentRangeAsync();
+            await PushAllDataAsync();
 
-        // Separate from the time-axis fit above: dragging on a PRICE axis sets that price scale's own
-        // autoScale to false and locks it to whatever range was dragged to, permanently, until explicitly
-        // re-enabled - reported live as "works fine until I manually zoom once, then every later coin switch
-        // shows no candles / MACD looks cut off", because the Y-axis stayed stuck at the previous symbol's
-        // price range instead of fitting the new one. Restoring autoScale here undoes any earlier manual
-        // zoom, matching how it already behaves on first ever load.
-        await ResetPriceScalesAsync();
+            // Re-fit the visible range to the freshly loaded data on every symbol/interval switch, not just
+            // the very first load - without this, switching symbols kept whatever bar range/zoom the
+            // PREVIOUS symbol's view was left at, which for a very different price range or a much finer
+            // interval (e.g. switching to 1m/5m) could leave the view pointing at a slice of the new data
+            // that doesn't include the most recent bar at all. That in turn was reported live as both "scale
+            // doesn't adjust to the new coin" and "no labels/VWAP show up on the 5-minute chart" - the
+            // last-point labels/markers are anchored at the true last bar, which was simply outside the
+            // (stale) visible range.
+            await ShowRecentRangeAsync();
 
-        await EnsureLiveCandleSubscriptionAsync();
-        SafeInvoke(StateHasChanged);
+            // Separate from the time-axis fit above: dragging on a PRICE axis sets that price scale's own
+            // autoScale to false and locks it to whatever range was dragged to, permanently, until explicitly
+            // re-enabled - reported live as "works fine until I manually zoom once, then every later coin
+            // switch shows no candles / MACD looks cut off", because the Y-axis stayed stuck at the previous
+            // symbol's price range instead of fitting the new one. Restoring autoScale here undoes any
+            // earlier manual zoom, matching how it already behaves on first ever load.
+            await ResetPriceScalesAsync();
+
+            await EnsureLiveCandleSubscriptionAsync();
+        }
+        finally
+        {
+            // Runs on every exit path (success or an exception, e.g. a failed fetch) so the overlay/status
+            // text can never get stuck showing "Lade ..." forever.
+            _isLoadingSymbol = false;
+            _symbolLoadStatus = null;
+            _ = PublishStatusAsync();
+            SafeInvoke(StateHasChanged);
+        }
     }
 
     /// <summary>See the comment at the ReloadDataAsync call site for why this exists.</summary>
@@ -1444,6 +1484,11 @@ public partial class TradingChartPage : IAsyncDisposable
         }
 
         _isLoadingMoreHistory = true;
+        // This handler is invoked from lightweight-charts' own JS-driven VisibleLogicalRangeChanged event,
+        // not a native Blazor UI event - Blazor has no reason to re-render on its own just because this
+        // delegate started running, so without this explicit render the corner "loading" badge would never
+        // actually become visible before the fetch below completes and immediately flips the flag back off.
+        SafeInvoke(StateHasChanged);
         try
         {
             var earliestLoaded = _candles.Min(x => x.OpenTime);
@@ -1466,12 +1511,13 @@ public partial class TradingChartPage : IAsyncDisposable
             {
                 await _mainTimeScale.SetVisibleRange(visibleRange);
             }
-
-            SafeInvoke(StateHasChanged);
         }
         finally
         {
+            // Runs on every exit path (success, the early "no more history" return, or an exception) so the
+            // corner badge set by the render above never gets stuck showing after the flag's already reset.
             _isLoadingMoreHistory = false;
+            SafeInvoke(StateHasChanged);
         }
     }
 
@@ -1504,6 +1550,9 @@ public partial class TradingChartPage : IAsyncDisposable
         }
 
         _isLoadingNewerData = true;
+        // Same reasoning as CheckLoadMoreHistoryAsync's own early render call - this is a JS-driven event
+        // callback, not a native Blazor UI event, so nothing re-renders on its own otherwise.
+        SafeInvoke(StateHasChanged);
         try
         {
             var refreshed = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, latestLoaded);
@@ -1523,12 +1572,11 @@ public partial class TradingChartPage : IAsyncDisposable
             {
                 await _mainTimeScale.SetVisibleRange(visibleRange);
             }
-
-            SafeInvoke(StateHasChanged);
         }
         finally
         {
             _isLoadingNewerData = false;
+            SafeInvoke(StateHasChanged);
         }
     }
 

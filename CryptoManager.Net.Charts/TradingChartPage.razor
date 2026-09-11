@@ -17,8 +17,29 @@
 				  Refreshing="_isRefreshing" />
 
 	<div style="flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:row;align-items:stretch;">
-		<div id="@_chartContainerId" style="flex:1 1 auto;min-width:0;height:100%;">
+		<div id="@_chartContainerId" style="flex:1 1 auto;min-width:0;height:100%;position:relative;">
 			<ChartComponent @ref=mainChart CssStyle="width:100%;height:100%;" />
+
+			@* Symbol switch (watchlist click, or the initial load) - a full overlay since the chart still
+			   shows the PREVIOUS symbol's stale candles underneath until this finishes; pointer-events:none
+			   so it never blocks input, it's purely visual. *@
+			@if (_isLoadingSymbol)
+			{
+				<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(22,26,28,0.55);z-index:5;pointer-events:none;">
+					<MudProgressCircular Indeterminate="true" Size="Size.Large" />
+					<span style="color:#d0d4d8;font-size:13px;">Lade @SelectedSymbol...</span>
+				</div>
+			}
+			@* Panning near an edge triggers CheckLoadMoreHistoryAsync/CheckLoadNewerDataAsync fetching more
+			   candles in the background - a small corner badge, not a full overlay, since this must not block
+			   the pan/zoom interaction that triggered it in the first place. *@
+			else if (_isLoadingMoreHistory || _isLoadingNewerData)
+			{
+				<div style="position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:6px;background:rgba(28,33,38,0.85);padding:4px 8px;border-radius:4px;z-index:5;pointer-events:none;">
+					<MudProgressCircular Indeterminate="true" Size="Size.Small" Style="width:14px;height:14px;" />
+					<span style="color:#d0d4d8;font-size:11px;">@(_isLoadingMoreHistory ? "Lade ältere Daten..." : "Lade neuere Daten...")</span>
+				</div>
+			}
 		</div>
 		<div id="@_watchlistResizeHandleId" style="flex:0 0 6px;width:6px;height:100%;cursor:ew-resize;touch-action:none;background:#1c2126;"></div>
 		<div id="@_watchlistContainerId" style="flex:0 0 auto;width:@(_settings.WatchlistWidthPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-width:@(MinWatchlistWidthPx)px;height:100%;min-height:0;border-left:1px solid #333;display:flex;flex-direction:column;">
