@@ -41,6 +41,14 @@
 				</div>
 			}
 		</div>
+
+		@* Order-Panel: fixed 346px per doc/Feature Orderpanel/README.md (no drag-resize, unlike the
+		   watchlist column/info panel) - toggled by ChartToolbar's "Trade" button. *@
+		@if (_settings.ShowOrderPanel)
+		{
+			<OrderPanel OnClose="@(() => ToggleOrderPanel())" />
+		}
+
 		<div id="@_watchlistResizeHandleId" style="flex:0 0 6px;width:6px;height:100%;cursor:ew-resize;touch-action:none;background:#1c2126;"></div>
 		<div id="@_watchlistContainerId" style="flex:0 0 auto;width:@(_settings.WatchlistWidthPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-width:@(MinWatchlistWidthPx)px;height:100%;min-height:0;border-left:1px solid #333;display:flex;flex-direction:column;">
 			<div style="flex:1 1 auto;min-height:0;overflow:hidden;">

@@ -70,4 +70,9 @@ public class ChartDisplaySettings
     /// even then so it can always be dragged back open.
     /// </summary>
     public double WatchlistInfoPanelHeightPx { get; set; } = 260;
+
+    /// <summary>Whether the order-entry panel (ChartToolbar's "Trade" button) is currently shown between the
+    /// chart and the watchlist - see doc/Feature Orderpanel/README.md. Fixed 346px width per that spec, so
+    /// unlike the watchlist column/info panel there's no separate width setting to persist here.</summary>
+    public bool ShowOrderPanel { get; set; }
 }

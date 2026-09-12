@@ -1,0 +1,169 @@
+@* Field order/behavior per doc/Feature Orderpanel/README.md's "1. Order-Panel" section - MudBlazor controls
+   instead of the prototype's raw HTML, per the agreed adaptation (see OrderPanel.razor.cs's own doc comment).
+   All numbers come from OrderCalculator via Evaluation; nothing here computes risk/size/PnL itself. *@
+@{ var eval = Evaluation; }
+<MudPaper Class="pa-3" Style="width:346px;flex-shrink:0;display:flex;flex-direction:column;gap:10px;height:100%;overflow-y:auto;box-sizing:border-box;">
+	@* Kopf *@
+	<div style="display:flex;align-items:center;gap:8px;">
+		<div style="width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#968ae0,#5d5294);flex-shrink:0;"></div>
+		<MudText Typo="Typo.subtitle1" Style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@_instrument.Symbol</MudText>
+		<MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Futures</MudChip>
+		<MudIconButton Icon="@Icons.Material.Filled.MoreHoriz" Size="Size.Small" OnClick="OpenRules" title="Handelsregeln" />
+		<MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" title="Panel schliessen" />
+	</div>
+
+	@* Verkaufen / Kaufen *@
+	<div style="display:flex;gap:8px;">
+		<MudButton Variant="@(_draft.Side == OrderSide.Sell ? Variant.Filled : Variant.Outlined)" Color="Color.Error"
+				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Sell))" Style="flex-direction:column;padding:6px;">
+			<MudText Typo="Typo.caption" Style="text-transform:uppercase;">Verkaufen</MudText>
+			<MudText Typo="Typo.subtitle1">@_instrument.Bid.ToString(PriceFormat)</MudText>
+		</MudButton>
+		<MudButton Variant="@(_draft.Side == OrderSide.Buy ? Variant.Filled : Variant.Outlined)" Color="Color.Success"
+				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Buy))" Style="flex-direction:column;padding:6px;">
+			<MudText Typo="Typo.caption" Style="text-transform:uppercase;">Kaufen</MudText>
+			<MudText Typo="Typo.subtitle1">@_instrument.Ask.ToString(PriceFormat)</MudText>
+		</MudButton>
+	</div>
+
+	@* Ordertyp-Tabs *@
+	<MudButtonGroup Variant="Variant.Text" Size="Size.Small" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Market ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Market))">Markt</MudButton>
+		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Limit ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Limit))">Limit</MudButton>
+		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Stop ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Stop))">Stop</MudButton>
+	</MudButtonGroup>
+
+	@* Preisfeld (nur Limit/Stop) *@
+	@if (_draft.OrderType != OrderPanelOrderType.Market)
+	{
+		<MudNumericField T="double" Label="@(_draft.OrderType == OrderPanelOrderType.Limit ? "Limit-Preis" : "Stop-Preis")"
+						  Value="_draft.Price ?? eval.Entry" ValueChanged="@(v => _draft.Price = v)"
+						  Format="@PriceFormat" Adornment="Adornment.End" AdornmentText="USDT" Margin="Margin.Dense" />
+	}
+
+	@* Stop Loss *@
+	<div>
+		<div style="display:flex;align-items:center;justify-content:space-between;">
+			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.Shield" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Stop Loss</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">@eval.SlPips Pips</MudText>
+		</div>
+		<div style="display:flex;gap:4px;align-items:center;">
+			@if (_slShowAsPips)
+			{
+				<MudNumericField T="double" Value="eval.SlPips" ValueChanged="SetSlPips" Disabled="_rules.SizeMode == SizeMode.StopLoss" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" />
+			}
+			else
+			{
+				<MudNumericField T="double" Value="eval.SlPrice" ValueChanged="SetSlPrice" Disabled="_rules.SizeMode == SizeMode.StopLoss" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" />
+			}
+			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="@(() => _slShowAsPips = !_slShowAsPips)" title="Einheit umschalten" />
+		</div>
+		@if (_rules.SizeMode == SizeMode.StopLoss)
+		{
+			<MudText Typo="Typo.caption" Color="Color.Tertiary"><MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="vertical-align:middle;" /> Stop Loss folgt aus Risiko und Lots</MudText>
+		}
+	</div>
+
+	@* Take Profit *@
+	<div>
+		<div style="display:flex;align-items:center;justify-content:space-between;">
+			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.TrackChanges" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Take Profit</MudText>
+			<MudText Typo="Typo.caption" Color="@(eval.Checks.Single(c => c.Id == "min-target").Ok ? Color.Success : Color.Error)">
+				@eval.TpPips Pips ·
+				@(_rules.MinTarget.Mode == TargetMode.RiskReward ? $"R:{eval.Rr:0.0}" : $"{eval.ProfitPct:+0.00;-0.00}%")
+			</MudText>
+		</div>
+		<div style="display:flex;gap:4px;align-items:center;">
+			@if (_tpShowAsPips)
+			{
+				<MudNumericField T="double" Value="eval.TpPips" ValueChanged="SetTpPips" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" />
+			}
+			else
+			{
+				<MudNumericField T="double" Value="_draft.TpPrice" ValueChanged="SetTpPrice" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" />
+			}
+			<MudTooltip Text="TP auf Regelminimum setzen">
+				<MudIconButton Icon="@Icons.Material.Filled.Rule" Size="Size.Small" OnClick="ApplyTargetRule" />
+			</MudTooltip>
+			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="@(() => _tpShowAsPips = !_tpShowAsPips)" title="Einheit umschalten" />
+		</div>
+	</div>
+
+	@* Positionsgrösse *@
+	<div>
+		<div style="display:flex;gap:4px;align-items:center;">
+			<MudNumericField T="double" Label="Positionsgrösse" Value="SizeDisplayValue" ValueChanged="SetSizeInput"
+							  Disabled="_rules.SizeMode == SizeMode.Size" Margin="Margin.Dense"
+							  Adornment="Adornment.End" AdornmentText="@(SizeShowAsUsdt ? "USDT" : "Lots")" />
+			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="ToggleSizeUnit" title="Einheit umschalten" />
+		</div>
+		<MudText Typo="Typo.caption" Color="Color.Tertiary">
+			@if (_rules.SizeMode == SizeMode.Size)
+			{
+				<MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="vertical-align:middle;" />
+				<span> Lots folgen aus Risiko und Stop Loss · @eval.Lots.ToString("0.##") Lots · @eval.Units.ToString("0.##") Einheiten</span>
+			}
+			else
+			{
+				<span>1 Lot = @_instrument.LotSize.ToString("0") Einheiten · Kosten @eval.Margin.ToString("0.00") USDT</span>
+			}
+		</MudText>
+	</div>
+
+	@* Hebel *@
+	<div>
+		<div style="display:flex;align-items:center;justify-content:space-between;">
+			<MudText Typo="Typo.caption">Hebel</MudText>
+			<MudText Typo="Typo.caption" Color="@(eval.Leverage > _rules.MaxLeverage ? Color.Error : Color.Tertiary)">@eval.Leverage.ToString("0.#")&#215; · max @_rules.MaxLeverage.ToString("0.#")&#215;</MudText>
+		</div>
+		<MudSlider T="double" Value="_draft.Leverage" ValueChanged="SetLeverage" Min="1" Max="25" Step="1" Color="Color.Primary" />
+	</div>
+
+	@* Kosten/Ergebnis *@
+	<MudPaper Class="pa-2" Elevation="0" Style="background:var(--mud-palette-background);display:flex;flex-direction:column;gap:4px;">
+		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Positionswert (USDT)</MudText><MudText Typo="Typo.caption">@eval.Notional.ToString("0.00")</MudText></div>
+		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Kosten (Margin, USDT)</MudText><MudText Typo="Typo.caption">@eval.Margin.ToString("0.00")</MudText></div>
+		<MudDivider />
+		<div style="display:flex;justify-content:space-between;">
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">Verlust am SL</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Error">-@eval.LossAmount.ToString("0.00") USDT · -@eval.LossPctOfAccount.ToString("0.00")%</MudText>
+		</div>
+		<div style="display:flex;justify-content:space-between;">
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">Gewinn am TP</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Success">+@eval.Gain.ToString("0.00") USDT · +@eval.GainPctOfAccount.ToString("0.00")%</MudText>
+		</div>
+		<MudText Typo="Typo.caption" Color="Color.Tertiary">Guthaben @_account.Balance.ToString("0.00") USDT</MudText>
+	</MudPaper>
+
+	@* Blocker-Banner *@
+	@if (eval.Blocked)
+	{
+		<MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined">
+			<MudText Typo="Typo.body2" Style="font-weight:500;">Order blockiert</MudText>
+			<MudText Typo="Typo.caption">@string.Join(" ", eval.BlockReasons)</MudText>
+		</MudAlert>
+	}
+
+	@* Submit *@
+	<MudButton Variant="Variant.Filled" Color="@SideColor(_draft.Side)" FullWidth="true" Disabled="eval.Blocked" OnClick="SubmitAsync">
+		<div style="display:flex;flex-direction:column;align-items:center;">
+			<span>@(eval.Blocked ? "Order gesperrt" : SideLabel(_draft.Side))</span>
+			<MudText Typo="Typo.caption">@eval.Lots.ToString("0.##") Lots @@ @eval.Entry.ToString(PriceFormat) · SL @eval.SlPips Pips · TP @eval.TpPips Pips</MudText>
+		</div>
+	</MudButton>
+	@if (_toast != null)
+	{
+		<MudText Typo="Typo.caption" Align="Align.Center" Color="Color.Tertiary">@_toast</MudText>
+	}
+</MudPaper>
+
+<MudDialog @bind-Visible="_showRules" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true })">
+	<TitleContent>Handelsregeln</TitleContent>
+	<DialogContent>
+		<RuleBoard Rules="_rules" Evaluation="eval" RulesChanged="@(() => StateHasChanged())"
+				   OnFixRequested="ApplyFix" IsProLevel="_isProLevel" IsProLevelChanged="@(v => _isProLevel = v)" />
+	</DialogContent>
+	<DialogActions>
+		<MudButton OnClick="CloseRules">Schliessen</MudButton>
+	</DialogActions>
+</MudDialog>

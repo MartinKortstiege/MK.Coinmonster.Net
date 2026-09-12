@@ -65,4 +65,12 @@
 	<MudTooltip Text="Kerzen ab der ersten sichtbaren Candle neu laden">
 		<MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="OnRefreshClicked" Disabled="Refreshing" />
 	</MudTooltip>
+
+	@* Rechts am Bildschirmrand (über der Watchlist) statt bei den übrigen, linksbündigen Controls - siehe
+	   doc/Feature Orderpanel/README.md. margin-left:auto schiebt nur diesen Button an den rechten Rand der
+	   wrappenden Toolbar-Zeile, ohne die anderen Controls' Ausrichtung zu beeinflussen. *@
+	<MudButton Variant="@(Settings.ShowOrderPanel ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Size="Size.Small"
+			   StartIcon="@Icons.Material.Filled.CurrencyExchange" OnClick="ToggleOrderPanel" Style="margin-left:auto;">
+		Trade
+	</MudButton>
 </div>

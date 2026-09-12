@@ -474,6 +474,16 @@ public partial class TradingChartPage : IAsyncDisposable
         _ = PersistSettingsAsync();
     }
 
+    /// <summary>Mirrors ChartToolbar's own "Trade" button toggle - used by OrderPanel's close (X) button, so
+    /// closing it from either place keeps _settings.ShowOrderPanel (and its persistence) as the one source
+    /// of truth instead of a separate local bool.</summary>
+    private void ToggleOrderPanel()
+    {
+        _settings.ShowOrderPanel = !_settings.ShowOrderPanel;
+        _ = PersistSettingsAsync();
+        StateHasChanged();
+    }
+
     private async Task OnSettingsChangedAsync()
     {
         await ApplyChartTypeVisibilityAsync();
@@ -507,6 +517,7 @@ public partial class TradingChartPage : IAsyncDisposable
         to.PaneHeightFractions = new Dictionary<string, double>(from.PaneHeightFractions);
         to.WatchlistWidthPx = from.WatchlistWidthPx;
         to.WatchlistInfoPanelHeightPx = from.WatchlistInfoPanelHeightPx;
+        to.ShowOrderPanel = from.ShowOrderPanel;
     }
 
     private readonly List<IndicatorMenuEntry> _availableIndicators = [];
