@@ -7,7 +7,17 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="CoinGecko.Net" Version="6.4.0" />
+    <!-- Pinned to 6.1.0, NOT the latest available (6.4.0) - deliberately matching the exact CoinGecko.Net
+         version CryptoClients.Net 5.1.0 itself already depends on (see its own nuspec), so both packages
+         agree on the same CryptoExchange.Net 12.1.0 (CoinGecko.Net 6.4.0 instead requires 12.5.0, a version
+         JK.Bitget.Net 4.1.0 was never built/tested against). CoinMonsterMaui.Net references both this
+         project AND CryptoManager.Net.Trading (which pulls in CryptoClients.Net) - with 6.4.0, NuGet silently
+         unified the whole app to CryptoExchange.Net 12.5.0 (no downgrade warning, since it's a plain
+         version-range union, not an actual conflict NuGet detects) and that skew alone was enough to throw
+         System.TypeLoadException from deep inside Bitget.Net/CryptoClients.Net at runtime - confirmed live,
+         reproduced by opening a Bitget symbol, the chart's loading spinner then never clearing because the
+         runaway repeated exceptions starved the thread pool other pending async work needed. -->
+    <PackageReference Include="CoinGecko.Net" Version="6.1.0" />
   </ItemGroup>
 
 </Project>

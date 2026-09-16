@@ -12,9 +12,9 @@
 
 	@* 1. Erfahrungsstufe *@
 	<MudText Typo="Typo.subtitle2">Erfahrungsstufe</MudText>
-	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mb-1">
-		<MudButton Color="@(!IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(false))">Hobby</MudButton>
-		<MudButton Color="@(IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(true))">Profi</MudButton>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mb-1" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(!IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(false))">Hobby</MudButton>
+		<MudButton FullWidth="true" Color="@(IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(true))">Profi</MudButton>
 	</MudButtonGroup>
 	<MudText Typo="Typo.caption" Color="Color.Tertiary">
 		@(IsProLevel ? "Positionsgrösse wird standardmässig in Lots angezeigt." : "Positionsgrösse wird standardmässig als Kosten in USDT angezeigt.")
@@ -40,9 +40,9 @@
 	</div>
 	<MudSlider T="double" Value="Rules.RiskPct" ValueChanged="SetRiskPct" Min="0.1" Max="2" Step="0.1" Color="Color.Primary" />
 	<MudText Typo="Typo.caption" Color="Color.Tertiary">Vom Guthaben. Anfänger: 0.3-0.5&#160;%.</MudText>
-	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1">
-		<MudButton Color="@(Rules.SizeMode == SizeMode.Size ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.Size))">Lots berechnen</MudButton>
-		<MudButton Color="@(Rules.SizeMode == SizeMode.StopLoss ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.StopLoss))">SL berechnen</MudButton>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(Rules.SizeMode == SizeMode.Size ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.Size))">Lots berechnen</MudButton>
+		<MudButton FullWidth="true" Color="@(Rules.SizeMode == SizeMode.StopLoss ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.StopLoss))">SL berechnen</MudButton>
 	</MudButtonGroup>
 	<MudText Typo="Typo.caption" Color="Color.Tertiary">
 		@(Rules.SizeMode == SizeMode.Size ? "Du gibst den Stop Loss vor, die Positionsgrösse wird daraus berechnet." : "Du gibst die Positionsgrösse vor, der Stop Loss wird daraus berechnet.")
@@ -52,16 +52,16 @@
 
 	@* 4. Mindestziel *@
 	<MudText Typo="Typo.subtitle2">Mindestziel für den Gewinn</MudText>
-	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
-		<MudButton Color="@(Rules.MinTarget.Mode == TargetMode.RiskReward ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.RiskReward))">Chance/Risiko</MudButton>
-		<MudButton Color="@(Rules.MinTarget.Mode == TargetMode.Percent ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.Percent))">Preisänderung</MudButton>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(Rules.MinTarget.Mode == TargetMode.RiskReward ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.RiskReward))">Chance/Risiko</MudButton>
+		<MudButton FullWidth="true" Color="@(Rules.MinTarget.Mode == TargetMode.Percent ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.Percent))">Preisänderung</MudButton>
 	</MudButtonGroup>
 	@if (Rules.MinTarget.Mode == TargetMode.RiskReward)
 	{
-		<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1">
+		<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1" Style="width:100%;">
 			@foreach (var rr in new[] { 2.0, 3.0, 4.0 })
 			{
-				<MudButton Color="@(Math.Abs(Rules.MinTarget.Rr - rr) < 0.001 ? Color.Primary : Color.Default)" OnClick="@(() => SetMinRr(rr))">@($"{rr:0}:1")</MudButton>
+				<MudButton FullWidth="true" Color="@(Math.Abs(Rules.MinTarget.Rr - rr) < 0.001 ? Color.Primary : Color.Default)" OnClick="@(() => SetMinRr(rr))">@($"{rr:0}:1")</MudButton>
 			}
 		</MudButtonGroup>
 	}

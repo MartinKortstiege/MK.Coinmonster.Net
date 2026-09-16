@@ -97,9 +97,14 @@ public static class OrderCalculator
                 ? null
                 : d => d.SlPrice = buy ? entry * 0.99 : entry * 1.01));
 
+        // >= per README.md ("Mindestziel erreicht" passes AT the minimum, not just above it) - a tiny
+        // epsilon absorbs floating-point rounding noise from the SL/TP-percentage chain (e.g. a 0.4% SL /
+        // 0.8% TP pair meant to be exactly RR 2:1 can compute as 1.9999999999999998), which otherwise showed
+        // red right at a value the user set up specifically to be exactly on the boundary.
+        const double TargetToleranceEpsilon = 1e-9;
         var targetOk = rules.MinTarget.Mode == TargetMode.RiskReward
-            ? rr >= rules.MinTarget.Rr
-            : profitPct >= rules.MinTarget.Pct;
+            ? rr >= rules.MinTarget.Rr - TargetToleranceEpsilon
+            : profitPct >= rules.MinTarget.Pct - TargetToleranceEpsilon;
         var targetDetail = rules.MinTarget.Mode == TargetMode.RiskReward
             ? $"CRV {rr:0.0}:1 (Minimum {rules.MinTarget.Rr:0.0}:1)"
             : $"{profitPct:0.00}% Ziel (Minimum {rules.MinTarget.Pct:0.00}%)";

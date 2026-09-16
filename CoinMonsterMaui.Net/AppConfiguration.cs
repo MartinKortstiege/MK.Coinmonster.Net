@@ -5,6 +5,20 @@ using CryptoManager.Net.Charts.Abstractions;
 namespace CoinMonsterMaui.Net
 {
     /// <summary>
+    /// See doc/Architeture/CoinMonsterMaui-Trading-Modes.md - Standalone connects to one exchange directly
+    /// with a locally-held API key (DirectExchangeTradingClient), ServerAccount logs into a
+    /// CryptoManager.Net-Server account and trades through one of its server-side configured UserApiKeys
+    /// (ServerTradingClient). Switching modes at runtime is deliberately not supported for this first pass
+    /// (ITradingClient/HttpClient DI registrations are wired once in MauiProgram.CreateMauiApp()) - changing
+    /// AppSettings.json's ConnectionMode takes effect on the next app start.
+    /// </summary>
+    public enum ConnectionMode
+    {
+        Standalone,
+        ServerAccount
+    }
+
+    /// <summary>
     /// Own trimmed copy of CryptoSeeker.Net's AppConfiguration.cs pattern (DomainModel/AppConfiguration.cs) -
     /// just a server URL and a data folder for the SQLite candle cache, no ApiCredentials/offline-mode/JWT
     /// concerns since v1 has none of those.
@@ -24,16 +38,14 @@ namespace CoinMonsterMaui.Net
         [JsonIgnore]
         public string DataPath { get; set; } = string.Empty;
 
-        // The Android emulator's own loopback address is not the host machine's - "localhost" from inside
-        // the emulator means the emulator itself, never the dev machine running the server. 10.0.2.2 is the
-        // documented standard alias Android's emulator provides for that. A real device (or iOS/Windows)
-        // needs the dev machine's actual LAN IP/hostname instead - not handled automatically here, override
-        // via AppSettings.json's ServerUrl for that case.
-#if ANDROID
-        public string ServerUrl { get; set; } = "https://10.0.2.2:7300";
-#else
-        public string ServerUrl { get; set; } = "https://localhost:7300";
-#endif
+        // "localhost"/Android's emulator-only 10.0.2.2 alias only ever resolve to the device itself, never
+        // to the dev machine running the server - useless for debugging from a real device (e.g. a physical
+        // Samsung tablet) over the LAN. CaptivaPro is this dev machine's own network hostname, resolvable
+        // from any device on the same LAN (including this machine itself, so Windows/iOS-simulator/
+        // MacCatalyst debugging keeps working too) - one default for every platform instead of an
+        // Android-only special case. Still just a default: AppSettings.json's own ServerUrl always wins once
+        // written, so a different network/device can override it there without touching this default.
+        public string ServerUrl { get; set; } = "https://CaptivaPro:7300";
 
         /// <summary>
         /// Per-interval retention window (in days) that <see cref="Data.CandleCache"/> keeps for any one
@@ -79,6 +91,38 @@ namespace CoinMonsterMaui.Net
         /// own file. Null until the chart has saved at least once.
         /// </summary>
         public ChartSettingsSnapshot? ChartSettings { get; set; }
+
+        /// <summary>OrderPanel's risk rules and SL/TP field layout, persisted here by
+        /// <see cref="Data.AppOrderPanelSettingsStore"/> - unlike the per-coin order draft itself (which
+        /// OrderPanel deliberately keeps in-memory only, resetting on app restart), these are the user's own
+        /// personal preferences and explicitly DO survive a restart. Null until the panel has saved at
+        /// least once.</summary>
+        public OrderPanelSettingsSnapshot? OrderPanelSettings { get; set; }
+
+        /// <summary>Which ITradingClient MauiProgram registers - see the ConnectionMode enum's own doc
+        /// comment. Defaults to Standalone since that mode needs no server account at all.</summary>
+        public ConnectionMode ConnectionMode { get; set; } = ConnectionMode.Standalone;
+
+        /// <summary>Standalone mode only - which exchange/environment DirectExchangeTradingClient talks to.
+        /// The API key/secret/pass themselves are NEVER stored here (or anywhere in AppSettings.json) -
+        /// only in SecureStorage (see Auth/SecureStorageAuthStore.cs), same "secrets never in a plain config
+        /// file" rule the architecture doc calls out. StandaloneApiKeyConfigured just lets the UI show
+        /// "connected to X" without ever holding the secret itself.</summary>
+        public string? StandaloneExchange { get; set; }
+        public string StandaloneEnvironment { get; set; } = "Live";
+        public bool StandaloneApiKeyConfigured { get; set; }
+
+        /// <summary>ServerAccount mode only - which of the logged-in user's server-side UserApiKeys
+        /// ServerTradingClient trades through (see CryptoManager.Net.Server's ApiKeysController/UserApiKey).
+        /// Null until the user picks one after logging in.</summary>
+        public int? ServerApiKeyId { get; set; }
+
+        /// <summary>The chosen ServerApiKeyId's own Exchange (e.g. "Bybit") - stored alongside the id
+        /// (rather than looked up again later) so AppWatchlistProvider can filter the watchlist/symbol list
+        /// to the exchange the user is actually connected to/trading through, in both ConnectionMode
+        /// branches (see AppWatchlistProvider.EffectiveExchange). Set together with ServerApiKeyId on the
+        /// Account page.</summary>
+        public string? ServerApiKeyExchange { get; set; }
 
         private readonly SemaphoreSlim _saveLock = new(1, 1);
         private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };

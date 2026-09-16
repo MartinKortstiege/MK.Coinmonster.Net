@@ -1,5 +1,15 @@
 namespace CryptoManager.Net.Charts.OrderPanel;
 
+/// <summary>Snapshot of what OrderPanel wants drawn on the chart right now - raised via OrderPanel's
+/// LevelsChanged whenever anything affecting these values changes (SL/TP price, the SL/TP on-off switches,
+/// or the risk amounts they imply). TradingChartPage ignores an update whose Symbol no longer matches the
+/// currently selected chart symbol (a stale render one tick behind an in-flight symbol switch) rather than
+/// briefly drawing the previous symbol's levels on the new chart.</summary>
+public record OrderPanelLevels(
+    string Symbol,
+    bool SlEnabled, double SlPrice, double SlAmount,
+    bool TpEnabled, double TpPrice, double TpAmount);
+
 public enum OrderSide
 {
     Buy,
@@ -49,6 +59,19 @@ public class RuleSet
     public double MaxLeverage { get; set; } = 5;
     public MinTarget MinTarget { get; set; } = new(TargetMode.RiskReward, 2, 5);
     public SizeMode SizeMode { get; set; } = SizeMode.Size;
+}
+
+/// <summary>Which of the four equivalent SL/TP field views (Preis/Pips/Betrag/Konto %) OrderPanel actually
+/// renders - ONE shared setting for both Stop Loss and Take Profit (toggling a field always shows/hides its
+/// entire row, label included, for both sides at once - there is no independent per-side visibility).
+/// Settable (not init-only) so the Regel-Dialog's "Anzeige"-tab can two-way-bind checkboxes directly, same
+/// reasoning as RuleSet.</summary>
+public class OrderPanelFieldVisibility
+{
+    public bool ShowPrice { get; set; } = true;
+    public bool ShowPips { get; set; } = true;
+    public bool ShowMoney { get; set; } = true;
+    public bool ShowAccountPercent { get; set; } = true;
 }
 
 /// <summary>The order currently being configured - mutable so the UI can bind directly to it and so an

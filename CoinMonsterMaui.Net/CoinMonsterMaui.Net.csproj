@@ -85,6 +85,7 @@
 		<ProjectReference Include="..\CryptoManager.Net.Charts\CryptoManager.Net.Charts.csproj" />
 		<ProjectReference Include="..\CryptoManager.Net.CoinGecko\CryptoManager.Net.CoinGecko.csproj" />
 		<ProjectReference Include="..\CryptoManager.Net.Indicators\CryptoManager.Net.Indicators.csproj" />
+		<ProjectReference Include="..\CryptoManager.Net.Trading\CryptoManager.Net.Trading.csproj" />
 	</ItemGroup>
 
 </Project>

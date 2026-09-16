@@ -1,6 +1,9 @@
 @* Field order/behavior per doc/Feature Orderpanel/README.md's "1. Order-Panel" section - MudBlazor controls
    instead of the prototype's raw HTML, per the agreed adaptation (see OrderPanel.razor.cs's own doc comment).
-   All numbers come from OrderCalculator via Evaluation; nothing here computes risk/size/PnL itself. *@
+   All numbers come from OrderCalculator via Evaluation; nothing here computes risk/size/PnL itself.
+
+   Layout order (top to bottom), per explicit request: Kaufen/Verkaufen-Auswahl -> Ordertyp -> Hebel ->
+   Positionsgrösse -> Submit (+ Reset) -> SL/TP zweispaltig -> Kosten/Ergebnis-Erläuterung. *@
 @{ var eval = Evaluation; }
 <MudPaper Class="pa-3" Style="width:346px;flex-shrink:0;display:flex;flex-direction:column;gap:10px;height:100%;overflow-y:auto;box-sizing:border-box;">
 	@* Kopf *@
@@ -12,25 +15,30 @@
 		<MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" title="Panel schliessen" />
 	</div>
 
-	@* Verkaufen / Kaufen *@
+	@* Kaufen / Verkaufen - zweizeilig (Richtung + Preis), links Kaufen/rechts Verkaufen, kompaktere Schrift
+	   als der Rest des Panels. *@
 	<div style="display:flex;gap:8px;">
-		<MudButton Variant="@(_draft.Side == OrderSide.Sell ? Variant.Filled : Variant.Outlined)" Color="Color.Error"
-				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Sell))" Style="flex-direction:column;padding:6px;">
-			<MudText Typo="Typo.caption" Style="text-transform:uppercase;">Verkaufen</MudText>
-			<MudText Typo="Typo.subtitle1">@_instrument.Bid.ToString(PriceFormat)</MudText>
-		</MudButton>
 		<MudButton Variant="@(_draft.Side == OrderSide.Buy ? Variant.Filled : Variant.Outlined)" Color="Color.Success"
-				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Buy))" Style="flex-direction:column;padding:6px;">
-			<MudText Typo="Typo.caption" Style="text-transform:uppercase;">Kaufen</MudText>
-			<MudText Typo="Typo.subtitle1">@_instrument.Ask.ToString(PriceFormat)</MudText>
+				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Buy))" Style="flex-direction:column;padding:4px;">
+			<MudText Typo="Typo.caption" Style="text-transform:uppercase;font-size:0.65rem;">Kaufen</MudText>
+			<MudText Typo="Typo.body1" Style="font-size:0.85rem;">@_instrument.Ask.ToString(PriceFormat)</MudText>
+		</MudButton>
+		<MudButton Variant="@(_draft.Side == OrderSide.Sell ? Variant.Filled : Variant.Outlined)" Color="Color.Error"
+				   FullWidth="true" OnClick="@(() => SetSide(OrderSide.Sell))" Style="flex-direction:column;padding:4px;">
+			<MudText Typo="Typo.caption" Style="text-transform:uppercase;font-size:0.65rem;">Verkaufen</MudText>
+			<MudText Typo="Typo.body1" Style="font-size:0.85rem;">@_instrument.Bid.ToString(PriceFormat)</MudText>
 		</MudButton>
 	</div>
 
-	@* Ordertyp-Tabs *@
-	<MudButtonGroup Variant="Variant.Text" Size="Size.Small" Style="width:100%;">
-		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Market ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Market))">Markt</MudButton>
-		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Limit ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Limit))">Limit</MudButton>
-		<MudButton FullWidth="true" Color="@(_draft.OrderType == OrderPanelOrderType.Stop ? Color.Primary : Color.Default)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Stop))">Stop</MudButton>
+	@* Ordertyp-Tabs - gleiches Segmented-Button-Layout wie die 7D/30D/90D-Zeitraum-Buttons auf der
+	   Copytrading-Positionen-Seite (CopyChildDashboard.razor: MudButtonGroup Outlined+Small, aktives
+	   Segment über eine Style-Hintergrundfarbe statt Variant.Filled, damit die gemeinsame Umrandung der
+	   Gruppe nicht auseinanderbricht) - Schriftgrösse hier unverändert (kommt aus Size.Small, kein eigenes
+	   Override). *@
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Style="width:100%;">
+		<MudButton FullWidth="true" Style="@SelectedButtonStyle(_draft.OrderType == OrderPanelOrderType.Market)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Market))">Markt</MudButton>
+		<MudButton FullWidth="true" Style="@SelectedButtonStyle(_draft.OrderType == OrderPanelOrderType.Limit)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Limit))">Limit</MudButton>
+		<MudButton FullWidth="true" Style="@SelectedButtonStyle(_draft.OrderType == OrderPanelOrderType.Stop)" OnClick="@(() => SetOrderType(OrderPanelOrderType.Stop))">Stop</MudButton>
 	</MudButtonGroup>
 
 	@* Preisfeld (nur Limit/Stop) *@
@@ -38,77 +46,8 @@
 	{
 		<MudNumericField T="double" Label="@(_draft.OrderType == OrderPanelOrderType.Limit ? "Limit-Preis" : "Stop-Preis")"
 						  Value="_draft.Price ?? eval.Entry" ValueChanged="@(v => _draft.Price = v)"
-						  Format="@PriceFormat" Adornment="Adornment.End" AdornmentText="USDT" Margin="Margin.Dense" />
+						  Format="@PriceFormat" Adornment="Adornment.End" AdornmentText="USDT" AdornmentColor="Color.Primary" Margin="Margin.Dense" />
 	}
-
-	@* Stop Loss *@
-	<div>
-		<div style="display:flex;align-items:center;justify-content:space-between;">
-			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.Shield" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Stop Loss</MudText>
-			<MudText Typo="Typo.caption" Color="Color.Tertiary">@eval.SlPips Pips</MudText>
-		</div>
-		<div style="display:flex;gap:4px;align-items:center;">
-			@if (_slShowAsPips)
-			{
-				<MudNumericField T="double" Value="eval.SlPips" ValueChanged="SetSlPips" Disabled="_rules.SizeMode == SizeMode.StopLoss" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" />
-			}
-			else
-			{
-				<MudNumericField T="double" Value="eval.SlPrice" ValueChanged="SetSlPrice" Disabled="_rules.SizeMode == SizeMode.StopLoss" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" />
-			}
-			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="@(() => _slShowAsPips = !_slShowAsPips)" title="Einheit umschalten" />
-		</div>
-		@if (_rules.SizeMode == SizeMode.StopLoss)
-		{
-			<MudText Typo="Typo.caption" Color="Color.Tertiary"><MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="vertical-align:middle;" /> Stop Loss folgt aus Risiko und Lots</MudText>
-		}
-	</div>
-
-	@* Take Profit *@
-	<div>
-		<div style="display:flex;align-items:center;justify-content:space-between;">
-			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.TrackChanges" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Take Profit</MudText>
-			<MudText Typo="Typo.caption" Color="@(eval.Checks.Single(c => c.Id == "min-target").Ok ? Color.Success : Color.Error)">
-				@eval.TpPips Pips ·
-				@(_rules.MinTarget.Mode == TargetMode.RiskReward ? $"R:{eval.Rr:0.0}" : $"{eval.ProfitPct:+0.00;-0.00}%")
-			</MudText>
-		</div>
-		<div style="display:flex;gap:4px;align-items:center;">
-			@if (_tpShowAsPips)
-			{
-				<MudNumericField T="double" Value="eval.TpPips" ValueChanged="SetTpPips" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" />
-			}
-			else
-			{
-				<MudNumericField T="double" Value="_draft.TpPrice" ValueChanged="SetTpPrice" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" />
-			}
-			<MudTooltip Text="TP auf Regelminimum setzen">
-				<MudIconButton Icon="@Icons.Material.Filled.Rule" Size="Size.Small" OnClick="ApplyTargetRule" />
-			</MudTooltip>
-			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="@(() => _tpShowAsPips = !_tpShowAsPips)" title="Einheit umschalten" />
-		</div>
-	</div>
-
-	@* Positionsgrösse *@
-	<div>
-		<div style="display:flex;gap:4px;align-items:center;">
-			<MudNumericField T="double" Label="Positionsgrösse" Value="SizeDisplayValue" ValueChanged="SetSizeInput"
-							  Disabled="_rules.SizeMode == SizeMode.Size" Margin="Margin.Dense"
-							  Adornment="Adornment.End" AdornmentText="@(SizeShowAsUsdt ? "USDT" : "Lots")" />
-			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="ToggleSizeUnit" title="Einheit umschalten" />
-		</div>
-		<MudText Typo="Typo.caption" Color="Color.Tertiary">
-			@if (_rules.SizeMode == SizeMode.Size)
-			{
-				<MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="vertical-align:middle;" />
-				<span> Lots folgen aus Risiko und Stop Loss · @eval.Lots.ToString("0.##") Lots · @eval.Units.ToString("0.##") Einheiten</span>
-			}
-			else
-			{
-				<span>1 Lot = @_instrument.LotSize.ToString("0") Einheiten · Kosten @eval.Margin.ToString("0.00") USDT</span>
-			}
-		</MudText>
-	</div>
 
 	@* Hebel *@
 	<div>
@@ -119,21 +58,24 @@
 		<MudSlider T="double" Value="_draft.Leverage" ValueChanged="SetLeverage" Min="1" Max="25" Step="1" Color="Color.Primary" />
 	</div>
 
-	@* Kosten/Ergebnis *@
-	<MudPaper Class="pa-2" Elevation="0" Style="background:var(--mud-palette-background);display:flex;flex-direction:column;gap:4px;">
-		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Positionswert (USDT)</MudText><MudText Typo="Typo.caption">@eval.Notional.ToString("0.00")</MudText></div>
-		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Kosten (Margin, USDT)</MudText><MudText Typo="Typo.caption">@eval.Margin.ToString("0.00")</MudText></div>
-		<MudDivider />
-		<div style="display:flex;justify-content:space-between;">
-			<MudText Typo="Typo.caption" Color="Color.Tertiary">Verlust am SL</MudText>
-			<MudText Typo="Typo.caption" Color="Color.Error">-@eval.LossAmount.ToString("0.00") USDT · -@eval.LossPctOfAccount.ToString("0.00")%</MudText>
+	@* Positionsgrösse *@
+	<div>
+		<div style="display:flex;gap:4px;align-items:center;">
+			<MudNumericField T="double" Label="Positionsgrösse" Value="SizeDisplayValue" ValueChanged="SetSizeInput"
+							  Format="@SizeFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="@(SizeShowAsUsdt ? "USDT" : "Lots")" AdornmentColor="Color.Primary" />
+			<MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" OnClick="ToggleSizeUnit" title="Einheit umschalten" />
 		</div>
-		<div style="display:flex;justify-content:space-between;">
-			<MudText Typo="Typo.caption" Color="Color.Tertiary">Gewinn am TP</MudText>
-			<MudText Typo="Typo.caption" Color="Color.Success">+@eval.Gain.ToString("0.00") USDT · +@eval.GainPctOfAccount.ToString("0.00")%</MudText>
-		</div>
-		<MudText Typo="Typo.caption" Color="Color.Tertiary">Guthaben @_account.Balance.ToString("0.00") USDT</MudText>
-	</MudPaper>
+		<MudText Typo="Typo.caption" Color="Color.Tertiary">
+			@if (_rules.SizeMode == SizeMode.Size)
+			{
+				<span>Lots folgen aus Risiko und Stop Loss · @eval.Lots.ToString(QuantityFormat) Lots · @eval.Units.ToString(QuantityFormat) Einheiten</span>
+			}
+			else
+			{
+				<span>1 Lot = @_instrument.LotSize.ToString(QuantityFormat) Einheiten · Kosten @eval.Margin.ToString(MoneyFormat) USDT</span>
+			}
+		</MudText>
+	</div>
 
 	@* Blocker-Banner *@
 	@if (eval.Blocked)
@@ -143,25 +85,137 @@
 			<MudText Typo="Typo.caption">@string.Join(" ", eval.BlockReasons)</MudText>
 		</MudAlert>
 	}
+	else if (FuturesUnsupported)
+	{
+		<MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+			<MudText Typo="Typo.body2" Style="font-weight:500;">Server-Modus unterstützt noch keine neuen Futures-Orders</MudText>
+			<MudText Typo="Typo.caption">Der Server kann aktuell nur bestehende Positionen verwalten, keine neue eröffnen. Für gehebelte Trades den Standalone-Modus (direkte Börsenverbindung) verwenden.</MudText>
+		</MudAlert>
+	}
 
-	@* Submit *@
-	<MudButton Variant="Variant.Filled" Color="@SideColor(_draft.Side)" FullWidth="true" Disabled="eval.Blocked" OnClick="SubmitAsync">
-		<div style="display:flex;flex-direction:column;align-items:center;">
-			<span>@(eval.Blocked ? "Order gesperrt" : SideLabel(_draft.Side))</span>
-			<MudText Typo="Typo.caption">@eval.Lots.ToString("0.##") Lots @@ @eval.Entry.ToString(PriceFormat) · SL @eval.SlPips Pips · TP @eval.TpPips Pips</MudText>
-		</div>
-	</MudButton>
+	@* Submit + Reset *@
+	<div style="display:flex;gap:6px;align-items:stretch;">
+		<MudButton Variant="Variant.Filled" Color="@SideColor(_draft.Side)" FullWidth="true" Disabled="@(eval.Blocked || FuturesUnsupported || _submitting)" OnClick="SubmitAsync">
+			<div style="display:flex;flex-direction:column;align-items:center;">
+				<span>@(eval.Blocked ? "Order gesperrt" : FuturesUnsupported ? "Nicht verfügbar" : SideLabel(_draft.Side))</span>
+				<MudText Typo="Typo.caption">@eval.Lots.ToString(QuantityFormat) Lots @@ @eval.Entry.ToString(PriceFormat) · SL @eval.SlPips Pips · TP @eval.TpPips Pips</MudText>
+			</div>
+		</MudButton>
+		<MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="ResetToDefault" title="Felder auf Standard zurücksetzen" Style="flex-shrink:0;" />
+	</div>
 	@if (_toast != null)
 	{
 		<MudText Typo="Typo.caption" Align="Align.Center" Color="Color.Tertiary">@_toast</MudText>
 	}
+
+	@* Stop Loss / Take Profit - zweispaltig (links SL, rechts TP). Jede der vier Kennzahlen (Preis/Pips/
+	   Betrag/Konto %) hat EIN zentriertes Label über beiden Spalten statt je einem eigenen Feld-Label - und
+	   das Ein-/Ausblenden einer Kennzahl (Regel-Dialog, Tab "Anzeige") gilt IMMER für die ganze Zeile
+	   (Label + SL-Feld + TP-Feld zusammen), es gibt keine unabhängige Sichtbarkeit pro Seite (siehe
+	   OrderPanelFieldVisibility - ein gemeinsames Objekt für beide Seiten). Der Schalter neben "Stop Loss"/
+	   "Take Profit" deaktiviert nur die Felder, siehe OrderPanel.razor.cs's Klassendoku
+	   ("SL/TP an-/ausschalten") - das ist unabhängig von der Sichtbarkeit. SL-Preis/Pips bestimmen WO der SL
+	   liegt (schaltet auf SizeMode.Size - SL steuert ab jetzt die Positionsgrösse), SL-Betrag/Konto %
+	   bestimmen WIEVIEL riskiert wird (RuleSet.RiskPct - wirkt unabhängig vom Modus). TP-Felder lösen immer
+	   nur nach TpPrice auf, ohne SL/Positionsgrösse zu berühren. *@
+	<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
+		<div style="display:flex;align-items:center;gap:4px;">
+			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.Shield" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Stop Loss</MudText>
+			<MudSwitch T="bool" Value="_slEnabled" ValueChanged="@(_ => ToggleSl())" Color="Color.Primary" Size="Size.Small" Class="ml-auto" />
+		</div>
+		<div style="display:flex;align-items:center;gap:4px;">
+			<MudText Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.TrackChanges" Size="Size.Small" Class="mr-1" style="vertical-align:middle;" />Take Profit</MudText>
+			<MudSwitch T="bool" Value="_tpEnabled" ValueChanged="@(_ => ToggleTp())" Color="Color.Primary" Size="Size.Small" Class="ml-auto" />
+		</div>
+
+		<MudText Typo="Typo.caption" Color="Color.Tertiary">@(_rules.SizeMode == SizeMode.Size ? "SL steuert Grösse" : "Grösse steuert SL")</MudText>
+		<MudText Typo="Typo.caption" Color="@(eval.Checks.Single(c => c.Id == "min-target").Ok ? Color.Success : Color.Error)">
+			@(_rules.MinTarget.Mode == TargetMode.RiskReward ? $"R:{eval.Rr:0.0}" : $"{eval.ProfitPct:+0.00;-0.00}%")
+		</MudText>
+	</div>
+
+	@if (_fieldVisibility.ShowPrice)
+	{
+		<MudText Align="Align.Center" Typo="Typo.caption" Color="Color.Tertiary" Style="display:block;">Preis</MudText>
+		<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+			<MudNumericField T="double" Value="eval.SlPrice" ValueChanged="SetSlPrice" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" AdornmentColor="Color.Primary" Disabled="!_slEnabled" />
+			<MudNumericField T="double" Value="_draft.TpPrice" ValueChanged="SetTpPrice" Format="@PriceFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" AdornmentColor="Color.Primary" Disabled="!_tpEnabled" />
+		</div>
+	}
+
+	@if (_fieldVisibility.ShowPips)
+	{
+		<MudText Align="Align.Center" Typo="Typo.caption" Color="Color.Tertiary" Style="display:block;">Pips</MudText>
+		<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+			<MudNumericField T="double" Value="eval.SlPips" ValueChanged="SetSlPips" Format="@PipsFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" AdornmentColor="Color.Primary" Disabled="!_slEnabled" />
+			<MudNumericField T="double" Value="eval.TpPips" ValueChanged="SetTpPips" Format="@PipsFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="Pips" AdornmentColor="Color.Primary" Disabled="!_tpEnabled" />
+		</div>
+	}
+
+	@if (_fieldVisibility.ShowMoney)
+	{
+		<MudText Align="Align.Center" Typo="Typo.caption" Color="Color.Tertiary" Style="display:block;">Betrag</MudText>
+		<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+			<MudNumericField T="double" Value="eval.LossAmount" ValueChanged="SetSlRiskMoney" Format="@MoneyFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" AdornmentColor="Color.Primary" Disabled="!_slEnabled" />
+			<MudNumericField T="double" Value="eval.Gain" ValueChanged="SetTpMoney" Format="@MoneyFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="USDT" AdornmentColor="Color.Primary" Disabled="!_tpEnabled" />
+		</div>
+	}
+
+	@if (_fieldVisibility.ShowAccountPercent)
+	{
+		<MudText Align="Align.Center" Typo="Typo.caption" Color="Color.Tertiary" Style="display:block;">Konto %</MudText>
+		<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+			<MudNumericField T="double" Value="eval.LossPctOfAccount" ValueChanged="SetSlRiskPercent" Format="@MoneyFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="%" AdornmentColor="Color.Primary" Disabled="!_slEnabled" />
+			<MudNumericField T="double" Value="eval.GainPctOfAccount" ValueChanged="SetTpPercent" Format="@MoneyFormat" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="%" AdornmentColor="Color.Primary" Disabled="!_tpEnabled" />
+		</div>
+	}
+
+	@* Kleiner Abstand zum letzten Eingabefeld, statt direkt anzuschliessen. *@
+	<div style="display:flex;justify-content:flex-end;margin-top:8px;">
+		<MudTooltip Text="TP auf Regelminimum setzen">
+			<MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Rule" OnClick="ApplyTargetRule" Disabled="!_tpEnabled">Regel anwenden</MudButton>
+		</MudTooltip>
+	</div>
+
+	@* Kosten/Ergebnis *@
+	<MudPaper Class="pa-2" Elevation="0" Style="background:var(--mud-palette-background);display:flex;flex-direction:column;gap:4px;">
+		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Positionswert (USDT)</MudText><MudText Typo="Typo.caption">@eval.Notional.ToString(MoneyFormat)</MudText></div>
+		<div style="display:flex;justify-content:space-between;"><MudText Typo="Typo.caption" Color="Color.Tertiary">Kosten (Margin, USDT)</MudText><MudText Typo="Typo.caption">@eval.Margin.ToString(MoneyFormat)</MudText></div>
+		<MudDivider />
+		<div style="display:flex;justify-content:space-between;">
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">Verlust am SL</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Error">-@eval.LossAmount.ToString(MoneyFormat) USDT · -@eval.LossPctOfAccount.ToString(MoneyFormat)%</MudText>
+		</div>
+		<div style="display:flex;justify-content:space-between;">
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">Gewinn am TP</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Success">+@eval.Gain.ToString(MoneyFormat) USDT · +@eval.GainPctOfAccount.ToString(MoneyFormat)%</MudText>
+		</div>
+		<MudText Typo="Typo.caption" Color="Color.Tertiary">Guthaben @_account.Balance.ToString(MoneyFormat) USDT</MudText>
+	</MudPaper>
 </MudPaper>
 
 <MudDialog @bind-Visible="_showRules" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true })">
 	<TitleContent>Handelsregeln</TitleContent>
 	<DialogContent>
-		<RuleBoard Rules="_rules" Evaluation="eval" RulesChanged="@(() => StateHasChanged())"
-				   OnFixRequested="ApplyFix" IsProLevel="_isProLevel" IsProLevelChanged="@(v => _isProLevel = v)" />
+		<MudTabs>
+			<MudTabPanel Text="Regeln">
+				<RuleBoard Rules="_rules" Evaluation="eval" RulesChanged="OnRulesOrLayoutChanged"
+						   OnFixRequested="ApplyFix" IsProLevel="_isProLevel" IsProLevelChanged="@(v => _isProLevel = v)" />
+			</MudTabPanel>
+			@* Welche der vier SL/TP-Kennzahlen (Preis/Pips/Betrag/Konto %) überhaupt angezeigt werden - siehe
+			   OrderPanelFieldVisibility/IOrderPanelSettingsStore, persistiert wie die Regeln selbst. EIN
+			   Schalter pro Kennzahl blendet die ganze Zeile (Label + SL-Feld + TP-Feld) gemeinsam ein/aus -
+			   es gibt keine unabhängige Sichtbarkeit pro Seite. *@
+			<MudTabPanel Text="Anzeige">
+				<div style="display:flex;flex-direction:column;gap:4px;min-width:260px;">
+					<MudText Typo="Typo.caption" Color="Color.Tertiary">Welche Zeilen bei Stop Loss/Take Profit angezeigt werden.</MudText>
+					<MudCheckBox T="bool" Value="_fieldVisibility.ShowPrice" ValueChanged="@(v => { _fieldVisibility.ShowPrice = v; OnRulesOrLayoutChanged(); })" Label="Preis" Dense="true" />
+					<MudCheckBox T="bool" Value="_fieldVisibility.ShowPips" ValueChanged="@(v => { _fieldVisibility.ShowPips = v; OnRulesOrLayoutChanged(); })" Label="Pips" Dense="true" />
+					<MudCheckBox T="bool" Value="_fieldVisibility.ShowMoney" ValueChanged="@(v => { _fieldVisibility.ShowMoney = v; OnRulesOrLayoutChanged(); })" Label="Betrag" Dense="true" />
+					<MudCheckBox T="bool" Value="_fieldVisibility.ShowAccountPercent" ValueChanged="@(v => { _fieldVisibility.ShowAccountPercent = v; OnRulesOrLayoutChanged(); })" Label="Konto %" Dense="true" />
+				</div>
+			</MudTabPanel>
+		</MudTabs>
 	</DialogContent>
 	<DialogActions>
 		<MudButton OnClick="CloseRules">Schliessen</MudButton>

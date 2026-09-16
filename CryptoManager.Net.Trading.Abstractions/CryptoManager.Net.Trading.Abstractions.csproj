@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- Deliberately no CryptoClients.Net/CryptoExchange.Net package reference (unlike the sibling
+       CryptoManager.Net.Trading project) - this assembly only holds ITradingClient and its plain request/
+       result types, so CryptoManager.Net.Charts (shared with the WASM-hosted CryptoManager.Net.UI) can
+       reference it for the Order-Panel without pulling the much heavier exchange-SDK dependency graph into
+       a browser bundle that may never even use it. See ITradingClient.cs's own doc comment. -->
+
+</Project>
