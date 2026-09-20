@@ -194,12 +194,14 @@ Daraus folgen drei konkrete Planänderungen:
    authentifizierten Playwright-Mitschnitt gewinnen. Phase 1 ist damit nicht optional,
    sondern die Voraussetzung für alles Weitere — und muss für alle drei Indikatoren
    laufen.
-2. **Pine-Facade braucht die Session-Cookies.** Für ein öffentliches Skript liefert
-   `translate/PUB;<hash>/<v>` anonym `success:true`; für ein nicht zugängliches
-   kommt **HTTP 404** mit `{"code":404,"message":"pine_facade failed to get pine
-   source…"}`. Der `PineFacadeClient` muss also Cookies mitschicken und dieses 404
-   ausdrücklich als *„kein Zugriff oder Token abgelaufen"* melden — nicht als
-   generischen Netzwerkfehler.
+2. **Die Pine-Facade prüft *keinen* Zugriff.** ⚠️ Eine frühere Fassung dieses Dokuments
+   behauptete, invite-only Skripte bräuchten dort die Session-Cookies. **Das ist falsch,
+   nachgemessen am 2026-09-20:** `translate/PUB;<hash>/<v>` liefert für alle drei
+   BitBull-Indikatoren auch **völlig ohne Anmeldung** `HTTP 200` samt kompiliertem Code.
+   Ein `HTTP 404` bedeutet nur „Skript existiert nicht", nicht „kein Zugriff".
+   Die Berechtigung wird erst beim `create_study` über den WebSocket geprüft — dort
+   zählt das Auth-Token. Der `PineFacadeClient` schickt die Cookies weiterhin mit
+   (schadet nicht), darf daraus aber keine Zugriffsaussage ableiten.
 3. **„Liquidation Levels" ist vermutlich kein Plot-Indikator.** Solche Skripte zeichnen
    Preisniveaus über `graphicsCmds` (`horizlines`, `dwglines`, `dwgboxes`, `dwglabels`)
    statt über eine Plot-Zeitreihe in `st`. Der ursprünglich geplante `st`-Parser reicht
@@ -295,9 +297,12 @@ den Lauf zu beenden, und lässt den Test nicht mehr scheitern.
 
 #### Ergebnisse Phase 1 — ABGESCHLOSSEN (2026-09-20)
 
-Alle drei Zielindikatoren sind erschlossen. Die Pine-Facade liefert für jeden über die
-aufgezeichnete Session `HTTP 200` mit vollständigen Metadaten — **damit ist bewiesen,
-dass Phase 2 ohne Browser auskommt.**
+Alle drei Zielindikatoren sind erschlossen: ID, Version, sämtliche Eingaben und die Art
+der Ausgabe stehen fest, und die Pine-Facade liefert zu jedem die vollständigen
+Metadaten samt kompiliertem Code — **damit ist bewiesen, dass Phase 2 ohne Browser
+auskommt.** (Die Metadaten gibt es sogar ohne Anmeldung, siehe die Korrektur oben; den
+Browser braucht es allein, um die IDs überhaupt zu erfahren und die Sitzung für
+`create_study` zu bekommen.)
 
 | Indikator | pineId | Ver. | Inputs | Ausgabe |
 |-----------|--------|------|--------|---------|
@@ -398,6 +403,7 @@ MAUI-App und der Cryptoseeker-POC bekommen später dieselben Werte aus derselben
 | `TradingViewOptions.cs` | Konfiguration inkl. der halbierten Limits |
 | `TradingViewProtocol.cs` | `~m~`-Framing, Heartbeat, Intervall-Übersetzung |
 | `PineColor.cs` | CSS-Farbe → gepacktes ARGB |
+| `TradingViewAuthTokenProvider.cs` | erneuert das 4-Stunden-Token aus den Cookies, mit JWT-Ablaufprüfung |
 | `PineFacadeClient.cs` | Metadaten + kompilierter Code, `MemoryCache`, 404 → `TradingViewAccessDeniedException` |
 | `StudyGraphicsParser.cs` | `dwglines`/`dwgboxes`/`dwglabels`/`dwgpolylines` → Preisniveaus |
 | `TradingViewChartSession.cs` | eine Anfrage: verbinden, Serie, Study, einsammeln, trennen |
@@ -413,13 +419,64 @@ in User-Secrets bzw. Umgebungsvariablen (`TradingView__AuthToken`, `TradingView_
 Beide liefert der Playwright-Recorder aus Phase 1.
 
 ```powershell
-.\tools\Set-TradingViewSecrets.ps1
+.\tools\Update-TradingViewSession.ps1
 ```
 
-Das Skript liest die Aufzeichnung aus `%LOCALAPPDATA%\CryptoSeeker\tradingview-auth.json` und
-schreibt sie in die User-Secrets des Server-Projekts. **Nach jedem neuen Recorder-Lauf erneut
-ausführen** — TradingView-Sitzungen laufen ab, und ein abgelaufener Token äußert sich als
-„kein Zugriff" auf *jedem* invite-only Skript.
+Das Skript prüft die konfigurierte Sitzung, **startet bei Bedarf selbst den Playwright-Recorder**
+(sichtbarer Browser, Anmeldung von Hand), schreibt das Ergebnis in die User-Secrets des
+Server-Projekts und verifiziert es. Läuft die Sitzung noch, tut es nichts. `-Force` erzwingt eine
+Neuaufzeichnung, `-NoRecord` prüft nur.
+
+##### Token vs. Cookies — der wichtige Unterschied
+
+Gemessen an einer echten Sitzung: **das Auth-Token ist ein JWT mit genau vier Stunden Laufzeit**
+(`iat` 14:13 → `exp` 18:13). Ein einmal gespeicherter Token wäre also noch am selben Nachmittag
+wertlos. Die **Cookies** halten dagegen lange.
+
+Deshalb gilt:
+
+- **Cookies = das dauerhafte Geheimnis.** Nur sie stammen aus dem Playwright-Lauf.
+- **Token = daraus abgeleitet.** `TradingViewAuthTokenProvider` zieht sich bei Bedarf einen
+  frischen Token aus der Chart-Seite (`https://www.tradingview.com/chart/`, Feld `auth_token` im
+  HTML) und erneuert ihn fünf Minuten vor Ablauf. Verifiziert: mit einem bereits abgelaufenen
+  gespeicherten Token laufen Wellenanker und Liquidation Levels weiterhin fehlerfrei.
+
+Playwright wird damit nur noch gebraucht, wenn die **Cookies** sterben — nicht alle vier Stunden.
+
+Das Prüfkriterium des Skripts ist entsprechend die Anmeldung der Cookies
+(`https://www.tradingview.com/` liefert `class="is-authenticated"` bzw. `is-not-authenticated`),
+**nicht** die Pine-Facade: die gibt invite-only Skripte auch anonym heraus und taugt als Test nicht.
+
+Nebenbei liefert das JWT die Kontolimits und bestätigt die halbierte Konfiguration:
+`plan: pro_premium`, `max_studies: 25`, `max_charts: 8`, `max_connections: 50`.
+
+**Der Server macht das nicht von selbst:** er läuft headless (und in Azure), wo ein interaktiver
+Browser-Login weder möglich noch erwünscht ist. Das Erneuern der Sitzung bleibt ein bewusster,
+lokaler Schritt — genau dieses Skript.
+
+##### Auf einem neuen Rechner
+
+Im Cryptoseeker selbst gibt es **keinen** TradingView-Login — die App spricht nur mit dem Server,
+und nur der Server hält die Sitzung. Was zu tun ist, hängt daran, welchen Server sie anspricht:
+
+| `ServerUrl` zeigt auf … | zu tun |
+|---|---|
+| einen Server, der die Sitzung schon hat | **nichts** — der Seeker holt die Indikatoren von dort |
+| einen lokalen Server auf dem neuen Rechner | einmal `.\tools\Update-TradingViewSession.ps1` |
+
+Das Skript installiert den Playwright-Browser bei Bedarf selbst (rund 150 MB, einmalig) — ein
+frischer Checkout braucht sonst nichts außer dem .NET-SDK. Die Anmeldung erfolgt im sichtbaren
+Browser von Hand; das Chromium-Profil ist rechnergebunden, eine bestehende Sitzung von einem
+anderen Rechner hilft also nicht.
+
+⚠️ **Für einen veröffentlichten Server gelten User-Secrets nicht** — die liest ASP.NET Core nur in
+`Development`. Dort kommt die Konfiguration aus Umgebungsvariablen:
+
+```
+TradingView__CookieHeader=<Cookies>
+```
+
+Das Token muss **nicht** mitverteilt werden; der Server erzeugt es sich aus den Cookies.
 
 Der Token gehört **nicht** in die Cryptoseeker-`AppConfiguration`: dort liest ihn niemand. Der
 Cryptoseeker spricht ausschließlich über `ServerUrl` mit dem Server, und nur der Server hält

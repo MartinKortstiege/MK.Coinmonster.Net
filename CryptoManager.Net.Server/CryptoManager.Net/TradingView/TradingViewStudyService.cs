@@ -21,6 +21,7 @@ public interface ITradingViewStudyService
 public class TradingViewStudyService : ITradingViewStudyService, IDisposable
 {
     private readonly PineFacadeClient _pineFacade;
+    private readonly TradingViewAuthTokenProvider _authTokenProvider;
     private readonly IOptions<TradingViewOptions> _options;
     private readonly ILogger<TradingViewStudyService> _logger;
 
@@ -32,17 +33,18 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
 
     public TradingViewStudyService(
         PineFacadeClient pineFacade,
+        TradingViewAuthTokenProvider authTokenProvider,
         IOptions<TradingViewOptions> options,
         ILogger<TradingViewStudyService> logger)
     {
         _pineFacade = pineFacade;
+        _authTokenProvider = authTokenProvider;
         _options = options;
         _logger = logger;
         _sessionLimit = new SemaphoreSlim(Math.Max(1, options.Value.MaxParallelChartSessions));
     }
 
-    public bool IsConfigured =>
-        _options.Value.Enabled && !string.IsNullOrWhiteSpace(_options.Value.AuthToken);
+    public bool IsConfigured => _options.Value.Enabled && _authTokenProvider.IsConfigured;
 
     public Task<PineScriptMetadata> GetScriptAsync(string pineId, string? version, CancellationToken ct) =>
         _pineFacade.GetScriptAsync(pineId, version, ct);
@@ -51,11 +53,15 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
     {
         if (!IsConfigured)
             throw new TradingViewException(
-                "The TradingView bridge is not configured. Without an auth token only the legacy "
-                + "tv-basicstudies indicators work - run the Playwright recorder and put the captured token "
-                + "into the TradingView options.");
+                "The TradingView bridge is not configured. Without credentials only the legacy "
+                + "tv-basicstudies indicators work - run tools/Update-TradingViewSession.ps1 to record a "
+                + "session.");
 
         var script = await _pineFacade.GetScriptAsync(request.PineId, request.PineVersion, ct);
+
+        // Minted per request rather than stored: the token lives four hours, the cookies behind it live far
+        // longer - see TradingViewAuthTokenProvider.
+        var authToken = await _authTokenProvider.GetTokenAsync(ct);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(_options.Value.RequestTimeoutSeconds));
@@ -64,7 +70,7 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
         try
         {
             await using var session = new TradingViewChartSession(_logger);
-            var result = await session.LoadStudyAsync(request, script, _options.Value.AuthToken!, timeout.Token);
+            var result = await session.LoadStudyAsync(request, script, authToken, timeout.Token);
 
             _logger.LogInformation(
                 "TradingView study {PineId} on {Symbol}/{Interval}: {Bars} bars, {Levels} drawn objects",

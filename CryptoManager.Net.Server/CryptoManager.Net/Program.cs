@@ -239,7 +239,13 @@ builder.Services.AddHttpClient(PineFacadeClient.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddHttpClient(TradingViewAuthTokenProvider.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 builder.Services.AddSingleton<PineFacadeClient>();
+// Singleton so the four-hour auth token is minted once and shared, not per request.
+builder.Services.AddSingleton<TradingViewAuthTokenProvider>();
 builder.Services.AddSingleton<ITradingViewStudyService, TradingViewStudyService>();
 
 builder.Services.AddDbContextFactory<TrackerContext>(efOptions =>
