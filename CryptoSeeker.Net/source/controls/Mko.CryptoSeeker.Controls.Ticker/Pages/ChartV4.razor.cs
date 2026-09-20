@@ -175,6 +175,11 @@ namespace Mko.CryptoSeeker.Controls.Ticker.Pages
 
 			await PushDataIntoChartsAsync();
 			await EnsureLiveCandleSubscriptionAsync();
+
+			// The TradingView indicator is tied to symbol and timespan, so it has to follow both - see
+			// ChartV4.TradingView.cs. Does nothing while "(keiner)" is selected.
+			await ReloadTradingViewStudyAsync();
+
 			await InvokeAsync(StateHasChanged);
 		}
 

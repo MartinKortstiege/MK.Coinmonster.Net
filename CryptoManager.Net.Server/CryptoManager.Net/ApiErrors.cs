@@ -80,6 +80,15 @@ namespace CryptoManager.Net
             $"Activation price must be {(isLong ? "greater" : "less")} than the current entry/market price ({(isLong ? ">" : "<")} {threshold})");
         public static ApiError InvalidKlineInterval(string interval) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 67).ToString(), $"Unsupported interval '{interval}' - expected one of 1m, 5m, 15m, 1h, 4h, 1d");
         public static ApiError InvalidKlineLimit(int max) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 68).ToString(), $"limit must be between 1 and {max}");
+        /// <summary>The TradingView bridge has no auth token, so only the legacy tv-basicstudies family
+        /// would work - every Pine based indicator is refused by TradingView with "study_limit_exceeded".
+        /// See doc/TradingView-Indikatoren-POC-Plan.md.</summary>
+        public static ApiError TradingViewNotConfigured { get; } = new ApiError(ErrorType.InvalidOperation, (_apiErrorCodeRangeStart - 69).ToString(), "TradingView bridge is not configured - no auth token available");
+        /// <summary>Either this account has no access to the invite-only script, or the recorded session
+        /// expired. TradingView answers 404 in both cases, so the two cannot be told apart.</summary>
+        public static ApiError TradingViewAccessDenied(string pineId) => new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 70).ToString(), $"No access to TradingView script '{pineId}' - the account lacks access or the session expired");
+        public static ApiError TradingViewRequestFailed(string message) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 71).ToString(), message);
+        public static ApiError InvalidTradingViewBarCount(int max) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 72).ToString(), $"bars must be between 1 and {max}");
     }
 
 }

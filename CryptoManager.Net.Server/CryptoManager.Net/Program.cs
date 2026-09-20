@@ -24,6 +24,7 @@ using CryptoManager.Net.Subscriptions.OrderBook;
 using CryptoManager.Net.Subscriptions.Tickers;
 using CryptoManager.Net.Subscriptions.Trades;
 using CryptoManager.Net.Subscriptions.User;
+using CryptoManager.Net.TradingView;
 using CryptoManager.Net.Websockets;
 using CryptoExchange.Net.SharedApis;
 using Microsoft.EntityFrameworkCore;
@@ -228,6 +229,18 @@ builder.Services.AddAsSingletonAndBackgroundService<SignalReconciliationService>
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
 builder.Services.AddAsSingletonAndHostedService<WebsocketManager>();
+
+// TradingView indicator bridge - serves Pine indicators (including invite-only ones) to every client from
+// one place, so the account credentials live in exactly this process and the Blazor UI, the MAUI app and
+// the CryptoSeeker POC all see identical data. See doc/TradingView-Indikatoren-POC-Plan.md.
+builder.Services.Configure<TradingViewOptions>(builder.Configuration.GetSection(TradingViewOptions.SectionName));
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient(PineFacadeClient.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddSingleton<PineFacadeClient>();
+builder.Services.AddSingleton<ITradingViewStudyService, TradingViewStudyService>();
 
 builder.Services.AddDbContextFactory<TrackerContext>(efOptions =>
 {

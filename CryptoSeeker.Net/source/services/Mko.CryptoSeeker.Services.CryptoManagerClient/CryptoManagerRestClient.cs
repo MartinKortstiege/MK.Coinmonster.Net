@@ -59,6 +59,38 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient
             return await ReadAsync<ApiResult<IEnumerable<ApiKline>>>(response, ct);
         }
 
+        /// <summary>
+        /// Fetches one TradingView indicator from the server.
+        /// </summary>
+        /// <remarks>
+        /// The server owns the TradingView session, so the credentials live in exactly one process and the
+        /// web UI, the MAUI app and this POC all see identical values. See
+        /// doc/TradingView-Indikatoren-POC-Plan.md.
+        /// </remarks>
+        /// <param name="symbol">Fully qualified TradingView symbol, e.g. "BINANCE:BTCUSDT".</param>
+        /// <param name="interval">"1h", "4h", "1d" - or a TradingView resolution such as "60".</param>
+        /// <param name="pineId">Script id, e.g. "STD;RSI" or "PUB;&lt;hash&gt;".</param>
+        /// <param name="pineVersion">Script version, or null for the latest one.</param>
+        /// <param name="bars">How many candles to load.</param>
+        public async Task<ApiResult<ApiTradingViewStudy>> GetTradingViewStudyAsync(
+            string symbol,
+            string interval,
+            string pineId,
+            string? pineVersion = null,
+            int? bars = null,
+            CancellationToken ct = default)
+        {
+            var query = new QueryStringBuilder()
+                .Add("symbol", symbol)
+                .Add("interval", interval)
+                .Add("pineId", pineId)
+                .Add("pineVersion", pineVersion)
+                .Add("bars", bars?.ToString());
+
+            using var response = await SendWithLocalhostFallbackAsync(HttpMethod.Get, $"TradingView/study{query}", null, ct);
+            return await ReadAsync<ApiResult<ApiTradingViewStudy>>(response, ct);
+        }
+
         public async Task<ApiResultPaged<IEnumerable<ApiSymbol>>> GetSymbolsAsync(string? exchange = null, CancellationToken ct = default)
         {
             var query = string.IsNullOrEmpty(exchange) ? string.Empty : $"?exchange={Uri.EscapeDataString(exchange)}";

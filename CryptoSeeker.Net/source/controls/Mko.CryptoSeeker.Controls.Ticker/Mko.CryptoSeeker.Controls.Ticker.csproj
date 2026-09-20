@@ -40,6 +40,8 @@
     <ProjectReference Include="..\..\extensions\Mko.CryptoSeeker.Extensions\Mko.CryptoSeeker.Extensions.csproj" />
     <ProjectReference Include="..\..\external\NetTrader.Indicator-master\NetTrader.Indicator\NetTrader.Indicator.csproj" />
     <ProjectReference Include="..\..\services\Mko.CryptoSeeker.Services.TickerService\Mko.CryptoSeeker.Services.TickerService.csproj" />
+    <!-- ChartV4 pulls TradingView indicators through the CryptoManager server - see ChartV4.TradingView.cs. -->
+    <ProjectReference Include="..\..\services\Mko.CryptoSeeker.Services.CryptoManagerClient\Mko.CryptoSeeker.Services.CryptoManagerClient.csproj" />
     <ProjectReference Include="..\..\..\..\CryptoManager.Net.Charts\CryptoManager.Net.Charts.csproj" />
   </ItemGroup>
 
