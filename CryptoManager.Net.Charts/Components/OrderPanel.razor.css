@@ -1,0 +1,11 @@
+/* Unit adornments ("USDT", "%", "Lots") in the Order-Panel's input fields - smaller than the field's own
+   value text. Color comes from each field's own AdornmentColor="Color.Primary" (which in Theme/AppTheme.cs's
+   dark palette is Colors.BlueGray.Darken2 - reads as a muted gray, matching the chart toolbar's active
+   interval button, which uses the same Color.Primary). ::deep is required since MudNumericField renders its
+   own adornment markup as a child component, which scoped CSS doesn't reach without it. MudNumericField has
+   no AdornmentClass parameter (confirmed via MudBlazor's own analyzer), so the built-in
+   .mud-input-adornment-end class is targeted directly instead - safe to do broadly here since every
+   adornment in this component is one of the "unit" texts this request is about. */
+::deep .mud-input-adornment-end {
+    font-size: 0.7rem;
+}

@@ -43,6 +43,12 @@ public partial class ChartToolbar
 
     private Task OnRefreshClicked() => RefreshRequested.InvokeAsync();
 
+    private Task ToggleOrderPanel()
+    {
+        Settings.ShowOrderPanel = !Settings.ShowOrderPanel;
+        return SettingsChanged.InvokeAsync();
+    }
+
     private Task<IEnumerable<string>> SearchSymbols(string? value, CancellationToken ct)
     {
         var matches = string.IsNullOrWhiteSpace(value)

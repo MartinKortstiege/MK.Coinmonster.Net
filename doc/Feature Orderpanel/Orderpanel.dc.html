@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="_ds/nocturne-38800bb7-e80d-4411-9e7b-d469cc37b563/styles.css">
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css">
+<script src="_ds/nocturne-38800bb7-e80d-4411-9e7b-d469cc37b563/_ds_bundle.js"></script>
+<style>
+  body { margin: 0; background: var(--color-bg); }
+  a { color: var(--color-accent-300); }
+  a:hover { color: var(--color-accent-200); }
+  input[type="number"] { font-variant-numeric: tabular-nums; }
+  input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+</style>
+</helmet>
+
+<div style="min-height:100%;background:var(--color-bg);color:var(--color-text);font-family:var(--font-body);padding:28px 24px 40px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;justify-content:center">
+
+  <!-- ORDER PANEL -->
+  <div style="width:346px;flex:0 0 auto;background:var(--color-surface);border:1px solid var(--color-divider);border-radius:12px;box-shadow:var(--shadow-lg);overflow:hidden">
+
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px">
+      <div style="display:flex;align-items:center;gap:9px">
+        <span style="width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,var(--color-accent-500),var(--color-accent-700));display:block"></span>
+        <span style="font-family:var(--font-heading);font-size:15px;font-weight:500;letter-spacing:.01em">ICPUSDT.P</span>
+        <span style="font-size:11px;color:var(--color-accent-300);border:1px solid var(--color-accent-700);border-radius:5px;padding:2px 6px">Futures</span>
+      </div>
+      <i class="ph ph-dots-three" style="font-size:18px;color:var(--color-neutral-500)"></i>
+    </div>
+
+    <!-- Verkauf / Kauf -->
+    <div style="display:flex;gap:8px;padding:6px 14px 12px">
+      <button onClick="{{ setSell }}" style="{{ sellTabStyle }}">
+        <span style="display:block;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase">Verkaufen</span>
+        <span style="display:block;font-size:17px;font-weight:500;margin-top:2px;font-variant-numeric:tabular-nums">{{ bid }}</span>
+      </button>
+      <button onClick="{{ setBuy }}" style="{{ buyTabStyle }}">
+        <span style="display:block;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase">Kaufen</span>
+        <span style="display:block;font-size:17px;font-weight:500;margin-top:2px;font-variant-numeric:tabular-nums">{{ ask }}</span>
+      </button>
+    </div>
+
+    <!-- Ordertyp -->
+    <div style="display:flex;padding:0 14px;border-bottom:1px solid var(--color-divider)">
+      <sc-for list="{{ orderTypes }}" as="t" hint-placeholder-count="3">
+        <button onClick="{{ t.pick }}" style="{{ t.style }}">{{ t.label }}</button>
+      </sc-for>
+    </div>
+
+    <div style="padding:14px;display:flex;flex-direction:column;gap:13px">
+
+      <!-- Preis -->
+      <sc-if value="{{ showPrice }}" hint-placeholder-val="{{ true }}">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px">
+            <span style="font-size:12px;color:var(--color-neutral-400)">{{ priceLabel }}</span>
+            <span style="font-size:11.5px;color:var(--color-neutral-500)">{{ priceOffsetLabel }}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;background:var(--color-neutral-900);border:1px solid var(--color-divider);border-radius:8px;padding:9px 11px">
+            <input type="number" step="0.001" value="{{ price }}" onChange="{{ onPrice }}" style="flex:1;min-width:0;background:none;border:none;outline:none;color:var(--color-text);font-size:15px;font-family:var(--font-body)">
+            <span style="font-size:12px;color:var(--color-neutral-500)">USDT</span>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Stop Loss -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--color-neutral-400)">
+            <i class="ph ph-shield-check" style="font-size:14px;color:var(--color-accent-400)"></i>Stop Loss
+          </span>
+          <span style="font-size:11.5px;color:var(--color-neutral-500);font-variant-numeric:tabular-nums">{{ slDistLabel }}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;background:var(--color-neutral-900);border:1px solid {{ slBorder }};border-radius:8px;padding:7px 8px 7px 11px">
+          <input type="number" step="{{ slStep }}" value="{{ slField }}" onChange="{{ onSl }}" disabled="{{ slLocked }}" style="{{ slInputStyle }}">
+          <button onClick="{{ toggleSlUnit }}" style="{{ slUnitBtn }}">{{ slUnitLabel }}</button>
+        </div>
+      </div>
+
+      <!-- Take Profit -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--color-neutral-400)">
+            <i class="ph ph-target" style="font-size:14px;color:var(--color-accent-400)"></i>Take Profit
+          </span>
+          <span style="font-size:11.5px;color:{{ rrColor }};font-variant-numeric:tabular-nums">{{ tpDistLabel }}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;background:var(--color-neutral-900);border:1px solid {{ tpBorder }};border-radius:8px;padding:7px 8px 7px 11px">
+          <input type="number" step="{{ tpStep }}" value="{{ tpField }}" onChange="{{ onTp }}" style="flex:1;min-width:0;background:none;border:none;outline:none;color:var(--color-text);font-size:15px;font-family:var(--font-body)">
+          <button onClick="{{ applyMinTarget }}" style="background:none;border:1px solid var(--color-accent-700);color:var(--color-accent-300);border-radius:6px;font-size:11px;padding:4px 8px;cursor:pointer;font-family:var(--font-body)" style-hover="background:var(--color-accent-900)">Regel</button>
+          <button onClick="{{ toggleTpUnit }}" style="{{ tpUnitBtn }}">{{ tpUnitLabel }}</button>
+        </div>
+      </div>
+
+      <!-- Grösse in Lots -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:12px;color:var(--color-neutral-400)">Positionsgrösse</span>
+          <span style="font-size:11.5px;color:var(--color-neutral-500);font-variant-numeric:tabular-nums">{{ unitsLabel }}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;background:var(--color-neutral-900);border:1px solid {{ sizeBorder }};border-radius:8px;padding:9px 11px">
+          <input type="number" step="{{ sizeStep }}" value="{{ sizeField }}" onChange="{{ onSizeField }}" disabled="{{ sizeLocked }}" style="{{ sizeInputStyle }}">
+          <button onClick="{{ toggleSizeUnit }}" style="{{ sizeUnitBtn }}">{{ sizeUnitLabel }}</button>
+        </div>
+        <div style="margin-top:7px;font-size:11.5px;color:var(--color-neutral-500);display:flex;align-items:center;gap:6px">
+          <i class="ph ph-lock-simple" style="font-size:13px"></i>{{ autoNote }}
+        </div>
+      </div>
+
+      <!-- Hebel -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+          <span style="font-size:12px;color:var(--color-neutral-400)">Hebel</span>
+          <span style="font-size:12px;color:{{ levColor }};font-variant-numeric:tabular-nums">{{ leverage }}× · max {{ maxLeverage }}×</span>
+        </div>
+        <input type="range" min="1" max="25" step="1" value="{{ leverage }}" onChange="{{ onLeverage }}" style="width:100%;accent-color:var(--color-accent)">
+      </div>
+
+      <!-- Kosten / Ergebnis -->
+      <div style="background:var(--color-neutral-900);border-radius:8px;padding:11px 12px;display:flex;flex-direction:column;gap:7px">
+        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+          <span style="color:var(--color-neutral-400)">Positionswert</span>
+          <span style="font-weight:500;font-variant-numeric:tabular-nums">{{ notional }} USDT</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+          <span style="color:var(--color-neutral-400)">Kosten (Margin)</span>
+          <span style="font-weight:500;font-variant-numeric:tabular-nums">{{ margin }} USDT</span>
+        </div>
+        <div style="height:1px;background:var(--color-divider)"></div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+          <span style="color:var(--color-neutral-400)">Verlust am SL</span>
+          <span style="font-weight:500;color:{{ lossColor }};font-variant-numeric:tabular-nums">−{{ riskAmount }} USDT · −{{ riskPctOfAccount }} %</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+          <span style="color:var(--color-neutral-400)">Gewinn am TP</span>
+          <span style="font-weight:500;color:{{ gainColor }};font-variant-numeric:tabular-nums">+{{ gainAmount }} USDT · +{{ gainPctOfAccount }} %</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--color-neutral-500)">
+          <span>Guthaben</span>
+          <span style="font-variant-numeric:tabular-nums">{{ portfolioLabel }} USDT</span>
+        </div>
+      </div>
+
+      <!-- Blocker -->
+      <sc-if value="{{ blocked }}" hint-placeholder-val="{{ false }}">
+        <div style="border:1px solid oklch(0.70 0.14 25 / 0.5);background:oklch(0.70 0.14 25 / 0.10);border-radius:8px;padding:10px 12px;display:flex;gap:9px;align-items:flex-start">
+          <i class="ph ph-warning" style="font-size:15px;color:oklch(0.78 0.13 25);margin-top:1px"></i>
+          <div>
+            <div style="font-size:12.5px;font-weight:500;color:oklch(0.86 0.09 25)">Order blockiert</div>
+            <div style="font-size:12px;color:var(--color-neutral-300);margin-top:2px;line-height:1.45">{{ blockReason }}</div>
+          </div>
+        </div>
+      </sc-if>
+
+      <button onClick="{{ submit }}" style="{{ submitStyle }}">
+        <span style="display:block;font-size:15px;font-weight:500;font-family:var(--font-heading)">{{ submitLabel }}</span>
+        <span style="display:block;font-size:11.5px;margin-top:3px;color:var(--color-neutral-400)">{{ submitDetail }}</span>
+      </button>
+      <div style="text-align:center;font-size:11.5px;color:var(--color-neutral-500);min-height:15px">{{ submitToast }}</div>
+    </div>
+  </div>
+
+  <!-- REGELN -->
+  <div style="flex:1 1 340px;max-width:440px;min-width:300px;background:var(--color-surface);border:1px solid var(--color-divider);border-radius:12px;box-shadow:var(--shadow-md);padding:18px 18px 20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+      <h2 style="margin:0;font-family:var(--font-heading);font-size:17px;font-weight:500">Meine Handelsregeln</h2>
+      <i class="ph ph-sliders-horizontal" style="font-size:17px;color:var(--color-neutral-500)"></i>
+    </div>
+    <p style="margin:0 0 16px;font-size:12.5px;color:var(--color-neutral-400);line-height:1.5;text-wrap:pretty">Einmal einstellen — das Panel rechnet danach jede Order automatisch und blockiert, was gegen die Regeln läuft.</p>
+
+    <!-- 0 Erfahrungsstufe -->
+    <div style="border-top:1px solid var(--color-divider);padding:13px 0">
+      <div style="font-size:13.5px;margin-bottom:9px">Erfahrungsstufe</div>
+      <div style="display:flex;gap:8px">
+        <button onClick="{{ setHobby }}" style="{{ hobbyStyle }}">Hobby</button>
+        <button onClick="{{ setPro }}" style="{{ proStyle }}">Profi</button>
+      </div>
+      <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:8px;line-height:1.45">{{ levelNote }}</div>
+    </div>
+
+    <!-- 1 SL Pflicht -->
+    <div style="border-top:1px solid var(--color-divider);padding:13px 0;display:flex;align-items:flex-start;justify-content:space-between;gap:14px">
+      <div>
+        <div style="font-size:13.5px;color:var(--color-text)">Kein Trade ohne Stop Loss</div>
+        <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:3px">Ohne gültigen SL lässt sich keine Order senden.</div>
+      </div>
+      <button onClick="{{ toggleRequireSl }}" style="{{ requireSlSwitch }}"><span style="{{ requireSlKnob }}"></span></button>
+    </div>
+
+    <!-- 2 Risiko -->
+    <div style="border-top:1px solid var(--color-divider);padding:13px 0">
+      <div style="display:flex;align-items:baseline;justify-content:space-between">
+        <div style="font-size:13.5px">Risiko pro Trade</div>
+        <div style="font-size:13.5px;color:var(--color-accent-300);font-variant-numeric:tabular-nums">{{ riskPct }} % = {{ riskAmount }} USDT</div>
+      </div>
+      <input type="range" min="0.1" max="2" step="0.1" value="{{ riskPct }}" onChange="{{ onRiskPct }}" style="width:100%;margin:11px 0 8px;accent-color:var(--color-accent)">
+      <div style="font-size:11.5px;color:var(--color-neutral-500);margin-bottom:10px">Vom Guthaben. Anfänger: 0.3–0.5 %.</div>
+      <div style="display:flex;gap:8px">
+        <button onClick="{{ modeSize }}" style="{{ modeSizeStyle }}">Lots berechnen</button>
+        <button onClick="{{ modeSl }}" style="{{ modeSlStyle }}">SL berechnen</button>
+      </div>
+      <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:8px;line-height:1.45">{{ modeNote }}</div>
+    </div>
+
+    <!-- 3 Mindestgewinn -->
+    <div style="border-top:1px solid var(--color-divider);padding:13px 0">
+      <div style="font-size:13.5px;margin-bottom:9px">Mindestziel für den Gewinn</div>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button onClick="{{ targetRr }}" style="{{ targetRrStyle }}">Chance/Risiko</button>
+        <button onClick="{{ targetPct }}" style="{{ targetPctStyle }}">Preisänderung</button>
+      </div>
+      <sc-if value="{{ isRrMode }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;gap:8px">
+          <sc-for list="{{ rrOptions }}" as="o" hint-placeholder-count="3">
+            <button onClick="{{ o.pick }}" style="{{ o.style }}">{{ o.label }}</button>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{ isPctMode }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:center;gap:8px;background:var(--color-neutral-900);border:1px solid var(--color-divider);border-radius:8px;padding:9px 11px">
+          <input type="number" step="0.1" value="{{ minProfitPct }}" onChange="{{ onMinPct }}" style="flex:1;min-width:0;background:none;border:none;outline:none;color:var(--color-text);font-size:15px;font-family:var(--font-body)">
+          <span style="font-size:12px;color:var(--color-neutral-500)">% Preisänderung</span>
+        </div>
+      </sc-if>
+      <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:9px;line-height:1.45">{{ targetNote }}</div>
+    </div>
+
+    <!-- 4 Hebel -->
+    <div style="border-top:1px solid var(--color-divider);padding:13px 0 3px">
+      <div style="display:flex;align-items:baseline;justify-content:space-between">
+        <div style="font-size:13.5px">Max. Hebel (Futures)</div>
+        <div style="font-size:13.5px;color:var(--color-accent-300);font-variant-numeric:tabular-nums">{{ maxLeverage }}×</div>
+      </div>
+      <input type="range" min="1" max="25" step="1" value="{{ maxLeverage }}" onChange="{{ onMaxLev }}" style="width:100%;margin:11px 0 6px;accent-color:var(--color-accent)">
+      <div style="font-size:11.5px;color:var(--color-neutral-500);line-height:1.45">Höhere Hebel lässt das Panel nicht zu.</div>
+    </div>
+
+    <!-- Prüfliste -->
+    <div style="border-top:1px solid var(--color-divider);margin-top:10px;padding-top:14px">
+      <div style="font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:10px">Prüfung dieser Order</div>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <sc-for list="{{ checks }}" as="c" hint-placeholder-count="4">
+          <div style="display:flex;gap:9px;align-items:flex-start">
+            <i class="{{ c.icon }}" style="{{ c.iconStyle }}"></i>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:12.5px;color:var(--color-text)">{{ c.label }}</div>
+              <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:1px;line-height:1.4">{{ c.detail }}</div>
+            </div>
+            <sc-if value="{{ c.hasFix }}" hint-placeholder-val="{{ false }}">
+              <button onClick="{{ c.fix }}" style="background:none;border:1px solid var(--color-accent-700);color:var(--color-accent-300);border-radius:6px;font-size:11px;padding:3px 8px;cursor:pointer;font-family:var(--font-body);white-space:nowrap" style-hover="background:var(--color-accent-900)">Beheben</button>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:880,&quot;height&quot;:1040},&quot;traderLevel&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;hobby&quot;,&quot;pro&quot;],&quot;default&quot;:&quot;hobby&quot;,&quot;tsType&quot;:&quot;\&quot;hobby\&quot; | \&quot;pro\&quot;&quot;,&quot;section&quot;:&quot;Konto&quot;},&quot;portfolioValue&quot;:{&quot;editor&quot;:&quot;int&quot;,&quot;default&quot;:100000,&quot;tsType&quot;:&quot;number&quot;,&quot;unit&quot;:&quot;USDT&quot;,&quot;section&quot;:&quot;Konto&quot;},&quot;lotSize&quot;:{&quot;editor&quot;:&quot;int&quot;,&quot;default&quot;:100,&quot;min&quot;:1,&quot;max&quot;:10000,&quot;tsType&quot;:&quot;number&quot;,&quot;unit&quot;:&quot;Einheiten/Lot&quot;,&quot;section&quot;:&quot;Instrument&quot;},&quot;pipSize&quot;:{&quot;editor&quot;:&quot;float&quot;,&quot;default&quot;:0.001,&quot;min&quot;:0.00001,&quot;max&quot;:1,&quot;step&quot;:0.0001,&quot;tsType&quot;:&quot;number&quot;,&quot;section&quot;:&quot;Instrument&quot;},&quot;riskPercent&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:0.4,&quot;min&quot;:0.1,&quot;max&quot;:2,&quot;step&quot;:0.1,&quot;tsType&quot;:&quot;number&quot;,&quot;unit&quot;:&quot;%&quot;,&quot;section&quot;:&quot;Regeln&quot;},&quot;maxLeverage&quot;:{&quot;editor&quot;:&quot;int&quot;,&quot;default&quot;:5,&quot;min&quot;:1,&quot;max&quot;:25,&quot;tsType&quot;:&quot;number&quot;,&quot;unit&quot;:&quot;×&quot;,&quot;section&quot;:&quot;Regeln&quot;},&quot;requireStopLoss&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Regeln&quot;}}">
+class Component extends DCLogic {
+  state = {
+    side: 'buy',
+    orderType: 'limit',
+    price: 2.754,
+    slPrice: 2.694,
+    tpPrice: 2.934,
+    lots: 66,
+    leverage: 5,
+    sizeUnit: null,        // null = aus Erfahrungsstufe; 'usdt' | 'lots'
+    slUnit: 'price',
+    tpUnit: 'price',
+    sizeMode: 'size',      // 'size' = Lots aus Risiko, 'sl' = SL aus Risiko
+    targetMode: 'rr',
+    minRR: 3,
+    minProfitPct: 1,
+    levelLocal: null,
+    riskPctLocal: null,
+    maxLevLocal: null,
+    requireSlLocal: null,
+    toast: ''
+  };
+
+  n(v, d) { const x = parseFloat(v); return isFinite(x) ? x : d; }
+  fmt(v, d) { return (isFinite(v) ? v : 0).toLocaleString('de-CH', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+
+  get portfolio() { return this.n(this.props.portfolioValue, 100000); }
+  get lotSize() { return this.n(this.props.lotSize, 100); }
+  get pip() { return this.n(this.props.pipSize, 0.001); }
+  get riskPct() { return this.state.riskPctLocal ?? this.n(this.props.riskPercent, 0.4); }
+  get maxLev() { return this.state.maxLevLocal ?? this.n(this.props.maxLeverage, 5); }
+  get requireSl() { return this.state.requireSlLocal ?? (this.props.requireStopLoss !== false); }
+  get level() { return this.state.levelLocal ?? (this.props.traderLevel || 'hobby'); }
+  get sizeUnit() { return this.state.sizeUnit ?? (this.level === 'pro' ? 'lots' : 'usdt'); }
+
+  calc() {
+    const s = this.state, buy = s.side === 'buy';
+    const bid = 2.734, ask = 2.735;
+    const entry = s.orderType === 'market' ? (buy ? ask : bid) : this.n(s.price, ask);
+    const riskAmount = this.portfolio * this.riskPct / 100;
+
+    let slPrice = this.n(s.slPrice, entry);
+    let units = Math.max(0, this.n(s.lots, 0)) * this.lotSize;
+    let slDist = buy ? entry - slPrice : slPrice - entry;
+
+    if (s.sizeMode === 'size') {
+      units = slDist > 0 ? riskAmount / slDist : 0;
+    } else {
+      slDist = units > 0 ? riskAmount / units : 0;
+      slPrice = buy ? entry - slDist : entry + slDist;
+    }
+
+    const lots = units / this.lotSize;
+    const notional = units * entry;
+    const lev = Math.max(1, this.n(s.leverage, 1));
+    const margin = notional / lev;
+    const levOk = lev <= this.maxLev + 1e-9;
+    const fundsOk = margin <= this.portfolio + 1e-6;
+    const maxUnits = entry > 0 ? (this.portfolio * this.maxLev) / entry : 0;
+
+    const tp = this.n(s.tpPrice, entry);
+    const tpDist = buy ? tp - entry : entry - tp;
+    const rr = slDist > 0 ? tpDist / slDist : 0;
+    const profitPct = entry > 0 ? (tpDist / entry) * 100 : 0;
+    const gain = tpDist * units;
+
+    const slOk = slDist > 0;
+    const targetOk = s.targetMode === 'rr' ? rr >= s.minRR - 1e-9 : profitPct >= s.minProfitPct - 1e-9;
+    const reqTp = s.targetMode === 'rr'
+      ? (buy ? entry + slDist * s.minRR : entry - slDist * s.minRR)
+      : (buy ? entry * (1 + s.minProfitPct / 100) : entry * (1 - s.minProfitPct / 100));
+
+    return { buy, bid, ask, entry, riskAmount, slPrice, slDist, units, lots, notional, lev, margin,
+      levOk, fundsOk, maxUnits, tp, tpDist, rr, profitPct, gain, slOk, targetOk, reqTp };
+  }
+
+  tab(active, kind) {
+    const col = kind === 'sell' ? 'oklch(0.70 0.14 25)' : 'var(--color-accent)';
+    return `flex:1;text-align:${kind === 'sell' ? 'left' : 'right'};padding:9px 12px;border-radius:8px;cursor:pointer;font-family:var(--font-body);` +
+      `border:1px solid ${active ? col : 'var(--color-divider)'};` +
+      `background:${active ? (kind === 'sell' ? 'oklch(0.70 0.14 25 / 0.14)' : 'var(--color-accent-900)') : 'var(--color-neutral-900)'};` +
+      `color:${active ? (kind === 'sell' ? 'oklch(0.88 0.08 25)' : 'var(--color-accent-200)') : 'var(--color-neutral-400)'}`;
+  }
+  pill(active) {
+    return `flex:1;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:12.5px;font-family:var(--font-body);` +
+      `border:1px solid ${active ? 'var(--color-accent-600)' : 'var(--color-divider)'};` +
+      `background:${active ? 'var(--color-accent-900)' : 'transparent'};` +
+      `color:${active ? 'var(--color-accent-200)' : 'var(--color-neutral-400)'}`;
+  }
+  unitBtn() {
+    return 'background:var(--color-neutral-800);border:1px solid var(--color-divider);color:var(--color-neutral-300);' +
+      'border-radius:6px;font-size:11px;padding:4px 8px;cursor:pointer;font-family:var(--font-body);white-space:nowrap';
+  }
+  numInput(locked) {
+    return `flex:1;min-width:0;background:none;border:none;outline:none;font-size:15px;font-family:var(--font-body);` +
+      `color:${locked ? 'var(--color-neutral-400)' : 'var(--color-text)'}`;
+  }
+  set(patch) { this.setState(Object.assign({ toast: '' }, patch)); }
+
+  renderVals() {
+    const s = this.state, c = this.calc();
+    const green = 'oklch(0.76 0.11 160)', red = 'oklch(0.78 0.13 25)';
+    const dec = 3, pips = d => Math.round(Math.abs(d) / this.pip);
+
+    const fails = [];
+    if (this.requireSl && !c.slOk) fails.push('Setze einen Stop Loss ' + (c.buy ? 'unter' : 'über') + ' dem Einstieg — ohne SL ist diese Order gesperrt.');
+    if (!c.targetOk) fails.push(s.targetMode === 'rr'
+      ? `Das Ziel bringt nur ${this.fmt(c.rr, 1)}:1. Nötig sind ${s.minRR}:1 — Take Profit ab ${this.fmt(c.reqTp, dec)} (${pips(c.reqTp - c.entry)} Pips).`
+      : `Das Ziel entspricht ${this.fmt(c.profitPct, 2)} % Preisänderung. Nötig sind ${this.fmt(s.minProfitPct, 1)} % — Take Profit ab ${this.fmt(c.reqTp, dec)}.`);
+    if (!c.levOk) fails.push(`Hebel ${this.fmt(c.lev, 0)}× liegt über deinem Maximum von ${this.fmt(this.maxLev, 0)}×.`);
+    if (!c.fundsOk) fails.push(`Kosten ${this.fmt(c.margin, 2)} USDT übersteigen dein Guthaben — weniger Lots oder höherer Hebel.`);
+    const blocked = fails.length > 0;
+
+    const mk = (ok, label, detail, fix) => ({
+      label, detail,
+      icon: ok ? 'ph ph-check-circle' : 'ph ph-x-circle',
+      iconStyle: `font-size:16px;margin-top:1px;color:${ok ? green : red}`,
+      hasFix: !ok && !!fix, fix: fix || null
+    });
+
+    const checks = [
+      mk(!this.requireSl || c.slOk, 'Stop Loss gesetzt',
+        c.slOk ? `${this.fmt(c.slPrice, dec)} — ${pips(c.slDist)} Pips Abstand` : 'Fehlt oder liegt auf der falschen Seite',
+        () => this.set({ slPrice: +(c.buy ? c.entry * 0.978 : c.entry * 1.022).toFixed(dec), sizeMode: 'size' })),
+      mk(true, `Risiko ${this.fmt(this.riskPct, 1)} % eingehalten`,
+        `max. ${this.fmt(c.riskAmount, 2)} USDT Verlust — ${s.sizeMode === 'size' ? 'Lots' : 'SL'} automatisch gerechnet`),
+      mk(c.targetOk, s.targetMode === 'rr' ? `Chance/Risiko ≥ ${s.minRR}:1` : `Gewinnziel ≥ ${this.fmt(s.minProfitPct, 1)} %`,
+        s.targetMode === 'rr' ? `aktuell ${this.fmt(c.rr, 1)}:1 · ${pips(c.tpDist)} Pips` : `aktuell ${this.fmt(c.profitPct, 2)} % · ${pips(c.tpDist)} Pips`,
+        () => this.set({ tpPrice: +c.reqTp.toFixed(dec) })),
+      mk(c.levOk && c.fundsOk, `Hebel ≤ ${this.fmt(this.maxLev, 0)}×`,
+        `${this.fmt(c.lev, 0)}× · Kosten ${this.fmt(c.margin, 2)} USDT von ${this.fmt(this.portfolio, 0)} USDT`,
+        () => this.set({ leverage: Math.min(this.maxLev, 25) }))
+    ];
+
+    return {
+      bid: this.fmt(c.bid, dec), ask: this.fmt(c.ask, dec),
+      setBuy: () => this.set({ side: 'buy' }), setSell: () => this.set({ side: 'sell' }),
+      buyTabStyle: this.tab(c.buy, 'buy'), sellTabStyle: this.tab(!c.buy, 'sell'),
+
+      orderTypes: [['market', 'Markt'], ['limit', 'Limit'], ['stop', 'Stop']].map(([k, label]) => ({
+        label,
+        pick: () => this.set({ orderType: k }),
+        style: `flex:1;background:none;border:none;padding:11px 0;font-size:13px;cursor:pointer;font-family:var(--font-body);` +
+          `border-bottom:2px solid ${s.orderType === k ? 'var(--color-accent)' : 'transparent'};` +
+          `color:${s.orderType === k ? 'var(--color-text)' : 'var(--color-neutral-400)'}`
+      })),
+
+      showPrice: s.orderType !== 'market',
+      priceLabel: s.orderType === 'stop' ? 'Stop-Preis' : 'Limit-Preis',
+      price: s.price,
+      priceOffsetLabel: `${c.entry >= c.ask ? 'Ask +' : 'Ask −'} ${pips(c.entry - c.ask)} Pips`,
+      onPrice: e => this.set({ price: e.target.value }),
+
+      slField: s.slUnit === 'pips' ? pips(c.slDist) : +c.slPrice.toFixed(dec),
+      slStep: s.slUnit === 'pips' ? 1 : 0.001,
+      slLocked: s.sizeMode === 'sl',
+      slInputStyle: this.numInput(s.sizeMode === 'sl'),
+      slUnitLabel: s.slUnit === 'pips' ? 'Pips' : 'USDT',
+      slUnitBtn: this.unitBtn(),
+      toggleSlUnit: () => this.set({ slUnit: s.slUnit === 'pips' ? 'price' : 'pips' }),
+      slBorder: (this.requireSl && !c.slOk) ? 'oklch(0.70 0.14 25 / 0.6)' : 'var(--color-divider)',
+      slDistLabel: c.slOk
+        ? `${pips(c.slDist)} Pips · −${this.fmt(Math.abs(c.slDist / c.entry) * 100, 2)} %`
+        : 'ungültig',
+      onSl: e => {
+        const v = this.n(e.target.value, 0);
+        const p = s.slUnit === 'pips' ? (c.buy ? c.entry - v * this.pip : c.entry + v * this.pip) : v;
+        this.set({ slPrice: +p.toFixed(dec) });
+      },
+
+      tpField: s.tpUnit === 'pips' ? pips(c.tpDist) : +c.tp.toFixed(dec),
+      tpStep: s.tpUnit === 'pips' ? 1 : 0.001,
+      tpUnitLabel: s.tpUnit === 'pips' ? 'Pips' : 'USDT',
+      tpUnitBtn: this.unitBtn(),
+      toggleTpUnit: () => this.set({ tpUnit: s.tpUnit === 'pips' ? 'price' : 'pips' }),
+      tpBorder: c.targetOk ? 'var(--color-divider)' : 'oklch(0.70 0.14 25 / 0.6)',
+      tpDistLabel: `${pips(c.tpDist)} Pips · ${s.targetMode === 'rr' ? this.fmt(c.rr, 1) + ':1' : '+' + this.fmt(c.profitPct, 2) + ' %'}`,
+      rrColor: c.targetOk ? green : red,
+      onTp: e => {
+        const v = this.n(e.target.value, 0);
+        const p = s.tpUnit === 'pips' ? (c.buy ? c.entry + v * this.pip : c.entry - v * this.pip) : v;
+        this.set({ tpPrice: +p.toFixed(dec) });
+      },
+      applyMinTarget: () => this.set({ tpPrice: +c.reqTp.toFixed(dec) }),
+
+      sizeField: this.sizeUnit === 'usdt' ? +c.margin.toFixed(2) : +c.lots.toFixed(2),
+      sizeStep: this.sizeUnit === 'usdt' ? 1 : 0.01,
+      sizeUnitLabel: this.sizeUnit === 'usdt' ? 'USDT' : 'Lots',
+      sizeUnitBtn: this.unitBtn(),
+      toggleSizeUnit: () => this.set({ sizeUnit: this.sizeUnit === 'usdt' ? 'lots' : 'usdt' }),
+      sizeLocked: s.sizeMode === 'size',
+      sizeInputStyle: this.numInput(s.sizeMode === 'size'),
+      sizeBorder: (c.levOk && c.fundsOk) ? 'var(--color-divider)' : 'oklch(0.70 0.14 25 / 0.6)',
+      unitsLabel: this.sizeUnit === 'usdt'
+        ? `${this.fmt(c.lots, 2)} Lots · ${this.fmt(c.units, 0)} Einheiten`
+        : `1 Lot = ${this.fmt(this.lotSize, 0)} Einheiten · Kosten ${this.fmt(c.margin, 2)} USDT`,
+      onSizeField: e => {
+        const v = Math.max(0, this.n(e.target.value, 0));
+        const lots = this.sizeUnit === 'usdt'
+          ? (c.entry > 0 ? (v * c.lev) / c.entry / this.lotSize : 0)
+          : v;
+        this.set({ lots: +lots.toFixed(4) });
+      },
+
+      setHobby: () => this.set({ levelLocal: 'hobby', sizeUnit: null }),
+      setPro: () => this.set({ levelLocal: 'pro', sizeUnit: null }),
+      hobbyStyle: this.pill(this.level === 'hobby'),
+      proStyle: this.pill(this.level === 'pro'),
+      levelNote: this.level === 'pro'
+        ? 'Profi: das Grössenfeld zeigt Lots. Umschalten geht jederzeit im Feld selbst.'
+        : 'Hobby: das Grössenfeld zeigt, was die Position kostet (USDT Margin) statt Lots.',
+      autoNote: s.sizeMode === 'size'
+        ? 'Lots folgen aus Risiko und Stop Loss'
+        : 'Stop Loss folgt aus Risiko und Lots',
+
+      leverage: c.lev,
+      onLeverage: e => this.set({ leverage: this.n(e.target.value, 1) }),
+      levColor: (c.levOk && c.fundsOk) ? 'var(--color-neutral-400)' : red,
+      maxLeverage: this.fmt(this.maxLev, 0),
+
+      notional: this.fmt(c.notional, 2),
+      margin: this.fmt(c.margin, 2),
+      riskAmount: this.fmt(c.riskAmount, 2),
+      riskPctOfAccount: this.fmt(this.portfolio > 0 ? c.riskAmount / this.portfolio * 100 : 0, 2),
+      gainAmount: this.fmt(Math.max(0, c.gain), 2),
+      gainPctOfAccount: this.fmt(this.portfolio > 0 ? Math.max(0, c.gain) / this.portfolio * 100 : 0, 2),
+      lossColor: red, gainColor: green,
+      portfolioLabel: this.fmt(this.portfolio, 0),
+
+      blocked, blockReason: fails.join(' '),
+      submit: () => { if (!blocked) this.setState({ toast: `Order gesendet: ${c.buy ? 'Kauf' : 'Verkauf'} ${this.fmt(c.lots, 2)} Lots` }); },
+      submitLabel: blocked ? 'Order gesperrt' : (c.buy ? 'Kaufen' : 'Verkaufen'),
+      submitDetail: `${this.fmt(c.lots, 2)} Lots @ ${this.fmt(c.entry, dec)} · SL ${pips(c.slDist)} Pips · TP ${pips(c.tpDist)} Pips`,
+      submitStyle: `width:100%;padding:12px;border-radius:10px;cursor:${blocked ? 'not-allowed' : 'pointer'};font-family:var(--font-body);text-align:center;` +
+        (blocked
+          ? 'border:1px solid var(--color-neutral-700);background:var(--color-neutral-900);color:var(--color-neutral-500);'
+          : (c.buy
+            ? 'border:1px solid var(--color-accent);background:var(--color-accent-900);color:var(--color-accent-100);'
+            : 'border:1px solid oklch(0.70 0.14 25);background:oklch(0.70 0.14 25 / 0.14);color:oklch(0.90 0.07 25);')),
+      submitToast: s.toast,
+
+      requireSlSwitch: `width:38px;height:22px;flex:none;border-radius:11px;cursor:pointer;padding:0;position:relative;border:1px solid ${this.requireSl ? 'var(--color-accent-600)' : 'var(--color-neutral-700)'};background:${this.requireSl ? 'var(--color-accent-800)' : 'var(--color-neutral-900)'}`,
+      requireSlKnob: `position:absolute;top:2px;left:${this.requireSl ? '18px' : '2px'};width:16px;height:16px;border-radius:50%;background:${this.requireSl ? 'var(--color-accent-300)' : 'var(--color-neutral-600)'};transition:left .15s ease`,
+      toggleRequireSl: () => this.set({ requireSlLocal: !this.requireSl }),
+
+      riskPct: this.fmt(this.riskPct, 1),
+      onRiskPct: e => this.set({ riskPctLocal: this.n(e.target.value, 0.4) }),
+      onMaxLev: e => this.set({ maxLevLocal: this.n(e.target.value, 5) }),
+      modeSize: () => this.set({ sizeMode: 'size' }),
+      modeSl: () => this.set({ sizeMode: 'sl', lots: +c.lots.toFixed(2) }),
+      modeSizeStyle: this.pill(s.sizeMode === 'size'),
+      modeSlStyle: this.pill(s.sizeMode === 'sl'),
+      modeNote: s.sizeMode === 'size'
+        ? 'Du setzt den Stop Loss — die Lots ergeben sich aus dem Risiko.'
+        : 'Du setzt die Lots — der Stop Loss ergibt sich aus dem Risiko.',
+
+      isRrMode: s.targetMode === 'rr', isPctMode: s.targetMode === 'pct',
+      targetRr: () => this.set({ targetMode: 'rr' }), targetPct: () => this.set({ targetMode: 'pct' }),
+      targetRrStyle: this.pill(s.targetMode === 'rr'), targetPctStyle: this.pill(s.targetMode === 'pct'),
+      rrOptions: [2, 3, 4].map(v => ({ label: v + ':1', pick: () => this.set({ minRR: v }), style: this.pill(s.minRR === v) })),
+      minProfitPct: s.minProfitPct,
+      onMinPct: e => this.set({ minProfitPct: this.n(e.target.value, 1) }),
+      targetNote: s.targetMode === 'rr'
+        ? 'Der Gewinn muss mindestens das Vielfache des Risikos betragen.'
+        : 'Das Ziel muss mindestens diese Preisänderung erreichen.',
+
+      checks
+    };
+  }
+}
+
+</script>
+</body>
+</html>

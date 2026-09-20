@@ -1,4 +1,6 @@
 using CryptoManager.Net.Charts.Abstractions;
+using CryptoManager.Net.Charts.OrderPanel;
+using CryptoManager.Net.Trading.Abstractions;
 using LightweightCharts.Blazor.Charts;
 using LightweightCharts.Blazor.Customization;
 using LightweightCharts.Blazor.Customization.Chart;
@@ -53,6 +55,21 @@ public partial class TradingChartPage : IAsyncDisposable
 
     [Parameter]
     public IChartSettingsStore? SettingsStore { get; set; }
+
+    /// <summary>Optional - a host with no trading backend (CryptoManager.Net.UI, CryptoSeeker.Net today)
+    /// simply doesn't pass one. OrderPanel shows an explanatory "nicht verfügbar" state instead of a submit
+    /// button when this is null. See ITradingClient's own doc comment for why this lives in the tiny
+    /// Trading.Abstractions assembly rather than the full CryptoManager.Net.Trading one.</summary>
+    [Parameter]
+    public ITradingClient? TradingClient { get; set; }
+
+    /// <summary>Optional - persists OrderPanel's risk rules/field layout across app restarts (see
+    /// IOrderPanelSettingsStore's own doc comment for why this is a SEPARATE store from SettingsStore
+    /// above - different lifetime, chart settings and order-panel settings are unrelated concerns that just
+    /// happen to both be "settings"). Null shows OrderPanel's built-in RuleSet/OrderPanelFieldLayout
+    /// defaults every time, same graceful-fallback shape as SettingsStore.</summary>
+    [Parameter]
+    public IOrderPanelSettingsStore? OrderPanelSettingsStore { get; set; }
 
     /// <summary>
     /// Optional: raised whenever IIndicatorBackgroundStatus's own status text changes (null/empty = nothing
@@ -132,6 +149,15 @@ public partial class TradingChartPage : IAsyncDisposable
     /// </summary>
     private readonly Dictionary<string, ISeriesMarkersPluginApi<long>> _labelMarkerPlugins = new();
     private bool _rsiReferenceLinesAdded;
+
+    /// <summary>OrderPanel's current SL/TP, drawn on the main candle series - see OnOrderPanelLevelsChanged.
+    /// Kept (rather than recreated every update) so a later change just moves the existing line/label
+    /// (IPriceLine.ApplyOptions) instead of flickering via remove-then-add.</summary>
+    private IPriceLine<long>? _slPriceLine;
+    private IPriceLine<long>? _tpPriceLine;
+    private const string OrderPanelSlMarkerKey = "orderpanel-sl";
+    private const string OrderPanelTpMarkerKey = "orderpanel-tp";
+
     private PeriodicTimer? _paneHeightPollTimer;
 
     private bool _isLoadingMoreHistory;
@@ -457,6 +483,11 @@ public partial class TradingChartPage : IAsyncDisposable
             return;
         }
 
+        // Proactively clear rather than waiting for OrderPanel's own next render to notify - without this,
+        // the PREVIOUS symbol's SL/TP briefly stayed visible on the new chart until that render happened.
+        await ApplyOrderLevelAsync(isStopLoss: true, show: false, 0, 0);
+        await ApplyOrderLevelAsync(isStopLoss: false, show: false, 0, 0);
+
         SelectedSymbol = symbol;
         await ReloadDataAsync();
         _ = PersistSettingsAsync();
@@ -472,6 +503,16 @@ public partial class TradingChartPage : IAsyncDisposable
         SelectedInterval = interval;
         await ReloadDataAsync();
         _ = PersistSettingsAsync();
+    }
+
+    /// <summary>Mirrors ChartToolbar's own "Trade" button toggle - used by OrderPanel's close (X) button, so
+    /// closing it from either place keeps _settings.ShowOrderPanel (and its persistence) as the one source
+    /// of truth instead of a separate local bool.</summary>
+    private void ToggleOrderPanel()
+    {
+        _settings.ShowOrderPanel = !_settings.ShowOrderPanel;
+        _ = PersistSettingsAsync();
+        StateHasChanged();
     }
 
     private async Task OnSettingsChangedAsync()
@@ -507,6 +548,7 @@ public partial class TradingChartPage : IAsyncDisposable
         to.PaneHeightFractions = new Dictionary<string, double>(from.PaneHeightFractions);
         to.WatchlistWidthPx = from.WatchlistWidthPx;
         to.WatchlistInfoPanelHeightPx = from.WatchlistInfoPanelHeightPx;
+        to.ShowOrderPanel = from.ShowOrderPanel;
     }
 
     private readonly List<IndicatorMenuEntry> _availableIndicators = [];
@@ -1085,6 +1127,139 @@ public partial class TradingChartPage : IAsyncDisposable
                 Size = 0
             }
         ]);
+    }
+
+    /// <summary>
+    /// OrderPanel's current SL/TP, drawn as a coloured dashed line on the main candle series (red for SL,
+    /// green for TP) via <see cref="ApplyOrderLevelAsync"/>. A stale update from OrderPanel one render
+    /// behind an in-flight symbol switch would otherwise draw the PREVIOUS symbol's levels on the newly
+    /// selected chart - treated the same as "panel closed" (null) rather than applied.
+    /// </summary>
+    private async Task OnOrderPanelLevelsChanged(OrderPanelLevels? levels)
+    {
+        var current = levels != null && levels.Symbol == SelectedSymbol ? levels : null;
+
+        await ApplyOrderLevelAsync(isStopLoss: true, current is { SlEnabled: true }, current?.SlPrice ?? 0, current?.SlAmount ?? 0);
+        await ApplyOrderLevelAsync(isStopLoss: false, current is { TpEnabled: true }, current?.TpPrice ?? 0, current?.TpAmount ?? 0);
+    }
+
+    /// <summary>
+    /// The price line's own right-edge axis badge gets a real colored background with white text
+    /// (PriceLineOptions.AxisLabelColor/AxisLabelTextColor) - confirmed this is the one place
+    /// LightweightCharts.Blazor actually supports a colored background box. The floating label at the
+    /// horizontal center of the chart (<see cref="SetOrderLevelMarkerAsync"/>) can only be colored TEXT
+    /// (SeriesMarkerBase has no background-color property at all) - a custom HTML overlay would be needed
+    /// for a literal box there too, explicitly not done here per an earlier confirmed choice to keep this
+    /// simple and reuse the library's own existing marker mechanism (already used for RSI/Checks labels)
+    /// rather than add a new, more fragile positioning mechanism.
+    /// </summary>
+    private async Task ApplyOrderLevelAsync(bool isStopLoss, bool show, double price, double amount)
+    {
+        if (_candleSeries == null)
+        {
+            return;
+        }
+
+        var key = isStopLoss ? OrderPanelSlMarkerKey : OrderPanelTpMarkerKey;
+
+        if (!show)
+        {
+            if (isStopLoss && _slPriceLine != null)
+            {
+                await _candleSeries.RemovePriceLine(_slPriceLine);
+                _slPriceLine = null;
+            }
+            else if (!isStopLoss && _tpPriceLine != null)
+            {
+                await _candleSeries.RemovePriceLine(_tpPriceLine);
+                _tpPriceLine = null;
+            }
+
+            await ClearOrderLevelMarkerAsync(key);
+            return;
+        }
+
+        var color = isStopLoss ? Color.Red : Color.Green;
+        var options = new PriceLineOptions
+        {
+            Price = price,
+            Color = color,
+            LineWidth = 2,
+            LineStyle = LineStyle.Dashed,
+            AxisLabelVisible = true,
+            AxisLabelColor = color,
+            AxisLabelTextColor = Color.White,
+            Title = isStopLoss ? "SL" : "TP"
+        };
+
+        if (isStopLoss)
+        {
+            if (_slPriceLine == null)
+            {
+                _slPriceLine = await _candleSeries.CreatePriceLine(options);
+            }
+            else
+            {
+                await _slPriceLine.ApplyOptions(options);
+            }
+        }
+        else
+        {
+            if (_tpPriceLine == null)
+            {
+                _tpPriceLine = await _candleSeries.CreatePriceLine(options);
+            }
+            else
+            {
+                await _tpPriceLine.ApplyOptions(options);
+            }
+        }
+
+        // eval.LossAmount/Gain are always non-negative magnitudes (see OrderCalculator) - the sign here is
+        // purely presentational, matching "SL -50$"/"TP 100$".
+        var centerTime = await GetVisibleCenterTimeAsync();
+        var label = isStopLoss ? $"SL -{amount:0.##}$" : $"TP {amount:0.##}$";
+        await SetOrderLevelMarkerAsync(key, label, color, centerTime.ToUnix(), price);
+    }
+
+    /// <summary>Same series-markers mechanism as <see cref="SetLabelMarkerAsync"/> (floating text at an
+    /// explicit (time, price) point), kept as its own method rather than reusing that one directly: this
+    /// must NOT be hidden by <see cref="ChartDisplaySettings.ShowIndicatorLabels"/> - a Stop-Loss/Take-Profit
+    /// level is an order-panel concern, not an indicator, so the two toggles must stay independent.</summary>
+    private async Task SetOrderLevelMarkerAsync(string key, string text, Color color, long timeUnix, double price)
+    {
+        if (_candleSeries == null)
+        {
+            return;
+        }
+
+        if (!_labelMarkerPlugins.TryGetValue(key, out var plugin))
+        {
+            plugin = await _candleSeries.CreateSeriesMarkers(Array.Empty<SeriesMarkerPrice<long>>(), new SeriesMarkersOptions());
+            _labelMarkerPlugins[key] = plugin;
+        }
+
+        await plugin.SetMarkers(
+        [
+            new SeriesMarkerPrice<long>
+            {
+                Time = timeUnix,
+                Price = price,
+                Position = SeriesMarkerPricePosition.AtPriceMiddle,
+                Text = text,
+                Color = color,
+                Shape = SeriesMarkerShape.Circle,
+                Size = 0
+            }
+        ]);
+    }
+
+    private async Task ClearOrderLevelMarkerAsync(string key)
+    {
+        if (_labelMarkerPlugins.TryGetValue(key, out var plugin))
+        {
+            await plugin.SetMarkers(Array.Empty<SeriesMarkerPrice<long>>());
+        }
     }
 
     /// <summary>

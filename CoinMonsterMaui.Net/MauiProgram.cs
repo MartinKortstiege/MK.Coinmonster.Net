@@ -1,18 +1,24 @@
+using CoinMonsterMaui.Net.Auth;
 using CoinMonsterMaui.Net.Data;
 using CoinMonsterMaui.Net.Services;
 using CoinMonsterMaui.Net.Services.ChartAdapters;
 using CoinMonsterMaui.Net.Services.Rest;
 using CryptoManager.Net.Charts.Abstractions;
 using CryptoManager.Net.CoinGecko;
+using CryptoManager.Net.Trading;
+using CryptoManager.Net.Trading.Abstractions;
+using CryptoManager.Net.Trading.Auth;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MudBlazor.Services;
 
 namespace CoinMonsterMaui.Net
 {
     /// <summary>
-    /// v1 has no login/auth (SymbolsController/KlinesController are both [AllowAnonymous] server-side) - so
-    /// unlike CryptoSeeker.Net's MauiProgram.cs, there's no JWT handler/auth store to wire up here, just a
-    /// plain HttpClient per REST service pointed at the configured server.
+    /// Chart/market data (SymbolsController/KlinesController) stays [AllowAnonymous] and needs no auth - see
+    /// the plain HttpClient registrations for SymbolService/KlineService below. Trading (Order-Panel) is the
+    /// one part of this app that needs a login, and only in ServerAccount mode - see
+    /// doc/Architeture/CoinMonsterMaui-Trading-Modes.md for the two-mode rationale.
     /// </summary>
     public static class MauiProgram
     {
@@ -59,6 +65,33 @@ namespace CoinMonsterMaui.Net
             builder.Services.AddTransient<IWatchlistProvider, AppWatchlistProvider>();
             builder.Services.AddTransient<IIndicatorDataProvider, AppIndicatorDataProvider>();
             builder.Services.AddTransient<IChartSettingsStore, AppChartSettingsStore>();
+            builder.Services.AddTransient<IOrderPanelSettingsStore, AppOrderPanelSettingsStore>();
+
+            // Trading (Order-Panel) - see doc/Architeture/CoinMonsterMaui-Trading-Modes.md. Both branches
+            // are registered as ITradingClient factories re-evaluated on every resolve (Transient), so
+            // AppConfiguration.ConnectionMode/ServerApiKeyId/StandaloneExchange changes made on the Account
+            // page take effect the next time a page injects ITradingClient - no DI rebuild needed, even
+            // though the architecture doc's own "restart to switch modes" note stays the conservative
+            // default recommendation to the user (other assumptions elsewhere may still assume one mode per
+            // app session).
+            builder.Services.AddSingleton<IAuthStore, SecureStorageAuthStore>();
+            builder.Services.AddSingleton(sp => new StandaloneApiKeyStore(appConfig));
+            builder.Services.AddTransient<JwtAuthDelegatingHandler>(sp =>
+                new JwtAuthDelegatingHandler(sp.GetRequiredService<IAuthStore>(), new Uri(appConfig.ServerUrl)));
+            builder.Services.AddHttpClient("CryptoManagerServer", client => client.BaseAddress = new Uri(appConfig.ServerUrl))
+                .AddHttpMessageHandler<JwtAuthDelegatingHandler>();
+
+            builder.Services.AddTransient<ITradingClient>(sp =>
+            {
+                if (appConfig.ConnectionMode == ConnectionMode.Standalone)
+                {
+                    var keyStore = sp.GetRequiredService<StandaloneApiKeyStore>();
+                    return new DirectExchangeTradingClient(ct => keyStore.GetCredentialsAsync(ct));
+                }
+
+                var httpClient = sp.GetRequiredService<IHttpClientFactory>().CreateClient("CryptoManagerServer");
+                return new ServerTradingClient(httpClient, appConfig.ServerApiKeyId ?? 0);
+            });
 
             return builder.Build();
         }

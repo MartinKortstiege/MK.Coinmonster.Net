@@ -1,0 +1,104 @@
+@* Layout/behavior per doc/Feature Orderpanel/README.md's "2. Regel-Board" - MudBlazor controls instead of
+   the prototype's raw HTML inputs, per the agreed adaptation (see RuleBoard.razor.cs's own doc comment). *@
+<div style="display:flex;flex-direction:column;gap:4px;min-width:300px;">
+	<MudText Typo="Typo.h6">
+		<MudIcon Icon="@Icons.Material.Filled.Tune" Size="Size.Small" Class="mr-2" />Meine Handelsregeln
+	</MudText>
+	<MudText Typo="Typo.caption" Color="Color.Tertiary">
+		Regeln einmal einstellen - die Prüfung unten zeigt live, ob die aktuelle Order sie erfüllt.
+	</MudText>
+
+	<MudDivider Class="my-2" />
+
+	@* 1. Erfahrungsstufe *@
+	<MudText Typo="Typo.subtitle2">Erfahrungsstufe</MudText>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mb-1" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(!IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(false))">Hobby</MudButton>
+		<MudButton FullWidth="true" Color="@(IsProLevel ? Color.Primary : Color.Default)" OnClick="@(() => SetProLevel(true))">Profi</MudButton>
+	</MudButtonGroup>
+	<MudText Typo="Typo.caption" Color="Color.Tertiary">
+		@(IsProLevel ? "Positionsgrösse wird standardmässig in Lots angezeigt." : "Positionsgrösse wird standardmässig als Kosten in USDT angezeigt.")
+	</MudText>
+
+	<MudDivider Class="my-2" />
+
+	@* 2. Kein Trade ohne Stop Loss *@
+	<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+		<div>
+			<MudText Typo="Typo.subtitle2">Kein Trade ohne Stop Loss</MudText>
+			<MudText Typo="Typo.caption" Color="Color.Tertiary">Sperrt die Order, solange kein gültiger Stop Loss gesetzt ist.</MudText>
+		</div>
+		<MudSwitch T="bool" Value="Rules.RequireSl" ValueChanged="SetRequireSl" Color="Color.Primary" />
+	</div>
+
+	<MudDivider Class="my-2" />
+
+	@* 3. Risiko pro Trade *@
+	<div style="display:flex;align-items:center;justify-content:space-between;">
+		<MudText Typo="Typo.subtitle2">Risiko pro Trade</MudText>
+		<MudText Typo="Typo.body2" Color="Color.Primary">@Rules.RiskPct.ToString("0.0")&#160;% = @Evaluation.RiskAmount.ToString("0.00")&#160;USDT</MudText>
+	</div>
+	<MudSlider T="double" Value="Rules.RiskPct" ValueChanged="SetRiskPct" Min="0.1" Max="2" Step="0.1" Color="Color.Primary" />
+	<MudText Typo="Typo.caption" Color="Color.Tertiary">Vom Guthaben. Anfänger: 0.3-0.5&#160;%.</MudText>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(Rules.SizeMode == SizeMode.Size ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.Size))">Lots berechnen</MudButton>
+		<MudButton FullWidth="true" Color="@(Rules.SizeMode == SizeMode.StopLoss ? Color.Primary : Color.Default)" OnClick="@(() => SetSizeMode(SizeMode.StopLoss))">SL berechnen</MudButton>
+	</MudButtonGroup>
+	<MudText Typo="Typo.caption" Color="Color.Tertiary">
+		@(Rules.SizeMode == SizeMode.Size ? "Du gibst den Stop Loss vor, die Positionsgrösse wird daraus berechnet." : "Du gibst die Positionsgrösse vor, der Stop Loss wird daraus berechnet.")
+	</MudText>
+
+	<MudDivider Class="my-2" />
+
+	@* 4. Mindestziel *@
+	<MudText Typo="Typo.subtitle2">Mindestziel für den Gewinn</MudText>
+	<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Style="width:100%;">
+		<MudButton FullWidth="true" Color="@(Rules.MinTarget.Mode == TargetMode.RiskReward ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.RiskReward))">Chance/Risiko</MudButton>
+		<MudButton FullWidth="true" Color="@(Rules.MinTarget.Mode == TargetMode.Percent ? Color.Primary : Color.Default)" OnClick="@(() => SetTargetMode(TargetMode.Percent))">Preisänderung</MudButton>
+	</MudButtonGroup>
+	@if (Rules.MinTarget.Mode == TargetMode.RiskReward)
+	{
+		<MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="mt-1" Style="width:100%;">
+			@foreach (var rr in new[] { 2.0, 3.0, 4.0 })
+			{
+				<MudButton FullWidth="true" Color="@(Math.Abs(Rules.MinTarget.Rr - rr) < 0.001 ? Color.Primary : Color.Default)" OnClick="@(() => SetMinRr(rr))">@($"{rr:0}:1")</MudButton>
+			}
+		</MudButtonGroup>
+	}
+	else
+	{
+		<MudNumericField T="double" Value="Rules.MinTarget.Pct" ValueChanged="SetMinProfitPct" Label="% Preisänderung" Min="0.1" Step="0.1" Class="mt-1" />
+	}
+
+	<MudDivider Class="my-2" />
+
+	@* 5. Max. Hebel *@
+	<div style="display:flex;align-items:center;justify-content:space-between;">
+		<MudText Typo="Typo.subtitle2">Max. Hebel (Futures)</MudText>
+		<MudText Typo="Typo.body2" Color="@(Evaluation.Leverage > Rules.MaxLeverage ? Color.Error : Color.Primary)">@Rules.MaxLeverage.ToString("0")&#215;</MudText>
+	</div>
+	<MudSlider T="double" Value="Rules.MaxLeverage" ValueChanged="SetMaxLeverage" Min="1" Max="25" Step="1" Color="Color.Primary" />
+	<MudText Typo="Typo.caption" Color="Color.Tertiary">Höhere Hebel lässt das Panel nicht zu.</MudText>
+
+	<MudDivider Class="my-2" />
+
+	@* 6. Prüfung dieser Order *@
+	<MudText Typo="Typo.caption" Color="Color.Tertiary" Style="text-transform:uppercase;letter-spacing:.06em;">Prüfung dieser Order</MudText>
+	<div style="display:flex;flex-direction:column;gap:8px;">
+		@foreach (var check in Evaluation.Checks)
+		{
+			<div style="display:flex;align-items:flex-start;gap:8px;">
+				<MudIcon Icon="@(check.Ok ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Cancel)"
+						 Color="@(check.Ok ? Color.Success : Color.Error)" Size="Size.Small" Style="margin-top:2px;" />
+				<div style="flex:1;min-width:0;">
+					<MudText Typo="Typo.body2">@check.Label</MudText>
+					<MudText Typo="Typo.caption" Color="Color.Tertiary">@check.Detail</MudText>
+				</div>
+				@if (!check.Ok && check.Fix != null)
+				{
+					<MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => FixCheck(check))">Beheben</MudButton>
+				}
+			</div>
+		}
+	</div>
+</div>

@@ -20,4 +20,11 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.10" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Only the tiny, CryptoClients.Net-free ITradingClient assembly (see its own doc comment) - a host
+         with no trading backend (CryptoManager.Net.UI, CryptoSeeker.Net today) just never passes one to
+         OrderPanel/TradingChartPage, no exchange-SDK weight added to a WASM bundle that doesn't use it. -->
+    <ProjectReference Include="..\CryptoManager.Net.Trading.Abstractions\CryptoManager.Net.Trading.Abstractions.csproj" />
+  </ItemGroup>
+
 </Project>

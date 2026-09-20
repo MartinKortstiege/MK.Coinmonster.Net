@@ -3,4 +3,7 @@
   <Project Path="CryptoManager.Net.Charts/CryptoManager.Net.Charts.csproj" />
   <Project Path="CryptoManager.Net.CoinGecko/CryptoManager.Net.CoinGecko.csproj" />
   <Project Path="CryptoManager.Net.Indicators/CryptoManager.Net.Indicators.csproj" />
+  <Project Path="CryptoManager.Net.Trading.Abstractions/CryptoManager.Net.Trading.Abstractions.csproj" />
+  <Project Path="CryptoManager.Net.Trading/CryptoManager.Net.Trading.csproj" />
+  <Project Path="CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj" />
 </Solution>

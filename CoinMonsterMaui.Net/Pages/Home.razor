@@ -5,13 +5,20 @@
 @inject IChartSettingsStore SettingsStore
 @inject CandleCache CandleCache
 @inject AppStatusService StatusService
+@inject ITradingClient TradingClient
+@inject IOrderPanelSettingsStore OrderPanelSettingsStore
 
 @* 48px app bar + 30px bottom status bar (MainLayout.razor), both fixed/out of normal flow. *@
 <div class="trading-chart-host" style="height:calc(100vh - 48px - 30px);">
+	@* No InitialSymbol: it used to hardcode "{Binance}-BTC-USDT", which no longer matches once the
+	   watchlist follows the actually-connected exchange (see AppWatchlistProvider.EffectiveExchange) -
+	   TradingChartPage already falls back to the watchlist's own first (top-by-volume) entry when
+	   InitialSymbol/a saved symbol aren't available, which is always a real, tradeable symbol. *@
 	<TradingChartPage DataProvider="ChartDataProvider" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
 					   SettingsStore="SettingsStore"
 					   StatusChanged="StatusService.SetStatus"
-					   InitialSymbol="@($"{AppWatchlistProvider.DefaultExchange}-BTC-{AppWatchlistProvider.DefaultQuoteAsset}")" />
+					   TradingClient="TradingClient"
+					   OrderPanelSettingsStore="OrderPanelSettingsStore" />
 </div>
 
 @code {

@@ -279,6 +279,148 @@ events (`OnBalanceChanged`, `OnOrderChanged`, `OnUserTradeChanged`).
   permissions-query endpoint so this can't be enforced there. Neither exchange has a distinct "deposit"
   permission scope to check.
 
+## Charts / Indicators subsystem (shared library + CoinMonsterMaui.Net)
+
+> Added 2026-09-14 - this is a separate subsystem the rest of this doc never covered (it predates
+> `CoinMonsterMaui.Net`'s existence). It shares nothing with the Server/UI system described above except
+> talking to the same `SymbolsController`/`KlinesController` endpoints for market data - no shared DB, no
+> shared auth beyond that. Not tied to the `Server`/`UI`/`Database` version-bump scheme, so this section's
+> freshness isn't reflected in the doc-version line at the top of this file.
+
+### What this is
+
+A candlestick-chart-with-indicators UI (`TradingChartPage` + friends), built ONCE in
+`CryptoManager.Net.Charts` and consumed by three different host apps, each supplying its own data:
+
+| Host app | Consumes Charts for | Implements `IIndicatorDataProvider`? |
+|---|---|---|
+| `CryptoManager.Net.UI` (WASM, described above) | `/symbol/{SymbolId}` chart tab | No - `UiChartDataProvider` only implements `IChartDataProvider` (candles/ticker); indicator panes hide themselves when absent |
+| `CoinMonsterMaui.Net` (MAUI Blazor Hybrid, newest, actively developed) | Its entire main screen (`Pages/Home.razor`) | Yes - `AppIndicatorDataProvider` |
+| `CryptoSeeker.Net` (`Mko.CryptoSeeker.Controls.Ticker`, older, frozen POC) | Its own chart screen | Yes - `SeekerIndicatorDataProvider` (NetTrader.Indicator-based - separate math from `CryptoManager.Net.Indicators`) |
+
+Because `IIndicatorDataProvider` is optional (`TradingChartPage` hides the MACD/RSI/Checks panes and the
+Heikin-Ashi chart-type option entirely when it isn't registered - see the interface's own doc comment), a new
+indicator only needs touching in whichever ONE host app is actually meant. **"Add a new indicator to the
+chart" without saying which app almost always means `CoinMonsterMaui.Net`** in practice - it's the one under
+active development (this whole session's other work landed there too), `CryptoManager.Net.UI` never got
+indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept.
+
+### Solution layout (projects this doc didn't cover before)
+
+| Project | Purpose |
+|---|---|
+| `CryptoManager.Net.Charts` | Host-agnostic Blazor component library: `TradingChartPage`, `ChartToolbar`, `WatchlistPanel`, `SymbolInfoPanel`, `OrderPanel`/`RuleBoard` (see below), plus every `Abstractions/*` interface a host implements. Wraps the `LightweightCharts.Blazor` JS chart component. |
+| `CryptoManager.Net.Charts.Tests` | NUnit tests for the pure calculation pieces (`OrderCalculatorTests` today) - no Blazor component test rig (no bUnit) exists yet. |
+| `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the serialization shape for one symbol/interval's full computed set). Used by `CoinMonsterMaui.Net` only today. |
+| `CryptoManager.Net.CoinGecko` | Host-agnostic wrapper over CoinGecko's public API (`ICoinMetadataService`/`CoinGeckoMetadataService`) - name/logo/genesis-date/market-cap-rank lookups, used to build a "real, recognized cryptocurrency" watchlist rather than trusting an exchange's own volume ranking (which can be skewed by non-crypto tokenized products - confirmed live on Bitget). Deliberately pinned to `CoinGecko.Net 6.1.0`, not latest - see the `.csproj`'s own comment (a `CryptoExchange.Net` version-skew `TypeLoadException` incident). |
+| `CryptoManager.Net.Trading.Abstractions` | Tiny, dependency-free assembly holding just `ITradingClient` + its request/response models - the seam `OrderPanel` submits orders through. No `CryptoClients.Net`/`CryptoExchange.Net` reference, so `CryptoManager.Net.Charts` (shared with the WASM `CryptoManager.Net.UI`) never pulls exchange-SDK weight into a browser bundle. |
+| `CryptoManager.Net.Trading` | The two real `ITradingClient` implementations, referenced only by `CoinMonsterMaui.Net`: `DirectExchangeTradingClient` (Standalone mode - places orders straight against an exchange via `CryptoClients.Net`, using a locally-held API key) and `ServerTradingClient` (ServerAccount mode - calls this same repo's CryptoManager.Net server Spot/Futures endpoints with a JWT). See `doc/Architeture/CoinMonsterMaui-Trading-Modes.md` for the full two-mode rationale. |
+| `CoinMonsterMaui.Net` | The MAUI Blazor Hybrid app itself - single project, `net10.0-android;net10.0-ios;net10.0-maccatalyst` + conditional `net10.0-windows10.0.22621.0`, `Microsoft.NET.Sdk.Razor` + `UseMaui`. |
+
+### `CryptoManager.Net.Charts`'s abstraction surface (what a host app implements)
+
+| Interface | Required? | Purpose |
+|---|---|---|
+| `IChartDataProvider` | **Yes** | Candles (`GetCandlesAsync`) + live last-price stream (`SubscribeLiveTickerAsync`) + an optional cache-invalidating `RefreshAsync` for the toolbar's refresh button. |
+| `IWatchlistProvider` | Yes (for the side panel) | `GetWatchlistAsync()` → `WatchlistItem` list (symbol, last price, 24h change, rank, logo). |
+| `IIndicatorDataProvider` | No (see above) | `GetIndicatorsAsync`/`GetChecksAsync`/`GetHeikinAshiAsync`, each given the already-loaded candle window. |
+| `IIndicatorBackgroundStatus` | No, companion to the above | For indicators needing history beyond the visible candle window (e.g. a calendar-period-anchored VWAP) - `StatusChanged`/`DataReady` events let the provider fill in a value later instead of blocking the fast path or showing something silently wrong. |
+| `IChartSettingsStore` / `IOrderPanelSettingsStore` | No | Persist `ChartDisplaySettings` / `RuleSet`+`OrderPanelFieldVisibility` across restarts - null just keeps everything in-memory-only for that session. |
+| `ITradingClient` (lives in `Trading.Abstractions`, not `Charts.Abstractions`) | No | See "Order-Panel" below. |
+
+`TradingChartPage` builds its "Indikatoren" menu **dynamically** from whatever `IndicatorSeries`/`CheckSeries`
+the provider actually returns (`RegisterIndicatorEntry`, once per series key first seen) - grouped by a label
+derived from the key's own naming prefix (`GroupLabelFor`: `dema*`→"DEMA", `vwap*`→"VWAP", `macd*`→"MACD",
+`rsi*`→"RSI", anything else→"Weitere"). **A new indicator's key should start with a matching prefix to land
+in an existing group** - otherwise it's not wrong, just dropped into the catch-all "Weitere" group.
+
+### How to add a new indicator (in `CoinMonsterMaui.Net` - the realistic target, see above)
+
+1. **Math**: add a pure function to `CryptoManager.Net.Indicators/IndicatorMath.cs` (signature pattern:
+   `IReadOnlyList<double> closes` or `IReadOnlyList<ChartCandle> candles` in, a `double?[]` aligned 1:1 with
+   the candle array out - `null` where the indicator has no value yet, e.g. inside its warm-up period). Add
+   any pass/fail rule to `IndicatorChecks.cs` the same way (see `MacdChecks`/`RsiValueInRange` for the
+   pattern - each returns an `int[]` the same length, not a `bool[]`, so "not yet evaluable" is its own state).
+2. **Payload field**: add a `double?[]` (or `int[]` for a check) property to `IndicatorCachePayload` - this is
+   what's actually cached (SQLite, one JSON blob per symbol/interval, via `IndicatorCache`).
+3. **Compute it**: call the new `IndicatorMath` function inside `AppIndicatorDataProvider.Compute()` and
+   assign the result into the new payload field.
+4. **Register for display**: add an entry to `AppIndicatorDataProvider`'s private `LineIndicators` array
+   (`Key`, `DisplayName`, `ChartPane` - reuse `Overlay`/`Macd`/`Rsi` unless the ask specifically needs a
+   fourth pane, which also needs touching `TradingChartPage`'s pane setup -, `ColorHex`, and a
+   `Func<IndicatorCachePayload, double?[]>` selector pointing at the field from step 2). `GetIndicatorsAsync`
+   builds the actual `IndicatorSeries` list from this array automatically - no other wiring needed. A
+   **check** instead goes into the hardcoded construction list inside `GetChecksAsync` (no metadata array for
+   checks today, just four `CheckSeries(...)` lines).
+5. If the indicator needs history beyond the visible candle window (a calendar-period anchor, like the
+   existing Day/Week/Month VWAP variants), follow the already-implemented `IIndicatorBackgroundStatus` pattern
+   (`EnsureBackgroundVwapAsync`/`GetVwapBaselineAsync`) instead of blocking the fast path - fetch coarse extra
+   candles via the already-injected `KlineService`, patch the payload in place, then fire `DataReady`.
+6. Only touch `TradingChartPage.GroupLabelFor` if the new indicator doesn't already share a prefix with an
+   existing group and deserves its own menu heading.
+7. No dedicated indicator-math test project exists yet - `CryptoManager.Net.Charts.Tests` only covers
+   `OrderCalculator` so far. A new pure `IndicatorMath` function with non-obvious warm-up/edge behavior is a
+   good candidate to add one.
+
+Nothing here touches the server - candles still come from the existing `[AllowAnonymous]`
+`SymbolsController`/`KlinesController`, unchanged. All indicator computation is client-side in
+`CoinMonsterMaui.Net`; there is no server-side indicator computation for this app (`IIndicatorDataProvider`'s
+own doc comment flags this explicitly).
+
+### Order-Panel (SL/TP trading ticket) - `CryptoManager.Net.Charts/Components/OrderPanel.razor` + `RuleBoard.razor`
+
+A leveraged order-entry panel toggled from `ChartToolbar`'s "Trade" button (built this session -
+`doc/Feature Orderpanel/README.md`/`PROMPTS.md` are its original spec) - not just display, it places REAL
+orders when an `ITradingClient` is supplied:
+
+- **`OrderCalculator`** (`CryptoManager.Net.Charts/OrderPanel/OrderCalculator.cs`) is the pure, UI-free
+  calculation core - entry/SL/TP price, position size, margin, R:R, and four pass/fail `OrderCheck`s
+  (require-SL, minimum-target, max-leverage, margin-within-balance), each optionally carrying a one-click
+  `Fix` delegate. `RuleSet.SizeMode` decides which of SL-price/Lots is the user's direct input and which is
+  derived (`Size`: SL drives Lots; `StopLoss`: Lots drives SL) - see `OrderPanel.razor.cs`'s class doc comment
+  for the full field-interaction rules ("editing field X always resolves to state Y").
+- **State lifetime**: `OrderDraft` (SL/TP/size/leverage/side) is cached per-symbol in a **static**,
+  non-persisted dictionary (survives a coin switch, resets on app restart); `RuleSet` +
+  `OrderPanelFieldVisibility` are ONE shared, `IOrderPanelSettingsStore`-persisted state for the whole app
+  (`AppOrderPanelSettingsStore` → `AppConfiguration.OrderPanelSettings`, same on-disk `AppSettings.json` as
+  every other MAUI setting).
+- **Two trading modes**, selected by `ITradingClient`'s actual runtime type (see
+  `doc/Architeture/CoinMonsterMaui-Trading-Modes.md`): **Standalone** (`DirectExchangeTradingClient` - a
+  locally-held exchange API key, `SupportsFuturesOrders = true`) vs. **ServerAccount** (`ServerTradingClient`
+  - this repo's own CryptoManager.Net server, JWT-authenticated, `SupportsFuturesOrders = false` since the
+  server's `FuturesController` can only manage EXISTING positions, never open new leveraged ones -
+  `OrderPanel` disables Submit with an explanatory banner in that case instead of silently misrouting).
+- Chart drawing: `OrderPanel` raises `LevelsChanged` (an `OrderPanelLevels` snapshot) only when the computed
+  snapshot actually differs from the previous one (a value-equality guard - load-bearing, not just an
+  optimization: without it this was a genuine infinite Blazor render loop, see the guard's own doc comment);
+  `TradingChartPage.OnOrderPanelLevelsChanged` draws it as a dashed price line via `ISeriesApi.CreatePriceLine`
+  (red/green, `AxisLabelColor` for a real colored axis badge - confirmed the one place this chart library
+  supports an actual colored background box) plus a floating text label via the same `SeriesMarkers` plugin
+  already used for indicator/check labels.
+
+### `CoinMonsterMaui.Net` app specifics
+
+- **Local SQLite cache, 1-minute candles only**: `CandleCache` stores only 1m candles with a retention window
+  (`AppConfiguration.CandleCacheRetentionDays`, per interval, pruned once per session); every coarser interval
+  (5m/15m/.../1d) is aggregated from 1m rows on the fly in `AppChartDataProvider`, never stored separately -
+  deliberately different from the server (which persists no candles at all) and from CryptoSeeker.Net's old
+  one-JSON-file-per-interval approach (which grew unbounded - the actual reason this app exists as a fresh
+  start rather than a CryptoSeeker.Net patch). `IndicatorCache` and `CoinMetadataCache` are two more small
+  SQLite-backed caches alongside it (indicator payloads, CoinGecko coin metadata).
+- **Watchlist selection**: `AppWatchlistProvider` filters an exchange's full symbol list down to ones
+  CoinGecko's own top-ranked-coins list recognizes, THEN sorts by that rank - not by the exchange's own
+  reported volume (a real incident: Bitget's tokenized US-stock products report volume in the billions,
+  crowding real coins out of a naive "top N by volume" selection entirely).
+- **Settings persistence**: one `AppSettings.json` in the platform app-data folder
+  (`AppConfiguration.LoadAppConfiguration`/`SaveAsync`), holding `ServerUrl`, per-interval cache retention,
+  `ChartSettings` (symbol/interval/`ChartDisplaySettings`), `OrderPanelSettings` (`RuleSet` +
+  `OrderPanelFieldVisibility`), and the Standalone/ServerAccount connection config - every
+  `IChartSettingsStore`/`IOrderPanelSettingsStore` call is really just a typed read/write into this one file
+  (see `AppChartSettingsStore`/`AppOrderPanelSettingsStore`).
+- **Auth**: only needed for ServerAccount trading mode (`SecureStorageAuthStore` holds the JWT in MAUI
+  `SecureStorage`, never in `AppSettings.json`) - candle/symbol data (`SymbolsController`/`KlinesController`)
+  is `[AllowAnonymous]` and needs no login at all, matching the server side.
+
 ## Deployment / versioning
 
 - Version scheme: `Year.Month.Day.HourMinute` (e.g. `2026.8.10.1559`), stamped into the `Server`, `UI`, and
