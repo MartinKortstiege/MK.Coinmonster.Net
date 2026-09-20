@@ -53,57 +53,87 @@ param(
     [switch]$NoRecord,
 
     # Where the Playwright recorder leaves the captured session.
-    [string]$AuthFile = (Join-Path $env:LOCALAPPDATA 'CryptoSeeker\tradingview-auth.json'),
+    [string]$AuthFile,
 
     # The project whose user secrets the bridge reads.
-    [string]$ServerProject = (Join-Path $PSScriptRoot '..\CryptoManager.Net.Server\CryptoManager.Net\CryptoManager.Net.csproj'),
+    [string]$ServerProject,
 
     # The Playwright recorder.
-    [string]$RecorderProject = (Join-Path $PSScriptRoot '..\CryptoSeeker.Net\source\tests\Mko.CryptoSeeker.PlaywrightTests\Mko.CryptoSeeker.PlaywrightTests.csproj')
+    [string]$RecorderProject
 )
 
 $ErrorActionPreference = 'Stop'
 
-# What actually has to be valid are the COOKIES. Measured on a real session: the auth token is a JWT that
-# lives only four hours, and the server mints a fresh one from the cookies on demand
-# (TradingViewAuthTokenProvider) - so a stale token is normal and not worth recording over. The cookies last
-# far longer, and when they die nothing works any more.
+# $PSScriptRoot is only reliable once the script body starts - when this script is dot-sourced (". .\foo.ps1"
+# instead of "&" / plain invocation), it is still empty while the param() defaults above are being evaluated.
+# Falling back here, after the param block, sidesteps that.
+$ScriptRoot = $PSScriptRoot
+if (-not $ScriptRoot) { $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
+
+if (-not $AuthFile) { $AuthFile = Join-Path $env:LOCALAPPDATA 'CryptoSeeker\tradingview-auth.json' }
+if (-not $ServerProject) { $ServerProject = Join-Path $ScriptRoot '..\CryptoManager.Net.Server\CryptoManager.Net\CryptoManager.Net.csproj' }
+if (-not $RecorderProject) { $RecorderProject = Join-Path $ScriptRoot '..\CryptoSeeker.Net\source\tests\Mko.CryptoSeeker.PlaywrightTests\Mko.CryptoSeeker.PlaywrightTests.csproj' }
+
+# There is NO reliable way left to ask TradingView over plain HTTP whether a set of cookies is signed in.
+# Measured 2026-09-20: www.tradingview.com/chart/ no longer embeds an auth token - or any other auth marker -
+# in its server-rendered HTML for anyone, cookies or not (it always renders "is-not-authenticated"). The Pine
+# Facade is no test either: it hands out invite-only script metadata to fully anonymous callers too. This
+# means TradingViewAuthTokenProvider's own cookie -> token refresh (same chart-page scrape) is currently
+# broken in production as well - not just this script. See doc/TradingView-Indikatoren-POC-Plan.md.
 #
-# The Pine Facade is NOT a usable test: it hands out invite-only scripts to anonymous callers as well
-# (verified 2026-09-20). TradingView's own start page is, because it renders a different body class
-# depending on whether the caller is signed in.
-$SessionProbeUrl = 'https://www.tradingview.com/'
+# So the only thing left to check is the one credential that IS still self-contained and verifiable without
+# a network call: the auth token is a JWT, and its "exp" claim is set by TradingView's server the moment it
+# was minted during a real, successful WebSocket login. As long as that has not passed, the token is real and
+# working - cookie health beyond that can no longer be confirmed until the refresh mechanism is fixed.
+$TokenExpiryMargin = [TimeSpan]::FromMinutes(5)
 
 function Get-ConfiguredSession {
     $raw = dotnet user-secrets list --project $ServerProject 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
 
-    $token   = ($raw | Select-String '^TradingView:AuthToken = (.+)$').Matches.Groups[1].Value
-    $cookies = ($raw | Select-String '^TradingView:CookieHeader = (.+)$').Matches.Groups[1].Value
+    $tokenMatch   = $raw | Select-String '^TradingView:AuthToken = (.+)$'
+    $cookiesMatch = $raw | Select-String '^TradingView:CookieHeader = (.+)$'
+    $token   = if ($tokenMatch)   { $tokenMatch.Matches.Groups[1].Value }   else { $null }
+    $cookies = if ($cookiesMatch) { $cookiesMatch.Matches.Groups[1].Value } else { $null }
 
-    # Only the cookies are required; the token is refreshed from them by the server anyway.
-    if ([string]::IsNullOrWhiteSpace($cookies)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($cookies) -and [string]::IsNullOrWhiteSpace($token)) { return $null }
     return @{ Token = $token; Cookies = $cookies }
+}
+
+# JWT payloads are base64url without padding - Convert.FromBase64String wants both fixed.
+function Convert-Base64UrlToString {
+    param([string]$Value)
+    $padded = $Value.Replace('-', '+').Replace('_', '/')
+    $padded = $padded.PadRight($padded.Length + (4 - $padded.Length % 4) % 4, '=')
+    return [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($padded))
+}
+
+function Get-TokenExpiryUtc {
+    param([string]$Token)
+
+    if ([string]::IsNullOrWhiteSpace($Token)) { return $null }
+    $parts = $Token.Split('.')
+    if ($parts.Length -lt 2) { return $null }
+
+    try {
+        $payload = Convert-Base64UrlToString $parts[1] | ConvertFrom-Json
+        if ($null -eq $payload.exp) { return $null }
+        return [DateTimeOffset]::FromUnixTimeSeconds([long]$payload.exp).UtcDateTime
+    }
+    catch {
+        return $null
+    }
 }
 
 function Test-Session {
     param([hashtable]$Session)
 
-    if ($null -eq $Session -or [string]::IsNullOrWhiteSpace($Session.Cookies)) { return $false }
+    if ($null -eq $Session) { return $false }
 
-    try {
-        $response = Invoke-WebRequest -Uri $SessionProbeUrl -Headers @{
-            Cookie    = $Session.Cookies
-            Referer   = 'https://www.tradingview.com/'
-            'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36'
-        } -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    $expiresUtc = Get-TokenExpiryUtc $Session.Token
+    if ($null -eq $expiresUtc) { return $false }
 
-        # Signed in renders class="is-authenticated ...", signed out renders "is-not-authenticated".
-        return $response.Content -match 'class="is-authenticated'
-    }
-    catch {
-        return $false
-    }
+    return (Get-Date).ToUniversalTime() -lt ($expiresUtc - $TokenExpiryMargin)
 }
 
 function Install-PlaywrightBrowser {
@@ -187,12 +217,12 @@ else {
     $isValid = Test-Session $session
 
     if ($isValid) {
-        Write-Host 'Sitzung gueltig - die Cookies sind angemeldet. Nichts zu tun.' -ForegroundColor Green
+        Write-Host 'Auth-Token noch gueltig. Nichts zu tun.' -ForegroundColor Green
         return
     }
 
     if ($null -eq $session) { Write-Host 'Es ist kein Zugang konfiguriert.' -ForegroundColor Yellow }
-    else { Write-Host 'Die konfigurierten Cookies sind nicht mehr angemeldet.' -ForegroundColor Yellow }
+    else { Write-Host 'Das konfigurierte Auth-Token ist abgelaufen oder fehlt.' -ForegroundColor Yellow }
 }
 
 if ($NoRecord) {
@@ -204,8 +234,8 @@ $session = Write-SessionToSecrets
 
 Write-Host ''
 if (Test-Session $session) {
-    Write-Host 'Sitzung erneuert und geprueft.' -ForegroundColor Green
+    Write-Host 'Sitzung erneuert - Auth-Token ist gueltig.' -ForegroundColor Green
 }
 else {
-    throw 'Der neue Zugang funktioniert immer noch nicht. War die Anmeldung im Browser erfolgreich?'
+    throw 'Der Recorder hat kein gueltiges Auth-Token eingefangen. War die Anmeldung im Browser erfolgreich?'
 }
