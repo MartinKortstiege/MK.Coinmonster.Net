@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CryptoClients.Net;
 using CryptoClients.Net.Interfaces;
 using CryptoClients.Net.Models;
@@ -134,6 +135,21 @@ public class DirectExchangeTradingClient(Func<CancellationToken, Task<Standalone
 
     private static string NormalizeEnvironment(string environment) => environment.Trim().ToLowerInvariant();
 
+    /// <summary>
+    /// One cached <see cref="ExchangeRestClient"/> per (exchange, environment) combo, for the lifetime of the
+    /// app process - NOT re-created per call. Confirmed live: constructing a new ExchangeRestClient touches
+    /// every exchange SDK CryptoClients.Net bundles (~30 *.Net.dll assemblies - Bitget, Binance, Coinbase,
+    /// GateIo, HTX, Kraken, ... - a plain "new ExchangeRestClient(options => {})" with zero exchange-specific
+    /// options set was enough to trigger a load attempt for all of them in a throwaway repro), not just the
+    /// one exchange actually being used - loading/JIT-ing ~30 assemblies from disk is real, measurable work.
+    /// BuildClient used to run this on EVERY GetBalancesAsync/PlaceSpotOrderAsync/PlaceFuturesOrderAsync call
+    /// (each constructing its own throwaway ExchangeRestClient), which is exactly what OrderPanel.
+    /// RefreshBalance() triggers on opening the Trade panel - reported live as the whole UI freezing at that
+    /// exact moment, matching the debug output's burst of "Loaded 'X.Net.dll'" module messages. Reusing one
+    /// instance per (exchange, environment) pays that cost once instead of on every trading operation.
+    /// </summary>
+    private static readonly ConcurrentDictionary<(string Exchange, string Environment), ExchangeRestClient> _clientsByExchangeEnvironment = new();
+
     private static ExchangeRestClient BuildClient(StandaloneApiCredentials credentials, TradingMode credentialMode)
     {
         // Confirmed root cause of a live NullReferenceException crash (Bitget.Net.4.1.0's
@@ -144,8 +160,17 @@ public class DirectExchangeTradingClient(Func<CancellationToken, Task<Standalone
         // own REST-API-client constructor the first time it's used (evaluating options.Environment.
         // RestBaseAddress against a null Environment). Every exchange has this same latent hazard, not just
         // Bitget, so this normalizes here rather than only special-casing Bitget.
-        var environments = new Dictionary<string, string?> { { credentials.Exchange, NormalizeEnvironment(credentials.Environment) } };
-        var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
+        var environment = NormalizeEnvironment(credentials.Environment);
+
+        var client = _clientsByExchangeEnvironment.GetOrAdd((credentials.Exchange, environment), key =>
+        {
+            var environments = new Dictionary<string, string?> { { key.Exchange, key.Environment } };
+            return new ExchangeRestClient(options => options.ApiEnvironments = environments);
+        });
+
+        // Credentials are cheap to (re-)apply and may have changed since the client was first cached (e.g.
+        // the user edited the API key on the Account page) - only the expensive part (constructing the
+        // client itself) is what's actually cached above.
         client.SetApiCredentials(ExchangeCredentials.CreateFrom(credentials.Exchange,
             ExchangeCredentials.CreateCredentialsForExchange(credentials.Exchange, new DynamicCredentials(credentialMode, credentials.Key, credentials.Secret, credentials.Pass))));
         return client;
