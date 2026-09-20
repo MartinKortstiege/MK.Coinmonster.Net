@@ -45,9 +45,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CryptoManager.Net.UI", "Cry
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Api", "Api", "{A1489C31-EFC4-4D22-B69F-F6C430BD2B60}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.Net", "..\MK.Bitunix.net\Bitunix.Net\Bitunix.Net.csproj", "{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.Net", "..\Bitunix.Net\Bitunix.Net\Bitunix.Net.csproj", "{FF99C57A-102B-FA3A-D0FC-4D84A98CF4A8}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.UnitTests", "..\MK.Bitunix.net\Bitunix.UnitTests\Bitunix.UnitTests.csproj", "{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bitunix.UnitTests", "..\Bitunix.Net\Bitunix.UnitTests\Bitunix.UnitTests.csproj", "{30FCAACB-B0E7-FA67-332B-9AF87430ACF8}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "CryptoManager.Net.Server", "CryptoManager.Net.Server", "{C2F52876-02BA-6EF2-73C7-B70C3BD9CE74}"
 EndProject
