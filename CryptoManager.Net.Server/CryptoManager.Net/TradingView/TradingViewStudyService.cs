@@ -22,6 +22,7 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
 {
     private readonly PineFacadeClient _pineFacade;
     private readonly TradingViewAuthTokenProvider _authTokenProvider;
+    private readonly TradingViewCache _cache;
     private readonly IOptions<TradingViewOptions> _options;
     private readonly ILogger<TradingViewStudyService> _logger;
 
@@ -34,11 +35,13 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
     public TradingViewStudyService(
         PineFacadeClient pineFacade,
         TradingViewAuthTokenProvider authTokenProvider,
+        TradingViewCache cache,
         IOptions<TradingViewOptions> options,
         ILogger<TradingViewStudyService> logger)
     {
         _pineFacade = pineFacade;
         _authTokenProvider = authTokenProvider;
+        _cache = cache;
         _options = options;
         _logger = logger;
         _sessionLimit = new SemaphoreSlim(Math.Max(1, options.Value.MaxParallelChartSessions));
@@ -57,14 +60,27 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
                 + "tv-basicstudies indicators work - run tools/Update-TradingViewSession.ps1 to record a "
                 + "session.");
 
+        // Persisted in SQLite rather than only the "study" endpoint's 30s HTTP response cache, so a server
+        // restart does not force every consumer (Blazor UI, MAUI app, CryptoSeeker) to re-run a chart
+        // session for a result that is still fresh enough to reuse.
+        var cached = await _cache.GetStudyAsync(request);
+        if (cached is not null)
+            return cached;
+
         var script = await _pineFacade.GetScriptAsync(request.PineId, request.PineVersion, ct);
 
         // Minted per request rather than stored: the token lives four hours, the cookies behind it live far
         // longer - see TradingViewAuthTokenProvider.
         var authToken = await _authTokenProvider.GetTokenAsync(ct);
 
+        // A history request pages back in TradingViewChartSession.HistoryPageSize chunks, each its own
+        // round trip - the single RequestTimeoutSeconds budget that's enough for one page would starve a
+        // multi-page backtesting pull, so it's multiplied by how many pages this request actually needs.
+        var pageCount = 1 + (int)Math.Ceiling(Math.Max(0, request.HistoryBars) / (double)TradingViewChartSession.HistoryPageSize);
+        var timeoutSeconds = _options.Value.RequestTimeoutSeconds * pageCount;
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(_options.Value.RequestTimeoutSeconds));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         await _sessionLimit.WaitAsync(timeout.Token);
         try
@@ -76,12 +92,13 @@ public class TradingViewStudyService : ITradingViewStudyService, IDisposable
                 "TradingView study {PineId} on {Symbol}/{Interval}: {Bars} bars, {Levels} drawn objects",
                 script.PineId, request.Symbol, request.Interval, result.Bars.Count, result.Levels.Count);
 
+            await _cache.SetStudyAsync(request, result, TimeSpan.FromSeconds(_options.Value.StudyCacheSeconds));
             return result;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TradingViewException(
-                $"TradingView did not answer within {_options.Value.RequestTimeoutSeconds}s for "
+                $"TradingView did not answer within {timeoutSeconds}s for "
                 + $"'{request.PineId}' on {request.Symbol}.");
         }
         finally

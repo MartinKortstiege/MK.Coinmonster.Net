@@ -89,6 +89,7 @@ namespace CryptoManager.Net
         public static ApiError TradingViewAccessDenied(string pineId) => new ApiError(ErrorType.Unauthorized, (_apiErrorCodeRangeStart - 70).ToString(), $"No access to TradingView script '{pineId}' - the account lacks access or the session expired");
         public static ApiError TradingViewRequestFailed(string message) => new ApiError(ErrorType.Unknown, (_apiErrorCodeRangeStart - 71).ToString(), message);
         public static ApiError InvalidTradingViewBarCount(int max) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 72).ToString(), $"bars must be between 1 and {max}");
+        public static ApiError InvalidTradingViewHistoryBarCount(int max) => new ApiError(ErrorType.InvalidParameter, (_apiErrorCodeRangeStart - 73).ToString(), $"historyBars must be between 0 and {max}");
     }
 
 }

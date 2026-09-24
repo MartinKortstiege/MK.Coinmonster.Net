@@ -124,6 +124,10 @@ namespace CoinMonsterMaui.Net
         /// Account page.</summary>
         public string? ServerApiKeyExchange { get; set; }
 
+        /// <summary>Optional features that can be switched on/off in AppSettings.json - see
+        /// <see cref="AppFeatures"/>. Takes effect the next time the chart page opens.</summary>
+        public AppFeatures Features { get; set; } = new();
+
         private readonly SemaphoreSlim _saveLock = new(1, 1);
         private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
 
@@ -201,5 +205,23 @@ namespace CoinMonsterMaui.Net
         }
 
         private static string Serialize(AppConfiguration config) => JsonSerializer.Serialize(config, SaveOptions);
+    }
+
+    /// <summary>
+    /// Feature switches, as their own "Features" block in AppSettings.json so they're easy to find and don't
+    /// get mixed up with the chart's own persisted state.
+    /// </summary>
+    public class AppFeatures
+    {
+        /// <summary>
+        /// Indicators computed by TradingView itself (currently the "Wellenanker"), fetched through the
+        /// CryptoManager.Net server's TradingView bridge - see Services/ChartAdapters/
+        /// AppTradingViewChartIndicators.cs. Off by default: it only works against a server that holds a
+        /// logged-in TradingView session (tools/Update-TradingViewSession.ps1), and every symbol/interval
+        /// switch costs a real TradingView round trip on that server. Off means no requests, no menu entry
+        /// and no extra chart pane at all; the individual indicator can still be hidden via the chart's
+        /// "Indikatoren" menu while this is on.
+        /// </summary>
+        public bool TradingViewIndicators { get; set; }
     }
 }

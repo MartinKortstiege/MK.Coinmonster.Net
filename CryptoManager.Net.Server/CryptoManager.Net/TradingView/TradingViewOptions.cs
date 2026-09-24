@@ -53,4 +53,19 @@ public class TradingViewOptions
     /// the script author publishes an update, so this can be generous.
     /// </summary>
     public int MetadataCacheMinutes { get; set; } = 120;
+
+    /// <summary>
+    /// How long a study result (bars + drawn levels for one symbol/interval/script/bar-count combination)
+    /// stays cached. Deliberately short - unlike the compiled script, this is live market data that goes
+    /// stale as soon as a new candle closes. Mirrors what the "study" endpoint's own
+    /// <c>[ResponseCache(Duration = 30)]</c> already does at the HTTP layer; this is the same TTL one layer
+    /// down, so a server restart does not lose it.
+    /// </summary>
+    public int StudyCacheSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Where the SQLite cache file (<see cref="TradingViewCache"/>) lives. Relative paths resolve against
+    /// the content root. Empty = "App_Data/tradingview-cache.db" under the content root.
+    /// </summary>
+    public string? CacheDbPath { get; set; }
 }

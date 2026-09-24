@@ -515,6 +515,82 @@ gegen die echte API ausgeführt (Ergebnisse oben). Controller und DI-Registrieru
 **nicht** compilergeprüft und sollten beim ersten Build auf einer vollständigen Maschine
 gegengelesen werden.
 
+#### Nachträge (2026-09-21)
+
+**Rendering in Cryptoseeker korrigiert.** `PushTradingViewLevelsAsync` zeichnete Preisniveaus
+über `_candleSeries.CreatePriceLine(...)`, das in Lightweight Charts immer über die gesamte
+sichtbare Chartbreite läuft und ein Achsenlabel trägt — sichtbar als gleichmäßige graue
+Strichleiter, ganz anders als TradingViews eigene Heatmap-Darstellung (Screenshot-Vergleich in
+`temp/Cryptoseeker.docx`). Jetzt eine eigene, zeitlich begrenzte `LineSeries` pro Level
+(`From`/`To`, die schon immer im Modell steckten, wurden vorher schlicht ignoriert), Farbe direkt
+von TradingView statt Grau-Fallback, Anzeigelimit 40 → 120.
+
+**SQLite-Cache für Metadaten und Study-Ergebnisse.** Neu: `TradingView/TradingViewCache.cs` —
+persistiert `PineFacadeClient`s Metadaten-Cache (`MetadataCacheMinutes`) und die Study-Ergebnisse
+(neu: `StudyCacheSeconds`, 30s Default) in SQLite statt nur `IMemoryCache`/HTTP-`[ResponseCache]`,
+damit ein Server-Neustart nicht wieder kalt startet. Bewusst **kein** neues `TrackerContext`-Schema
+(EF Core/SQL Server) — das wäre unpassend für einen reinen, verwerfbaren Cache — sondern derselbe
+handgerollte `Microsoft.Data.Sqlite`-ADO.NET-Stil wie `CoinMonsterMaui.Net`s eigene Caches
+(`CandleCache`/`IndicatorCache`/`CoinMetadataCache`), nur in einer eigenen Datei
+(`App_Data/tradingview-cache.db`, Pfad via `TradingViewOptions.CacheDbPath`) — es gibt zwischen
+Server- und MAUI-Prozess nichts Physisches zu teilen, nur denselben Stil.
+
+**History-Paging für Backtesting (`request_more_data`).** `TvStudyRequest` hat jetzt
+`HistoryBars` (Controller-Parameter `historyBars`, Cap `_maxHistoryBars = 200_000`). Am
+Mitschnitt verifiziert (`artifacts/tv-protocol/session-20260920-224400.jsonl` Zeile 33ff.):
+`request_more_data(cs, "sds_1", N)` löst `series_loading` → `timescale_update` (ältere Bars mit
+**negativen** `i`-Indizes, z.B. `-41..-1`) → `series_completed` → für die eine angehängte Study
+erneut `study_loading` → `du` → `study_completed` aus — derselbe Zyklus wie beim Erstladen, kein
+separates Protokoll. `TradingViewChartSession` paged jetzt in `HistoryPageSize = 5000`er Blöcken,
+bis entweder `HistoryBars` erreicht ist oder eine Seite weniger Bars liefert als angefragt (Anfang
+der verfügbaren Historie). Bewusst **nur für Indikatoren mit echter Bar-Zeitreihe** gedacht
+(Anker Indikator, Wellenanker) — „Liquidation Levels" hat keine Plots, History-Paging würde dort
+nur mehr Kerzen und gezeichnete Levels bringen, keine zusätzlichen Auswertungsdaten.
+`TradingViewCache`s Study-Schlüssel wurde um `HistoryBars` erweitert, sonst würde ein kurzer und
+ein langer Abruf sich gegenseitig im Cache überschreiben.
+
+**Noch offen (nächster Schritt für Backtesting):** ein dauerhafter, MAUI-seitiger Cache für die
+per-Bar-Werte dieser Indikatoren (analog `CandleCache`: Lückenerkennung über
+`GetEarliestOpenTimeAsync`/`GetLatestOpenTimeAsync`, Nachladen nur der fehlenden Bereiche via
+`historyBars`). Der neue SQLite-Cache im Server ist bewusst kurzlebig (Sekunden/Minuten) und kein
+Ersatz dafür.
+
+#### Nachträge (2026-09-21, Fortsetzung)
+
+**Lokaler Indikator-Cache entfernt.** `CoinMonsterMaui.Net.Data.IndicatorCache` (SQLite-Cache für
+die selbst berechneten Indikatoren DEMA/RSI/MACD/VWAP/...) wurde gelöscht — `GetAsync` wurde
+nirgendwo aufgerufen, der Cache existierte nur als Fire-and-forget-Write ohne jeden Leser.
+`IndicatorCachePayload` (der In-Memory-Ergebnistyp) bleibt unverändert bestehen, nur die
+Disk-Persistierung ist weg. `AppIndicatorDataProvider`s eigene In-Memory-Memoization deckt das
+einzige tatsächlich existierende Zugriffsmuster bereits ab.
+
+**MAUI-seitiger TradingView-Bar-Cache implementiert.** Neu in `CoinMonsterMaui.Net`:
+`Data/TradingViewIndicatorCache.cs` (Tabellen `TradingViewBars` — Key `(Symbol, IntervalMinutes,
+PineId, PineVersion, OpenTime)`, und `TradingViewScripts` für Plot-Metadaten pro Skript-Version,
+beides in derselben `candles.db`), `Services/Rest/TradingViewService.cs` (ruft `TradingView/study`
+serverseitig auf, inkl. `historyBars`) und `Services/ChartAdapters/AppTradingViewIndicatorProvider.cs`
+(verbindet beides: liest den Cache, backfillt nur die fehlende Lücke über `historyBars`, schreibt
+zurück). Bewusst **nicht** in eine UI-Seite verdrahtet — es gibt noch keine Backtesting-Seite, das
+ist die Grundlage dafür.
+
+**Plot-Stil-Metadaten für „genau wie TradingView"-Rendering.** Die Pine-Facade liefert pro Plot-Spalte
+weit mehr als einen Titel: `metaInfo.plots[i].type` (line/shapes/colorer/alertcondition),
+`metaInfo.defaults.styles[id]` (Farbe, Linienbreite, numerischer Pine-Plot-Stil bzw. Shape-String)
+und `metaInfo.styles[id]` (Titel, und bei Shapes die Größe "tiny"/"small"). Live gegen Wellenanker
+verifiziert (`PUB;b348aa79a4b74c4a8b7ee143b1faa14e@2.0`, direkter Pine-Facade-Abruf, 2026-09-21): von
+43 Spalten sind 6 "line" (2 davon Pine-Stil 4 = Fläche — „Welle Fläche"/„Geldfluss", der Rest Stil 0
+= Linie), 13 "shapes" (`shape_circle`/`shape_diamond`, Größe „tiny" oder „small" — genau die
+kleiner/größer-Punkt-Unterscheidung), 13 "colorer" (färben nur eine andere Spalte pro Bar um, keine
+eigene Serie) und 7 "alertcondition" (kein Wert, nur ein Alarm-Trigger).
+
+Neu: `PinePlot`/`ApiTradingViewPlot` (Server, MAUI, CryptoSeeker-Dto je eine Kopie) tragen das jetzt
+positional zu `PlotNames`/`Bars[].Values` mit. `ChartV4.TradingView.cs` rendert entsprechend:
+"line" mit Pine-Stil 4 → `AreaSeries`, sonst `LineSeries` (mit echter Default-Farbe/-Breite statt
+fixer 4-Farben-Palette); "shapes" → `SeriesMarkerPrice`-Marker (Größe skaliert von Pine tiny=0.5 bis
+huge=2.5, `AtPriceMiddle` positioniert exakt am Indikatorwert); "colorer"/"alertcondition" → gar
+nicht gerendert. Einzige bekannte Abweichung: Lightweight Charts kennt keine Raute — `shape_diamond`
+(bei Wellenanker die beiden "Extrem Long/Short"-Signale) wird als Quadrat angenähert.
+
 ### Phase 3 — Verdrahtung in Cryptoseeker (1,5 Tage)
 
 **Pfad A — Zeitreihen-Indikatoren (RSI-Referenz, ggf. Wellenanker):**

@@ -17,6 +17,13 @@ public class ApiTradingViewStudy
     /// <summary>Plot titles by position: <c>PlotNames[i]</c> names <c>Bars[n].Values[i]</c>.</summary>
     public IEnumerable<string> PlotNames { get; set; } = [];
 
+    /// <summary>
+    /// How TradingView itself renders each plot column, same order/position as <see cref="PlotNames"/> - so
+    /// a UI can render a plot as a line, area or marker the way TradingView's own chart does, instead of
+    /// guessing from the title. See <see cref="ApiTradingViewPlot"/>.
+    /// </summary>
+    public IEnumerable<ApiTradingViewPlot> Plots { get; set; } = [];
+
     public IEnumerable<ApiTradingViewStudyBar> Bars { get; set; } = [];
     public IEnumerable<ApiTradingViewLevel> Levels { get; set; } = [];
 }
@@ -57,6 +64,7 @@ public class ApiTradingViewScript
     public string Description { get; set; } = string.Empty;
     public IEnumerable<ApiTradingViewScriptInput> Inputs { get; set; } = [];
     public IEnumerable<string> PlotNames { get; set; } = [];
+    public IEnumerable<ApiTradingViewPlot> Plots { get; set; } = [];
 }
 
 /// <summary>One declared input of a script.</summary>
@@ -66,4 +74,37 @@ public class ApiTradingViewScriptInput
     public string Name { get; set; } = string.Empty;
     public string Type { get; set; } = string.Empty;
     public string? DefaultValue { get; set; }
+}
+
+/// <summary>
+/// How TradingView renders one plot column - mirrors <c>PinePlot</c> on the server. See that type's own doc
+/// comment (verified live against "Wellenanker") for what each field means and which ones are meaningful
+/// for which <see cref="Kind"/>.
+/// </summary>
+public class ApiTradingViewPlot
+{
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>"line", "shapes", "colorer" or "alertcondition".</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    /// <summary>For Kind "colorer": which other plot's id this recolors per bar.</summary>
+    public string? ColorerTargetId { get; set; }
+
+    /// <summary>For Kind "line": Pine's numeric plot style - 0 = Line, 4 = Area seen so far.</summary>
+    public int? LineStyle { get; set; }
+
+    /// <summary>For Kind "shapes": TradingView's shape id, e.g. "shape_circle" or "shape_diamond".</summary>
+    public string? ShapeStyle { get; set; }
+
+    /// <summary>For Kind "shapes": Pine's marker size keyword ("tiny", "small", ...).</summary>
+    public string? Size { get; set; }
+
+    /// <summary>The script's default colour, packed ARGB.</summary>
+    public long? Color { get; set; }
+
+    /// <summary>For Kind "line": Pine's default line width.</summary>
+    public int? LineWidth { get; set; }
 }

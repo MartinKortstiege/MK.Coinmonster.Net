@@ -22,6 +22,16 @@ internal sealed class TradingViewChartSession : IAsyncDisposable
     private const string SymbolId = "sds_sym_1";
     private const string StudyId = "st_1";
 
+    /// <summary>
+    /// The most bars asked for in a single <c>request_more_data</c> call. A real recorded session got back
+    /// 3854 bars from one call with no sign of a smaller server-side cap, but paging in bounded chunks
+    /// keeps any single WebSocket message (and the completion wait) bounded too, rather than gambling on
+    /// however large a history request turns out to be. Internal rather than private so
+    /// <see cref="TradingViewStudyService"/> can size its timeout off the same number of pages this actually
+    /// takes.
+    /// </summary>
+    internal const int HistoryPageSize = 5000;
+
     private readonly ClientWebSocket _socket = new();
     private readonly string _chartSession = "cs_" + Guid.NewGuid().ToString("N")[..12];
     private readonly ILogger _logger;
@@ -99,8 +109,17 @@ internal sealed class TradingViewChartSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Reads frames until the indicator is done, mirroring heartbeats along the way.
+    /// Reads frames until the indicator (and, if history was requested, every history page after it) is
+    /// done, mirroring heartbeats along the way.
     /// </summary>
+    /// <remarks>
+    /// Confirmed from a real recorded session (artifacts/tv-protocol): "study_completed" is not a one-shot
+    /// terminal event - it fires again after every "request_more_data" call too, once that page's rows have
+    /// arrived (the series gets its own "series_completed" first, then the study replays
+    /// study_loading -> du -> study_completed for the newly extended range). So paging back further is just
+    /// sending another "request_more_data" and waiting for the next "study_completed", not a separate
+    /// protocol.
+    /// </remarks>
     private async Task<TvStudyResult> CollectAsync(
         TvStudyRequest request,
         PineScriptMetadata script,
@@ -110,6 +129,10 @@ internal sealed class TradingViewChartSession : IAsyncDisposable
         var barTimes = new Dictionary<int, DateTime>();
         var studyRows = new SortedDictionary<DateTime, decimal?[]>();
         var levels = new List<TvPriceLevel>();
+
+        var remainingHistory = Math.Max(0, request.HistoryBars);
+        var barsBeforeThisPage = 0;
+        var barsRequestedThisPage = request.BarCount;
 
         var buffer = new byte[64 * 1024];
         var message = new StringBuilder();
@@ -148,7 +171,22 @@ internal sealed class TradingViewChartSession : IAsyncDisposable
                         break;
 
                     case "study_completed":
-                        return Build(script, candles, studyRows, levels);
+                        // How many NEW candles this page actually added. Fewer than asked for means this
+                        // page ran into the beginning of the symbol's available history - asking again
+                        // would just repeat the same "study_completed" forever with nothing new, so that
+                        // ends paging even if the caller asked for more than exists.
+                        var gained = candles.Count - barsBeforeThisPage;
+                        var exhausted = gained < barsRequestedThisPage;
+
+                        if (remainingHistory <= 0 || exhausted)
+                            return Build(script, candles, studyRows, levels);
+
+                        barsBeforeThisPage = candles.Count;
+                        barsRequestedThisPage = Math.Min(remainingHistory, HistoryPageSize);
+                        remainingHistory -= barsRequestedThisPage;
+
+                        await SendAsync("request_more_data", ct, _chartSession, SeriesId, barsRequestedThisPage);
+                        break;
 
                     case "study_error":
                     case "series_error":
@@ -271,7 +309,8 @@ internal sealed class TradingViewChartSession : IAsyncDisposable
             script.PlotNames,
             studyRows.Select(row => new TvStudyBar(row.Key, row.Value)).ToList(),
             levels,
-            candles.Values.ToList());
+            candles.Values.ToList(),
+            script.Plots);
 
     private static DateTime? FromUnixSeconds(JsonElement element)
     {

@@ -209,13 +209,26 @@ internal static class StudyGraphicsParser
         return TradingViewChartSession.ToDecimal(value.GetDouble());
     }
 
-    private static long? ReadLong(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object
-        && element.TryGetProperty(property, out var value)
-        && value.ValueKind == JsonValueKind.Number
-        && value.TryGetInt64(out var result)
-            ? result
-            : null;
+    /// <summary>
+    /// TradingView reports colours (e.g. "ci") as a whole number written in floating-point form
+    /// ("4286047744.0", not "4286047744") - <see cref="JsonElement.TryGetInt64"/> only accepts an integer
+    /// token and silently fails on that trailing ".0", which made every drawn object's own colour come back
+    /// null (verified live: Wellenanker's divergence lines all reported one packed colour, always dropped).
+    /// <see cref="JsonElement.GetDouble"/> reads it fine; round-tripping through that recovers the exact
+    /// value for anything in the ARGB range, far below where a double loses integer precision.
+    /// </summary>
+    private static long? ReadLong(JsonElement element, string property)
+    {
+        if (element.ValueKind != JsonValueKind.Object
+            || !element.TryGetProperty(property, out var value)
+            || value.ValueKind != JsonValueKind.Number)
+            return null;
+
+        if (value.TryGetInt64(out var result))
+            return result;
+
+        return value.TryGetDouble(out var asDouble) ? (long)asDouble : null;
+    }
 
     private static string? ReadString(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object

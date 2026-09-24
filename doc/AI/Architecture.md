@@ -311,7 +311,7 @@ indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept
 |---|---|
 | `CryptoManager.Net.Charts` | Host-agnostic Blazor component library: `TradingChartPage`, `ChartToolbar`, `WatchlistPanel`, `SymbolInfoPanel`, `OrderPanel`/`RuleBoard` (see below), plus every `Abstractions/*` interface a host implements. Wraps the `LightweightCharts.Blazor` JS chart component. |
 | `CryptoManager.Net.Charts.Tests` | NUnit tests for the pure calculation pieces (`OrderCalculatorTests` today) - no Blazor component test rig (no bUnit) exists yet. |
-| `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the serialization shape for one symbol/interval's full computed set). Used by `CoinMonsterMaui.Net` only today. |
+| `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the in-memory result shape for one symbol/interval's full computed set - despite the name, nothing persists it to disk, see below). Used by `CoinMonsterMaui.Net` only today. |
 | `CryptoManager.Net.CoinGecko` | Host-agnostic wrapper over CoinGecko's public API (`ICoinMetadataService`/`CoinGeckoMetadataService`) - name/logo/genesis-date/market-cap-rank lookups, used to build a "real, recognized cryptocurrency" watchlist rather than trusting an exchange's own volume ranking (which can be skewed by non-crypto tokenized products - confirmed live on Bitget). Deliberately pinned to `CoinGecko.Net 6.1.0`, not latest - see the `.csproj`'s own comment (a `CryptoExchange.Net` version-skew `TypeLoadException` incident). |
 | `CryptoManager.Net.Trading.Abstractions` | Tiny, dependency-free assembly holding just `ITradingClient` + its request/response models - the seam `OrderPanel` submits orders through. No `CryptoClients.Net`/`CryptoExchange.Net` reference, so `CryptoManager.Net.Charts` (shared with the WASM `CryptoManager.Net.UI`) never pulls exchange-SDK weight into a browser bundle. |
 | `CryptoManager.Net.Trading` | The two real `ITradingClient` implementations, referenced only by `CoinMonsterMaui.Net`: `DirectExchangeTradingClient` (Standalone mode - places orders straight against an exchange via `CryptoClients.Net`, using a locally-held API key) and `ServerTradingClient` (ServerAccount mode - calls this same repo's CryptoManager.Net server Spot/Futures endpoints with a JWT). See `doc/Architeture/CoinMonsterMaui-Trading-Modes.md` for the full two-mode rationale. |
@@ -342,7 +342,9 @@ in an existing group** - otherwise it's not wrong, just dropped into the catch-a
    any pass/fail rule to `IndicatorChecks.cs` the same way (see `MacdChecks`/`RsiValueInRange` for the
    pattern - each returns an `int[]` the same length, not a `bool[]`, so "not yet evaluable" is its own state).
 2. **Payload field**: add a `double?[]` (or `int[]` for a check) property to `IndicatorCachePayload` - this is
-   what's actually cached (SQLite, one JSON blob per symbol/interval, via `IndicatorCache`).
+   the shape `AppIndicatorDataProvider` recomputes and hands back on every call (memoized in-memory per
+   instance, not persisted - a SQLite-backed disk cache, `IndicatorCache`, used to sit alongside this but
+   was removed since nothing ever read it back).
 3. **Compute it**: call the new `IndicatorMath` function inside `AppIndicatorDataProvider.Compute()` and
    assign the result into the new payload field.
 4. **Register for display**: add an entry to `AppIndicatorDataProvider`'s private `LineIndicators` array
@@ -405,8 +407,10 @@ orders when an `ITradingClient` is supplied:
   (5m/15m/.../1d) is aggregated from 1m rows on the fly in `AppChartDataProvider`, never stored separately -
   deliberately different from the server (which persists no candles at all) and from CryptoSeeker.Net's old
   one-JSON-file-per-interval approach (which grew unbounded - the actual reason this app exists as a fresh
-  start rather than a CryptoSeeker.Net patch). `IndicatorCache` and `CoinMetadataCache` are two more small
-  SQLite-backed caches alongside it (indicator payloads, CoinGecko coin metadata).
+  start rather than a CryptoSeeker.Net patch). `CoinMetadataCache` is another small SQLite-backed cache
+  alongside it (CoinGecko coin metadata). A third, `IndicatorCache`, used to cache computed indicator
+  payloads the same way but was removed - `AppIndicatorDataProvider` always recomputes from candles and
+  nothing ever read the cached copy back.
 - **Watchlist selection**: `AppWatchlistProvider` filters an exchange's full symbol list down to ones
   CoinGecko's own top-ranked-coins list recognizes, THEN sorts by that rank - not by the exchange's own
   reported volume (a real incident: Bitget's tokenized US-stock products report volume in the billions,

@@ -9,15 +9,14 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
     /// <summary>
     /// Client-side counterpart to (a deliberately not-yet-built) server-side indicator computation for the
     /// Web app: here, ALL available indicators/checks are computed locally from whatever candles
-    /// AppChartDataProvider already handed to TradingChartPage, then cached in SQLite via
-    /// <see cref="IndicatorCache"/> as one JSON payload per (symbol, interval) - see IndicatorCachePayload's
-    /// own doc comment for why. Recomputes on every call rather than reading the cache back (recomputing
-    /// over ~1000 candles is cheap, and always-fresh avoids any risk of serving stale indicator values after
-    /// a live ticker update) but memoizes the last result in-memory per instance so the 3 calls
-    /// TradingChartPage makes per reload (GetIndicatorsAsync/GetChecksAsync/GetHeikinAshiAsync) don't each
-    /// trigger their own recompute. The SQLite write is fire-and-forget: it exists for a future reader that
-    /// wants "give me symbol X's cached indicators" without paying a recompute cost (e.g. a coin-scanner
-    /// view iterating many symbols) - nothing here reads it back yet.
+    /// AppChartDataProvider already handed to TradingChartPage - see <see cref="IndicatorCachePayload"/>'s
+    /// own doc comment for the payload shape. Recomputes on every call (recomputing over ~1000 candles is
+    /// cheap, and always-fresh avoids any risk of serving stale indicator values after a live ticker
+    /// update) but memoizes the last result in-memory per instance so the 3 calls TradingChartPage makes
+    /// per reload (GetIndicatorsAsync/GetChecksAsync/GetHeikinAshiAsync) don't each trigger their own
+    /// recompute. There used to be a SQLite-backed disk cache (IndicatorCache) alongside this memoization -
+    /// removed because nothing ever read it back (it only ever got written to, fire-and-forget); this
+    /// class's own in-memory memoization already covers the one access pattern that actually exists.
     ///
     /// Implements <see cref="IIndicatorBackgroundStatus"/> for the Day/Week/Month VWAP variants specifically
     /// - each needs history reaching back to the real calendar period start, which the fast display-interval
@@ -26,8 +25,13 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
     /// silently wrong "VWAP since window start" value in the meantime, that variant is simply left empty
     /// until a background fetch fills in the missing history, at which point DataReady fires so
     /// TradingChartPage can re-pull and show it - see EnsureBackgroundVwapAsync.
+    ///
+    /// With <see cref="AppFeatures.TradingViewIndicators"/> on, the TradingView indicators
+    /// (<see cref="AppTradingViewChartIndicators"/>) are appended to the local series - same background
+    /// pattern (DataReady/StatusChanged are simply forwarded), and <see cref="IIndicatorVisibilityAware"/> so
+    /// nothing is fetched from TradingView for an indicator switched off in the menu.
     /// </summary>
-    public class AppIndicatorDataProvider : IIndicatorDataProvider, IIndicatorBackgroundStatus
+    public class AppIndicatorDataProvider : IIndicatorDataProvider, IIndicatorBackgroundStatus, IIndicatorVisibilityAware
     {
         private static readonly (string Key, string DisplayName, ChartPane Pane, string ColorHex, Func<IndicatorCachePayload, double?[]> Select)[] LineIndicators =
         [
@@ -52,8 +56,9 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             (IndicatorMath.VwapResetPeriod.Month, "Monats-VWAP"),
         ];
 
-        private readonly IndicatorCache _cache;
         private readonly KlineService _klineService;
+        private readonly AppConfiguration _config;
+        private readonly AppTradingViewChartIndicators _tradingView;
 
         private string? _lastSymbol;
         private TimeSpan _lastInterval;
@@ -68,15 +73,29 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
         private int _computationVersion;
 
         private readonly HashSet<string> _pendingLabels = [];
+        private string? _vwapStatus;
+        private string? _tradingViewStatus;
 
         public event Action<string?>? StatusChanged;
         public event Action? DataReady;
 
-        public AppIndicatorDataProvider(IndicatorCache cache, KlineService klineService)
+        public AppIndicatorDataProvider(KlineService klineService, AppConfiguration config, AppTradingViewChartIndicators tradingView)
         {
-            _cache = cache;
             _klineService = klineService;
+            _config = config;
+            _tradingView = tradingView;
+
+            // Both are transient and live exactly as long as each other (one pair per chart page), so there
+            // is no longer-lived publisher to unsubscribe from.
+            _tradingView.DataReady += () => DataReady?.Invoke();
+            _tradingView.StatusChanged += status =>
+            {
+                _tradingViewStatus = status;
+                PublishStatus();
+            };
         }
+
+        public void SetVisibilityResolver(Func<string, bool> isVisible) => _tradingView.SetVisibilityResolver(isVisible);
 
         public async Task<IReadOnlyList<IndicatorSeries>> GetIndicatorsAsync(string symbol, TimeSpan interval, IReadOnlyList<ChartCandle> candles)
         {
@@ -88,6 +107,13 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 .ToList();
 
             series.Add(new IndicatorSeries("macdHist", "MACD Histogram", ChartPane.Macd, "#888888", Zip(times, payload.MacdHistogram), IsHistogram: true));
+
+            // Read on every call rather than once in the constructor, so flipping the switch in
+            // AppSettings.json only needs the chart page reopened, not a DI rebuild.
+            if (_config.Features.TradingViewIndicators)
+            {
+                series.AddRange(await _tradingView.GetSeriesAsync(symbol, interval, candles));
+            }
 
             return series;
         }
@@ -151,8 +177,6 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             _lastCandleCount = candles.Count;
             _lastLatestOpenTime = latestOpenTime;
             _lastComputed = payload;
-
-            _ = _cache.SetAsync(symbol, interval, payload);
 
             // Fire-and-forget on purpose: candles and every indicator that doesn't need calendar-period
             // history are already computed and returned above (fast path unaffected). Whichever VWAP
@@ -296,8 +320,16 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 _pendingLabels.Remove(label);
             }
 
-            var status = _pendingLabels.Count == 0 ? null : $"Lade Daten und berechne {string.Join(", ", _pendingLabels.OrderBy(x => x))}...";
-            StatusChanged?.Invoke(status);
+            _vwapStatus = _pendingLabels.Count == 0 ? null : $"Lade Daten und berechne {string.Join(", ", _pendingLabels.OrderBy(x => x))}...";
+            PublishStatus();
+        }
+
+        /// <summary>VWAP backfill and TradingView fetches run independently - one's "done" must not wipe out
+        /// the other's still-running (or failed) status.</summary>
+        private void PublishStatus()
+        {
+            var parts = new[] { _vwapStatus, _tradingViewStatus }.Where(x => !string.IsNullOrEmpty(x)).ToArray();
+            StatusChanged?.Invoke(parts.Length == 0 ? null : string.Join(" | ", parts));
         }
 
         /// <summary>

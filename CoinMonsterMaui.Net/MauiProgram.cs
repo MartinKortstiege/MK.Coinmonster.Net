@@ -48,7 +48,6 @@ namespace CoinMonsterMaui.Net
 
             builder.Services.AddSingleton(appConfig);
             builder.Services.AddSingleton(_ => new CandleCache(appConfig));
-            builder.Services.AddSingleton(_ => new IndicatorCache(appConfig));
             builder.Services.AddSingleton(_ => new CoinMetadataCache(appConfig));
             builder.Services.AddSingleton<AppStatusService>();
 
@@ -60,6 +59,15 @@ namespace CoinMonsterMaui.Net
 
             builder.Services.AddHttpClient<SymbolService>(client => client.BaseAddress = new Uri(appConfig.ServerUrl));
             builder.Services.AddHttpClient<KlineService>(client => client.BaseAddress = new Uri(appConfig.ServerUrl));
+            builder.Services.AddHttpClient<TradingViewService>(client => client.BaseAddress = new Uri(appConfig.ServerUrl));
+
+            // TradingViewIndicatorCache backs both the live chart's TradingView indicators (write-through +
+            // instant display, AppTradingViewChartIndicators - only active with AppFeatures.
+            // TradingViewIndicators on) and the future backtesting feature (AppTradingViewIndicatorProvider,
+            // not wired into any page yet).
+            builder.Services.AddSingleton(_ => new TradingViewIndicatorCache(appConfig));
+            builder.Services.AddSingleton<AppTradingViewIndicatorProvider>();
+            builder.Services.AddTransient<AppTradingViewChartIndicators>();
 
             builder.Services.AddTransient<IChartDataProvider, AppChartDataProvider>();
             builder.Services.AddTransient<IWatchlistProvider, AppWatchlistProvider>();

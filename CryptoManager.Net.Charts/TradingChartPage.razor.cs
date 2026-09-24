@@ -138,7 +138,16 @@ public partial class TradingChartPage : IAsyncDisposable
     private ISeriesApi<long, HistogramStyleOptions>? _volumeSeries;
     private readonly Dictionary<string, ISeriesApi<long, LineStyleOptions>> _lineIndicatorSeries = new();
     private readonly Dictionary<string, ISeriesApi<long, HistogramStyleOptions>> _histogramIndicatorSeries = new();
+    private readonly Dictionary<string, ISeriesApi<long, BaselineStyleOptions>> _baselineIndicatorSeries = new();
     private readonly Dictionary<string, ChartPane> _seriesPanes = new();
+
+    /// <summary>Series key -> the <see cref="IndicatorToggle.Key"/> its visibility follows, only for series
+    /// that carry a <see cref="IndicatorSeries.Toggle"/> - see <see cref="IsSeriesKeyVisible"/>.</summary>
+    private readonly Dictionary<string, string> _seriesToggleKeys = new();
+
+    /// <summary>Signal markers (<see cref="IndicatorSeries.Markers"/>) per series key - separate from
+    /// <see cref="_labelMarkerPlugins"/> so a series can carry both its signal dots and its name label.</summary>
+    private readonly Dictionary<string, ISeriesMarkersPluginApi<long>> _indicatorMarkerPlugins = new();
     private readonly Dictionary<string, ISeriesApi<long, LineStyleOptions>> _checkSeries = new();
 
     /// <summary>
@@ -149,6 +158,20 @@ public partial class TradingChartPage : IAsyncDisposable
     /// </summary>
     private readonly Dictionary<string, ISeriesMarkersPluginApi<long>> _labelMarkerPlugins = new();
     private bool _rsiReferenceLinesAdded;
+
+    /// <summary>Top-to-bottom order the panes are shown in - the Wellenanker (TradingView) above the Checks,
+    /// which stay at the very bottom. Independent of <see cref="ChartPane"/>'s numeric values, which are
+    /// just identities, not positions.</summary>
+    private static readonly ChartPane[] PaneDisplayOrder =
+        [ChartPane.Overlay, ChartPane.Macd, ChartPane.Rsi, ChartPane.TradingView, ChartPane.Checks];
+
+    /// <summary>
+    /// The panes that exist right now, in their actual lightweight-charts order - index in this list IS the
+    /// pane index to pass to the library. Needed because panes come and go: one is only created once a
+    /// series on it is visible, and removed again once none is (see <see cref="RemoveHiddenPanesAsync"/>),
+    /// so a pane's position shifts with whatever exists above it. The candle pane is always index 0.
+    /// </summary>
+    private readonly List<ChartPane> _paneOrder = [ChartPane.Overlay];
 
     /// <summary>OrderPanel's current SL/TP, drawn on the main candle series - see OnOrderPanelLevelsChanged.
     /// Kept (rather than recreated every update) so a later change just moves the existing line/label
@@ -212,13 +235,23 @@ public partial class TradingChartPage : IAsyncDisposable
 
     private void OnIndicatorDataReady() => SafeInvoke(async () =>
     {
-        await PushIndicatorDataAsync();
-        await PushCheckDataAsync();
+        await PushIndicatorsAndChecksAsync();
+
+        // Background data can be the first series ever to land on an optional pane (ChartPane.TradingView) -
+        // without a pass here that pane would sit at whatever sliver lightweight-charts gives a new pane.
+        await ApplyProportionalPaneHeightsAsync();
         StateHasChanged();
     });
 
     protected override async Task OnInitializedAsync()
     {
+        // _settings is a single long-lived instance (saved settings are copied INTO it, see CopySettings),
+        // so handing over its method once stays correct for the component's whole lifetime.
+        if (IndicatorProvider is IIndicatorVisibilityAware visibilityAware)
+        {
+            visibilityAware.SetVisibilityResolver(_settings.IsSeriesVisible);
+        }
+
         // Optional: some providers need slower background work for certain indicators (e.g. a
         // period-anchored VWAP needing history the fast display-interval window doesn't cover) and report
         // progress/completion through this rather than blocking every indicator push on it - see
@@ -520,16 +553,18 @@ public partial class TradingChartPage : IAsyncDisposable
         await ApplyChartTypeVisibilityAsync();
         await PushCandleDataAsync();
         await ApplyIndicatorVisibilityAsync();
-        await ApplyProportionalPaneHeightsAsync();
 
         // Re-runs every label's placement logic, which itself checks the live ShowIndicatorLabels value
         // (see SetLabelMarkerAsync) - the one settings change that isn't just a visibility/height flip on
         // already-current data, so it needs an actual recompute pass rather than an ApplyOptions toggle.
+        // Also what removes a pane whose last series was just hidden, or re-creates one just shown again -
+        // so it has to run BEFORE the height pass below, which sizes whatever panes exist afterwards.
         if (IndicatorProvider != null)
         {
-            await PushIndicatorDataAsync();
-            await PushCheckDataAsync();
+            await PushIndicatorsAndChecksAsync();
         }
+
+        await ApplyProportionalPaneHeightsAsync();
 
         StateHasChanged();
         _ = PersistSettingsAsync();
@@ -560,6 +595,24 @@ public partial class TradingChartPage : IAsyncDisposable
     /// grouped by a label derived from the key's own naming convention (see GroupLabelFor), letting e.g.
     /// "RSI 7" and "RSI 14" be toggled independently under an "RSI" heading instead of one shared switch.
     /// </summary>
+    private void RegisterIndicatorEntry(IndicatorSeries s)
+    {
+        if (s.Toggle is { } toggle)
+        {
+            _seriesToggleKeys[s.Key] = toggle.Key;
+            RegisterIndicatorEntry(toggle.Key, toggle.DisplayName, toggle.Group);
+        }
+        else
+        {
+            RegisterIndicatorEntry(s.Key, s.DisplayName);
+        }
+    }
+
+    /// <summary>A series' visibility, following its <see cref="IndicatorSeries.Toggle"/> when it has one -
+    /// the menu only ever writes the toggle's key into <see cref="ChartDisplaySettings.HiddenSeriesKeys"/>.</summary>
+    private bool IsSeriesKeyVisible(string seriesKey) =>
+        _settings.IsSeriesVisible(_seriesToggleKeys.GetValueOrDefault(seriesKey, seriesKey));
+
     private void RegisterIndicatorEntry(string key, string displayName, string? group = null)
     {
         if (_knownIndicatorKeys.Add(key))
@@ -646,9 +699,9 @@ public partial class TradingChartPage : IAsyncDisposable
 
         if (IndicatorProvider != null)
         {
-            foreach (var pane in new[] { ChartPane.Macd, ChartPane.Rsi, ChartPane.Checks })
+            foreach (var pane in _paneOrder.Skip(1).ToArray())
             {
-                var scale = await _mainChart.PriceScale("right", (int)pane);
+                var scale = await _mainChart.PriceScale("right", _paneOrder.IndexOf(pane));
                 await scale.SetAutoScale(true);
 
                 if (pane == ChartPane.Rsi)
@@ -742,8 +795,7 @@ public partial class TradingChartPage : IAsyncDisposable
 
         if (IndicatorProvider != null)
         {
-            await PushIndicatorDataAsync();
-            await PushCheckDataAsync();
+            await PushIndicatorsAndChecksAsync();
             await ApplyProportionalPaneHeightsAsync();
         }
     }
@@ -958,11 +1010,12 @@ public partial class TradingChartPage : IAsyncDisposable
     }
 
     /// <summary>
-    /// Dynamically creates one lightweight-charts series per <see cref="IndicatorSeries"/> the provider
-    /// returns (rather than hardcoding DEMA/MACD/RSI), keyed by <see cref="IndicatorSeries.Key"/> so repeat
-    /// calls (reload/pan) update existing series instead of re-creating them.
+    /// Indicators and checks together, then every pane left without a visible series is removed - one
+    /// place for all callers, so a toggle, a reload and a background DataReady all end in the same layout.
+    /// Push order doesn't matter for placement: <see cref="AddSeriesOnPaneAsync{TSeries}"/> puts each new
+    /// pane at its <see cref="PaneDisplayOrder"/> position regardless of when it gets created.
     /// </summary>
-    private async Task PushIndicatorDataAsync()
+    private async Task PushIndicatorsAndChecksAsync()
     {
         if (_mainChart == null || IndicatorProvider == null || SelectedSymbol == null)
         {
@@ -970,6 +1023,105 @@ public partial class TradingChartPage : IAsyncDisposable
         }
 
         var series = await IndicatorProvider.GetIndicatorsAsync(SelectedSymbol, SelectedInterval, _candles);
+        await PushIndicatorDataAsync(series);
+        await PushCheckDataAsync();
+        await ClearStaleIndicatorSeriesAsync(series.Select(s => s.Key).ToHashSet());
+        await ApplyIndicatorVisibilityAsync();
+        await RemoveHiddenPanesAsync();
+    }
+
+    /// <summary>
+    /// Adds a series via <paramref name="add"/> (given the pane index to use) on the logical
+    /// <paramref name="pane"/>, creating that pane first if it doesn't exist yet. lightweight-charts can only
+    /// append a new pane at the end, so a new one is appended and then moved up to its
+    /// <see cref="PaneDisplayOrder"/> position. Returns null - and creates nothing - when the pane doesn't
+    /// exist and none of its series is visible: a pane is only ever there to show something.
+    /// </summary>
+    private async Task<TSeries?> AddSeriesOnPaneAsync<TSeries>(ChartPane pane, Func<int, Task<TSeries>> add) where TSeries : class
+    {
+        var index = _paneOrder.IndexOf(pane);
+        if (index >= 0)
+        {
+            return await add(index);
+        }
+
+        if (!PaneHasVisibleSeries(pane))
+        {
+            return null;
+        }
+
+        var appendedAt = _paneOrder.Count;
+        var series = await add(appendedAt);
+
+        var position = Array.IndexOf(PaneDisplayOrder, pane);
+        var target = _paneOrder.Count(p => Array.IndexOf(PaneDisplayOrder, p) < position);
+        _paneOrder.Insert(target, pane);
+
+        if (target != appendedAt)
+        {
+            var panes = await _mainChart!.Panes();
+            await panes[appendedAt].MoveTo(target);
+        }
+
+        return series;
+    }
+
+    /// <summary>
+    /// Removes every pane (except the candles) none of whose series is visible any more. Collapsing it
+    /// via SetHeight(0) is not enough: lightweight-charts clamps every pane to a minimum height, so an
+    /// "empty" pane stayed as a strip with its own price scale - e.g. all Checks switched off still left
+    /// the Checks pane showing. Removing a pane removes its series with it, so they're dropped from the
+    /// lookups here too; the next push after one of them is shown again re-creates pane and series.
+    /// </summary>
+    private async Task RemoveHiddenPanesAsync()
+    {
+        if (_mainChart == null)
+        {
+            return;
+        }
+
+        foreach (var pane in _paneOrder.Skip(1).Where(p => !PaneHasVisibleSeries(p)).ToArray())
+        {
+            try
+            {
+                var index = _paneOrder.IndexOf(pane);
+                await _mainChart.RemovePane(index);
+                _paneOrder.RemoveAt(index);
+
+                foreach (var key in _seriesPanes.Where(kv => kv.Value == pane).Select(kv => kv.Key).ToArray())
+                {
+                    _lineIndicatorSeries.Remove(key);
+                    _baselineIndicatorSeries.Remove(key);
+                    _histogramIndicatorSeries.Remove(key);
+                    _checkSeries.Remove(key);
+                    _labelMarkerPlugins.Remove(key);
+                    _indicatorMarkerPlugins.Remove(key);
+                }
+
+                if (pane == ChartPane.Rsi)
+                {
+                    _rsiReferenceLinesAdded = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[TradingChartPage] Removing hidden pane {pane} failed: {ex}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Dynamically creates one lightweight-charts series per <see cref="IndicatorSeries"/> the provider
+    /// returns (rather than hardcoding DEMA/MACD/RSI), keyed by <see cref="IndicatorSeries.Key"/> so repeat
+    /// calls (reload/pan) update existing series instead of re-creating them.
+    /// </summary>
+    private async Task PushIndicatorDataAsync(IReadOnlyList<IndicatorSeries> series)
+    {
+        if (_mainChart == null)
+        {
+            return;
+        }
+
         foreach (var s in series)
         {
             // Each series is independent - reported live as one indicator (VWAP Month) sometimes not
@@ -987,8 +1139,6 @@ public partial class TradingChartPage : IAsyncDisposable
                 System.Diagnostics.Debug.WriteLine($"[TradingChartPage] PushIndicatorDataAsync failed for '{s.Key}': {ex}");
             }
         }
-
-        await ApplyIndicatorVisibilityAsync();
     }
 
     private async Task PushOneIndicatorSeriesAsync(IndicatorSeries s)
@@ -998,86 +1148,308 @@ public partial class TradingChartPage : IAsyncDisposable
             return;
         }
 
+        _seriesPanes[s.Key] = s.Pane;
+        RegisterIndicatorEntry(s);
+
+        if (s.IsHistogram)
         {
-            _seriesPanes[s.Key] = s.Pane;
-            RegisterIndicatorEntry(s.Key, s.DisplayName);
-
-            if (s.IsHistogram)
+            if (!_histogramIndicatorSeries.TryGetValue(s.Key, out var histSeries))
             {
-                if (!_histogramIndicatorSeries.TryGetValue(s.Key, out var histSeries))
+                histSeries = await AddSeriesOnPaneAsync(s.Pane, index =>
+                    _mainChart.AddHistogramSeries(new HistogramStyleOptions { PriceLineVisible = false, LastValueVisible = false }, index));
+                if (histSeries == null)
                 {
-                    histSeries = await _mainChart.AddHistogramSeries(new HistogramStyleOptions { PriceLineVisible = false, LastValueVisible = false }, (int)s.Pane);
-                    _histogramIndicatorSeries[s.Key] = histSeries;
+                    return;
                 }
 
-                await histSeries.SetData(s.Points
-                    .Where(p => p.Value != null)
-                    .Select(p => new HistogramData<long> { Time = p.Time.ToUnix(), Value = p.Value!.Value, Color = p.Value >= 0 ? Color.Green : Color.Red }));
+                _histogramIndicatorSeries[s.Key] = histSeries;
             }
-            else
+
+            await histSeries.SetData(s.Points
+                .Where(p => p.Value != null)
+                .Select(p => new HistogramData<long> { Time = p.Time.ToUnix(), Value = p.Value!.Value, Color = p.Value >= 0 ? Color.Green : Color.Red }));
+            return;
+        }
+
+        var series = await GetOrCreateSeriesAsync(s);
+        if (series == null)
+        {
+            return;
+        }
+
+        // Point colours are matched by the ORIGINAL index into s.Points (PointColorsHex runs parallel to it),
+        // so the index has to be captured before the null-value filter shifts everything.
+        var points = s.Points
+            .Select((p, index) => (p.Time, p.Value, Color: PointColor(s, index)))
+            .Where(p => p.Value != null)
+            .ToArray();
+
+        if (series is ISeriesApi<long, BaselineStyleOptions> baselineSeries)
+        {
+            await baselineSeries.SetData(points.Select(p => ToBaselineData(s, p.Time, p.Value!.Value, p.Color)));
+        }
+        else if (series is ISeriesApi<long, LineStyleOptions> lineSeries)
+        {
+            await lineSeries.SetData(points.Select(p => new LineData<long> { Time = p.Time.ToUnix(), Value = p.Value!.Value, Color = p.Color }));
+        }
+
+        await SetIndicatorMarkersAsync(s.Key, series, s.Markers);
+
+        if (!s.ShowLabel || points.Length == 0 || points[^1].Value is not { } lastValue)
+        {
+            // Nothing left to anchor a label to (e.g. an expensive indicator returned empty while it is
+            // still loading or switched off) - clear rather than leave the previous symbol's label floating.
+            if (_labelMarkerPlugins.TryGetValue(s.Key, out var stalePlugin))
             {
-                if (!_lineIndicatorSeries.TryGetValue(s.Key, out var lineSeries))
+                await stalePlugin.SetMarkers(Array.Empty<SeriesMarkerPrice<long>>());
+            }
+
+            return;
+        }
+
+        if (s.Pane == ChartPane.Macd)
+        {
+            // MACD's own pane is small and already carries two lines plus a histogram - explicitly
+            // asked to drop the line labels there entirely rather than crowd it further.
+        }
+        else if (s.Pane == ChartPane.Rsi)
+        {
+            // Centered under the diagram rather than at its own (constantly moving) last value,
+            // so it doesn't ride up and down with the RSI line, or collide with DEMA/VWAP's
+            // right-edge labels sharing the same horizontal band on the Overlay pane above.
+            // rsi14/rsi7 are pinned at two slightly different low prices so both stay readable
+            // instead of overlapping at the exact same spot.
+            var centerTime = await GetVisibleCenterTimeAsync();
+            var bottomPrice = s.Key == "rsi14" ? 15.0 : 8.0;
+            await SetLabelMarkerAsync(s.Key, series, s.DisplayName, ParseColor(s.ColorHex), centerTime.ToUnix(), bottomPrice);
+        }
+        else
+        {
+            var labelTime = points[^1].Time.Add(SelectedInterval * LabelOffsetBars);
+            await SetLabelMarkerAsync(s.Key, series, s.DisplayName, ParseColor(s.ColorHex), labelTime.ToUnix(), lastValue);
+        }
+    }
+
+    /// <summary>
+    /// The long-lived lightweight-charts series behind <paramref name="s"/>, created on first sight (same
+    /// object persists across symbol/interval switches, until its pane is removed). Null while its pane
+    /// doesn't exist because nothing on it is visible - see <see cref="AddSeriesOnPaneAsync{TSeries}"/>.
+    /// </summary>
+    private async Task<ISeriesApi<long>?> GetOrCreateSeriesAsync(IndicatorSeries s)
+    {
+        if (s.Style == IndicatorSeriesStyle.Baseline && _baselineIndicatorSeries.TryGetValue(s.Key, out var existingBaseline))
+        {
+            return existingBaseline;
+        }
+
+        if (s.Style == IndicatorSeriesStyle.Line && _lineIndicatorSeries.TryGetValue(s.Key, out var existingLine))
+        {
+            return existingLine;
+        }
+
+        var color = ParseColor(s.ColorHex);
+        ISeriesApi<long> created;
+
+        if (s.Style == IndicatorSeriesStyle.Baseline)
+        {
+            var baseline = await AddSeriesOnPaneAsync(s.Pane, index => _mainChart!.AddBaselineSeries(new BaselineStyleOptions
+            {
+                BaseValue = new BaseValuePrice { Price = s.BaseValue },
+                TopLineColor = color,
+                TopFillColor1 = ScaleAlpha(color, s.FillOpacityNearLine),
+                TopFillColor2 = ScaleAlpha(color, s.FillOpacityNearBase),
+                BottomLineColor = color,
+                BottomFillColor1 = ScaleAlpha(color, s.FillOpacityNearBase),
+                BottomFillColor2 = ScaleAlpha(color, s.FillOpacityNearLine),
+                LineWidth = s.LineWidth,
+                // Dashed and muted, matching TradingView's own dark-theme zero line - the library default
+                // (solid light grey) reads as a hard white rule across the dark background.
+                BaseLineVisible = true,
+                BaseLineColor = Color.FromArgb(0x80, 0x5d, 0x63, 0x6a),
+                BaseLineStyle = LineStyle.Dashed,
+                PriceLineVisible = false,
+                LastValueVisible = false
+            }, index));
+            if (baseline == null)
+            {
+                return null;
+            }
+
+            _baselineIndicatorSeries[s.Key] = baseline;
+            created = baseline;
+        }
+        else
+        {
+            // Nothing shown on the price scale at all (PriceLineVisible - the full-width dashed line
+            // that was reported live as "DEMA shows two flat horizontal lines" - and LastValueVisible,
+            // the axis badge, both off). The label for this series instead floats in the plot area
+            // right at its last point via SetLabelMarkerAsync - a series-markers plugin, not an axis
+            // feature - matching what was asked for.
+            var line = await AddSeriesOnPaneAsync(s.Pane, index => _mainChart!.AddLineSeries(
+                new LineStyleOptions
                 {
-                    // Nothing shown on the price scale at all (PriceLineVisible - the full-width dashed line
-                    // that was reported live as "DEMA shows two flat horizontal lines" - and LastValueVisible,
-                    // the axis badge, both off). The label for this series instead floats in the plot area
-                    // right at its last point via UpdateLastPointLabelAsync below - a series-markers plugin,
-                    // not an axis feature - matching what was asked for.
-                    lineSeries = await _mainChart.AddLineSeries(
-                        new LineStyleOptions { Color = ParseColor(s.ColorHex), LineWidth = 1, LastValueVisible = false, PriceLineVisible = false },
-                        (int)s.Pane);
-                    _lineIndicatorSeries[s.Key] = lineSeries;
+                    Color = color,
+                    LineWidth = s.LineWidth,
+                    LineVisible = s.LineVisible,
+                    LastValueVisible = false,
+                    PriceLineVisible = false,
+                    CrosshairMarkerVisible = s.LineVisible
+                },
+                index));
+            if (line == null)
+            {
+                return null;
+            }
 
-                    if (s.Pane == ChartPane.Rsi && !_rsiReferenceLinesAdded)
-                    {
-                        // Static reference bands (60/50/37), not data - added once on whichever RSI-pane
-                        // series happens to be created first, and they stay attached to that series for its
-                        // whole lifetime (the same long-lived series object persists across symbol/interval
-                        // switches, so this never needs to run again).
-                        _rsiReferenceLinesAdded = true;
-                        foreach (var level in new[] { 60, 50, 37 })
-                        {
-                            await lineSeries.CreatePriceLine(new PriceLineOptions
-                            {
-                                Price = level,
-                                Color = Color.White,
-                                LineWidth = 1,
-                                LineStyle = LineStyle.Dotted,
-                                AxisLabelVisible = false,
-                                Title = level.ToString()
-                            });
-                        }
-                    }
-                }
+            _lineIndicatorSeries[s.Key] = line;
+            created = line;
 
-                var points = s.Points.Where(p => p.Value != null).ToArray();
-                await lineSeries.SetData(points.Select(p => new LineData<long> { Time = p.Time.ToUnix(), Value = p.Value!.Value }));
-
-                if (points.Length > 0 && points[^1].Value is { } lastValue)
+            if (s.Pane == ChartPane.Rsi && !_rsiReferenceLinesAdded)
+            {
+                // Static reference bands (60/50/37), not data - added once on whichever RSI-pane
+                // series happens to be created first, and they stay attached to that series for its
+                // whole lifetime (the same long-lived series object persists across symbol/interval
+                // switches, so this never needs to run again).
+                _rsiReferenceLinesAdded = true;
+                foreach (var level in new[] { 60, 50, 37 })
                 {
-                    if (s.Pane == ChartPane.Macd)
+                    await line.CreatePriceLine(new PriceLineOptions
                     {
-                        // MACD's own pane is small and already carries two lines plus a histogram - explicitly
-                        // asked to drop the line labels there entirely rather than crowd it further.
-                    }
-                    else if (s.Pane == ChartPane.Rsi)
-                    {
-                        // Centered under the diagram rather than at its own (constantly moving) last value,
-                        // so it doesn't ride up and down with the RSI line, or collide with DEMA/VWAP's
-                        // right-edge labels sharing the same horizontal band on the Overlay pane above.
-                        // rsi14/rsi7 are pinned at two slightly different low prices so both stay readable
-                        // instead of overlapping at the exact same spot.
-                        var centerTime = await GetVisibleCenterTimeAsync();
-                        var bottomPrice = s.Key == "rsi14" ? 15.0 : 8.0;
-                        await SetLabelMarkerAsync(s.Key, lineSeries, s.DisplayName, ParseColor(s.ColorHex), centerTime.ToUnix(), bottomPrice);
-                    }
-                    else
-                    {
-                        var labelTime = points[^1].Time.Add(SelectedInterval * LabelOffsetBars);
-                        await SetLabelMarkerAsync(s.Key, lineSeries, s.DisplayName, ParseColor(s.ColorHex), labelTime.ToUnix(), lastValue);
-                    }
+                        Price = level,
+                        Color = Color.White,
+                        LineWidth = 1,
+                        LineStyle = LineStyle.Dotted,
+                        AxisLabelVisible = false,
+                        Title = level.ToString()
+                    });
                 }
             }
+        }
+
+        // Same once-per-series-lifetime reasoning as the RSI bands above; no axis label or title so the
+        // pane's price scale keeps only its own round-number ticks.
+        foreach (var level in s.ReferenceLines)
+        {
+            await created.CreatePriceLine(new PriceLineOptions
+            {
+                Price = level,
+                Color = Color.FromArgb(0x8c, 0x78, 0x7e, 0x86),
+                LineWidth = 1,
+                LineStyle = LineStyle.Dashed,
+                LineVisible = true,
+                AxisLabelVisible = false,
+                Title = string.Empty
+            });
+        }
+
+        return created;
+    }
+
+    private static Color? PointColor(IndicatorSeries s, int index) =>
+        s.PointColorsHex is { } colors && index < colors.Count && colors[index] is { } hex ? ParseColor(hex) : null;
+
+    /// <summary>A per-bar colour applies to both sides - lightweight-charts already picks top vs. bottom by
+    /// comparing the value to BaseValue, so only the side this point actually falls on ever shows.</summary>
+    private static BaselineData<long> ToBaselineData(IndicatorSeries s, DateTime time, double value, Color? color) => new()
+    {
+        Time = time.ToUnix(),
+        Value = value,
+        TopLineColor = color,
+        TopFillColor1 = color is { } c1 ? ScaleAlpha(c1, s.FillOpacityNearLine) : null,
+        TopFillColor2 = color is { } c2 ? ScaleAlpha(c2, s.FillOpacityNearBase) : null,
+        BottomLineColor = color,
+        BottomFillColor1 = color is { } c3 ? ScaleAlpha(c3, s.FillOpacityNearBase) : null,
+        BottomFillColor2 = color is { } c4 ? ScaleAlpha(c4, s.FillOpacityNearLine) : null
+    };
+
+    /// <summary>Scales a colour's own alpha by <paramref name="fraction"/>, keeping its hue - fill shades
+    /// derived from the line's own colour instead of an unrelated fill colour.</summary>
+    private static Color ScaleAlpha(Color color, double fraction) =>
+        Color.FromArgb((int)Math.Clamp(color.A * fraction, 0, 255), color.R, color.G, color.B);
+
+    private async Task SetIndicatorMarkersAsync(string key, ISeriesApi<long> series, IReadOnlyList<IndicatorMarker> markers)
+    {
+        if (!_indicatorMarkerPlugins.TryGetValue(key, out var plugin))
+        {
+            if (markers.Count == 0)
+            {
+                return;
+            }
+
+            plugin = await series.CreateSeriesMarkers(Array.Empty<SeriesMarkerPrice<long>>(), new SeriesMarkersOptions());
+            _indicatorMarkerPlugins[key] = plugin;
+        }
+
+        // The plugin needs ascending time order across the whole set - a provider typically builds its
+        // markers column by column, which runs backwards in time at every column boundary, and an unsorted
+        // set was seen (CryptoSeeker's ChartV4) to make the plugin silently drop all of them.
+        await plugin.SetMarkers(markers
+            .OrderBy(m => m.Time)
+            .Select((m, index) => new SeriesMarkerPrice<long>
+            {
+                Time = m.Time.ToUnix(),
+                Price = m.Value,
+                Position = SeriesMarkerPricePosition.AtPriceMiddle,
+                Shape = m.Shape switch
+                {
+                    IndicatorMarkerShape.Square => SeriesMarkerShape.Square,
+                    IndicatorMarkerShape.ArrowUp => SeriesMarkerShape.ArrowUp,
+                    IndicatorMarkerShape.ArrowDown => SeriesMarkerShape.ArrowDown,
+                    _ => SeriesMarkerShape.Circle
+                },
+                Size = m.Size,
+                Color = ParseColor(m.ColorHex),
+                Id = $"{key}-{index}",
+                // Text defaults to null, and the JS renderer assumes a string - left unset it crashes the
+                // whole chart ("Cannot read properties of null (reading 'length')") on first layout.
+                Text = string.Empty
+            })
+            .ToArray());
+    }
+
+    /// <summary>
+    /// Empties every indicator series the provider did NOT return this time. The built-in providers always
+    /// return their full set, so this never fires for them - it matters for a provider that only returns
+    /// some series while data is still loading: without it the PREVIOUS symbol's values would stay drawn
+    /// (same interval, so even the timestamps line up) next to the new symbol's candles.
+    /// </summary>
+    private async Task ClearStaleIndicatorSeriesAsync(IReadOnlySet<string> currentKeys)
+    {
+        try
+        {
+            foreach (var (key, series) in _lineIndicatorSeries.Where(kv => !currentKeys.Contains(kv.Key)))
+            {
+                await series.SetData(Array.Empty<LineData<long>>());
+                await ClearIndicatorMarkersAsync(key);
+            }
+
+            foreach (var (key, series) in _baselineIndicatorSeries.Where(kv => !currentKeys.Contains(kv.Key)))
+            {
+                await series.SetData(Array.Empty<BaselineData<long>>());
+                await ClearIndicatorMarkersAsync(key);
+            }
+
+            foreach (var (_, series) in _histogramIndicatorSeries.Where(kv => !currentKeys.Contains(kv.Key)))
+            {
+                await series.SetData(Array.Empty<HistogramData<long>>());
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[TradingChartPage] ClearStaleIndicatorSeriesAsync failed: {ex}");
+        }
+    }
+
+    private async Task ClearIndicatorMarkersAsync(string key)
+    {
+        if (_indicatorMarkerPlugins.TryGetValue(key, out var markers))
+        {
+            await markers.SetMarkers(Array.Empty<SeriesMarkerPrice<long>>());
+        }
+
+        if (_labelMarkerPlugins.TryGetValue(key, out var label))
+        {
+            await label.SetMarkers(Array.Empty<SeriesMarkerPrice<long>>());
         }
     }
 
@@ -1100,7 +1472,7 @@ public partial class TradingChartPage : IAsyncDisposable
     /// instance is created once per series key and reused (SetMarkers again) on every later update, same
     /// lazy-create-then-update pattern as the series dictionaries above.
     /// </summary>
-    private async Task SetLabelMarkerAsync(string key, ISeriesApi<long, LineStyleOptions> series, string text, Color color, long timeUnix, double price)
+    private async Task SetLabelMarkerAsync(string key, ISeriesApi<long> series, string text, Color color, long timeUnix, double price)
     {
         if (!_labelMarkerPlugins.TryGetValue(key, out var plugin))
         {
@@ -1315,8 +1687,6 @@ public partial class TradingChartPage : IAsyncDisposable
                 System.Diagnostics.Debug.WriteLine($"[TradingChartPage] PushCheckDataAsync failed for '{check.DisplayName}': {ex}");
             }
         }
-
-        await ApplyIndicatorVisibilityAsync();
     }
 
     private async Task PushOneCheckAsync(CheckSeries check, int thisLevel)
@@ -1331,7 +1701,7 @@ public partial class TradingChartPage : IAsyncDisposable
 
         if (!_checkSeries.TryGetValue(check.DisplayName, out var series))
         {
-            series = await _mainChart.AddLineSeries(new LineStyleOptions
+            series = await AddSeriesOnPaneAsync(ChartPane.Checks, index => _mainChart.AddLineSeries(new LineStyleOptions
             {
                 LineVisible = false,
                 PointMarkersVisible = true,
@@ -1339,7 +1709,12 @@ public partial class TradingChartPage : IAsyncDisposable
                 CrosshairMarkerVisible = false,
                 PriceLineVisible = false,
                 LastValueVisible = false
-            }, (int)ChartPane.Checks);
+            }, index));
+            if (series == null)
+            {
+                return;
+            }
+
             _checkSeries[check.DisplayName] = series;
         }
 
@@ -1365,7 +1740,12 @@ public partial class TradingChartPage : IAsyncDisposable
     {
         foreach (var (key, series) in _lineIndicatorSeries)
         {
-            await series.ApplyOptions(new LineStyleOptions { Visible = _settings.IsSeriesVisible(key) });
+            await series.ApplyOptions(new LineStyleOptions { Visible = IsSeriesKeyVisible(key) });
+        }
+
+        foreach (var (key, series) in _baselineIndicatorSeries)
+        {
+            await series.ApplyOptions(new BaselineStyleOptions { Visible = IsSeriesKeyVisible(key) });
         }
 
         foreach (var (key, series) in _checkSeries)
@@ -1375,17 +1755,17 @@ public partial class TradingChartPage : IAsyncDisposable
 
         foreach (var (key, series) in _histogramIndicatorSeries)
         {
-            await series.ApplyOptions(new HistogramStyleOptions { Visible = _settings.IsSeriesVisible(key) });
+            await series.ApplyOptions(new HistogramStyleOptions { Visible = IsSeriesKeyVisible(key) });
         }
     }
 
-    /// <summary>A pane collapses (see ApplyProportionalPaneHeightsAsync) once every series registered
+    /// <summary>A pane is removed (see RemoveHiddenPanesAsync) once every series registered
     /// against it is individually hidden - there's no separate per-pane flag anymore now that visibility is
     /// per-series (see ChartDisplaySettings.HiddenSeriesKeys); the pane's own state is simply derived from
     /// its members. The Overlay pane (candles + DEMA/VWAP) never collapses via this path - it's excluded from
     /// secondaryPanes below since the candlesticks themselves always need to be visible.</summary>
     private bool PaneHasVisibleSeries(ChartPane pane) =>
-        _seriesPanes.Any(kv => kv.Value == pane && _settings.IsSeriesVisible(kv.Key));
+        _seriesPanes.Any(kv => kv.Value == pane && IsSeriesKeyVisible(kv.Key));
 
     /// <summary>
     /// Re-derives each pane's height as a FRACTION of the chart's current total height (candle pane gets
@@ -1414,8 +1794,10 @@ public partial class TradingChartPage : IAsyncDisposable
         _applyingPaneHeights = true;
         try
         {
+            // Only the candle pane (nothing to split), or the library's pane list and _paneOrder disagree
+            // (a create/remove mid-flight) - the next pass after the push that caused it fixes it up.
             var panes = await _mainChart.Panes();
-            if (panes.Length <= (int)ChartPane.Checks)
+            if (panes.Length < 2 || panes.Length != _paneOrder.Count)
             {
                 return;
             }
@@ -1429,7 +1811,7 @@ public partial class TradingChartPage : IAsyncDisposable
                 return;
             }
 
-            var secondaryPanes = new[] { ChartPane.Macd, ChartPane.Rsi, ChartPane.Checks };
+            var secondaryPanes = _paneOrder.Skip(1).ToArray();
 
             if (_settings.PaneHeightFractions.Count > 0 &&
                 _settings.PaneHeightFractions.TryGetValue(nameof(ChartPane.Overlay), out var overlayFraction))
@@ -1444,13 +1826,19 @@ public partial class TradingChartPage : IAsyncDisposable
                 var coversCurrentLayout = secondaryPanes.Where(PaneHasVisibleSeries)
                     .All(p => _settings.PaneHeightFractions.ContainsKey(p.ToString()));
 
-                if (coversCurrentLayout)
+                // Re-normalized over just the panes in use now: the saved set can include a pane that no
+                // longer exists (e.g. TradingView indicators switched off in AppSettings since it was
+                // captured), and its share would otherwise just go missing from the total height.
+                var usedFraction = overlayFraction + secondaryPanes.Where(PaneHasVisibleSeries)
+                    .Sum(p => _settings.PaneHeightFractions.GetValueOrDefault(p.ToString()));
+
+                if (coversCurrentLayout && usedFraction > 0)
                 {
-                    await panes[0].SetHeight((int)Math.Round(totalHeight * overlayFraction));
+                    await panes[0].SetHeight((int)Math.Round(totalHeight * overlayFraction / usedFraction));
                     foreach (var pane in secondaryPanes)
                     {
                         var fraction = PaneHasVisibleSeries(pane) ? _settings.PaneHeightFractions.GetValueOrDefault(pane.ToString()) : 0;
-                        await panes[(int)pane].SetHeight((int)Math.Round(totalHeight * fraction));
+                        await panes[_paneOrder.IndexOf(pane)].SetHeight((int)Math.Round(totalHeight * fraction / usedFraction));
                     }
 
                     return;
@@ -1464,7 +1852,7 @@ public partial class TradingChartPage : IAsyncDisposable
             await panes[0].SetHeight(candleHeight);
             foreach (var pane in secondaryPanes)
             {
-                await panes[(int)pane].SetHeight(PaneHasVisibleSeries(pane) ? secondaryHeight : 0);
+                await panes[_paneOrder.IndexOf(pane)].SetHeight(PaneHasVisibleSeries(pane) ? secondaryHeight : 0);
             }
         }
         catch (Exception ex)
@@ -1577,7 +1965,7 @@ public partial class TradingChartPage : IAsyncDisposable
         try
         {
             var panes = await _mainChart.Panes();
-            if (panes.Length <= (int)ChartPane.Checks)
+            if (panes.Length < 2 || panes.Length != _paneOrder.Count)
             {
                 return null;
             }
@@ -1597,13 +1985,9 @@ public partial class TradingChartPage : IAsyncDisposable
                 return null;
             }
 
-            return new Dictionary<string, double>
-            {
-                [nameof(ChartPane.Overlay)] = heights[(int)ChartPane.Overlay] / total,
-                [nameof(ChartPane.Macd)] = heights[(int)ChartPane.Macd] / total,
-                [nameof(ChartPane.Rsi)] = heights[(int)ChartPane.Rsi] / total,
-                [nameof(ChartPane.Checks)] = heights[(int)ChartPane.Checks] / total,
-            };
+            return _paneOrder
+                .Select((pane, index) => (pane, index))
+                .ToDictionary(x => x.pane.ToString(), x => heights[x.index] / total);
         }
         catch (Exception ex)
         {
@@ -1924,12 +2308,14 @@ public partial class TradingChartPage : IAsyncDisposable
         _ => Color.LightGray
     };
 
+    /// <summary>"#RRGGBB", or CSS-style "#RRGGBBAA" with alpha last.</summary>
     private static Color ParseColor(string hex)
     {
         hex = hex.TrimStart('#');
         var r = Convert.ToInt32(hex[..2], 16);
         var g = Convert.ToInt32(hex[2..4], 16);
         var b = Convert.ToInt32(hex[4..6], 16);
-        return Color.FromArgb(r, g, b);
+        var a = hex.Length >= 8 ? Convert.ToInt32(hex[6..8], 16) : 255;
+        return Color.FromArgb(a, r, g, b);
     }
 }

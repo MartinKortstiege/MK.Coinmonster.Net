@@ -1,6 +1,5 @@
 using System.Net;
 using System.Text.Json;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
 namespace CryptoManager.Net.TradingView;
@@ -22,13 +21,13 @@ public class PineFacadeClient
     public const string HttpClientName = "tradingview-pine-facade";
 
     private readonly IHttpClientFactory _httpClientFactory;
-    private readonly IMemoryCache _cache;
+    private readonly TradingViewCache _cache;
     private readonly IOptions<TradingViewOptions> _options;
     private readonly ILogger<PineFacadeClient> _logger;
 
     public PineFacadeClient(
         IHttpClientFactory httpClientFactory,
-        IMemoryCache cache,
+        TradingViewCache cache,
         IOptions<TradingViewOptions> options,
         ILogger<PineFacadeClient> logger)
     {
@@ -39,8 +38,8 @@ public class PineFacadeClient
     }
 
     /// <summary>
-    /// Fetches a script's compiled code and metadata, cached for
-    /// <see cref="TradingViewOptions.MetadataCacheMinutes"/>.
+    /// Fetches a script's compiled code and metadata, cached in SQLite for
+    /// <see cref="TradingViewOptions.MetadataCacheMinutes"/> so it survives a server restart.
     /// </summary>
     /// <exception cref="TradingViewAccessDeniedException">
     /// The script does not exist, this account has no access to it, or the session has expired.
@@ -48,14 +47,14 @@ public class PineFacadeClient
     public async Task<PineScriptMetadata> GetScriptAsync(string pineId, string? version, CancellationToken ct)
     {
         var resolvedVersion = string.IsNullOrWhiteSpace(version) ? "last" : version;
-        var cacheKey = $"tv-pine:{pineId}:{resolvedVersion}";
 
-        if (_cache.TryGetValue<PineScriptMetadata>(cacheKey, out var cached) && cached is not null)
+        var cached = await _cache.GetScriptAsync(pineId, resolvedVersion);
+        if (cached is not null)
             return cached;
 
         var metadata = await FetchAsync(pineId, resolvedVersion, ct);
 
-        _cache.Set(cacheKey, metadata, TimeSpan.FromMinutes(_options.Value.MetadataCacheMinutes));
+        await _cache.SetScriptAsync(pineId, resolvedVersion, metadata, TimeSpan.FromMinutes(_options.Value.MetadataCacheMinutes));
         return metadata;
     }
 
@@ -96,13 +95,16 @@ public class PineFacadeClient
             ? il.GetString()!
             : throw new TradingViewException($"Pine Facade response for '{pineId}' had no compiled code.");
 
+        var plots = ReadPlots(meta);
+
         return new PineScriptMetadata(
             PineId: ReadString(meta, "scriptIdPart") ?? pineId,
             Version: ReadVersion(meta) ?? version,
             Description: ReadString(meta, "description") ?? pineId,
             CompiledCode: compiledCode,
             Inputs: ReadInputs(meta),
-            PlotNames: ReadPlotNames(meta));
+            PlotNames: plots.Select(p => p.Title).ToArray(),
+            Plots: plots);
     }
 
     private static string? ReadVersion(JsonElement meta) =>
@@ -134,30 +136,67 @@ public class PineFacadeClient
     }
 
     /// <summary>
-    /// Builds the positional plot names. A study row is [time, plot_0, plot_1, ...], so the name of column
-    /// i has to be looked up as "plot_{i}". The styles map only names a subset - colorers and fills have no
-    /// title of their own - so gaps are filled with the raw plot id rather than shifting everything.
+    /// Builds the positional plot list. A study row is [time, plot_0, plot_1, ...], so column i's style has
+    /// to be looked up as "plot_{i}" - <c>meta.plots[i].id</c> is trusted for this rather than assumed, in
+    /// case a script ever isn't laid out contiguously from plot_0. Three separate places are joined per
+    /// plot: <c>meta.plots</c> (the kind: line/shapes/colorer/alertcondition, and a colorer's target),
+    /// <c>meta.styles</c> (title, and a shape's size) and <c>meta.defaults.styles</c> (colour, line width,
+    /// and the actual Pine plot/shape style - a numeric "plottype" for lines, a "shape_*" string for
+    /// shapes). None of the three alone has enough to render a plot the way TradingView itself does.
     /// </summary>
-    private static IReadOnlyList<string> ReadPlotNames(JsonElement meta)
+    private static IReadOnlyList<PinePlot> ReadPlots(JsonElement meta)
     {
         if (!meta.TryGetProperty("plots", out var plots) || plots.ValueKind != JsonValueKind.Array)
             return [];
 
         meta.TryGetProperty("styles", out var styles);
+        var defaultStyles = meta.TryGetProperty("defaults", out var defaults) && defaults.TryGetProperty("styles", out var ds0)
+            ? ds0
+            : default;
 
-        var names = new List<string>();
+        var result = new List<PinePlot>(plots.GetArrayLength());
         for (var i = 0; i < plots.GetArrayLength(); i++)
         {
-            var plotId = $"plot_{i}";
-            var title = styles.ValueKind == JsonValueKind.Object
-                        && styles.TryGetProperty(plotId, out var style)
-                ? ReadString(style, "title")
-                : null;
+            var plot = plots[i];
+            var id = ReadString(plot, "id") ?? $"plot_{i}";
+            var kind = ReadString(plot, "type") ?? "line";
+            var colorerTargetId = kind == "colorer" ? ReadString(plot, "target") : null;
 
-            names.Add(string.IsNullOrWhiteSpace(title) ? plotId : title);
+            var style = styles.ValueKind == JsonValueKind.Object && styles.TryGetProperty(id, out var s)
+                ? s
+                : default;
+            var title = ReadString(style, "title");
+            var size = ReadString(style, "size");
+
+            var defaultStyle = defaultStyles.ValueKind == JsonValueKind.Object && defaultStyles.TryGetProperty(id, out var ds)
+                ? ds
+                : default;
+            var color = PineColor.ToArgb(ReadString(defaultStyle, "color"));
+            var lineWidth = ReadInt(defaultStyle, "linewidth");
+
+            int? lineStyle = null;
+            string? shapeStyle = null;
+            if (defaultStyle.ValueKind == JsonValueKind.Object && defaultStyle.TryGetProperty("plottype", out var plotType))
+            {
+                if (plotType.ValueKind == JsonValueKind.Number && plotType.TryGetInt32(out var numeric))
+                    lineStyle = numeric;
+                else if (plotType.ValueKind == JsonValueKind.String)
+                    shapeStyle = plotType.GetString();
+            }
+
+            result.Add(new PinePlot(
+                id,
+                kind,
+                string.IsNullOrWhiteSpace(title) ? id : title,
+                colorerTargetId,
+                lineStyle,
+                shapeStyle,
+                size,
+                color,
+                lineWidth));
         }
 
-        return names;
+        return result;
     }
 
     private static string? ReadString(JsonElement element, string property) =>
@@ -165,6 +204,14 @@ public class PineFacadeClient
         && element.TryGetProperty(property, out var value)
         && value.ValueKind == JsonValueKind.String
             ? value.GetString()
+            : null;
+
+    private static int? ReadInt(JsonElement element, string property) =>
+        element.ValueKind == JsonValueKind.Object
+        && element.TryGetProperty(property, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt32(out var result)
+            ? result
             : null;
 
     private static object? ToClrValue(JsonElement element) => element.ValueKind switch

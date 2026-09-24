@@ -17,8 +17,32 @@ namespace Mko.CryptoSeeker.Services.CryptoManagerClient.Dto
         /// <summary>Plot titles by position: <c>PlotNames[i]</c> names <c>Bars[n].Values[i]</c>.</summary>
         public IEnumerable<string> PlotNames { get; set; } = [];
 
+        /// <summary>How TradingView itself renders each plot column, same position as
+        /// <see cref="PlotNames"/> - see <see cref="ApiTradingViewPlot"/>.</summary>
+        public IEnumerable<ApiTradingViewPlot> Plots { get; set; } = [];
+
         public IEnumerable<ApiTradingViewStudyBar> Bars { get; set; } = [];
         public IEnumerable<ApiTradingViewLevel> Levels { get; set; } = [];
+    }
+
+    /// <summary>
+    /// How TradingView renders one plot column. Verified live against "Wellenanker"
+    /// (2026-09-21): "line" (a real value; <see cref="LineStyle"/> 0 = Line, 4 = Area), "shapes" (a
+    /// plotshape/plotchar marker, sized via <see cref="Size"/> - "tiny" vs. "small" is the small-dot/
+    /// big-dot distinction), "colorer" (recolors <see cref="ColorerTargetId"/> per bar, no series of its
+    /// own) or "alertcondition" (no value at all, not something to render).
+    /// </summary>
+    public class ApiTradingViewPlot
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Kind { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string? ColorerTargetId { get; set; }
+        public int? LineStyle { get; set; }
+        public string? ShapeStyle { get; set; }
+        public string? Size { get; set; }
+        public long? Color { get; set; }
+        public int? LineWidth { get; set; }
     }
 
     /// <summary>One row of an indicator's time series.</summary>

@@ -25,6 +25,13 @@ public class TradingViewController : ApiController
     private const int _defaultBars = 300;
     private const int _maxBars = 5000;
 
+    /// <summary>
+    /// Upper bound for <c>historyBars</c> - backtesting is the intended use, so this is deliberately far
+    /// higher than <see cref="_maxBars"/> (e.g. ~13 years of 1h candles), but still bounded so one request
+    /// cannot page back indefinitely and tie up a chart session slot for an unbounded time.
+    /// </summary>
+    private const int _maxHistoryBars = 200_000;
+
     private readonly ILogger _logger;
     private readonly ITradingViewStudyService _studyService;
 
@@ -45,6 +52,11 @@ public class TradingViewController : ApiController
     /// <param name="pineId">Script id, e.g. "STD;RSI" or "PUB;&lt;hash&gt;".</param>
     /// <param name="pineVersion">Script version, or omitted for the latest one.</param>
     /// <param name="bars">How many candles to load.</param>
+    /// <param name="historyBars">
+    /// How many further bars to page back beyond <paramref name="bars"/> - for backtesting an indicator
+    /// that plots a time series (e.g. "Anker Indikator", "Wellenanker"). Drawing-only indicators with no
+    /// plots ("Liquidation Levels") gain nothing from this beyond more candles and drawn levels.
+    /// </param>
     [HttpGet("study")]
     public async Task<ApiResult<ApiTradingViewStudy>> GetStudyAsync(
         string symbol,
@@ -52,10 +64,14 @@ public class TradingViewController : ApiController
         string pineId,
         string? pineVersion = null,
         int bars = _defaultBars,
+        int historyBars = 0,
         CancellationToken ct = default)
     {
         if (bars < 1 || bars > _maxBars)
             return ApiResult<ApiTradingViewStudy>.Error(ApiErrors.InvalidTradingViewBarCount(_maxBars));
+
+        if (historyBars < 0 || historyBars > _maxHistoryBars)
+            return ApiResult<ApiTradingViewStudy>.Error(ApiErrors.InvalidTradingViewHistoryBarCount(_maxHistoryBars));
 
         if (!_studyService.IsConfigured)
             return ApiResult<ApiTradingViewStudy>.Error(ApiErrors.TradingViewNotConfigured);
@@ -63,7 +79,7 @@ public class TradingViewController : ApiController
         try
         {
             var result = await _studyService.GetStudyAsync(
-                new TvStudyRequest(symbol, interval, bars, pineId, pineVersion), ct);
+                new TvStudyRequest(symbol, interval, bars, pineId, pineVersion, HistoryBars: historyBars), ct);
 
             return ApiResult<ApiTradingViewStudy>.Ok(Map(result));
         }
@@ -98,6 +114,7 @@ public class TradingViewController : ApiController
                 Version = script.Version,
                 Description = script.Description,
                 PlotNames = script.PlotNames,
+                Plots = script.Plots.Select(MapPlot).ToList(),
                 Inputs = script.Inputs.Select(input => new ApiTradingViewScriptInput
                 {
                     Id = input.Id,
@@ -124,6 +141,7 @@ public class TradingViewController : ApiController
         PineVersion = result.PineVersion,
         Description = result.Description,
         PlotNames = result.PlotNames,
+        Plots = result.Plots.Select(MapPlot).ToList(),
         Bars = result.Bars.Select(bar => new ApiTradingViewStudyBar
         {
             Time = bar.TimeUtc,
@@ -139,5 +157,18 @@ public class TradingViewController : ApiController
             Text = level.Text,
             Color = level.Color
         }).ToList()
+    };
+
+    private static ApiTradingViewPlot MapPlot(PinePlot plot) => new()
+    {
+        Id = plot.Id,
+        Kind = plot.Kind,
+        Title = plot.Title,
+        ColorerTargetId = plot.ColorerTargetId,
+        LineStyle = plot.LineStyle,
+        ShapeStyle = plot.ShapeStyle,
+        Size = plot.Size,
+        Color = plot.Color,
+        LineWidth = plot.LineWidth
     };
 }

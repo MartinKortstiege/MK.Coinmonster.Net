@@ -48,6 +48,11 @@ using System.Text.Json.Serialization;
 ThreadPool.GetMinThreads(out var minWorkerThreads, out var minCompletionPortThreads);
 ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, 64), Math.Max(minCompletionPortThreads, 64));
 
+// Microsoft.Data.Sqlite (used by TradingViewCache) needs the native provider registered once before first
+// use - SQLitePCLRaw.bundle_e_sqlite3 supplies it. Same call CoinMonsterMaui.Net's MauiProgram makes for
+// its own SQLite caches.
+SQLitePCL.Batteries_V2.Init();
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Config-driven (see appsettings.json's "Serilog" section) - writes to both console (unchanged
@@ -243,6 +248,10 @@ builder.Services.AddHttpClient(TradingViewAuthTokenProvider.HttpClientName, clie
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+// SQLite-backed cache for compiled scripts and study results - survives a restart, unlike the HTTP
+// [ResponseCache] on the "study" endpoint. See TradingViewCache's own doc comment for why SQLite rather
+// than TrackerContext/SQL Server.
+builder.Services.AddSingleton<TradingViewCache>();
 builder.Services.AddSingleton<PineFacadeClient>();
 // Singleton so the four-hour auth token is minted once and shared, not per request.
 builder.Services.AddSingleton<TradingViewAuthTokenProvider>();
