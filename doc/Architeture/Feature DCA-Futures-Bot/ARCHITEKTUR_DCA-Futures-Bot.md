@@ -49,14 +49,14 @@
 ```
 CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences, keine ProjectReferences
   Core/         Candle.cs (readonly record struct) · CandleSeries.cs (unveränderlich, Arrays, thread-safe lesbar)
-                SymbolTradingRules.cs · TradeDirection.cs (+ MarginMode) · DecimalRounding.cs
-                BotEvent.cs · BotCommand.cs · OrderRef.cs · IBotEngine.cs
+                SymbolTradingRules.cs · TradeDirection.cs (+ MarginMode) · DecimalRounding.cs · DecimalText.cs
+                BotEvent.cs · BotCommand.cs (+ CycleSummary, DecisionTrace) · BotStatus.cs · OrderRef.cs · IBotEngine.cs
   Dca/          DcaBotConfig.cs (+ Sub-Records) · DcaConfigSchema.cs (Version, Kanonisierung, Hash, Feldklassen)
-                DcaPlanner.cs · DcaPlan.cs · DcaLadder.cs · LiquidationEstimator.cs
+                DcaPlanner.cs · DcaPlan.cs · DcaLadder.cs · DcaPriceRules.cs · LiquidationEstimator.cs
                 DcaConfigValidator.cs (+ ValidationIssue, ConfigFix, DcaValidationContext, DcaEvaluation)
                 DcaPresetFactory.cs + Presets/dca-presets.json (EmbeddedResource)
-                DcaEngine.cs · DcaBotState.cs · DcaConfigEditor.cs (Editor-Zustand für die UI, rein)
-  Gates/        IEntryGate.cs · GateContext.cs · PumpDumpGate.cs · PriceRangeGate.cs
+                DcaEngine.cs · DcaEngineStep.cs · DcaBotState.cs (+ Serializer) · DcaConfigEditor.cs (P6)
+  Gates/        IEntryGate.cs (+ GateContext, GateDecision, CloseSample) · PumpDumpGate.cs · PriceRangeGate.cs · GateFactory.cs
   Market/       MarketContext.cs · IMarketContextProvider.cs · NullMarketContextProvider.cs · IPerpMarketDataSource.cs
   Backtesting/  BacktestRunner.cs · SimulatedVenue.cs · IntrabarPath.cs · FeeModel.cs · FundingModel.cs
                 BacktestSettings.cs · BacktestResult.cs · BacktestMetrics.cs · EquityCurve.cs · DataFingerprint.cs
@@ -268,7 +268,7 @@ public sealed class DcaEngine : IBotEngine<DcaBotState> { /* rein, zustandslos, 
 ```
 
 **Ereignisse (`BotEvent`, jedes mit `Time`):**
-- `BotStarted(Config, ReferencePrice, Rules)`
+- `BotStarted(ReferencePrice)`: Konfiguration, Symbolregeln und Bot-Id stecken bereits im Anfangszustand (`DcaBotState.Create(botId, config, rules)`).
 - `CandleClosed(Candle, MarketContext?)`
 - `PriceObserved(Price)`
 - `OrderAccepted(Ref, ExchangeOrderId)`
@@ -287,10 +287,13 @@ public sealed class DcaEngine : IBotEngine<DcaBotState> { /* rein, zustandslos, 
 - `PlaceOrder(Ref, Role, Side, Kind: Limit|Market, Price?, Qty, ReduceOnly)`
 - `CancelOrder(Ref)`
 - `SetPositionStop(Kind: TakeProfit|StopLoss, TriggerPrice)`, `ClearPositionStop(Kind)`
-- `ClosePosition(Ref, Reason)`
-- `ScheduleTimer(At, Tag)`
-- `Journal(Level, EventType, DecisionTrace)`
-- `StatusChanged(Status, Reason)`
+- `ClosePosition(Ref, Side, Quantity, Reason)`: Seite und Menge sind dabei, damit Venue/Adapter nicht nachrechnen müssen.
+- `ScheduleTimer(At, Tag)`: nur ein Hinweis. Die Engine prüft fällige Timer ohnehin bei jedem Ereignis.
+- `Journal(Level, EventType, DecisionTrace)`: `DecisionTrace` = deutscher Text + sortierte, invariant formatierte Daten.
+- `StatusChanged(Status, Reason, Message)`
+- `CycleClosed(CycleSummary)`: in P2 ergänzt. Strukturiertes Zyklusergebnis für die Backtest-Kennzahlen (P4) und die Zyklustabelle des Servers (Stufe 2), statt Journal-Texte zu parsen.
+
+**Umsetzung (P2):** `DcaEngine` ist zustandslos; je Ereignis arbeitet ein interner `DcaEngineStep` die Regeln ab. `DcaBotState` ist unveränderlich mit geordneten `ImmutableList`s (keine hash-sortierten Dictionaries) und wird mit denselben kanonischen JSON-Optionen wie die Konfiguration serialisiert (`DcaBotStateSerializer`). Dezimalzahlen werden überall, wo sie zu Text werden, normalisiert (`DecimalText`). Sonst würde ein aus einem Snapshot wiederhergestellter Bot andere Journal-Texte schreiben (das hat Test S17 aufgedeckt).
 
 `OrderRef` ist deterministisch: `{Cycle}-{Role}{Index}r{Revision}`. Role ist `B` (Basis), `M` (MO), `T` (TP-Limit) oder `C` (Close). Live wird daraus die ClientOrderId `DCA-{botId:x8}-{cycle:x}-{role}{idx}r{rev}` (≤ 36 Zeichen, Bybit-Limit für `orderLinkId`).
 

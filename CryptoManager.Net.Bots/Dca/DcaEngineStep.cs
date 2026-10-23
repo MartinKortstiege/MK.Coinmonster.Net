@@ -1,0 +1,1413 @@
+using System.Collections.Immutable;
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Gates;
+
+namespace CryptoManager.Net.Bots.Dca;
+
+/// <summary>
+/// Handles ONE event for <see cref="DcaEngine"/>: holds the evolving immutable state and the emitted commands. Every
+/// rule of ARCHITEKTUR §6.3 lives here; the numbers in the comments refer to those rules.
+/// </summary>
+internal sealed class DcaEngineStep
+{
+    /// <summary>Rule 11: retries after the first rejection of the base order before the bot goes to Error.</summary>
+    private const int MaxBaseRetries = 3;
+
+    private const int MaxTakeProfitRetries = 5;
+    private const int MaxCloseRetries = 5;
+
+    private readonly DateTime _now;
+
+    public DcaEngineStep(DcaBotState state, DateTime now)
+    {
+        _now = now;
+        State = state with { Now = now };
+    }
+
+    public DcaBotState State { get; private set; }
+
+    public List<BotCommand> Commands { get; } = [];
+
+    private DcaBotConfig Config => State.Config;
+
+    private SymbolTradingRules Rules => State.Rules;
+
+    private TradeDirection Direction => Config.Direction;
+
+    private int Dir => Config.Direction.Sign();
+
+    private OrderSide EntrySide => Direction == TradeDirection.Long ? OrderSide.Buy : OrderSide.Sell;
+
+    private OrderSide ExitSide => Direction == TradeDirection.Long ? OrderSide.Sell : OrderSide.Buy;
+
+    private DcaCycleState? Cycle => State.Cycle;
+
+    public void Handle(BotEvent evt)
+    {
+        switch (evt)
+        {
+            case BotStarted e:
+                OnBotStarted(e);
+                break;
+            case CandleClosed e:
+                OnCandleClosed(e);
+                break;
+            case PriceObserved e:
+                OnPriceObserved(e.Price);
+                break;
+            case OrderAccepted e:
+                OnOrderAccepted(e);
+                break;
+            case OrderFilled e:
+                OnOrderFilled(e);
+                break;
+            case OrderCanceled e:
+                OnOrderCanceled(e);
+                break;
+            case OrderRejected e:
+                OnOrderRejected(e);
+                break;
+            case PositionChangedExternally e:
+                OnPositionChangedExternally(e);
+                break;
+            case FundingApplied e:
+                OnFundingApplied(e);
+                break;
+            case TimerElapsed:
+                break; // due timers are processed below, after every event
+            case PauseRequested:
+                OnPause();
+                break;
+            case ResumeRequested:
+                OnResume();
+                break;
+            case StopRequested e:
+                OnStop(e.Mode);
+                break;
+            case ConfigChangeRequested e:
+                OnConfigChange(e.NewConfig);
+                break;
+            default:
+                throw new NotSupportedException($"Unknown bot event {evt.GetType().Name}.");
+        }
+
+        ProcessDueTimers();
+    }
+
+    // ===================================================================================== lifecycle events
+
+    private void OnBotStarted(BotStarted e)
+    {
+        if (State.Status != BotStatus.Draft)
+        {
+            Journal(JournalLevel.Warning, BotJournalEventType.UnexpectedEvent, "Start ignoriert – der Bot läuft bereits oder ist beendet.",
+                ("status", State.Status));
+            return;
+        }
+
+        State = State with { LastPrice = e.ReferencePrice };
+        Emit(new EnsureMarketSetup(Config.Leverage, Config.MarginMode, OneWay: true));
+        SetStatus(BotStatus.Running, null, "Bot gestartet", BotJournalEventType.BotStarted);
+        TryStartCycle();
+    }
+
+    private void OnPause()
+    {
+        if (State.Status != BotStatus.Running)
+        {
+            return;
+        }
+
+        SetStatus(BotStatus.Paused, null, "Bot pausiert – es werden keine neuen Zyklen gestartet", BotJournalEventType.BotPaused);
+    }
+
+    private void OnResume()
+    {
+        if (State.Status != BotStatus.Paused)
+        {
+            return;
+        }
+
+        SetStatus(BotStatus.Running, null, "Bot fortgesetzt", BotJournalEventType.BotResumed);
+        TryStartCycle();
+    }
+
+    /// <summary>Rule 9.</summary>
+    private void OnStop(StopMode mode)
+    {
+        if (State.Status is BotStatus.Stopped)
+        {
+            return;
+        }
+
+        if (mode == StopMode.KeepPosition)
+        {
+            if (Cycle is { } cycle)
+            {
+                foreach (var order in cycle.Orders.Where(o => o.IsWorking))
+                {
+                    RequestCancel(order.Ref);
+                }
+
+                if (cycle.PositionTakeProfitStop != null)
+                {
+                    ClearPositionStop(PositionStopKind.TakeProfit);
+                }
+
+                if (cycle.PositionQuantity > 0 && cycle.StopLossPrice != null)
+                {
+                    Journal(JournalLevel.Info, BotJournalEventType.BotStopping,
+                        "Die Position bleibt offen – der Stop Loss an der Börse bleibt bestehen.", ("stopLoss", cycle.StopLossPrice));
+                }
+
+                FinishCycle(CloseReason.BotStop, positionLeftOpen: Cycle!.PositionQuantity > 0);
+            }
+
+            SetStatus(BotStatus.Stopped, BotStopReason.BotStop, "Bot gestoppt – die Position bleibt bestehen", BotJournalEventType.BotStopped);
+            return;
+        }
+
+        EndCycleAndStop(CloseReason.BotStop, BotStopReason.BotStop, "Bot wird gestoppt – die Position wird geschlossen");
+    }
+
+    /// <summary>Rule 10 - by field class (decision E6).</summary>
+    private void OnConfigChange(DcaBotConfig newConfig)
+    {
+        var changes = DcaConfigSchema.ClassifyChanges(Config, newConfig);
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
+        var identityChanges = changes.Where(c => c.FieldClass == FieldClass.Identity).Select(c => c.Path).ToList();
+        if (identityChanges.Count > 0)
+        {
+            Journal(JournalLevel.Error, BotJournalEventType.ConfigChangeRejected,
+                "Konfigurationsänderung abgelehnt: Börse, Währungspaar und Richtung eines Bots sind nicht änderbar.",
+                ("fields", string.Join(",", identityChanges)));
+            return;
+        }
+
+        var ladderChanged = changes.Any(c => c.FieldClass == FieldClass.Ladder);
+        var trailingModeChanged = newConfig.TakeProfit.Mode != Config.TakeProfit.Mode;
+        var riskApplied = Config with { TakeProfit = newConfig.TakeProfit, StopLoss = newConfig.StopLoss, Risk = newConfig.Risk };
+        var pending = ladderChanged
+            ? newConfig
+            : State.PendingConfig is { } existing
+                ? existing with { TakeProfit = newConfig.TakeProfit, StopLoss = newConfig.StopLoss, Risk = newConfig.Risk }
+                : null;
+
+        State = State with { Config = riskApplied, PendingConfig = pending };
+        Journal(JournalLevel.Info, BotJournalEventType.ConfigChanged,
+            ladderChanged
+                ? "Konfiguration geändert – Risiko-Einstellungen gelten sofort, die Order-Leiter ab dem nächsten Zyklus."
+                : "Konfiguration geändert – gilt sofort.",
+            ("fields", string.Join(",", changes.Select(c => $"{c.Path}:{c.FieldClass}"))));
+
+        if (Cycle is { Phase: CyclePhase.InPosition })
+        {
+            if (trailingModeChanged)
+            {
+                UpdateCycle(c => c with { TrailingTakeProfitArmed = false, TrailingTakeProfitExtreme = null });
+            }
+
+            RefreshTakeProfit();
+            RefreshStopLossForConfigChange();
+            MaintainAveragingOrders();
+        }
+
+        if (!CheckTargets())
+        {
+            TryStartCycle();
+        }
+    }
+
+    // ===================================================================================== market events
+
+    private void OnCandleClosed(CandleClosed e)
+    {
+        var closes = State.RecentCloses.Add(new CloseSample(e.Time, e.Candle.Close));
+        var keepMinutes = Math.Max(1, RequiredHistoryMinutes());
+        var cutoff = e.Time.AddMinutes(-keepMinutes);
+        while (closes.Count > 1 && closes[0].CloseTime < cutoff)
+        {
+            closes = closes.RemoveAt(0);
+        }
+
+        State = State with { LastPrice = e.Candle.Close, RecentCloses = closes, LastMarketContext = e.MarketContext };
+        EvaluateGates();
+
+        if (Cycle is { Phase: CyclePhase.BaseOrderPending, BaseRetryPending: true } && State.Status is BotStatus.Running or BotStatus.Paused)
+        {
+            RetryBaseOrder();
+        }
+
+        TryStartCycle();
+    }
+
+    private void OnPriceObserved(decimal price)
+    {
+        State = State with { LastPrice = price };
+
+        if (Cycle is { Phase: CyclePhase.InPosition, TakeProfitRetryPending: true })
+        {
+            RefreshTakeProfit(force: true);
+        }
+
+        if (Cycle is { Phase: CyclePhase.Closing, CloseRetryPending: true } closing)
+        {
+            IssueClose(closing.PendingCloseReason ?? CloseReason.External, closing.StopAfterClose);
+        }
+
+        if (Cycle is { Phase: CyclePhase.InPosition })
+        {
+            UpdateTrailingStopLoss(price);
+        }
+
+        if (Cycle is { Phase: CyclePhase.InPosition })
+        {
+            UpdateTrailingTakeProfit(price);
+        }
+
+        if (CheckTargets())
+        {
+            return;
+        }
+
+        TryStartCycle();
+    }
+
+    private void OnFundingApplied(FundingApplied e)
+    {
+        if (Cycle != null)
+        {
+            UpdateCycle(c => c with { Funding = c.Funding + e.Amount });
+            return;
+        }
+
+        State = State with
+        {
+            Totals = State.Totals with { Funding = State.Totals.Funding + e.Amount, RealizedPnl = State.Totals.RealizedPnl + e.Amount }
+        };
+    }
+
+    // ===================================================================================== order events
+
+    private void OnOrderAccepted(OrderAccepted e)
+    {
+        if (FindOrder(e.Ref) is not { } order)
+        {
+            UnexpectedOrderEvent(e.Ref, "Bestätigung");
+            return;
+        }
+
+        SetOrder(order with
+        {
+            Status = order.Status == BotOrderStatus.PendingNew ? BotOrderStatus.Open : order.Status,
+            ExchangeOrderId = e.ExchangeOrderId ?? order.ExchangeOrderId
+        });
+    }
+
+    private void OnOrderFilled(OrderFilled e)
+    {
+        if (FindOrder(e.Ref) is not { } order)
+        {
+            UnexpectedOrderEvent(e.Ref, "Füllung");
+            return;
+        }
+
+        var delta = e.CumulativeQuantity - order.FilledQuantity;
+        if (delta <= 0)
+        {
+            return; // duplicate or stale cumulative state - idempotent
+        }
+
+        var deltaNotional = e.CumulativeQuantity * e.AveragePrice - order.FilledQuantity * order.AverageFillPrice;
+        var deltaFee = e.CumulativeFee - order.Fee;
+        var completely = e.CumulativeQuantity >= order.Quantity;
+        var status = completely ? BotOrderStatus.Filled
+            : order.Status == BotOrderStatus.CancelRequested ? BotOrderStatus.CancelRequested
+            : BotOrderStatus.PartiallyFilled;
+
+        SetOrder(order with { FilledQuantity = e.CumulativeQuantity, AverageFillPrice = e.AveragePrice, Fee = e.CumulativeFee, Status = status });
+        UpdateCycle(c => c with { Fees = c.Fees + deltaFee });
+
+        if (order.Ref.IsEntry)
+        {
+            OnEntryFill(order, delta, deltaNotional, completely);
+        }
+        else
+        {
+            OnExitFill(order, delta, deltaNotional / delta, completely);
+        }
+    }
+
+    private void OnOrderCanceled(OrderCanceled e)
+    {
+        if (FindOrder(e.Ref) is not { } order)
+        {
+            UnexpectedOrderEvent(e.Ref, "Stornierung");
+            return;
+        }
+
+        if (order.Status != BotOrderStatus.Filled)
+        {
+            SetOrder(order with { Status = BotOrderStatus.Canceled });
+        }
+
+        // Rule 2: the re-priced base order is placed only once the old one is confirmed gone - never two base orders.
+        if (e.Ref.Role == OrderRole.Base
+            && Cycle is { Phase: CyclePhase.BaseOrderPending, BaseRepricePending: true } cycle
+            && !cycle.Orders.Any(o => o.Ref.Role == OrderRole.Base && o.IsActive))
+        {
+            RepriceBaseOrder();
+        }
+    }
+
+    /// <summary>Rule 11.</summary>
+    private void OnOrderRejected(OrderRejected e)
+    {
+        if (FindOrder(e.Ref) is not { } order)
+        {
+            UnexpectedOrderEvent(e.Ref, "Ablehnung");
+            return;
+        }
+
+        SetOrder(order with { Status = BotOrderStatus.Rejected });
+        Journal(JournalLevel.Warning, BotJournalEventType.OrderRejected, $"Order {e.Ref} wurde abgelehnt: {e.Reason}",
+            ("order", e.Ref), ("reason", e.Reason));
+
+        switch (e.Ref.Role)
+        {
+            case OrderRole.Base:
+            {
+                var rejects = Cycle!.BaseRejects + 1;
+                UpdateCycle(c => c with { BaseRejects = rejects, BaseTimeoutAt = null });
+                if (rejects > MaxBaseRetries)
+                {
+                    SetError($"Die Basisorder wurde {rejects}-mal abgelehnt: {e.Reason}");
+                }
+                else
+                {
+                    UpdateCycle(c => c with { BaseRetryPending = true });
+                }
+
+                break;
+            }
+            case OrderRole.Averaging:
+                SetLevelStatus(e.Ref.Index, LadderLevelStatus.Skipped);
+                Journal(JournalLevel.Warning, BotJournalEventType.AveragingOrderSkipped,
+                    $"MO {e.Ref.Index} wird übersprungen (abgelehnt).", ("level", e.Ref.Index));
+                MaintainAveragingOrders();
+                break;
+            case OrderRole.TakeProfit:
+            {
+                var retries = Cycle!.TakeProfitRetries + 1;
+                UpdateCycle(c => c with { TakeProfitRetries = retries, TakeProfitRetryPending = retries <= MaxTakeProfitRetries });
+                if (retries > MaxTakeProfitRetries)
+                {
+                    Journal(JournalLevel.Error, BotJournalEventType.OrderRejected,
+                        "Take Profit kann nicht platziert werden – keine weiteren Versuche, der Stop Loss schützt weiter.");
+                }
+
+                break;
+            }
+            case OrderRole.Close:
+            {
+                var retries = Cycle!.CloseRetries + 1;
+                UpdateCycle(c => c with { CloseRetries = retries, CloseRetryPending = retries <= MaxCloseRetries });
+                if (retries > MaxCloseRetries)
+                {
+                    SetError("Die Position konnte nicht geschlossen werden.");
+                }
+
+                break;
+            }
+        }
+    }
+
+    /// <summary>Rules 6 and 8 (native SL / market TP / liquidation), plus manual interventions.</summary>
+    private void OnPositionChangedExternally(PositionChangedExternally e)
+    {
+        if (Cycle is not { } cycle)
+        {
+            Journal(JournalLevel.Warning, BotJournalEventType.UnexpectedEvent, "Positionsänderung ohne laufenden Zyklus ignoriert.",
+                ("quantity", e.Quantity), ("reason", e.Reason));
+            return;
+        }
+
+        if (e.Quantity > cycle.PositionQuantity)
+        {
+            var average = e.AveragePrice ?? cycle.AveragePrice;
+            UpdateCycle(c => c with
+            {
+                PositionQuantity = e.Quantity,
+                PositionNotional = average * e.Quantity,
+                MaxPositionQuantity = Math.Max(c.MaxPositionQuantity, e.Quantity)
+            });
+            Journal(JournalLevel.Warning, BotJournalEventType.PositionChangedExternally, "Die Position wurde außerhalb des Bots vergrößert.",
+                ("quantity", e.Quantity), ("reason", e.Reason));
+            RefreshTakeProfit();
+            return;
+        }
+
+        var closedQuantity = cycle.PositionQuantity - e.Quantity;
+        var exitPrice = e.ExitPrice ?? State.LastPrice ?? cycle.AveragePrice;
+        var realized = Dir * closedQuantity * (exitPrice - cycle.AveragePrice);
+        var averageBefore = cycle.AveragePrice;
+        UpdateCycle(c => c with
+        {
+            RealizedGross = c.RealizedGross + realized,
+            Fees = c.Fees + (e.Fee ?? 0),
+            PositionQuantity = e.Quantity,
+            PositionNotional = averageBefore * e.Quantity
+        });
+
+        var level = e.Reason switch
+        {
+            ExternalChangeReason.Liquidation => JournalLevel.Error,
+            ExternalChangeReason.Manual or ExternalChangeReason.Unknown => JournalLevel.Warning,
+            _ => JournalLevel.Info
+        };
+        Journal(level, BotJournalEventType.PositionChangedExternally, PositionChangeMessage(e.Reason),
+            ("quantity", e.Quantity), ("exitPrice", exitPrice), ("reason", e.Reason), ("realized", realized));
+
+        if (e.Quantity > 0)
+        {
+            RefreshTakeProfit();
+            return;
+        }
+
+        var reason = e.Reason switch
+        {
+            ExternalChangeReason.StopLoss => Config.StopLoss.Mode == StopLossMode.Trailing ? CloseReason.TrailingStopLoss : CloseReason.StopLoss,
+            ExternalChangeReason.TakeProfit => CloseReason.TakeProfit,
+            ExternalChangeReason.Liquidation => CloseReason.Liquidation,
+            _ => CloseReason.External
+        };
+        CloseCycle(reason);
+    }
+
+    // ===================================================================================== rule 1: cycle start
+
+    private void TryStartCycle()
+    {
+        if (State.Status != BotStatus.Running || Cycle != null || State.LastPrice is not { } price)
+        {
+            return;
+        }
+
+        if (State.NextCycleAllowedAt is { } next && _now < next)
+        {
+            return;
+        }
+
+        if (!EvaluateGates())
+        {
+            return;
+        }
+
+        ApplyPendingConfig();
+
+        var scale = Config.Risk.ReinvestProfit && Config.InitialMargin > 0
+            ? (Config.InitialMargin + Math.Max(0, State.Totals.RealizedPnl)) / Config.InitialMargin
+            : 1m;
+        var quantity = DcaPriceRules.OrderQuantity(Config.BaseOrder.Margin * scale, Config.Leverage, price, Rules.QtyStep);
+        if (quantity <= 0 || quantity < Rules.MinQty || quantity * price < Rules.MinNotional)
+        {
+            SetError($"Die Basisorder ({F(quantity)}) unterschreitet die Mindestordergröße der Börse.");
+            return;
+        }
+
+        var number = State.LastCycleNumber + 1;
+        State = State with
+        {
+            LastCycleNumber = number,
+            Cycle = new DcaCycleState
+            {
+                Number = number,
+                Phase = CyclePhase.BaseOrderPending,
+                StartedAt = _now,
+                MarginScale = scale,
+                BaseTargetQuantity = quantity
+            }
+        };
+        Journal(JournalLevel.Info, BotJournalEventType.CycleStarted, $"Zyklus {number} gestartet.",
+            ("cycle", number), ("price", price), ("quantity", quantity), ("marginScale", scale));
+
+        PlaceBaseOrder(quantity, Config.BaseOrder.OrderType == DcaOrderType.Limit ? OrderKind.Limit : OrderKind.Market);
+    }
+
+    private void ApplyPendingConfig()
+    {
+        if (State.PendingConfig is not { } pending)
+        {
+            return;
+        }
+
+        var previous = Config;
+        State = State with { Config = pending, PendingConfig = null };
+        Journal(JournalLevel.Info, BotJournalEventType.ConfigApplied, "Geänderte Order-Leiter gilt ab diesem Zyklus.");
+        if (previous.Leverage != pending.Leverage || previous.MarginMode != pending.MarginMode)
+        {
+            Emit(new EnsureMarketSetup(pending.Leverage, pending.MarginMode, OneWay: true));
+        }
+    }
+
+    /// <summary>
+    /// Evaluates all gates. Cooldowns (BlockedUntil) are always recorded; the open/blocked decision is journaled -
+    /// once per change - only while the bot waits for a start, so price moves during a cycle don't flood the journal.
+    /// </summary>
+    private bool EvaluateGates()
+    {
+        IReadOnlyList<IEntryGate> gates;
+        try
+        {
+            gates = GateFactory.Create(Config);
+        }
+        catch (NotSupportedException ex)
+        {
+            SetError(ex.Message);
+            return false;
+        }
+
+        var context = new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext);
+        var decisions = gates.Select(g => g.Evaluate(context)).ToList();
+
+        var gateState = State.Gates;
+        foreach (var decision in decisions)
+        {
+            if (decision.BlockedUntil is { } until && (gateState.BlockedUntil == null || until > gateState.BlockedUntil))
+            {
+                gateState = gateState with { BlockedUntil = until, BlockedUntilGate = decision.GateName };
+            }
+        }
+
+        var blocking = decisions.Where(d => d.Status == GateStatus.Blocked).Select(d => d.GateName).ToList();
+        if (gateState.BlockedUntil is { } blockedUntil && _now < blockedUntil && gateState.BlockedUntilGate is { } cooldownGate && !blocking.Contains(cooldownGate))
+        {
+            blocking.Add(cooldownGate);
+        }
+
+        var blockingText = blocking.Count == 0 ? null : string.Join(",", blocking.Distinct().Order(StringComparer.Ordinal));
+        var waitingForStart = State.Status == BotStatus.Running && Cycle == null;
+        if (waitingForStart && blockingText != gateState.BlockingGates)
+        {
+            if (blockingText == null)
+            {
+                Journal(JournalLevel.Info, BotJournalEventType.GateOpened, "Alle Startbedingungen erfüllt.");
+            }
+            else
+            {
+                var reasons = decisions.Where(d => d.Status == GateStatus.Blocked).Select(d => d.Reason).ToList();
+                if (reasons.Count == 0)
+                {
+                    reasons.Add($"Sperrzeit nach {gateState.BlockedUntilGate} bis {gateState.BlockedUntil:u}");
+                }
+
+                Journal(JournalLevel.Info, BotJournalEventType.GateBlocked, "Zyklusstart gesperrt: " + string.Join("; ", reasons),
+                    ("gates", blockingText), ("blockedUntil", gateState.BlockedUntil));
+            }
+
+            gateState = gateState with { BlockingGates = blockingText };
+        }
+
+        State = State with { Gates = gateState };
+        return blockingText == null;
+    }
+
+    private int RequiredHistoryMinutes()
+    {
+        try
+        {
+            return GateFactory.RequiredHistoryMinutes(GateFactory.Create(Config));
+        }
+        catch (NotSupportedException)
+        {
+            return 0;
+        }
+    }
+
+    // ===================================================================================== rules 2/3: base order
+
+    private void PlaceBaseOrder(decimal quantity, OrderKind kind)
+    {
+        var orderRef = NextRef(OrderRole.Base, 0);
+        Place(orderRef, EntrySide, kind, kind == OrderKind.Limit ? State.LastPrice : null, quantity, reduceOnly: false);
+        if (kind == OrderKind.Limit)
+        {
+            var timeoutAt = _now.AddSeconds(Config.BaseOrder.LimitTimeoutSec);
+            UpdateCycle(c => c with { BaseTimeoutAt = timeoutAt });
+            Emit(new ScheduleTimer(timeoutAt, $"base-timeout:{orderRef}"));
+        }
+        else
+        {
+            UpdateCycle(c => c with { BaseTimeoutAt = null });
+        }
+    }
+
+    private void ProcessDueTimers()
+    {
+        if (Cycle is { Phase: CyclePhase.BaseOrderPending, BaseTimeoutAt: { } due, BaseRepricePending: false } && _now >= due)
+        {
+            OnBaseTimeout();
+        }
+    }
+
+    /// <summary>Rule 2.</summary>
+    private void OnBaseTimeout()
+    {
+        var cycle = Cycle!;
+        UpdateCycle(c => c with { BaseTimeoutAt = null });
+
+        var working = cycle.Orders.Where(o => o.Ref.Role == OrderRole.Base && o.IsWorking).ToList();
+        foreach (var order in working)
+        {
+            RequestCancel(order.Ref);
+        }
+
+        var filled = BaseFilledQuantity(Cycle!);
+        if (filled > 0 && filled >= Rules.MinQty)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.BaseOrderFilled,
+                "Basisorder nur teilweise gefüllt – der Rest wird storniert, der Zyklus läuft mit der gefüllten Menge.",
+                ("filled", filled), ("target", cycle.BaseTargetQuantity));
+            OnBaseCompleted();
+            return;
+        }
+
+        UpdateCycle(c => c with { BaseRepricePending = true });
+        if (working.Count == 0)
+        {
+            RepriceBaseOrder();
+        }
+    }
+
+    private void RepriceBaseOrder()
+    {
+        var cycle = Cycle!;
+        var remaining = cycle.BaseTargetQuantity - BaseFilledQuantity(cycle);
+        UpdateCycle(c => c with { BaseRepricePending = false });
+        if (remaining <= 0)
+        {
+            OnBaseCompleted();
+            return;
+        }
+
+        if (cycle.BaseReprices < Config.BaseOrder.MaxReprices)
+        {
+            var reprices = cycle.BaseReprices + 1;
+            UpdateCycle(c => c with { BaseReprices = reprices });
+            Journal(JournalLevel.Info, BotJournalEventType.BaseOrderRepriced,
+                $"Basisorder nicht gefüllt – neu zum aktuellen Preis platziert ({reprices}/{Config.BaseOrder.MaxReprices}).",
+                ("price", State.LastPrice), ("quantity", remaining));
+            PlaceBaseOrder(remaining, OrderKind.Limit);
+        }
+        else
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.BaseOrderRepriced,
+                "Basisorder nach allen Neubepreisungen nicht gefüllt – wird als Markt-Order platziert.", ("quantity", remaining));
+            PlaceBaseOrder(remaining, OrderKind.Market);
+        }
+    }
+
+    private void RetryBaseOrder()
+    {
+        var cycle = Cycle!;
+        var remaining = cycle.BaseTargetQuantity - BaseFilledQuantity(cycle);
+        UpdateCycle(c => c with { BaseRetryPending = false });
+        Journal(JournalLevel.Info, BotJournalEventType.BaseOrderRetry, $"Basisorder wird erneut platziert (Versuch {cycle.BaseRejects + 1}).",
+            ("quantity", remaining));
+        PlaceBaseOrder(remaining, Config.BaseOrder.OrderType == DcaOrderType.Limit ? OrderKind.Limit : OrderKind.Market);
+    }
+
+    /// <summary>Rule 3: anchor = base fill price; ladder, stop loss, averaging orders, take profit.</summary>
+    private void OnBaseCompleted()
+    {
+        var cycle = Cycle!;
+        var baseOrders = cycle.Orders.Where(o => o.Ref.Role == OrderRole.Base && o.FilledQuantity > 0).ToList();
+        var baseQuantity = baseOrders.Sum(o => o.FilledQuantity);
+        var baseNotional = baseOrders.Sum(o => o.FilledQuantity * o.AverageFillPrice);
+        var anchor = baseNotional / baseQuantity;
+
+        DcaPlan plan;
+        try
+        {
+            plan = DcaPlanner.Plan(ScaledConfig(cycle.MarginScale), anchor, Rules);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            SetError($"Die Order-Leiter kann nicht berechnet werden: {ex.Message}");
+            return;
+        }
+
+        var ladder = plan.Orders.Skip(1).Select(o => new LadderLevel(o.Index, o.Price, o.Quantity)).ToImmutableList();
+        var maxQuantity = baseQuantity + ladder.Sum(l => l.Quantity);
+        var maxWeightedAverage = (baseNotional + ladder.Sum(l => l.Price * l.Quantity)) / maxQuantity;
+
+        UpdateCycle(c => c with
+        {
+            Phase = CyclePhase.InPosition,
+            AnchorPrice = anchor,
+            MaxWeightedAveragePrice = maxWeightedAverage,
+            Ladder = ladder,
+            BaseTimeoutAt = null,
+            BaseRepricePending = false,
+            BaseRetryPending = false,
+            TrailingStopExtreme = anchor
+        });
+        Journal(JournalLevel.Info, BotJournalEventType.BaseOrderFilled, $"Basisorder gefüllt bei {F(anchor)}.",
+            ("anchor", anchor), ("quantity", baseQuantity), ("levels", ladder.Count), ("maxWeightedAverage", maxWeightedAverage));
+
+        if (Config.StopLoss.Enabled)
+        {
+            SetStopLoss(RegularStopLossPrice());
+        }
+
+        MaintainAveragingOrders();
+        RefreshTakeProfit();
+    }
+
+    // ===================================================================================== rule 4/5: fills
+
+    private void OnEntryFill(BotOrderState order, decimal delta, decimal deltaNotional, bool completely)
+    {
+        UpdateCycle(c => c with
+        {
+            PositionQuantity = c.PositionQuantity + delta,
+            PositionNotional = c.PositionNotional + deltaNotional,
+            MaxPositionQuantity = Math.Max(c.MaxPositionQuantity, c.PositionQuantity + delta),
+            EntryQuantity = c.EntryQuantity + delta,
+            EntryNotional = c.EntryNotional + deltaNotional
+        });
+
+        if (order.Ref.Role == OrderRole.Base)
+        {
+            if (Cycle!.Phase == CyclePhase.BaseOrderPending)
+            {
+                if (BaseFilledQuantity(Cycle) >= Cycle.BaseTargetQuantity)
+                {
+                    OnBaseCompleted();
+                }
+            }
+            else if (Cycle.Phase == CyclePhase.InPosition)
+            {
+                // A late fill of a base remainder that was already being cancelled.
+                RefreshTakeProfit();
+                RefreshStopLossAfterAveraging();
+            }
+
+            return;
+        }
+
+        if (completely)
+        {
+            SetLevelStatus(order.Ref.Index, LadderLevelStatus.Filled);
+            UpdateCycle(c => c with { AveragingOrdersFilled = c.AveragingOrdersFilled + 1 });
+            Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderFilled,
+                $"MO {order.Ref.Index} gefüllt – neuer Durchschnittspreis {F(Cycle!.AveragePrice)}.",
+                ("level", order.Ref.Index), ("averagePrice", Cycle!.AveragePrice), ("quantity", Cycle.PositionQuantity));
+        }
+
+        if (Cycle!.Phase != CyclePhase.InPosition)
+        {
+            return;
+        }
+
+        RefreshTakeProfit();
+        RefreshStopLossAfterAveraging();
+        if (completely)
+        {
+            MaintainAveragingOrders();
+        }
+    }
+
+    private void OnExitFill(BotOrderState order, decimal delta, decimal fillPrice, bool completely)
+    {
+        var cycle = Cycle!;
+        var closedQuantity = Math.Min(delta, cycle.PositionQuantity);
+        var average = cycle.AveragePrice;
+        var remaining = cycle.PositionQuantity - closedQuantity;
+        UpdateCycle(c => c with
+        {
+            RealizedGross = c.RealizedGross + Dir * closedQuantity * (fillPrice - average),
+            PositionQuantity = remaining,
+            PositionNotional = average * remaining
+        });
+
+        if (remaining <= 0)
+        {
+            CloseCycle(order.Ref.Role == OrderRole.TakeProfit ? CloseReason.TakeProfit : cycle.PendingCloseReason ?? CloseReason.External);
+            return;
+        }
+
+        // An entry fill raced the market close: close what is left.
+        if (order.Ref.Role == OrderRole.Close && completely && Cycle!.Phase == CyclePhase.Closing)
+        {
+            IssueClose(Cycle.PendingCloseReason ?? CloseReason.External, Cycle.StopAfterClose);
+        }
+    }
+
+    // ===================================================================================== averaging orders
+
+    /// <summary>Keeps up to "Limit aktiver Orders" averaging orders working, in ladder order; levels outside the price
+    /// range or behind the stop loss are skipped for good.</summary>
+    private void MaintainAveragingOrders()
+    {
+        if (Cycle is not { Phase: CyclePhase.InPosition } cycle || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped)
+        {
+            return;
+        }
+
+        var active = cycle.Orders.Count(o => o.Ref.Role == OrderRole.Averaging && o.IsWorking);
+        foreach (var level in cycle.Ladder.Where(l => l.Status == LadderLevelStatus.Pending).OrderBy(l => l.Index))
+        {
+            if (active >= Config.Averaging.MaxActive)
+            {
+                break;
+            }
+
+            var skipReason = level.Quantity <= 0 ? "Menge nach Rundung 0"
+                : IsBeyondStopLoss(level.Price) ? "liegt hinter dem Stop Loss"
+                : IsOutsidePriceRange(level.Price) ? "liegt außerhalb der Preisspanne"
+                : null;
+            if (skipReason != null)
+            {
+                SetLevelStatus(level.Index, LadderLevelStatus.Skipped);
+                Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderSkipped, $"MO {level.Index} wird übersprungen ({skipReason}).",
+                    ("level", level.Index), ("price", level.Price));
+                continue;
+            }
+
+            Place(NextRef(OrderRole.Averaging, level.Index), EntrySide, OrderKind.Limit, level.Price, level.Quantity, reduceOnly: false);
+            SetLevelStatus(level.Index, LadderLevelStatus.Placed);
+            active++;
+        }
+    }
+
+    private bool IsBeyondStopLoss(decimal price)
+        => Cycle?.StopLossPrice is { } stopLoss && Dir * (price - stopLoss) <= 0;
+
+    private bool IsOutsidePriceRange(decimal price)
+        => (Config.Risk.MinPrice is { } min && price < min) || (Config.Risk.MaxPrice is { } max && price > max);
+
+    /// <summary>After the stop loss moved closer: averaging orders behind it can never fill - cancel and skip them.</summary>
+    private void CancelLevelsBeyondStopLoss()
+    {
+        var cycle = Cycle!;
+        var affected = cycle.Ladder.Where(l => l.Status is LadderLevelStatus.Pending or LadderLevelStatus.Placed && IsBeyondStopLoss(l.Price)).ToList();
+        foreach (var level in affected)
+        {
+            foreach (var order in Cycle!.Orders.Where(o => o.Ref.Role == OrderRole.Averaging && o.Ref.Index == level.Index && o.IsWorking))
+            {
+                RequestCancel(order.Ref);
+            }
+
+            SetLevelStatus(level.Index, LadderLevelStatus.Skipped);
+        }
+
+        if (affected.Count > 0)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderSkipped,
+                $"MO {string.Join(", ", affected.Select(l => l.Index))} liegt hinter dem Stop Loss und wird storniert.",
+                ("levels", string.Join(",", affected.Select(l => l.Index))));
+        }
+    }
+
+    // ===================================================================================== take profit
+
+    /// <summary>Brings the take profit in line with the current position and config (rules 3/4/10): resting
+    /// reduce-only limit order (regular + limit), native position stop (regular + market) or engine-managed trailing.</summary>
+    private void RefreshTakeProfit(bool force = false)
+    {
+        if (Cycle is not { Phase: CyclePhase.InPosition } cycle || cycle.PositionQuantity <= 0)
+        {
+            return;
+        }
+
+        var tp = Config.TakeProfit;
+        var reference = DcaPriceRules.TakeProfitReference(tp, cycle.AveragePrice, cycle.AnchorPrice ?? cycle.AveragePrice);
+        var price = DcaPriceRules.TakeProfitPrice(Direction, reference, DcaPriceRules.TakeProfitPct(tp), Rules.TickSize);
+        var quantity = cycle.PositionQuantity;
+        var useLimitOrder = tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Limit;
+        var usePositionStop = tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Market;
+
+        var working = cycle.Orders.Where(o => o.Ref.Role == OrderRole.TakeProfit && o.IsWorking).ToList();
+        if (useLimitOrder)
+        {
+            var current = working.LastOrDefault();
+            var upToDate = current != null && current.Price == price && current.Quantity - current.FilledQuantity == quantity;
+            if (!upToDate || force)
+            {
+                foreach (var order in working)
+                {
+                    RequestCancel(order.Ref);
+                }
+
+                Place(NextRef(OrderRole.TakeProfit, 0), ExitSide, OrderKind.Limit, price, quantity, reduceOnly: true);
+            }
+        }
+        else
+        {
+            foreach (var order in working)
+            {
+                RequestCancel(order.Ref);
+            }
+        }
+
+        if (usePositionStop && (cycle.PositionTakeProfitStop != price || force))
+        {
+            Emit(new SetPositionStop(PositionStopKind.TakeProfit, price));
+            UpdateCycle(c => c with { PositionTakeProfitStop = price });
+        }
+        else if (!usePositionStop && cycle.PositionTakeProfitStop != null)
+        {
+            ClearPositionStop(PositionStopKind.TakeProfit);
+        }
+
+        var previous = cycle.TakeProfitPrice;
+        UpdateCycle(c => c with { TakeProfitPrice = price, TakeProfitRetryPending = false });
+        if (previous != price)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.TakeProfitUpdated,
+                tp.Mode == TakeProfitMode.Trailing ? $"Trailing Take Profit aktiviert sich ab {F(price)}." : $"Take Profit bei {F(price)}.",
+                ("previous", previous), ("price", price), ("quantity", quantity));
+        }
+    }
+
+    private void UpdateTrailingTakeProfit(decimal price)
+    {
+        var tp = Config.TakeProfit;
+        var cycle = Cycle!;
+        if (tp.Mode != TakeProfitMode.Trailing || cycle.PositionQuantity <= 0 || cycle.TakeProfitPrice is not { } activation)
+        {
+            return;
+        }
+
+        if (!cycle.TrailingTakeProfitArmed)
+        {
+            if (Dir * (price - activation) >= 0)
+            {
+                UpdateCycle(c => c with { TrailingTakeProfitArmed = true, TrailingTakeProfitExtreme = price });
+                Journal(JournalLevel.Info, BotJournalEventType.TrailingTakeProfitArmed, $"Trailing Take Profit aktiv ab {F(price)}.",
+                    ("activation", activation), ("price", price));
+            }
+
+            return;
+        }
+
+        var extreme = Dir > 0 ? Math.Max(cycle.TrailingTakeProfitExtreme ?? price, price) : Math.Min(cycle.TrailingTakeProfitExtreme ?? price, price);
+        if (extreme != cycle.TrailingTakeProfitExtreme)
+        {
+            UpdateCycle(c => c with { TrailingTakeProfitExtreme = extreme });
+        }
+
+        var trigger = extreme * (1 - Dir * (tp.TrailingDeviationPct ?? 0) / 100);
+        if (Dir * (price - trigger) <= 0)
+        {
+            IssueClose(CloseReason.TrailingTakeProfit, null);
+        }
+    }
+
+    // ===================================================================================== stop loss
+
+    private decimal RegularStopLossPrice()
+    {
+        var cycle = Cycle!;
+        var reference = Config.StopLoss.Reference == StopLossReference.MaxWeightedAverage
+            ? cycle.MaxWeightedAveragePrice ?? cycle.AveragePrice
+            : cycle.AveragePrice;
+        return DcaPriceRules.StopLossPrice(Direction, reference, Config.StopLoss.Pct, Rules.TickSize);
+    }
+
+    private void SetStopLoss(decimal price)
+    {
+        var previous = Cycle!.StopLossPrice;
+        if (previous == price)
+        {
+            return;
+        }
+
+        Emit(new SetPositionStop(PositionStopKind.StopLoss, price));
+        UpdateCycle(c => c with { StopLossPrice = price });
+        Journal(JournalLevel.Info, BotJournalEventType.StopLossUpdated, $"Stop Loss bei {F(price)}.", ("previous", previous), ("price", price));
+    }
+
+    /// <summary>Rule 4: only a REGULAR stop loss relative to the current average moves with averaging fills (the
+    /// max.-weighted-average one is fixed, a trailing one never moves backwards).</summary>
+    private void RefreshStopLossAfterAveraging()
+    {
+        var sl = Config.StopLoss;
+        if (sl.Enabled && sl.Mode == StopLossMode.Regular && sl.Reference == StopLossReference.AveragePrice)
+        {
+            SetStopLoss(RegularStopLossPrice());
+        }
+    }
+
+    private void RefreshStopLossForConfigChange()
+    {
+        var sl = Config.StopLoss;
+        if (!sl.Enabled)
+        {
+            if (Cycle!.StopLossPrice != null)
+            {
+                ClearPositionStop(PositionStopKind.StopLoss);
+            }
+
+            return;
+        }
+
+        var price = RegularStopLossPrice();
+        if (sl.Mode == StopLossMode.Trailing && Cycle!.TrailingStopExtreme is { } extreme)
+        {
+            var trailing = DcaPriceRules.StopLossPrice(Direction, extreme, sl.Pct, Rules.TickSize);
+            price = Dir > 0 ? Math.Max(price, trailing) : Math.Min(price, trailing);
+        }
+
+        SetStopLoss(price);
+        CancelLevelsBeyondStopLoss();
+    }
+
+    /// <summary>§5.4: on every new favorable extreme E the trailing stop moves to E · (1 − dir · sl/100) - never back.</summary>
+    private void UpdateTrailingStopLoss(decimal price)
+    {
+        var sl = Config.StopLoss;
+        var cycle = Cycle!;
+        if (!sl.Enabled || sl.Mode != StopLossMode.Trailing || cycle.TrailingStopExtreme is not { } extreme || Dir * (price - extreme) <= 0)
+        {
+            return;
+        }
+
+        UpdateCycle(c => c with { TrailingStopExtreme = price });
+        var candidate = DcaPriceRules.StopLossPrice(Direction, price, sl.Pct, Rules.TickSize);
+        if (cycle.StopLossPrice is { } current && Dir * (candidate - current) <= 0)
+        {
+            return;
+        }
+
+        SetStopLoss(candidate);
+        CancelLevelsBeyondStopLoss();
+    }
+
+    // ===================================================================================== rule 7: targets
+
+    /// <summary>Profit target / max loss on the TOTAL result (realized + current cycle incl. unrealized).</summary>
+    /// <returns>True when a target was reached and the bot is stopping.</returns>
+    private bool CheckTargets()
+    {
+        var risk = Config.Risk;
+        if (State.Status is not (BotStatus.Running or BotStatus.Paused) || (risk.TotalProfitTarget == null && risk.MaxTotalLoss == null)
+            || Cycle?.Phase == CyclePhase.Closing)
+        {
+            return false;
+        }
+
+        var total = TotalPnl();
+        if (risk.TotalProfitTarget is { } target && total >= Threshold(target))
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.TargetReached, $"Ziel Gesamtgewinn erreicht ({F(total)} USDT).",
+                ("total", total), ("target", Threshold(target)));
+            EndCycleAndStop(CloseReason.ProfitTarget, BotStopReason.ProfitTarget, "Ziel Gesamtgewinn erreicht – Bot wird gestoppt");
+            return true;
+        }
+
+        if (risk.MaxTotalLoss is { } maxLoss && total <= -Threshold(maxLoss))
+        {
+            Journal(JournalLevel.Warning, BotJournalEventType.TargetReached, $"Erlaubter max. Verlust erreicht ({F(total)} USDT).",
+                ("total", total), ("limit", -Threshold(maxLoss)));
+            EndCycleAndStop(CloseReason.MaxLoss, BotStopReason.MaxLoss, "Max. Verlust erreicht – Bot wird gestoppt");
+            return true;
+        }
+
+        return false;
+    }
+
+    private decimal TotalPnl()
+    {
+        var total = State.Totals.RealizedPnl;
+        if (Cycle is { } cycle)
+        {
+            var unrealized = cycle.PositionQuantity > 0 && State.LastPrice is { } price ? Dir * cycle.PositionQuantity * (price - cycle.AveragePrice) : 0;
+            total += cycle.RealizedGross - cycle.Fees + cycle.Funding + unrealized;
+        }
+
+        return total;
+    }
+
+    private decimal Threshold(ThresholdSetting setting)
+        => setting.Unit == ThresholdUnit.PercentOfMargin ? setting.Value / 100 * Config.InitialMargin : setting.Value;
+
+    // ===================================================================================== closing
+
+    /// <summary>Close the position (if any) at market and stop the bot afterwards; without a position stop right away.</summary>
+    private void EndCycleAndStop(CloseReason reason, BotStopReason stopReason, string message)
+    {
+        if (Cycle is { PositionQuantity: > 0 })
+        {
+            IssueClose(reason, stopReason);
+            if (State.Status != BotStatus.Stopping)
+            {
+                SetStatus(BotStatus.Stopping, null, message, BotJournalEventType.BotStopping);
+            }
+
+            return;
+        }
+
+        if (Cycle != null)
+        {
+            UpdateCycle(c => c with { StopAfterClose = stopReason });
+            CloseCycle(reason);
+            return;
+        }
+
+        SetStatus(BotStatus.Stopped, stopReason, message, BotJournalEventType.BotStopped);
+    }
+
+    /// <summary>Cancel all working orders and close the whole position with a reduce-only market order.</summary>
+    private void IssueClose(CloseReason reason, BotStopReason? stopAfter)
+    {
+        var cycle = Cycle!;
+        foreach (var order in cycle.Orders.Where(o => o.IsWorking))
+        {
+            RequestCancel(order.Ref);
+        }
+
+        if (cycle.PositionTakeProfitStop != null)
+        {
+            ClearPositionStop(PositionStopKind.TakeProfit);
+        }
+
+        var quantity = Cycle!.PositionQuantity;
+        var orderRef = NextRef(OrderRole.Close, 0);
+        AddOrder(new BotOrderState(orderRef, ExitSide, OrderKind.Market, null, quantity, ReduceOnly: true));
+        Emit(new ClosePosition(orderRef, ExitSide, quantity, reason));
+        UpdateCycle(c => c with
+        {
+            Phase = CyclePhase.Closing,
+            PendingCloseReason = reason,
+            StopAfterClose = stopAfter ?? c.StopAfterClose,
+            CloseRetryPending = false
+        });
+        Journal(JournalLevel.Info, BotJournalEventType.CloseRequested, $"Position wird geschlossen ({reason}).",
+            ("reason", reason), ("quantity", quantity));
+    }
+
+    /// <summary>The position is gone: clean up, record the result, then decide what comes next (rules 5/6/8/9).</summary>
+    private void CloseCycle(CloseReason reason)
+    {
+        var cycle = Cycle!;
+        foreach (var order in cycle.Orders.Where(o => o.IsWorking))
+        {
+            RequestCancel(order.Ref);
+        }
+
+        var stopLossConsumed = reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss or CloseReason.Liquidation;
+        var takeProfitStopConsumed = reason is CloseReason.TakeProfit or CloseReason.Liquidation;
+        if (cycle.StopLossPrice != null && !stopLossConsumed)
+        {
+            ClearPositionStop(PositionStopKind.StopLoss);
+        }
+
+        if (Cycle!.PositionTakeProfitStop != null && !takeProfitStopConsumed)
+        {
+            ClearPositionStop(PositionStopKind.TakeProfit);
+        }
+
+        var stopAfter = cycle.StopAfterClose;
+        FinishCycle(reason, positionLeftOpen: false);
+
+        if (stopAfter is { } stopReason)
+        {
+            SetStatus(BotStatus.Stopped, stopReason, StopMessage(stopReason), BotJournalEventType.BotStopped);
+            return;
+        }
+
+        switch (reason)
+        {
+            case CloseReason.Liquidation:
+                SetStatus(BotStatus.Stopped, BotStopReason.Liquidation, "Position liquidiert – Bot gestoppt", BotJournalEventType.BotStopped,
+                    JournalLevel.Error);
+                return;
+            case CloseReason.StopLoss or CloseReason.TrailingStopLoss when Config.StopLoss.AfterHit == AfterStopLossAction.StopBot:
+                SetStatus(BotStatus.Stopped, BotStopReason.StopLoss, "Stop Loss ausgelöst – Bot gestoppt", BotJournalEventType.BotStopped,
+                    JournalLevel.Warning);
+                return;
+            case CloseReason.External when State.Status == BotStatus.Running:
+                SetStatus(BotStatus.Paused, null, "Position außerhalb des Bots geschlossen – Bot pausiert", BotJournalEventType.BotPaused,
+                    JournalLevel.Warning);
+                return;
+        }
+
+        if (!CheckTargets())
+        {
+            TryStartCycle();
+        }
+    }
+
+    /// <summary>Records the cycle result (summary command + totals) and removes the cycle. A cycle that never got a
+    /// fill leaves no summary.</summary>
+    private void FinishCycle(CloseReason reason, bool positionLeftOpen)
+    {
+        var cycle = Cycle!;
+        if (cycle.MaxPositionQuantity > 0)
+        {
+            var net = cycle.RealizedGross - cycle.Fees + cycle.Funding;
+            var summary = new CycleSummary(
+                cycle.Number,
+                cycle.StartedAt,
+                _now,
+                reason,
+                cycle.AnchorPrice ?? 0,
+                cycle.EntryQuantity > 0 ? cycle.EntryNotional / cycle.EntryQuantity : 0,
+                cycle.MaxPositionQuantity,
+                cycle.AveragingOrdersFilled,
+                cycle.RealizedGross,
+                cycle.Fees,
+                cycle.Funding,
+                net,
+                positionLeftOpen);
+            Emit(new CycleClosed(summary));
+            Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,
+                $"Zyklus {cycle.Number} beendet ({reason}): {F(net)} USDT netto.",
+                ("cycle", cycle.Number), ("reason", reason), ("net", net), ("fees", cycle.Fees), ("averagingOrdersFilled", cycle.AveragingOrdersFilled));
+
+            var totals = State.Totals;
+            State = State with
+            {
+                Totals = totals with
+                {
+                    CyclesClosed = totals.CyclesClosed + 1,
+                    CyclesWon = totals.CyclesWon + (net > 0 ? 1 : 0),
+                    RealizedPnl = totals.RealizedPnl + net,
+                    Fees = totals.Fees + cycle.Fees,
+                    Funding = totals.Funding + cycle.Funding
+                }
+            };
+        }
+
+        State = State with { Cycle = null, NextCycleAllowedAt = _now.AddSeconds(Config.CycleCooldownSeconds) };
+    }
+
+    // ===================================================================================== status
+
+    private void SetStatus(BotStatus status, BotStopReason? reason, string message, BotJournalEventType eventType, JournalLevel level = JournalLevel.Info)
+    {
+        State = State with { Status = status, StopReason = reason, StatusMessage = message };
+        Emit(new StatusChanged(status, reason, message));
+        Journal(level, eventType, message, ("status", status), ("reason", reason));
+    }
+
+    /// <summary>No new entries any more; an open position keeps its take profit and stop loss.</summary>
+    private void SetError(string message)
+    {
+        if (Cycle is { } cycle)
+        {
+            foreach (var order in cycle.Orders.Where(o => o.IsWorking && o.Ref.IsEntry))
+            {
+                RequestCancel(order.Ref);
+            }
+
+            if (Cycle!.PositionQuantity <= 0 && Cycle.MaxPositionQuantity <= 0)
+            {
+                State = State with { Cycle = null };
+            }
+        }
+
+        SetStatus(BotStatus.Error, BotStopReason.Error, message, BotJournalEventType.BotError, JournalLevel.Error);
+    }
+
+    // ===================================================================================== helpers
+
+    private DcaBotConfig ScaledConfig(decimal scale)
+        => scale == 1m
+            ? Config
+            : Config with
+            {
+                BaseOrder = Config.BaseOrder with { Margin = Config.BaseOrder.Margin * scale },
+                Averaging = Config.Averaging with { Margin = Config.Averaging.Margin * scale }
+            };
+
+    private static decimal BaseFilledQuantity(DcaCycleState cycle)
+        => cycle.Orders.Where(o => o.Ref.Role == OrderRole.Base).Sum(o => o.FilledQuantity);
+
+    private OrderRef NextRef(OrderRole role, int index)
+    {
+        var cycle = Cycle!;
+        var revision = cycle.Orders.Where(o => o.Ref.Role == role && o.Ref.Index == index).Select(o => o.Ref.Revision).DefaultIfEmpty(-1).Max() + 1;
+        return new OrderRef(cycle.Number, role, index, revision);
+    }
+
+    private void Place(OrderRef orderRef, OrderSide side, OrderKind kind, decimal? price, decimal quantity, bool reduceOnly)
+    {
+        AddOrder(new BotOrderState(orderRef, side, kind, price, quantity, reduceOnly));
+        Emit(new PlaceOrder(orderRef, side, kind, price, quantity, reduceOnly));
+    }
+
+    private void AddOrder(BotOrderState order) => UpdateCycle(c => c with { Orders = c.Orders.Add(order) });
+
+    private void RequestCancel(OrderRef orderRef)
+    {
+        if (FindOrder(orderRef) is not { IsWorking: true } order)
+        {
+            return;
+        }
+
+        SetOrder(order with { Status = BotOrderStatus.CancelRequested });
+        Emit(new CancelOrder(orderRef));
+    }
+
+    private void ClearPositionStop(PositionStopKind kind)
+    {
+        Emit(new ClearPositionStop(kind));
+        UpdateCycle(c => kind == PositionStopKind.StopLoss ? c with { StopLossPrice = null } : c with { PositionTakeProfitStop = null });
+    }
+
+    private BotOrderState? FindOrder(OrderRef orderRef) => Cycle?.Orders.FirstOrDefault(o => o.Ref == orderRef);
+
+    private void SetOrder(BotOrderState order)
+        => UpdateCycle(c => c with { Orders = c.Orders.SetItem(c.Orders.FindIndex(o => o.Ref == order.Ref), order) });
+
+    private void SetLevelStatus(int index, LadderLevelStatus status)
+        => UpdateCycle(c =>
+        {
+            var position = c.Ladder.FindIndex(l => l.Index == index);
+            return position < 0 ? c : c with { Ladder = c.Ladder.SetItem(position, c.Ladder[position] with { Status = status }) };
+        });
+
+    private void UpdateCycle(Func<DcaCycleState, DcaCycleState> update)
+    {
+        if (State.Cycle is { } cycle)
+        {
+            State = State with { Cycle = update(cycle) };
+        }
+    }
+
+    private void UnexpectedOrderEvent(OrderRef orderRef, string what)
+        => Journal(JournalLevel.Warning, BotJournalEventType.UnexpectedEvent, $"{what} für unbekannte Order {orderRef} ignoriert.", ("order", orderRef));
+
+    private void Emit(BotCommand command) => Commands.Add(command);
+
+    private void Journal(JournalLevel level, BotJournalEventType eventType, string message, params (string Key, object? Value)[] data)
+        => Commands.Add(new Journal(level, eventType, DecisionTrace.Of(message, data)));
+
+    private static string PositionChangeMessage(ExternalChangeReason reason) => reason switch
+    {
+        ExternalChangeReason.StopLoss => "Stop Loss an der Börse ausgelöst.",
+        ExternalChangeReason.TakeProfit => "Take Profit an der Börse ausgelöst.",
+        ExternalChangeReason.Liquidation => "Position wurde liquidiert.",
+        ExternalChangeReason.Manual => "Position wurde manuell verändert.",
+        _ => "Position hat sich unerwartet verändert."
+    };
+
+    private static string StopMessage(BotStopReason reason) => reason switch
+    {
+        BotStopReason.ProfitTarget => "Ziel Gesamtgewinn erreicht – Bot gestoppt",
+        BotStopReason.MaxLoss => "Max. Verlust erreicht – Bot gestoppt",
+        BotStopReason.StopLoss => "Stop Loss ausgelöst – Bot gestoppt",
+        BotStopReason.Liquidation => "Position liquidiert – Bot gestoppt",
+        BotStopReason.Error => "Bot wegen eines Fehlers gestoppt",
+        _ => "Bot gestoppt"
+    };
+
+    private static string F(decimal value) => DecimalText.Format(value);
+}

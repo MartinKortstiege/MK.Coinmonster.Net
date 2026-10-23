@@ -1,0 +1,133 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+
+namespace CryptoManager.Net.Bots.Core;
+
+/// <summary>
+/// What the engine wants done (ARCHITEKTUR §6.1) - its ONLY output besides the new state. The engine never talks to
+/// an exchange: the backtest's simulated venue or the live exchange adapter executes these and reports the outcome
+/// back as <see cref="BotEvent"/>s. Closed hierarchy, serializable with a "$type" discriminator.
+/// </summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
+[JsonDerivedType(typeof(EnsureMarketSetup), nameof(EnsureMarketSetup))]
+[JsonDerivedType(typeof(PlaceOrder), nameof(PlaceOrder))]
+[JsonDerivedType(typeof(CancelOrder), nameof(CancelOrder))]
+[JsonDerivedType(typeof(SetPositionStop), nameof(SetPositionStop))]
+[JsonDerivedType(typeof(ClearPositionStop), nameof(ClearPositionStop))]
+[JsonDerivedType(typeof(ClosePosition), nameof(ClosePosition))]
+[JsonDerivedType(typeof(ScheduleTimer), nameof(ScheduleTimer))]
+[JsonDerivedType(typeof(Journal), nameof(Journal))]
+[JsonDerivedType(typeof(StatusChanged), nameof(StatusChanged))]
+[JsonDerivedType(typeof(CycleClosed), nameof(CycleClosed))]
+public abstract record BotCommand;
+
+/// <summary>Set leverage and check/set margin and position mode for the symbol before trading.</summary>
+public sealed record EnsureMarketSetup(decimal Leverage, MarginMode MarginMode, bool OneWay) : BotCommand;
+
+/// <param name="Price">Limit price; null for market orders.</param>
+public sealed record PlaceOrder(OrderRef Ref, OrderSide Side, OrderKind Kind, decimal? Price, decimal Quantity, bool ReduceOnly) : BotCommand;
+
+public sealed record CancelOrder(OrderRef Ref) : BotCommand;
+
+/// <summary>Native position-level take profit / stop loss at the exchange (market execution when triggered).
+/// Setting it again replaces the previous trigger price.</summary>
+public sealed record SetPositionStop(PositionStopKind Kind, decimal TriggerPrice) : BotCommand;
+
+public sealed record ClearPositionStop(PositionStopKind Kind) : BotCommand;
+
+/// <summary>Reduce-only market order for the whole position.</summary>
+public sealed record ClosePosition(OrderRef Ref, OrderSide Side, decimal Quantity, CloseReason Reason) : BotCommand;
+
+/// <summary>Informational: the engine will act at <paramref name="At"/> (it also checks due timers on every event,
+/// so a driver may ignore this or answer with <see cref="TimerElapsed"/>).</summary>
+public sealed record ScheduleTimer(DateTime At, string Tag) : BotCommand;
+
+public enum JournalLevel
+{
+    Debug,
+    Info,
+    Warning,
+    Error
+}
+
+public enum BotJournalEventType
+{
+    BotStarted,
+    BotPaused,
+    BotResumed,
+    BotStopping,
+    BotStopped,
+    BotError,
+    CycleStarted,
+    CycleClosed,
+    GateBlocked,
+    GateOpened,
+    BaseOrderRepriced,
+    BaseOrderRetry,
+    BaseOrderFilled,
+    AveragingOrderFilled,
+    AveragingOrderSkipped,
+    TakeProfitUpdated,
+    StopLossUpdated,
+    TrailingTakeProfitArmed,
+    CloseRequested,
+    TargetReached,
+    ConfigChanged,
+    ConfigApplied,
+    ConfigChangeRejected,
+    OrderRejected,
+    PositionChangedExternally,
+    UnexpectedEvent
+}
+
+/// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data
+/// (sorted keys, so the same decision always serializes identically). Stage 3 analyses build on these.</summary>
+public sealed record DecisionTrace(string Message, IReadOnlyDictionary<string, string> Data)
+{
+    public static DecisionTrace Of(string message, params (string Key, object? Value)[] data)
+    {
+        var sorted = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in data)
+        {
+            sorted[key] = value switch
+            {
+                null => "",
+                decimal number => DecimalText.Format(number),
+                IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+                _ => value.ToString() ?? ""
+            };
+        }
+
+        return new DecisionTrace(message, sorted);
+    }
+}
+
+public sealed record Journal(JournalLevel Level, BotJournalEventType EventType, DecisionTrace Trace) : BotCommand;
+
+public sealed record StatusChanged(BotStatus Status, BotStopReason? Reason, string Message) : BotCommand;
+
+/// <summary>
+/// A cycle ended - structured result for backtest metrics (stage 1) and the server's cycle table (stage 2). Not in
+/// the original §6.1 list: parsing journal texts for this would be fragile.
+/// </summary>
+public sealed record CycleClosed(CycleSummary Summary) : BotCommand;
+
+/// <param name="AverageEntryPrice">Average price of ALL entry fills of the cycle.</param>
+/// <param name="RealizedGross">PnL of the exits before fees and funding.</param>
+/// <param name="NetPnl">RealizedGross − Fees + Funding.</param>
+/// <param name="PositionLeftOpen">True when the bot stopped with <see cref="StopMode.KeepPosition"/> - the position
+/// still exists at the exchange and its result is not part of <paramref name="NetPnl"/>.</param>
+public sealed record CycleSummary(
+    int Number,
+    DateTime StartedAt,
+    DateTime ClosedAt,
+    CloseReason Reason,
+    decimal AnchorPrice,
+    decimal AverageEntryPrice,
+    decimal MaxPositionQuantity,
+    int AveragingOrdersFilled,
+    decimal RealizedGross,
+    decimal Fees,
+    decimal Funding,
+    decimal NetPnl,
+    bool PositionLeftOpen);

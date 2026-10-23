@@ -1,0 +1,37 @@
+using CryptoManager.Net.Bots.Core;
+
+namespace CryptoManager.Net.Bots.Dca;
+
+/// <summary>
+/// The DCA bot's decision logic (ARCHITEKTUR §6, story DCA-3): a pure, deterministic state machine shared by the
+/// backtester and the live server runner (decision E1). Stateless and thread-safe; <see cref="Handle"/> never mutates
+/// its input and never reads a clock - all time comes from the events.
+/// </summary>
+/// <remarks>
+/// <para><b>Bot status:</b> Draft → (BotStarted) Running ⇄ (Pause/Resume) Paused → Stopping (position being closed)
+/// → Stopped(reason). Error = no new entries, an open position keeps its TP/SL.</para>
+/// <para><b>Cycle:</b> waiting (no cycle) → [gates open, cooldown over] BaseOrderPending → [base filled, or timeout
+/// with a partial fill ≥ min qty] InPosition → [TP limit / market TP / native SL / liquidation fill] closed, or
+/// [trailing TP, profit target, max loss, stop] Closing → [close fill] closed → waiting again (or stopped).</para>
+/// <para><b>Rules</b> (§6.3): 1 cycle start, 2 base timeout/re-price, 3 base filled → ladder + TP + SL,
+/// 4 averaging fill → move TP (and SL with average reference), refill the active slots, 5 take profit,
+/// 6 stop loss + after-hit action, 7 profit target / max loss, 8 liquidation, 9 stop (close/keep position),
+/// 10 config change by field class, 11 rejections.</para>
+/// </remarks>
+public sealed class DcaEngine : IBotEngine<DcaBotState>
+{
+    /// <summary>Raise on EVERY behavior change of the engine (stored with backtest runs and live bots).</summary>
+    public const string EngineVersion = "1.0.0";
+
+    public string Version => EngineVersion;
+
+    public (DcaBotState State, IReadOnlyList<BotCommand> Commands) Handle(DcaBotState state, BotEvent evt)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(evt);
+
+        var step = new DcaEngineStep(state, evt.Time);
+        step.Handle(evt);
+        return (step.State, step.Commands);
+    }
+}

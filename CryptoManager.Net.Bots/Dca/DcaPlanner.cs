@@ -46,19 +46,17 @@ public static class DcaPlanner
         margin[0] = config.BaseOrder.Margin;
         entryFeeRate[0] = config.BaseOrder.OrderType == DcaOrderType.Limit ? rules.MakerFeeRate : rules.TakerFeeRate;
 
-        // Averaging orders are resting limit orders "away from the market": Long rounds down, Short rounds up.
-        var averagingRounding = direction == TradeDirection.Long ? PriceRounding.Down : PriceRounding.Up;
         for (var i = 1; i < orderCount; i++)
         {
             deviation[i] = deviations[i - 1];
-            price[i] = DecimalRounding.RoundPrice(referencePrice * (1 - dir * deviation[i] / 100), rules.TickSize, averagingRounding);
+            price[i] = DcaPriceRules.AveragingOrderPrice(direction, referencePrice, deviation[i], rules.TickSize);
             margin[i] = averagingMargins[i - 1];
             entryFeeRate[i] = rules.MakerFeeRate;
         }
 
         for (var i = 0; i < orderCount; i++)
         {
-            quantity[i] = price[i] > 0 ? DecimalRounding.FloorToStep(margin[i] * leverage / price[i], rules.QtyStep) : 0;
+            quantity[i] = DcaPriceRules.OrderQuantity(margin[i], leverage, price[i], rules.QtyStep);
             notional[i] = quantity[i] * price[i];
         }
 
@@ -82,9 +80,7 @@ public static class DcaPlanner
 
         // 3. TP / SL / liquidation / profit per stage (§5.3-§5.6).
         var tp = config.TakeProfit;
-        var takeProfitRounding = direction == TradeDirection.Long ? PriceRounding.Up : PriceRounding.Down;
-        var stopLossRounding = direction == TradeDirection.Long ? PriceRounding.Up : PriceRounding.Down;
-        var tpPct = tp.Mode == TakeProfitMode.Regular ? tp.Pct : tp.TrailingActivationPct ?? tp.Pct;
+        var tpPct = DcaPriceRules.TakeProfitPct(tp);
         var trailingDeviationPct = tp.TrailingDeviationPct ?? 0;
         var exitFeeRate = tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Limit ? rules.MakerFeeRate : rules.TakerFeeRate;
 
@@ -94,8 +90,8 @@ public static class DcaPlanner
         {
             entryFees += notional[i] * entryFeeRate[i];
 
-            var tpReference = tp.Reference == TakeProfitReference.AveragePrice ? average[i] : referencePrice;
-            var takeProfitPrice = DecimalRounding.RoundPrice(tpReference * (1 + dir * tpPct / 100), rules.TickSize, takeProfitRounding);
+            var tpReference = DcaPriceRules.TakeProfitReference(tp, average[i], referencePrice);
+            var takeProfitPrice = DcaPriceRules.TakeProfitPrice(direction, tpReference, tpPct, rules.TickSize);
 
             // Trailing TP: worst exit right after activation is one deviation behind the activation price.
             var exitPrice = tp.Mode == TakeProfitMode.Regular ? takeProfitPrice : takeProfitPrice * (1 - dir * trailingDeviationPct / 100);
@@ -106,7 +102,7 @@ public static class DcaPlanner
             if (config.StopLoss.Enabled)
             {
                 var slReference = config.StopLoss.Reference == StopLossReference.MaxWeightedAverage ? maxWeightedAverage : average[i];
-                stopLossPrice = Math.Max(0, DecimalRounding.RoundPrice(slReference * (1 - dir * config.StopLoss.Pct / 100), rules.TickSize, stopLossRounding));
+                stopLossPrice = DcaPriceRules.StopLossPrice(direction, slReference, config.StopLoss.Pct, rules.TickSize);
             }
 
             var isolatedLiquidation = LiquidationEstimator.Estimate(direction, average[i], cumulativeQuantity[i],

@@ -1,9 +1,9 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using CryptoManager.Net.Bots.Core;
 
 namespace CryptoManager.Net.Bots.Dca;
 
@@ -234,8 +234,5 @@ internal sealed class CanonicalDecimalJsonConverter : JsonConverter<decimal>
     public override decimal Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.GetDecimal();
 
     public override void Write(Utf8JsonWriter writer, decimal value, JsonSerializerOptions options)
-        => writer.WriteRawValue(Normalize(value).ToString(CultureInfo.InvariantCulture), skipInputValidation: true);
-
-    /// <summary>Dividing by 1 with maximum scale strips trailing zeros (1.2300m -> 1.23m) without changing the value.</summary>
-    internal static decimal Normalize(decimal value) => value / 1.0000000000000000000000000000m;
+        => writer.WriteRawValue(DecimalText.Format(value), skipInputValidation: true);
 }
