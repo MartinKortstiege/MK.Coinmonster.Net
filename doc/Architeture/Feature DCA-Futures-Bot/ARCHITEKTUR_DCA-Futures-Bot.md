@@ -1,0 +1,766 @@
+# Architektur: DCA-Futures-Bot
+
+> Stand: 2026-10-22 · Status: geplant, noch nicht umgesetzt.
+>
+> **Grundlagen:**
+> - `FEATURE_DCA-Futures-Bot_Userstories.md`: Stories DCA-1 bis DCA-15, Einstellungen, Validierungsregeln.
+> - `doc/AI/Architecture.md`: Ist-Stand Server/UI 2026.8.10.1559 und Charts/CoinMonsterMaui-Abschnitt 2026-09-14. **Achtung:** Die Migrationsanzahl dort ist veraltet; heute sind es 90, die neueste ist `20260827211757_AddFuturesTrailingTp`.
+> - `doc/Architeture/CoinMonsterMaui-Trading-Modes.md`.
+>
+> Die hier genannten Code-Fakten (Klassen, Signaturen, Lücken) wurden am 2026-10-22 im Repo recherchiert. Bei Abweichungen gilt der Code.
+
+## 1. Zielbild & Leitentscheidungen
+
+```
+                    ┌──────────────────── CryptoManager.Net.Bots (net10.0, keine Abhängigkeiten) ────────────────────┐
+                    │  DcaBotConfig ── DcaPlanner ── DcaConfigValidator ── DcaPresetFactory ── ParameterDescriptor   │
+                    │  DcaEngine (rein: Handle(State, Event) → State', Commands)   IEntryGate ◄── MarketContext      │
+                    │  BacktestRunner ── SimulatedVenue ── IntrabarPath ── Fee/Funding ── BacktestMetrics ── Scorer  │
+                    └───────▲───────────────────────────────▲───────────────────────────────────▲────────────────────┘
+                            │                               │                                   │
+   Stufe 1  ┌───────────────┴────────────┐   Stufe 2 ┌─────┴──────────────────────────┐ Stufe 3 ┌┴───────────────────────────┐
+   (MAUI)   │ CoinMonsterMaui.Net /bots  │  (Server) │ DcaBotEngineService            │ (MAUI/  │ Optimizer (Batch-Backtests) │
+            │  Panel ─ Chart-Overlay     │           │  DcaBotRunner je Bot (Mailbox) │  Server)│ MarketContextProvider       │
+            │  BacktestService           │           │  ─ dieselbe DcaEngine ─        │         │ (Volumen-Strategie, TV)     │
+            │  backtest.db  bots.db      │◄── REST ──│  BotExchangeAdapter            │         │ KI-Berater → RegimePolicy   │
+            └─────────────┬──────────────┘   (JWT)   │   └► IChildTradingClient (+Erw.)│         └─────────────────────────────┘
+                          │ öffentliche Endpunkte    └───────────────┬────────────────┘
+                          ▼ (CryptoClients.Net)                      ▼
+                    Börse: Perpetual-Kerzen, Symbol-Regeln, Funding       Börse: Orders, Positionen, Fills (WS + Poll)
+```
+
+| # | Entscheidung | Begründung | Konsequenz |
+|---|---|---|---|
+| E1 | **Ein Strategie-Kern für Backtest und Live:** `DcaEngine` als reiner, deterministischer Zustandsautomat (Ereignis rein → Zustand + Kommandos raus). | Backtest und Live dürfen nicht auseinanderlaufen. Ohne Parität sind Stufe-3-Optimierungen wertlos. | Die Engine kennt weder Uhr noch I/O noch Börse. Backtest (`SimulatedVenue`) und Live (`BotExchangeAdapter`) sind nur unterschiedliche Ausführungsschichten. |
+| E2 | **Neue Bibliothek `CryptoManager.Net.Bots` ohne Paketabhängigkeiten.** Sie enthält nur Rechnen und Entscheiden. Kein CryptoClients.Net, kein Blazor/Charts, keine Datenbank. | Die Bibliothek wird von MAUI, Server, Tests und später einem Optimierer referenziert, und jeder davon erbt ihre Abhängigkeiten. (1) Mit CryptoClients.Net wäre sie an eine Exchange-SDK-Version gebunden. Heute nutzen Server und MAUI zwar beide 5.1.0, aber jedes SDK-Update müsste dann überall gleichzeitig passieren, obwohl die Bot-Logik das SDK gar nicht braucht. (2) Mit Charts (z. B. für `ChartCandle`) müsste der Server eine Blazor-UI-Bibliothek laden. Genau das ist heute das Problem von `CryptoManager.Net.Indicators`. (3) Reine Logik ohne I/O ist schnell und deterministisch testbar. Gleiches Prinzip wie das bestehende `CryptoManager.Net.Trading.Abstractions`. | Eigene kleine Typen (`Candle`, `SymbolTradingRules`). Die Börsenanbindung bleibt, wo sie ist (MAUI: `CryptoManager.Net.Trading`; Server: `IChildTradingClient`), und übersetzt über dünne Adapter. |
+| E3 | **Konfiguration = versioniertes, kanonisch serialisiertes Schema** (`DcaBotConfig`, `SchemaVersion`, `ConfigHash`). | Dieselbe JSON wandert MAUI → Server → Optimierer. Der Hash dedupliziert Backtests in Stufe 3. | Schema-Änderungen nur mit Versionssprung und Migrationsfunktion. |
+| E4 | **Backtests auf Perpetual-1m-Kerzen direkt von der Börse** in einem eigenen, nicht prunenden Store (`backtest.db`). | Der Chart lädt Spot (`KlinesController` = `TradingMode.Spot`), und `CandleCache` hält 1m nur 2 Tage. | Neuer Datenpfad über CryptoClients.Net-Public-Endpunkte. Kein Server nötig, Standalone-fähig. |
+| E5 | **Intrabar-Modell explizit** (TradingView-Heuristik, optional pessimistisch). Mehrdeutige Kerzen werden gezählt und ausgewiesen. | 1m-OHLC kennt die Reihenfolge von Hoch/Tief nicht. | Ergebnisqualität ist transparent statt scheinbar exakt. |
+| E6 | **Konfigurationsänderungen nach Feldklassen:** Risikofelder wirken sofort, Leiterfelder ab dem nächsten Zyklus, Identitätsfelder nie. | Live-Bearbeitung (Stufe 2) und Regime-Wechsel (Stufe 3) brauchen saubere Übergänge. | Die Engine führt `PendingConfig`. Wechsel an der Zyklusgrenze ist eine eingebaute Fähigkeit. |
+| E7 | **Erweiterungspunkte jetzt anlegen, Funktionen später:** `IEntryGate`, `MarketContext`/`IMarketContextProvider` (Null-Implementierung), `ParameterDescriptor`, `IBacktestScorer` (Default), reproduzierbare `BacktestRun`-Metadaten, Konfigurationshistorie, Entscheidungs-Journal. | Stufe 3 soll ohne Umbau andocken. | Jede Vorkehrung wird schon in Stufe 1/2 benutzt (UI-Grenzen, Pump/Dump-Gate, Sortierung), es gibt keinen toten Code. |
+| E8 | **Live: Server-Runtime mit eigener Mailbox je Bot, Outbox-Persistenz, nativem SL an der Börse.** | Fills von ruhenden Limit-Orders müssen über Stunden/Tage verlässlich erkannt werden. Server-Ausfall darf keine ungeschützte Position hinterlassen. | `IChildTradingClient` wird gezielt erweitert. Fill-Erkennung über den User-Futures-Data-Tracker (WS + Poll) statt Kurzzeit-Polling. |
+| E9 | **Account-Exklusivität:** Ein Bot-Account ist weder Copy-Master/-Child noch Signal-Child. Je Account + Symbol höchstens ein aktiver Bot, One-Way-Modus. | EquityGuard, SignalGuard, `PositionReconciliationService`, `SignalReconciliationService` und `FuturesTrailingTpService` arbeiten auf Positionen bzw. ganzen Accounts, nicht auf ClientOrderIds. | Gegenseitige Sperren in Bot-, Copy-, Signal- und ApiKeys-Controllern; ein `DCA-`-Präfix nur als zusätzliche Absicherung. |
+| E10 | **KI ist Berater, nie Ausführer; alles, was sie liefert, ist eine gespeicherte Zeitreihe.** | Determinismus, Nachvollziehbarkeit, Kosten und Latenz. | Backtests können KI-Einschätzungen nachspielen. Ohne KI gilt „keine Änderung". |
+
+## 2. Projekt- & Modulstruktur
+
+### 2.1 Neu
+
+```
+CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences, keine ProjectReferences
+  Core/         Candle.cs (readonly record struct) · CandleSeries.cs (unveränderlich, Arrays, thread-safe lesbar)
+                SymbolTradingRules.cs · BotEvent.cs · BotCommand.cs · OrderRef.cs · IBotEngine.cs
+  Dca/          DcaBotConfig.cs (+ Sub-Records) · DcaConfigSchema.cs (Version, Kanonisierung, Hash, Feldklassen)
+                DcaPlanner.cs · DcaLadder.cs · LiquidationEstimator.cs · DcaConfigValidator.cs
+                DcaPresetFactory.cs + Presets/dca-presets.json (EmbeddedResource)
+                DcaEngine.cs · DcaBotState.cs · DcaConfigEditor.cs (Editor-Zustand für die UI, rein)
+  Gates/        IEntryGate.cs · GateContext.cs · PumpDumpGate.cs · PriceRangeGate.cs
+  Market/       MarketContext.cs · IMarketContextProvider.cs · NullMarketContextProvider.cs · IPerpMarketDataSource.cs
+  Backtesting/  BacktestRunner.cs · SimulatedVenue.cs · IntrabarPath.cs · FeeModel.cs · FundingModel.cs
+                BacktestSettings.cs · BacktestResult.cs · BacktestMetrics.cs · EquityCurve.cs · DataFingerprint.cs
+                IBacktestScorer.cs · DefaultBacktestScorer.cs
+  Parameters/   ParameterDescriptor.cs · DcaParameterCatalog.cs
+CryptoManager.Net.Bots.Tests/                   NUnit 4 (wie CryptoManager.Net.Charts.Tests)
+```
+
+Aufnahme in `CoinMonsterMaui.Net.slnx` (Stufe 1) und `CryptoManager.Net.Server.sln` (Stufe 2).
+
+### 2.2 Änderungen an bestehenden Projekten
+
+| Projekt | Stufe | Änderung |
+|---|---|---|
+| `CryptoManager.Net.Trading` | 1 | `ExchangePerpMarketDataSource : IPerpMarketDataSource` (CryptoClients.Net, öffentliche Perpetual-Endpunkte). ProjectReference auf `CryptoManager.Net.Bots`. |
+| `CryptoManager.Net.Trading` | 2 | `IBotRuntimeClient` + `ServerBotRuntimeClient` (HTTP, benannter Client `"CryptoManagerServer"` mit `JwtAuthDelegatingHandler`), DTO-Spiegel. |
+| `CryptoManager.Net.Charts` | 1 | Overlay-Schnittstelle `IChartOverlaySource` + Records. `TradingChartPage`-Parameter `Overlay`, `SidePanel`, `SymbolChanged`, öffentliche Methode `RevealRangeAsync`. **Keine** Referenz auf `Bots`; der Host übersetzt in Overlay-Records. |
+| `CoinMonsterMaui.Net` | 1 | Seite `/bots`, `Components/Bots/*`, `Data/BacktestDataStore.cs`, `Data/BotStore.cs`, `Services/Bots/*`, DI, NavMenu. |
+| `CoinMonsterMaui.Net` | 2 | Tabs „Laufende Bots"/„Verlauf", Start-Dialog, Bot-Detail, Live-Overlay. |
+| `CryptoManager.Net` (Server) | 2 | Ordner `Bots/`, `DcaBotsController`, Request/Response-DTOs, Erweiterungen an `IChildTradingClient`/`MasterOrderClassifier`/`IAccountResolver`/Copy-, Signal-, ApiKeys-, Futures-Controller/`FuturesTrailingTpService`, Benachrichtigungs-Flags. |
+| `CryptoManager.Net.Database` | 2 | Entities `DcaBot*` + Migration `DcaBots`, neue `User`-Flags. |
+| `CryptoManager.Net.UI` (Web) | 2 | Nur die zwei neuen Notify-Flags auf `ProfilePage.razor`. Keine Bot-Oberfläche im Web (bewusst). |
+
+## 3. Domänenmodell (Überblick)
+
+```
+DcaBotConfig (unveränderlich, versioniert)
+ ├─ Identity:  Exchange, Symbol, Direction                                   (nie änderbar)
+ ├─ Ladder:    Leverage, MarginMode, StartCondition, BaseOrder, Averaging,   (ab nächstem Zyklus)
+ │             CycleCooldownSeconds, EntryGates[]
+ └─ Risk:      TakeProfit, StopLoss, Risk{PumpDump, TotalProfitTarget,        (sofort)
+               MaxTotalLoss, MaxPrice, MinPrice, ReinvestProfit}
+
+DcaBotState (serialisierbar)                      BotEvent  ──►  DcaEngine.Handle  ──►  BotCommand[]
+ ├─ Status, Config, PendingConfig?, Totals        (Zeit immer im Ereignis)              (Place/Cancel/SetStop/
+ ├─ GateState (BlockedUntil, Gründe)                                                     Close/Timer/Journal/Status)
+ └─ Cycle? (Nr, Phase, Anker, Leiter, Orders[ref], Position Q/A, TP/SL, Trailing-Extrem, PnL)
+```
+
+## 4. Konfigurationsmodell
+
+### 4.1 Schema v1 (Beispiel, kanonisches JSON)
+
+```json
+{
+  "schemaVersion": 1,
+  "exchange": "Bybit",
+  "symbol": "BTCUSDT",
+  "direction": "Long",
+  "leverage": 10,
+  "marginMode": "Cross",
+  "startCondition": { "kind": "Immediate" },
+  "baseOrder":  { "margin": 25, "orderType": "Limit", "limitTimeoutSec": 120, "maxReprices": 3 },
+  "averaging":  { "margin": 75, "count": 3, "stepPct": 1.5, "stepMultiplier": 1.2, "amountMultiplier": 1.5, "maxActive": 3 },
+  "takeProfit": { "mode": "Regular", "pct": 1.0, "reference": "AveragePrice", "orderType": "Limit",
+                  "trailingActivationPct": null, "trailingDeviationPct": null },
+  "stopLoss":   { "enabled": false, "mode": "Regular", "pct": 5.0, "reference": "MaxWeightedAverage", "afterHit": "StopBot" },
+  "risk": {
+    "pumpDump": { "enabled": true, "windowMinutes": 15, "thresholdPct": 3.0, "cooldownMinutes": 30 },
+    "totalProfitTarget": null,
+    "maxTotalLoss": null,
+    "maxPrice": null, "minPrice": null,
+    "reinvestProfit": false
+  },
+  "cycleCooldownSeconds": 0,
+  "entryGates": []
+}
+```
+
+- `totalProfitTarget` und `maxTotalLoss` haben die Form `{ "value": 20, "unit": "PercentOfMargin" | "Usdt" }`.
+- `entryGates` ist in v1 leer. Ein unbekannter Gate-Typ führt zu einem Validierungsfehler, nie zum stillen Ignorieren. Stufe 3 trägt hier z. B. `{ "kind": "MarketPhase", "allow": ["Accumulation","Range"] }` ein. Das Gate-Konzept ist damit von Anfang an im Schema.
+- `symbol` ist das **Perpetual-Symbol der Börse** (z. B. `BTCUSDT`), nicht die Spot-Id `Bybit-BTC-USDT` der Watchlist. Die Abbildung macht der Host (§7.1).
+- `InitialMargin` wird nicht gespeichert, sondern abgeleitet: `baseOrder.margin + averaging.margin`.
+- `BacktestSettings` sind **nicht** Teil der Konfiguration und auch nicht des Hashs.
+
+### 4.2 Kanonisierung, Hash, Versionen
+
+- **Kanonisches JSON:** camelCase, Eigenschaften in Deklarationsreihenfolge, Dezimalzahlen invariant ohne überflüssige Nullen, `null`-Felder werden geschrieben. `ConfigHash = SHA-256(UTF-8(kanonisches JSON))`, hex, klein geschrieben.
+- **`SchemaVersion`:** Jede Feldänderung erhöht sie. `DcaConfigSchema.Upgrade(json)` hebt alte Versionen schrittweise an. Unbekannte, höhere Versionen werden abgelehnt.
+- **`DcaEngine.Version`:** SemVer-String, erhöht bei **jeder** Verhaltensänderung der Engine oder des Simulators. Er wird in jedem Backtest-Lauf und jedem Live-Bot gespeichert.
+
+### 4.3 Parameter-Katalog (Vorkehrung für Stufe 3, genutzt ab Stufe 1)
+
+`ParameterDescriptor(Path, DisplayName, Unit, Min, Max, Step, DefaultValue, FieldClass, Optimizable, InfoText)` für jedes numerische und jedes Enum-Feld, zentral in `DcaParameterCatalog`. Die UI nimmt daraus Eingabegrenzen, Schrittweiten und ⓘ-Texte. Der Optimierer nimmt daraus den Suchraum. Es gibt nur **eine** Quelle für Grenzen.
+
+## 5. Rechenkern (verbindlich)
+
+**Notation:**
+- `dir` = +1 bei Long, −1 bei Short; `L` = Hebel
+- `P₀` = Anker = **tatsächlicher** Durchschnitts-Füllpreis der Basisorder (bei der Planung der Referenzpreis)
+- `M_B` = Marge Basisorder, `M_A` = Marge aller MOs, `N` = Anzahl MOs
+- `s` = Schritt in %, `m_s` = Schritt-Multiplikator, `m_a` = Betrags-Multiplikator
+- `MMR` = Maintenance-Margin-Rate
+
+Alle Rechnungen in `decimal`.
+
+### 5.1 Order-Leiter
+
+```
+Abstand MO i (i = 1..N) vom Anker, in %:   d_i = s · Σ_{j=0}^{i-1} m_s^j          (m_s = 1 ⇒ d_i = i · s)
+Preis MO i:                                P_i = P₀ · (1 − dir · d_i / 100)        → auf PriceStep: Long abrunden, Short aufrunden
+Abdeckung:                                 C   = d_N
+Marge MO i:                                a_i = a_1 · m_a^{i-1},  a_1 = M_A / Σ_{j=0}^{N-1} m_a^j   (m_a = 1 ⇒ a_1 = M_A / N)
+Menge:                                     q_0 = floor_step(M_B · L / P₀),   q_i = floor_step(a_i · L / P_i)
+Notional:                                  n_i = q_i · P_i
+Gebundene Marge (nach Rundung):            Σ n_i / L   (≤ anfängliche Marge; Differenz = „Rundungsrest", wird angezeigt)
+```
+
+- Die Leiter wird **nach dem Basis-Fill neu am echten Anker berechnet**. Die Planung vor dem Start dient nur der Vorschau und Validierung.
+- `MaxActiveAveragingOrders = K`: Im Orderbuch liegen nur die nächsten K ungefüllten MOs. Füllt eine, rückt die nächste nach.
+- MOs außerhalb von `[MinPrice, MaxPrice]` und MOs hinter einem (Trailing-)SL werden übersprungen bzw. storniert. Das wird im Journal vermerkt.
+
+### 5.2 Presets → Schritt
+
+`s = C / Σ_{j=0}^{N-1} m_s^j` (die Abdeckung `C` stammt aus den Preset-Daten). Basis-Anteil × anfängliche Marge = `M_B`, der Rest ist `M_A`.
+
+### 5.3 Durchschnittspreis, Take Profit
+
+```
+Durchschnitt nach gefüllten Stufen:     A = Σ q_i · P̂_i / Σ q_i          (P̂ = echter Füllpreis; Teilfüllungen mit gefüllter Menge)
+Max. gewichteter Durchschnitt:          A_max = Durchschnitt, wenn alle N MOs zu P_i gefüllt wären (fix ab Anker)
+TP-Referenz:                            R = A (Durchschnittspreis) | P₀ (Basisorderpreis)
+TP-Preis (Regulär):                     TP = R · (1 + dir · tp / 100)     → auf Tick: Long aufrunden, Short abrunden
+Trailing-TP:   Aktivierung bei          R · (1 + dir · act / 100); danach Extrem E mitführen (Long max, Short min);
+               Auslösung bei            Preis ≤ E · (1 − dev/100) (Long) bzw. ≥ E · (1 + dev/100) (Short) → Markt-Close
+               Validierung:             0 < dev < act
+GuV-Anzeige (Bitsgap, brutto):          Σ q_i · P̂_i · tp / 100;   netto zusätzlich abzüglich geschätzter Gebühren (§5.6)
+```
+
+Nach jeder MO-Füllung werden TP-Preis und TP-Menge neu gesetzt (Limit-TP: Cancel + Place mit neuer Revision; Markt-TP: Positions-TP neu setzen).
+
+### 5.4 Stop Loss
+
+```
+SL-Referenz:  A_max (Default, Bitsgap „max. gewichteter Durchschnitt", fix ab Anker) | A (wandert mit jeder Füllung)
+SL-Preis:     SL = Ref · (1 − dir · sl / 100)     → auf Tick zum Einstand hin runden (Long auf, Short ab)
+Trailing-SL:  Start = Regulär-SL; bei neuem günstigen Extrem E:  SL = max(SL, E · (1 − sl/100)) (Long) bzw. min(...) (Short).
+              Er wandert nie zurück; MOs hinter dem SL werden storniert.
+Ausführung:   immer Markt (live: nativer Positions-Stop an der Börse)
+Nach Auslösung: afterHit = StopBot (Default) | NewCycle
+```
+
+### 5.5 Liquidationspreis (Schätzung, linearer USDT-Kontrakt)
+
+```
+Long:   P_liq = (A · Q − M_pos) / (Q · (1 − MMR))
+Short:  P_liq = (A · Q + M_pos) / (Q · (1 + MMR))
+Q     = Positionsmenge
+M_pos = Isolated: Σ (q_i · P̂_i / L) der gefüllten Orders
+        Cross:    Kontokapital (Backtest: BacktestSettings.AccountEquity; live: von der Börse gemeldet) + realisierter Bot-PnL
+Prüfpunkt V04 (Planung): alle N MOs gefüllt, Isolated-Formel bzw. Cross mit AccountEquity;
+                         P_liq muss mit Puffer (Default 1 %) hinter P_N liegen.
+MMR:    aus der Risk-Limit-Stufe der Börse, falls verfügbar; sonst konfigurierbarer Default 1.0 % (konservativ; Bybit BTC = 0.5 %)
+```
+
+Plausibilitätscheck: Bei Isolated und einer einzigen Order gilt `M_pos = Q·A/L`. Die Formel wird dann zu `A·(1 − 1/L)/(1 − MMR)`. Die Schätzung vernachlässigt die geschätzte Schließgebühr, die die Börse in die Maintenance Margin einrechnet. Das deckt der Puffer ab. **Live gilt immer der Liquidationspreis, den die Börse meldet.**
+
+### 5.6 PnL, Gebühren, Funding, Kennzahlen
+
+```
+Gebühr je Fill:          Notional · (maker | taker)        Limit-Fill = maker; Markt/Stop = taker;
+                                                           marktfähige Limit-Order beim Platzieren = taker
+Funding je Termin:       −dir · Q · P_mark · rate          (positive Rate: Long zahlt); Termine aus der Funding-Historie (8h/4h/1h je Symbol)
+Realisierter Zyklus-PnL: dir · Σ q_exit · (P_exit − A) − Gebühren − Funding
+Unrealisiert:            dir · Q · (P − A)
+Gesamt-GuV:              Σ realisiert + unrealisiert(aktueller Zyklus)        Bot-Profit = Σ realisiert
+Aktueller Wert:          anfängliche Marge + Gesamt-GuV                       Tägl. Mittel = Bot-Profit / Laufzeit in Tagen
+Risiko-Anzeige:          |P − P_liq| / P
+ROI:                     Netto-Gewinn / anfängliche Marge;   annualisiert (1 + ROI)^(365/Tage) − 1 (erst ab 7 Tagen anzeigen)
+Max. Drawdown:           max_t (Peak_t − E_t) / Peak_t,  E_t = Marge + realisiert_t + unrealisiert_t
+Profit-Faktor:           Σ Gewinne / |Σ Verluste| über Zyklen
+```
+
+### 5.7 Gates (Stufe 1)
+
+```
+PumpDumpGate:   auf jedem 1m-Kerzenschluss t:  |Close_t / Close_{t−W} − 1| · 100 ≥ X  ⇒  BlockedUntil = t + Cooldown
+                sperrt NUR den Zyklusstart (Bitsgap-Semantik); W/X/Cooldown sind Konfiguration
+PriceRangeGate: kein Zyklusstart, wenn Preis > MaxPrice oder < MinPrice
+```
+
+### 5.8 Testvektor TV-1 (als Unit-Test übernehmen)
+
+Long BTCUSDT, Anker 80 000, `M_B` 25, `M_A` 75, N 3, s 1.5 %, `m_s` 1.2, `m_a` 1.5, L 10, Tick 0.1, Mengen-Schritt 0.001, MMR 0.5 %, TP 1 % vom Durchschnitt, SL 5 % vom max. gewichteten Durchschnitt:
+
+| Stufe | d_i % | Preis | Marge | Menge | Notional | Ø danach | TP danach |
+|---|---|---|---|---|---|---|---|
+| Basis | 0 | 80 000.0 | 25.000000 | 0.003 | 240.000 | 80 000.0 | 80 800.0 |
+| MO 1 | 1.5 | 78 800.0 | 15.789474 | 0.002 | 157.600 | 79 520.0 | 80 315.2 |
+| MO 2 | 3.3 | 77 360.0 | 23.684211 | 0.003 | 232.080 | 78 710.0 | 79 497.1 |
+| MO 3 | 5.46 | 75 632.0 | 35.526316 | 0.004 | 302.528 | 77 684.0 | 78 460.9 |
+
+Daraus folgt:
+- `A_max` = 77 684.0, SL = 73 799.8.
+- Gebundene Marge = 93.2208 bei 100 geplant; der Rundungsrest von 6.78 wird angezeigt.
+- `P_liq` (alle gefüllt, Isolated) ≈ 70 266.9. Er liegt hinter P₃ · 0.99 = 74 875.7, also ist V04 erfüllt. SL > `P_liq`, also ist V05 erfüllt.
+- GuV-Anzeige bei Füllung nur der Basis: 240 · 1 % = 2.40 brutto. Netto (Maker 0.02 % rein und raus) ≈ 2.30.
+
+## 6. Zyklus-Engine (`DcaEngine`)
+
+### 6.1 Vertrag
+
+```csharp
+public interface IBotEngine<TState> {
+    string Version { get; }
+    (TState State, IReadOnlyList<BotCommand> Commands) Handle(TState state, BotEvent evt);
+}
+public sealed class DcaEngine : IBotEngine<DcaBotState> { /* rein, zustandslos, thread-safe */ }
+```
+
+**Ereignisse (`BotEvent`, jedes mit `Time`):**
+- `BotStarted(Config, ReferencePrice, Rules)`
+- `CandleClosed(Candle, MarketContext?)`
+- `PriceObserved(Price)`
+- `OrderAccepted(Ref, ExchangeOrderId)`
+- `OrderFilled(Ref, CumFilledQty, AvgFillPrice, CumFee, IsMaker)`: **kumulativ**, dadurch idempotent
+- `OrderCanceled(Ref)`
+- `OrderRejected(Ref, Reason)`
+- `PositionChangedExternally(Qty, AvgPrice, Reason)`: nativer SL, Liquidation, manueller Eingriff
+- `FundingApplied(Amount)`
+- `TimerElapsed(Tag)`
+- `PauseRequested`, `ResumeRequested`
+- `StopRequested(Mode: ClosePosition | KeepPosition)`
+- `ConfigChangeRequested(NewConfig)`
+
+**Kommandos (`BotCommand`):**
+- `EnsureMarketSetup(Leverage, MarginMode, OneWay)`
+- `PlaceOrder(Ref, Role, Side, Kind: Limit|Market, Price?, Qty, ReduceOnly)`
+- `CancelOrder(Ref)`
+- `SetPositionStop(Kind: TakeProfit|StopLoss, TriggerPrice)`, `ClearPositionStop(Kind)`
+- `ClosePosition(Ref, Reason)`
+- `ScheduleTimer(At, Tag)`
+- `Journal(Level, EventType, DecisionTrace)`
+- `StatusChanged(Status, Reason)`
+
+`OrderRef` ist deterministisch: `{Cycle}-{Role}{Index}r{Revision}`. Role ist `B` (Basis), `M` (MO), `T` (TP-Limit) oder `C` (Close). Live wird daraus die ClientOrderId `DCA-{botId:x8}-{cycle:x}-{role}{idx}r{rev}` (≤ 36 Zeichen, Bybit-Limit für `orderLinkId`).
+
+### 6.2 Zustände
+
+```
+Bot:    Draft → Running ⇄ Paused → Stopping → Stopped(Reason)        Error / RequiresManualSync (live, Flag)
+Zyklus: WaitingForStart ──Gates offen──► BaseOrderPending ──Fill──► InPosition ──TP/SL/Trailing/Ziel/Stop──► Closing ──► Closed(Reason)
+                ▲                                                                                                │
+                └──────────────────────────────── Cooldown abgelaufen, Ziele nicht erreicht ◄────────────────────┘
+CloseReason: TakeProfit | TrailingTakeProfit | StopLoss | TrailingStopLoss | ProfitTarget | MaxLoss | Liquidation | BotStop | External
+```
+
+### 6.3 Regeln
+
+1. **Zyklusstart** (bei `PriceObserved`/`CandleClosed`, Zustand `WaitingForStart`). Voraussetzungen: Bot `Running`, Cooldown abgelaufen, alle Gates offen (Stufe 1: PumpDump, PriceRange; Stufe 3: weitere aus `entryGates`). Dann:
+   - `PendingConfig` übernehmen.
+   - Bei Reinvest die Margen mit `(Marge + max(0, Bot-Profit)) / Marge` skalieren.
+   - `PlaceOrder(B)` platzieren: Limit zum letzten Preis oder Markt. Für das Limit-Timeout `ScheduleTimer` setzen.
+   - Eine gesperrte Gate-Entscheidung wird **einmal je Zustandswechsel** journaliert (nicht je Tick).
+2. **Basis-Timeout:** Limit nicht (voll) gefüllt → Cancel, neu bepreisen; nach `maxReprices` als Markt platzieren. Teilfüllung + Timeout → Rest stornieren und mit der gefüllten Menge weitermachen, sofern sie ≥ Mindestmenge ist.
+3. **Basis gefüllt:** Anker = Füllpreis, dann:
+   - Leiter berechnen und die ersten K MOs platzieren.
+   - TP setzen.
+   - SL nativ setzen, falls aktiviert.
+4. **MO gefüllt** (auch teilweise):
+   - Q und A aktualisieren.
+   - TP neu setzen (§5.3), SL nur bei Referenz `A`.
+   - Die nächste MO nachrücken (Limit K).
+5. **TP gefüllt** (Limit; teilweise → Rest-TP bleibt) bzw. **Trailing-TP ausgelöst** (`ClosePosition`):
+   - Alle MOs stornieren, Positions-Stops entfernen.
+   - PnL realisieren, `Closed(TakeProfit…)`, Cooldown.
+6. **SL:**
+   - Backtest: Der Venue löst den Positions-Stop aus.
+   - Live: `PositionChangedExternally` oder Fill.
+   - Danach `Closed(StopLoss)` und `afterHit` anwenden.
+7. **Ziel/Max-Verlust** (bei jedem `PriceObserved`, Gesamt-GuV nach §5.6): `ClosePosition` + alles stornieren + `Stopped(ProfitTarget|MaxLoss)`.
+8. **Liquidation:**
+   - Backtest: Der Venue meldet sie.
+   - Live: Erkennung über die Positionsänderung.
+   - Danach `Stopped(Liquidation)`.
+9. **Stop:**
+   - `ClosePosition`: alles stornieren, Position per Markt schließen.
+   - `KeepPosition`: MOs und TP stornieren, den **nativen SL belassen**, das im Journal vermerken.
+10. **Konfigurationsänderung:**
+    - Risikofelder sofort anwenden, TP/SL neu setzen.
+    - Leiterfelder als `PendingConfig` ablegen, sie greifen beim nächsten Zyklusstart.
+    - Identitätsfelder ändern → Fehler.
+11. **Ablehnungen:**
+    - Basis abgelehnt → bis zu 3 Wiederholungen am nächsten Kerzenschluss, dann `Error`.
+    - MO abgelehnt → MO überspringen, Warnung.
+    - TP-Platzierung abgelehnt → Warnung, Nachsetzen beim nächsten `PriceObserved` (der SL schützt weiter).
+
+### 6.4 Pflicht-Szenariotests
+
+| # | Szenario | Prüft |
+|---|---|---|
+| S1 | TV-1 Long: Kurs fällt durch MO1+MO2, steigt auf TP | Ø, TP-Neusetzung (Revisionen), PnL netto |
+| S2 | TV-1 gespiegelt als Short | Vorzeichen, Rundungsrichtungen |
+| S3 | K = 1: MO2 wird erst nach MO1-Fill platziert, füllt in derselben Kerze | Nachrücken innerhalb eines Pfadsegments |
+| S4 | TP und MO in derselben Kerze | Intrabar-Reihenfolge, Zählung „mehrdeutig" |
+| S5 | SL Regulär (A_max) → StopBot; Variante NewCycle | afterHit |
+| S6 | Trailing-TP: Aktivierung, Extrem, Rücklauf | Markt-Close zum richtigen Preis |
+| S7 | Trailing-SL zieht nach und storniert MOs dahinter | nie rückwärts |
+| S8 | Pump/Dump sperrt den Start, Cooldown läuft ab | Gate + Journal einmalig |
+| S9 | Min/Max-Preis: Start gesperrt, MOs außerhalb übersprungen | PriceRangeGate |
+| S10 | Gesamtgewinn-Ziel unrealisiert mitten im Zyklus erreicht | Close + Stop |
+| S11 | Max-Verlust | Close + Stop |
+| S12 | Reinvest skaliert den 2. Zyklus | Margen |
+| S13 | Konfigurationsänderung TP sofort, Schritt erst im nächsten Zyklus | Feldklassen |
+| S14 | Teilfüllung Basis + Timeout; MO teilweise, dann voll | kumulative Fills |
+| S15 | Stop KeepPosition vs. ClosePosition | Kommandos |
+| S16 | Gleiche Ereignisfolge zweimal → identischer Zustand (Hash) | Determinismus |
+| S17 | Zustand nach jedem Ereignis serialisieren/deserialisieren → gleiches Ergebnis | Snapshot-Fähigkeit (Stufe 2) |
+
+## 7. Ausbaustufe 1 — Backtest & CoinMonsterMaui.Net
+
+### 7.1 Marktdaten
+
+```
+IPerpMarketDataSource (Bots/Market, I/O-Abstraktion)
+  Task<IReadOnlyList<PerpSymbolInfo>> GetSymbolsAsync(exchange, ct)                 // Regeln + Mapping Basis/Quote → Perp-Symbol
+  Task<SymbolTradingRules> GetRulesAsync(exchange, symbol, ct)                       // Tick, QtyStep, MinQty, MinNotional, MaxLeverage, MMR?
+  Task<IReadOnlyList<Candle>> GetKlinesAsync(exchange, symbol, interval, from, to, ct)   // eine Seite (≤ Börsenlimit)
+  Task<IReadOnlyList<FundingPoint>> GetFundingHistoryAsync(exchange, symbol, from, to, ct)
+
+ExchangePerpMarketDataSource (CryptoManager.Net.Trading)  → CryptoClients.Net SharedApis mit TradingMode.PerpetualLinear,
+                                                            öffentliche Endpunkte, kein API-Key. Exakte Interface-Namen
+                                                            (Kline-, Futures-Symbol-, Funding-Rate-Client) im NuGet-Quellcode
+                                                            nachschlagen. Gilt für JEDE Börse, die CryptoClients.Net mit
+                                                            USDT-Perpetuals anbietet (entschieden 2026-10-23), nicht nur Bybit.
+                                                            MaxLeverage/MMR, falls nicht in SharedApis: Bybit nativ
+                                                            (Risk-Limit/Instrument-Info), sonst null → Defaults + Hinweis.
+
+BacktestDataStore (CoinMonsterMaui.Net/Data, SQLite backtest.db, PRAGMA user_version = Schema-Version)
+  Tabellen: PerpCandles(Exchange, Symbol, IntervalSec, OpenTime, O, H, L, C, V; PK alle Schlüssel;
+                        Preise als TEXT (decimal, invariant) statt REAL → exakter, reproduzierbarer Daten-Fingerprint)
+            FundingRates(Exchange, Symbol, Time, Rate) · SymbolRules(Exchange, Symbol, Json, FetchedAt) · Coverage(…)
+  EnsureRangeAsync(exchange, symbol, from, to, IProgress, ct)  → lädt nur Lücken, seitenweise, schreibt je Seite transaktional
+  LoadSeriesAsync(...) → CandleSeries (unveränderlich)
+```
+
+- **Getrennt von `candles.db`:** Marktdaten sind löschbar und neu ladbar, `bots.db` (Benutzerdaten) nicht. Muster `EnsureInitializedAsync` + `Task.Run` wie die bestehenden Caches, aber **mit** Schema-Version.
+- **Symbol-Mapping:** `Bybit-BTC-USDT` (Watchlist, Spot) → Perpetual über die Symbolliste der Börse (Basis/Quote-Vergleich). Für Präfix-Kontrakte wie `1000PEPEUSDT` in v1 keine Heuristik, sondern der Hinweis „nicht als Perpetual verfügbar".
+- **Mengengerüst:** 1m × 365 Tage ≈ 525 600 Zeilen ≈ 30–40 MB je Symbol. Das ist der Grund für eine Ansicht „Daten verwalten" (je Symbol löschen) in den Einstellungen.
+- **Rate-Limits und Seitengröße je Börse:** Die maximale Kerzenzahl je Request unterscheidet sich je Börse (Bybit 1000, andere teils deutlich weniger). Die Seitengröße kommt deshalb aus den Optionen des SharedApis-Kline-Clients, nicht hart codiert. Geladen wird seitenweise mit kleiner Pause; ein Abbruch hinterlässt nur vollständige Seiten.
+- **Alle Börsen, unterschiedlich tiefe Historie:** Wie weit 1m-Kerzen und Funding-Historie zurückreichen, ist je Börse verschieden. Liefert die Börse für den gewählten Zeitraum keine älteren Daten, meldet der Store „Daten erst ab X verfügbar“ und begrenzt den Zeitraum. Er rät nicht und füllt nichts auf.
+- **Fehlende Börsen-Metadaten:**
+  - MaxLeverage unbekannt → V03 wird zur Warnung „Max-Hebel nicht prüfbar“.
+  - MMR unbekannt → Default 1.0 %.
+  - Gebühren unbekannt → generischer Default (Maker 0.02 % / Taker 0.06 %) mit Hinweis.
+  - Die Defaults sind im Backtest-Ergebnis als Annahmen sichtbar.
+
+### 7.2 Backtest-Simulator
+
+```
+BacktestRunner.Run(config, CandleSeries 1m, FundingSeries?, rules, BacktestSettings, IMarketContextProvider, IProgress, ct) → BacktestResult
+
+für jede 1m-Kerze c:
+  pfad = IntrabarPath(c, model)            // TradingView-Heuristik: liegt H näher an O als L ⇒ O→H→L→C, sonst O→L→H→C
+                                           // Pessimistisch: zuerst der für die Position ungünstige Extrempunkt
+  für jedes Segment (a → b):
+     solange eine aktive Order/Positions-Stop/Liquidation im Rest des Segments liegt:
+        nächste Auslösung ab aktuellem Punkt → Fill erzeugen → Engine.Handle(OrderFilled/…) → Kommandos auf Venue anwenden
+        → neue Orders sind AB DEM FÜLLPREIS im Rest des Segments auslösbar
+     Engine.Handle(PriceObserved(b))
+  Funding-Termin überschritten → FundingApplied
+  Engine.Handle(CandleClosed(c, ctxProvider.Get(c.CloseTime)))
+  Equity-Punkt erfassen (für die Anzeige verdichtet: je Stunde Close/Min/Max)
+```
+
+**Fill-Regeln des `SimulatedVenue`:**
+- Limit füllt zum Limitpreis als Maker.
+- Gap: Eröffnet die Kerze bereits jenseits des Limits, füllt die Order zum Open.
+- Markt- und Stop-Orders füllen zum Pfadpreis ± Slippage als Taker.
+- Eine marktfähige Limit-Order beim Platzieren füllt sofort als Taker.
+- Liquidation wird an jedem Pfadpunkt nach §5.5 geprüft.
+- Füllungen sind im Backtest immer vollständig (dokumentierte Vereinfachung).
+
+**Mehrdeutige Kerze:** In derselben Kerze gibt es Fills sowohl oberhalb als auch unterhalb des Opens. Solche Kerzen werden gezählt und ausgewiesen.
+
+**Reproduzierbarkeit:** `BacktestRun` speichert:
+- Config-JSON + Hash, `SchemaVersion`, `DcaEngine.Version`
+- Exchange/Symbol/Zeitraum
+- `DataFingerprint` (SHA-256 über Anzahl, Zeitstempel und OHLC aller Kerzen)
+- `BacktestSettings` (Gebühren, Slippage, Funding-Modus, AccountEquity, Intrabar-Modell)
+- Kennzahlen (`BacktestMetrics`, §5.6 + Story DCA-4), Score + Scorer-Version
+- Details als gzip-JSON (Zyklen, Fills, Equity-Kurve)
+
+**Performance:**
+- `CandleSeries` als Arrays, ohne LINQ im Hot-Path.
+- Keine Allokation je Pfadpunkt außer bei Fills.
+- Ziel: 30 Tage < 0.5 s, 365 Tage < 5 s. Ein Benchmark-Test misst das (als `[Explicit]` markiert).
+- `CandleSeries` ist unveränderlich und thread-safe lesbar. Stufe 3 lässt viele Läufe parallel auf **einer** geladenen Serie laufen.
+
+### 7.3 Chart-Erweiterung (`CryptoManager.Net.Charts`)
+
+Heute gibt es keine öffentliche API, um Linien oder Marker von außen zu zeichnen:
+- `ReferenceLines` werden nur beim Erzeugen gezeichnet.
+- Order-Linien hängen fest am `OrderPanel`.
+- Marker haben keinen Text.
+
+Neu:
+
+```csharp
+public interface IChartOverlaySource { ChartOverlay Current { get; } event Action? Changed; }
+public sealed record ChartOverlay(IReadOnlyList<OverlayPriceLine> PriceLines,
+                                  IReadOnlyList<OverlaySegment> Segments,
+                                  IReadOnlyList<OverlayMarker> Markers) { public static ChartOverlay Empty { get; } }
+public sealed record OverlayPriceLine(string Key, decimal Price, string ColorHex, OverlayLineStyle Style, string Title, bool AxisLabel);
+public sealed record OverlaySegment(string Key, DateTime From, DateTime To, decimal Price, string ColorHex, OverlayLineStyle Style, string? Label);
+public sealed record OverlayMarker(DateTime Time, decimal Price, OverlayMarkerShape Shape, string ColorHex, string? Text);
+```
+
+**`TradingChartPage` erhält:**
+- `[Parameter] IChartOverlaySource? Overlay`
+- `[Parameter] RenderFragment? SidePanel`: rechter Bereich wie das OrderPanel; Platzierung nach dessen Muster
+- `[Parameter] EventCallback<string> SymbolChanged`: Chart → Panel (Toolbar/Watchlist-Auswahl)
+- `public Task SelectSymbolAsync(string symbol)`: Panel → Chart. Entschieden 2026-10-23: Das Währungspaar ist **in beide Richtungen** gekoppelt. Gleicher Ablauf wie die interne `OnSymbolChangedAsync`; löst `SymbolChanged` nicht erneut aus (keine Schleife).
+- `[Parameter] bool WatchlistCollapsible` (Default `false`): Ist er gesetzt, kann die Watchlist-Spalte über einen Knopf am Resize-Griff eingeklappt werden. Der Zustand liegt in `ChartDisplaySettings.WatchlistCollapsed`. Die Bots-Seite setzt den Parameter, weil Chart + OrderPanel (346 px) + Bot-Panel + Watchlist (≥ 260 px) sonst auf einem Laptop zu eng werden. Home bleibt unverändert.
+- `public Task RevealRangeAsync(DateTime from, DateTime to)`
+
+**Rendering:**
+- **PriceLines:** `CreatePriceLine`, diff-basiert über `Key` (Muster `ApplyOrderLevelAsync`).
+- **Segments:** eine Linienserie je Stil/Farbe mit Whitespace-Punkten zwischen den Segmenten, also zeitlich begrenzt und nicht über die ganze Breite. Siehe die Erfahrung mit TradingView-Levels, dort ist `CreatePriceLine` für zeitbegrenzte Linien ungeeignet.
+- **Markers:** eigenes `SeriesMarkers`-Plugin auf der Kerzenserie, mit Text. Mehrere Plugins auf `_candleSeries` sind bereits erprobt: `SetOrderLevelMarkerAsync` legt je Key ein eigenes Plugin in `_labelMarkerPlugins` an. Das Overlay bekommt einen eigenen Key.
+
+Die Diff-Logik (alt → neu → Add/Update/Remove) ist eine reine, getestete Klasse (`ChartOverlayDiff`, Tests in `CryptoManager.Net.Charts.Tests`). Ohne `Overlay` verhält sich der Chart exakt wie heute, auch in `CryptoManager.Net.UI`.
+
+### 7.4 MAUI-Seite & Komponenten
+
+```
+Pages/Bots.razor  (@page "/bots", NavMenu „DCA-Bots")
+ ├─ TradingChartPage  DataProvider = PerpChartDataProvider   (Perpetual-Kerzen: 1m aus BacktestDataStore, andere Intervalle
+ │                    WatchlistProvider = AppWatchlistProvider  direkt von der Börse + Store; Live-Preis per Poll 5 s)
+ │                    IndicatorProvider = AppIndicatorDataProvider (rechnet auf den übergebenen Kerzen)
+ │                    Overlay = DcaOverlaySource                SidePanel = <DcaBotPanel/>   SymbolChanged → Panel
+ └─ BotListPanel (unter dem Chart, Höhe per Splitter, Tabs: Konfigurationen | Backtests  [+ Stufe 2: Laufende Bots | Verlauf])
+
+Components/Bots/   DcaBotPanel.razor (Kopf, Fehlerbox, Markt, Strategie, Marge+Slider, Presets, Hebel/Margin-Modus,
+                   Manuelle Anpassung: BotSettingsSection / TpSlSection / RiskSection, Verfügbar, Fußzeile)
+                   BacktestFooter.razor (Zeitraum-Chips 7/30/90/180/365 + Kalender, Status „Durchführbar", Backtest, Speichern)
+                   BacktestResultView.razor (Kennzahlen, Zyklusliste → RevealRangeAsync, Equity/Drawdown-Chart)
+                   BotListPanel.razor · BacktestCompareDialog.razor · InfoTip.razor
+Services/Bots/     BacktestService (Daten sicherstellen → Task.Run(Runner) → speichern → Ereignisse; Fortschritt/Abbruch)
+                   PerpChartDataProvider : IChartDataProvider · DcaOverlaySource : IChartOverlaySource (Vorschau | Ergebnis | Live)
+                   SymbolRulesCache
+Data/              BacktestDataStore (backtest.db, §7.1) · BotStore (bots.db: BotConfigs, BacktestRuns; PRAGMA user_version)
+```
+
+- **Kein Rechnen in Razor:** Das Panel bindet an `DcaConfigEditor` aus der Bots-Bibliothek. Der Editor kapselt die Slider-%, die proportionale Verteilung der Marge, die Preset-Anwendung, das Neuberechnen von Leiter und Validierung und das Anwenden von Fixes. Den Debounce (≤ 150 ms) macht die Komponente, der Editor rechnet synchron. Dadurch ist er in `CryptoManager.Net.Bots.Tests` testbar, denn CoinMonsterMaui hat kein Testprojekt.
+- **„Verfügbar für die Bot-Nutzung"** bedeutet in Stufe 1 ein editierbares „Backtest-Kapital" (in `AppConfiguration` gespeichert). `DirectExchangeTradingClient.GetBalancesAsync` liefert nur Spot-Guthaben und ist dafür ungeeignet. In Stufe 2 kommt der Wert vom Server (`Futures/apikeys/{id}/balance` → `AvailableMargin`).
+- **Mobile:** Unter `Breakpoint.Sm` werden Panel und Chart umgeschaltet (Hauskonvention `MudBreakpointProvider`).
+- **DI** (`MauiProgram.cs`):
+  - Singletons: `BacktestDataStore`, `BotStore`, `SymbolRulesCache`, `IPerpMarketDataSource → ExchangePerpMarketDataSource`, `BacktestService`.
+  - Transient: `PerpChartDataProvider`, `DcaOverlaySource`.
+
+## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
+
+### 8.1 Überblick
+
+```
+DcaBotsController ──► DcaBotCommandBus ──► DcaBotRunner[botId].Mailbox ◄── BotAccountSession[apiKeyId] (WS-Orders/Positionen, 30-s-Poll)
+        │                                         │                    ◄── PriceFeed (Batch-Lastprice 2 s) / KlineFeed (1m)
+        │                                         ▼
+        │                         DcaEngine.Handle (identisch zu Stufe 1)
+        │                                         │
+        │                ┌────────────────────────┴───────────────────────────┐
+        │                ▼ EINE DB-Transaktion (Outbox)                        ▼ danach
+        │   DcaBotStateSnapshot · DcaBotOrder(Intended) · Journal      BotExchangeAdapter → IChildTradingClient (+Erweiterungen)
+        │                                                              Ergebnis → OrderAccepted/Rejected → Mailbox
+        ▼
+DcaBotEngineService (IBackgroundService): 10-s-Abgleich aktive Bots ↔ Runner, Heartbeat
+DcaBotReconciliationService (IBackgroundService): Engine-Zustand ↔ Börse, nur Flag RequiresManualSync
+```
+
+### 8.2 Datenmodell (`CryptoManager.Net.Database`, Hauskonventionen)
+
+Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`, Prozent `(9,4)`, Hebel `(9,2)`, Enums als int, JSON in `*Json`-Spalten, UTC. Delete-Verhalten: Cascade von Bot → Zyklus/Order/Journal/Snapshot, Restrict zu User/ApiKey.
+
+| Entity | Felder | Indizes |
+|---|---|---|
+| `DcaBot` | Id, UserId, UserApiKeyId, Name, Exchange, Symbol, BaseAsset, QuoteAsset, Direction, Status (Draft, Running, Paused, Stopping, Stopped, Error), StopReason?, RequiresManualSync, IsActive (bool, von Code gepflegt), IsPaper, ConfigJson, ConfigSchemaVersion, ConfigHash, CurrentConfigVersion, EngineVersion, CreatedAt, StartedAt?, StoppedAt?, LastError? | **gefilterter Unique-Index (UserApiKeyId, Symbol) WHERE IsActive = 1** (V09 in der DB) |
+| `DcaBotConfigVersion` | Id, DcaBotId, Version, ConfigJson, ConfigHash, CreatedAt, AppliedFromCycleNo? | Unique (DcaBotId, Version) |
+| `DcaBotCycle` | Id, DcaBotId, CycleNo, ConfigVersion, Status (Open, Closed), CloseReason?, AnchorPrice, AvgEntryPrice, MaxPositionQty, FilledAveragingOrders, TpPrice?, SlPrice?, RealizedPnl?, Fees, Funding, OpenedAt, ClosedAt? | Unique (DcaBotId, CycleNo) |
+| `DcaBotOrder` | Id, DcaBotId, DcaBotCycleId, OrderRef, ClientOrderId, ExchangeOrderId?, Role, Index, Revision, Side, Kind, Price?, Qty, ReduceOnly, FilledQty, AvgFillPrice?, Fee?, Status (Intended, Placed, PartiallyFilled, Filled, Canceled, Rejected), RejectReason?, CreatedAt, UpdatedAt | Unique ClientOrderId |
+| `DcaBotJournalEntry` | Id, UserId, DcaBotId, DcaBotCycleId?, Timestamp, Level, EventType, MessageJson (inkl. DecisionTrace) | (DcaBotId, Timestamp) |
+| `DcaBotStateSnapshot` | DcaBotId (PK), StateJson, EngineVersion, EventSeq, UpdatedAt | – |
+
+`User` erhält `NotifyBotCycleEmail` und `NotifyBotCycleTelegram` (Default `false`). Alerts verwenden die bestehenden `NotifyAlert*`-Flags. Migration `DcaBots`.
+
+### 8.3 Runner, Mailbox, Outbox
+
+- **`DcaBotRunner`** (je Bot):
+  - Eine `Channel<BotEvent>` als Mailbox, ein einziger Konsument.
+  - Alle Quellen (Account-Session, Preise, Kerzen, Timer, API-Aktionen über `DcaBotCommandBus`) schreiben nur in die Mailbox.
+  - Damit gibt es **keinen** Ausführungspfad am Runner vorbei. Das ist eine bewusste Abgrenzung zur Lücke bei Signal-Trading, wo Panic, Close und Approve den Executor außerhalb des Gruppen-Workers aufrufen.
+- **Schritt je Ereignis:**
+  1. `DcaEngine.Handle`
+  2. In **einer** Transaktion speichern: Snapshot (`EventSeq`+1), neue `DcaBotOrder` mit Status `Intended`, Zyklus-Updates, Journal
+  3. Kommandos über den Adapter ausführen
+  4. Ergebnisse als `OrderAccepted`/`OrderRejected` zurück in die Mailbox
+- **Absturz zwischen 2 und 3:** Beim Neustart werden `Intended`-Orders per ClientOrderId an der Börse gesucht. Gefunden → `Placed`, sonst neu platzieren. ClientOrderIds sind deterministisch, deshalb gibt es nie eine Doppelorder.
+- **Timer** (Basis-Limit-Timeout) werden als fällige Zeitpunkte im Zustand geführt. Der Runner prüft sie bei jedem Preis-Tick, `System.Threading.Timer` ist nicht nötig.
+- **`BackgroundServiceManager`-Regel:** `ExecuteAsync` darf nie werfen. Jeder Runner fängt seine Fehler selbst, setzt den Bot auf `Error` und journaliert.
+
+### 8.4 Exchange-Adapter & Erweiterungen von `IChildTradingClient`
+
+`BotExchangeAdapter` (schmal, Fake-testbar) übersetzt Kommandos auf `IChildTradingClient`.
+
+**Heute vorhanden:**
+- Market (Bybit nativ mit `positionIdx`, reduceOnly, 5 % `slippageTolerance`)
+- Limit, Cancel, offene Orders, Positionen, `SetPositionTpSlAsync`/`CancelPositionTpSlAsync`
+- `SetLeverageAsync`, `GetPositionModeAsync` (nativ je Symbol), `GetAccountBalanceSummaryAsync`, `SymbolRules`, `VolumeCalculator` (Rundung)
+
+**Nötige Erweiterungen** (jeweils in `SdkChildTradingClient`, Simulator, Bitunix und `FakeChildTradingClient`):
+
+| Erweiterung | Grund |
+|---|---|
+| `PlaceLimitOrderAsync(..., bool reduceOnly = false, bool postOnly = false)` | Limit-TP muss reduce-only sein. Heute ist `reduceOnly` fest `false`. |
+| `SymbolRules` + `MaxLeverage`, `MaintenanceMarginRate?` | V03/V04 serverseitig; Bybit nativ (Instrument-Info/Risk-Limit) |
+| `GetMarginModeAsync(base, quote)` (nur lesen) | V12. Auf Bybit-UTA ist der Margin-Modus **kontoweit**, deshalb stellt der Bot ihn nicht um, sondern prüft nur. |
+| `GetOrderByClientOrderIdAsync(base, quote, clientOrderId)` | Outbox-Wiederanlauf ohne Scan aller offenen Orders |
+
+**One-Way-Handhabung:** `positionSide = null`, TP/SL mit `SharedPositionMode.OneWay`. Hinweis: EquityGuard/SignalGuard übergeben auch bei One-Way die `PositionSide`, was auf Bybit abgelehnt werden kann. Für Bots nicht übernehmen; das bestehende Verhalten separat prüfen.
+
+**Fake:** `FakeExchangeState` erhält preisgetriebene Limit-Fills und Positions-/Durchschnittsführung (`AdvancePrice(symbol, price)`). Dafür lohnt es sich zu prüfen, ob `SimulatedVenue` aus der Bots-Bibliothek die Matching-Logik liefern kann. Dann gäbe es dieselbe Fill-Semantik in Backtest und Servertests.
+
+### 8.5 Ereignisquellen
+
+- **`BotAccountSession`** (je API-Key, geteilt von allen Bots dieses Accounts):
+  - Nutzt `IMasterEventSourceFactory.Create(...)` / `IExchangeTrackerFactory.CreateUserFuturesDataTracker` wie `MasterTrackerService.StartSessionAsync`: WebSocket plus 30-s-Backup-Poll, eindeutige `userIdentifier`.
+  - Order-Updates werden über die ClientOrderId (`DCA-{botId:x8}-…`) dem Bot zugeordnet, Positions-Updates über das Symbol.
+  - `ConnectedChanged` löst einen Sofort-Abgleich aus.
+  - Achtung: `MasterOrderClassifier` kennt nur `Filled`; Bots werten **auch `PartiallyFilled`** aus (eigene Klassifizierung, kumulative Mengen).
+- **`PriceFeed`:** `GetLastPricesAsync` als Batch für alle laufenden Symbole je Börse, alle 2 s, ergibt `PriceObserved`. Ein WebSocket-Ticker ist eine spätere Optimierung. Trailing-Funktionen haben damit ≤ 2 s Latenz (dokumentiert); TP/MO/SL liegen ohnehin an der Börse.
+- **`KlineFeed`:** 1m-Klines je Symbol einmal pro Minute, ergibt `CandleClosed`. Beim Start werden die letzten W Kerzen für das Pump/Dump-Gate vorgeladen.
+- **Uhr:** Bybit-Requests nutzen den bestehenden AutoTimestamp-Fix gegen Clock-Drift. Bei neuen Börsen dasselbe prüfen.
+
+### 8.6 Start, Neustart, Reconciliation
+
+- **Start:**
+  1. Serverseitige Validierung V01–V12 (gleicher `DcaConfigValidator` + Serverregeln).
+  2. `EnsureMarketSetup`: One-Way prüfen bzw. setzen (nur ohne Position und Orders möglich), Hebel setzen, Margin-Modus prüfen.
+  3. `BotStarted` mit dem aktuellen Preis.
+- **Neustart des Servers:**
+  1. Snapshot laden.
+  2. Outbox-Abgleich (§8.3).
+  3. Offene `DCA-`-Orders und Position der Börse holen, Fills seit dem Snapshot als Ereignisse einspeisen.
+  4. Ist der Abgleich eindeutig, läuft der Bot weiter; sonst `RequiresManualSync` + Alert, und der Bot platziert nichts Neues.
+- **`DcaBotReconciliationService`** (Default 60 s, Muster `PositionReconciliationService`):
+  - Vergleicht Positionsmenge, Durchschnitt, offene Orders und das Vorhandensein des nativen SL.
+  - **Nie** automatische Korrektur durch Orders.
+  - Fehlender SL ist die Ausnahme: Er wird **einmal** nachgesetzt, weil das risikomindernd ist. Scheitert das → Alert.
+
+### 8.7 Account-Exklusivität & Wechselwirkungen
+
+| Stelle | Änderung |
+|---|---|
+| `IAccountResolver` | `FindBlockingBotNameAsync(userId, apiKeyId)`; bestehende `FindBlockingCopyGroupNameAsync`/`FindBlockingSignalGroupNameForChildAsync` im Bot-Start nutzen |
+| `CopyController`, `SignalController` (Gruppe/Link anlegen) | Account mit aktivem Bot → 409 mit Bot-Namen |
+| `ApiKeysController` (Löschen) | Key mit Bot (aktiv oder Verlauf) → 409 |
+| `MasterOrderClassifier.IsOwnedByEngine` | `DCA-` ergänzen (bei der Gelegenheit auch das fehlende `SIG-`); Tests in `MasterOrderClassifierTests` erweitern |
+| `FuturesController` (close/set-tpsl/trailing-tp) | Bot-Symbol auf dem Account → 409 „Position gehört Bot X", außer mit `force=true`; dann `RequiresManualSync` am Bot |
+| `FuturesTrailingTpService` | Bot-Symbole auslassen |
+| `BotOrderIds` (neu) | `Build`/`TryParse`/`IsOwnedBy`, ≤ 36 Zeichen, Tests |
+
+### 8.8 API (`DcaBotsController`, Route `/DcaBots`, JWT, UserId-gescoped)
+
+```
+GET    /DcaBots?scope=active|history            Liste inkl. Kennzahlen (Aktueller Wert, Gesamt-GuV, Bot-Profit, Tägl. Mittel, Risiko)
+GET    /DcaBots/summary                         Summenzeile
+POST   /DcaBots/validate                        { apiKeyId, config } → Validierungsergebnis inkl. V09–V12 (nichts wird angelegt)
+POST   /DcaBots                                 { apiKeyId, name, config, isPaper } → Draft
+GET    /DcaBots/{id}                            Detail + Konfig-Historie
+GET    /DcaBots/{id}/live                       Leiter (gefüllt/offen), Ø, TP, SL, Liquidation (Börse), letzte Preise → Chart-Overlay
+PUT    /DcaBots/{id}/config                     neue Version; Feldklassen-Regeln (E6)
+POST   /DcaBots/{id}/start | /pause | /resume
+POST   /DcaBots/{id}/stop                       { mode: ClosePosition | KeepPosition }
+POST   /DcaBots/{id}/restart                    neuer Draft-Bot mit Kopie der letzten Konfiguration
+DELETE /DcaBots/{id}                            nur Draft/Stopped
+GET    /DcaBots/{id}/cycles | /orders?cycleNo= | /journal   (paged)
+POST   /DcaBots/kill-switch                     { apiKeyId?, mode }
+```
+
+- **Antworten:** `ApiResult`/`ApiResultPaged`, Enums als Strings. Neue `ApiErrors` ab −10074.
+- **DTO-Spiegel:** Sie liegen in `CryptoManager.Net.Trading` (`ServerBotRuntimeClient`), weil CoinMonsterMaui dort bereits seine Server-Modelle führt.
+- **Push:** CoinMonsterMaui hat heute keinen WebSocket-Client. Deshalb Polling (Liste 10 s, Detail/Live 3 s, nur wenn sichtbar). Später ist `WebsocketManager.PublishUserUpdate(userId, "DcaBots", dto)` möglich (heute privat `SendAuthUpdate`). Entscheidung nach der SignalR-Evaluation.
+
+### 8.9 Notbremsen, Benachrichtigungen, Überwachung
+
+- **Notbremsen je Bot:** max. Orders/Stunde (60), max. Zyklen/Tag (100). Bei Überschreitung → Pause + Alert. Dazu ein Kill-Switch je Account und global.
+- **Journal:** `IDcaBotJournal` + Telegram-Decorator (Muster `SignalJournalTelegramDecorator`, ab Warning).
+- **Zyklus-Close-Nachricht:** eigener kleiner Helper im Muster `EquityGuardService.NotifyAsync`. Fire-and-forget, try/catch je Kanal. Eine Benachrichtigung darf den Bot nie beeinflussen.
+- **Heartbeat:** `ServiceHeartbeatNames.DcaBotEngine` und `DcaBotReconciliation` mit Staleness-Schwellen in `ReliabilityMonitoringOptions`.
+
+### 8.10 Paper-Modus
+
+Der Runner verwendet statt `BotExchangeAdapter` einen `PaperVenueAdapter`. Dieser kapselt `SimulatedVenue` aus der Bots-Bibliothek und wird mit Live-Preisen aus `PriceFeed`/`KlineFeed` gespeist. Tabellen, API und UI sind identisch, nur das Kennzeichen `IsPaper` unterscheidet. Damit gibt es einen Forward-Test ohne Börsenrisiko. Der Copytrading-Simulator ist dafür ungeeignet, weil dort Limit-Orders nie füllen.
+
+### 8.11 CoinMonsterMaui.Net (Stufe 2)
+
+- **Bot-Liste:** Tabs „Laufende Bots"/„Verlauf" nach Bitsgap-Vorbild (`images/bitsgap-01-…`), Summenzeile, Aktionen.
+- **„Fortfahren"** im Panel öffnet die Zusammenfassung: API-Key-Auswahl (`GET Futures/apikeys`, Live/Demo-Kennzeichen), `POST /DcaBots/validate`, Echtgeld-Bestätigung bei Live, dann Anlegen + Start.
+- **Live-Overlay:** `DcaOverlaySource` im Modus „Live" aus `GET /DcaBots/{id}/live`, mit denselben Overlay-Records wie in Stufe 1.
+- **Verfügbarkeit:** Nur im ServerAccount-Modus. Im Standalone-Modus sind die Tabs mit einem Hinweis deaktiviert.
+
+## 9. Vorkehrungen für Ausbaustufe 3
+
+### 9.1 Was schon in Stufe 1/2 entsteht und in Stufe 3 trägt
+
+| Vorkehrung | Wo | Nutzen in Stufe 3 |
+|---|---|---|
+| Reine, deterministische Engine + allokationsarmer Simulator, unveränderliche `CandleSeries` | Bots | Tausende Backtests parallel (`Parallel.ForEach` auf einer Serie), auf dem Desktop oder in einem Server-/CLI-Worker |
+| `ParameterDescriptor`-Katalog (Min/Max/Step/optimierbar) | Bots | Suchraum ohne zweite Definition |
+| `BacktestRun` mit Config-Hash, Daten-Fingerprint, Engine-Version, Annahmen, vollständigen Kennzahlen | Bots + `bots.db` | Deduplizieren, Cachen, Vergleichen, Walk-Forward-Auswertung |
+| `IBacktestScorer` (Stufe 1: `DefaultBacktestScorer` für die Sortierung) | Bots | Mehrziel-Bewertung austauschbar |
+| `IEntryGate` + `entryGates` im Schema + `MarketContext` in `CandleClosed` + `IMarketContextProvider` (Stufe 1: `NullMarketContextProvider`) | Bots | Marktphasen-, Volumen- und KI-Gates docken ohne Engine-Umbau an |
+| Feldklassen + `PendingConfig` (Wechsel an der Zyklusgrenze) | Engine | Regime-Policy kann zwischen Konfigurationsvarianten umschalten |
+| Konfigurationshistorie (`DcaBotConfigVersion`), Zyklus-Historie, Journal mit `DecisionTrace` | Server-DB | Trainings-/Analysedaten; Live-vs-Backtest-Treue (DCA-12) als Qualitätsmaß für den Optimierer |
+| Presets als Daten (JSON) | Bots | Optimierte Presets je Symbol/Phase ersetzen die statischen Werte |
+| Schema-versionierte SQLite-Stores | MAUI | Neue Tabellen (Feature-Zeitreihen, Optimierungsjobs) per Migration statt Neuaufbau |
+
+### 9.2 Zielbild Stufe 3 (Skizze, nicht umsetzen)
+
+```
+OptimizationJob(ParameterSpace, Datenfenster[], IOptimizationStrategy, IBacktestScorer, Budget)
+   └► Strategy schlägt Kandidaten vor (Grid → Random → evolutionär/Bayes)
+   └► BacktestBatchRunner: parallel, Cache über (ConfigHash, DataFingerprint, EngineVersion, Settings)
+   └► Robustheit: Walk-Forward (IS/OOS), mehrere Startzeitpunkte, Mindestzyklen, Stabilitäts-Strafterm
+   └► Ergebnis: Rangliste + Pareto-Front (Gewinn vs. Drawdown/Liquidationsabstand) → „als Konfiguration übernehmen"
+
+IMarketContextProvider
+   ├─ Features (nur zum Kerzenschluss bekannt, kein Look-ahead):
+   │    VWAP-Lage (Tag/Woche/Monat/ATH), EMA50-Richtung, Volatilitäts-Regime (ATR-Perzentil), Struktur/BOS,
+   │    Geldfluss/CVD, Wellenanker-Punkte/Extrem, Liquidation Levels (Abstand), Funding/Open Interest
+   ├─ Phase: Accumulation | Markup | Distribution | Markdown | Range | Unknown (+ Konfidenz)
+   └─ Speicherung als Feature-Zeitreihen → Backtests spielen exakt dieselben Werte nach
+
+IMarketRegimeAdvisor (KI, anbieterneutral)
+   Eingabe: Feature-Snapshot, jüngste Bot-/Backtest-Statistik, Strategie-Regeln (Text)
+   Ausgabe (JSON-Schema): Phase, Konfidenz, Begründung, Empfehlung: Continue | PauseNewCycles | SwitchProfile(name) | LowerRisk
+   → gespeichert mit Modell-Id, Prompt-Version, Input-Hash (Zeitreihe, nachspielbar)
+   → RegimePolicy (Bots, deterministisch): risikomindernd ⇒ automatisch; sonst Freigabe (App/Telegram-Muster); max. Wechsel/Tag;
+     KI nicht erreichbar ⇒ keine Änderung
+   Rhythmus: höchstens alle 15–60 min je Symbol, nie im Order-Hot-Path
+```
+
+### 9.3 Voraussetzungen, die vor Stufe 3 erledigt sein müssen
+
+1. **Spezifikation der Volumen-Strategie:** Welche Signale definieren Phasen, Einstiegs-Freigaben und Sperren? Im Repo gibt es dazu nur das Wellenanker-Handbuch und die TradingView-Anbindung (Wellenanker, Anker Indikator, Liquidation Levels).
+2. **TradingView-Historie backtest-tauglich machen.** Bekannte Lücken in `AppTradingViewIndicatorProvider`:
+   - Cache-Key `"last"` statt der gespeicherten Version.
+   - Bar-Schätzung ab `toUtc` statt ab jetzt.
+   - Das jüngere Ende wird nicht aufgefüllt.
+   - Server: keine Datumsbereichs-Abfrage, `InputOverrides` nicht exponiert, TV-Kerzen nicht gemappt.
+   - Dazu eine Repaint-Prüfung: historische Werte gegen später erneut geladene vergleichen.
+3. **Look-ahead-Quellen ausschließen** oder um die Bestätigungsverzögerung verschieben. Beispiele: `SwingAnchoredVwap` (Pivot erst nachträglich bestätigt), Divergenzlinien.
+4. **`CryptoManager.Net.Indicators` von `CryptoManager.Net.Charts` entkoppeln** (`ChartCandle` in eine neutrale Assembly verschieben, Type-Forward). Dann können Server bzw. CLI Features ohne Razor-Bibliothek berechnen.
+5. **Spot-Symbol vs. Perpetual:** TradingView-Daten basieren heute auf Spot (`BINANCE:BTCUSDT`) mit Binance-Fallback. Für Futures-Features `.P`-Symbole bzw. die Börse des Bots verwenden.
+
+**Bewusst nicht in Stufe 1/2:**
+- keine Optimierer-UI
+- kein Feature-Store
+- kein KI-Client
+- keine Indikator-Startbedingung
+
+Es entstehen nur die oben genannten Schnittstellen.
+
+## 10. Risiken & Festlegungen
+
+| Thema | Festlegung |
+|---|---|
+| Spot- statt Perpetual-Daten verfälschen den Backtest | Eigener Perpetual-Datenpfad (E4); der Chart der Bots-Seite zeigt ebenfalls Perpetual-Kerzen. |
+| Intrabar-Reihenfolge unbekannt | Explizites Modell, mehrdeutige Kerzen werden gezählt, pessimistischer Modus wählbar (E5). |
+| Liquidationsschätzung ≠ Börse | MMR aus Risk-Limit oder konservativer Default, Puffer in V04; live zählt der gemeldete Liquidationspreis. |
+| Funding nicht verfügbar | Ergebnis-Hinweis; konstante Rate wählbar. |
+| Bybit-UTA: Margin-Modus kontoweit | Bot stellt ihn nicht um, sondern prüft nur (V12). |
+| Positionsmodus je Symbol (Bybit) | One-Way prüfen/setzen beim Start, nur wenn flat; One-Way ⇒ `positionSide = null`. |
+| WebSocket-Fills gehen verloren | 30-s-Backup-Poll + Reconciliation + kumulative, idempotente Fill-Ereignisse. |
+| Doppelorders nach Absturz | Outbox + deterministische ClientOrderIds + Lookup vor dem Platzieren. |
+| Andere Engines greifen in Bot-Positionen ein | Account-Exklusivität (E9), Prefix-Filter, Guards in Futures-Controller/Trailing-TP. |
+| Martingale/Liquidation | V04/V08, Notbremsen, Max-Verlust, nativer SL; Live erst nach Paper → Demo. |
+| Echtgeld-Konten (LaptopMK) | Nie automatisiert deployen. Keine Risikowerte auf Live-Konten speichern, ohne vorher Position/PnL-Zustand zu prüfen (ein Hintergrunddienst handelt binnen Sekunden). |
+| Engine-Versionen MAUI ≠ Server | `EngineVersion` an Bot und Backtest; Server lehnt unbekannte `SchemaVersion` ab; DCA-12 macht Abweichungen sichtbar. |
+| Datenmengen `backtest.db` | „Daten verwalten" je Symbol; getrennt von Benutzerdaten. |
+| Overfitting (Stufe 3) | Walk-Forward, OOS, mehrere Startzeitpunkte, Stabilitäts-Strafterm. |
+| Rechtlicher Rahmen | Nur eigene Accounts des Users (wie Copytrading). |
+
+## 11. Umsetzungsreihenfolge
+
+| Stufe | Reihenfolge |
+|---|---|
+| **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
+| **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
+
+Die Umsetzungs-Prompts stehen in `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md`.
+
+## 12. Entscheidungen
+
+### 12.1 Entschieden (2026-10-23, nach P0)
+
+| Thema | Entscheidung |
+|---|---|
+| Währungspaar ↔ Chart | In beide Richtungen gekoppelt (`SymbolChanged` + `SelectSymbolAsync`), Watchlist auf `/bots` einklappbar (§7.3). |
+| Standardwerte | Marge 100 USDT, Hebel 10, Cross, Basisorder 25 % der Marge, Pump/Dump 15 min / 3 % / 30 min Cooldown, Basis-Limit nach 120 s neu bepreisen (höchstens 3-mal, dann Markt), nach Stop Loss den Bot stoppen. |
+| MMR-Fallback | 1.0 %, wenn die Börse keine Maintenance-Margin-Rate liefert. |
+| Mengenrundung | Immer abrunden auf den Mengen-Schritt; der nicht genutzte Margenrest wird angezeigt. |
+| Börsen in Stufe 1 | Alle Börsen, die CryptoClients.Net mit USDT-Perpetuals anbietet, nicht nur Bybit (§7.1). |
+
+### 12.2 Noch offen
+
+1. **Börsen in Stufe 2 (Live):** Vorschlag: zuerst nur Bybit (gehärtet), Bitget danach (mehrere Pfade sind dort noch `UNVERIFIED LIVE`). Backtests sind davon unabhängig für alle Börsen möglich.
+2. **Wo laufen Stufe-3-Optimierungen?** Desktop (MAUI) zuerst; ein Server-/CLI-Worker ist möglich, weil die Bots-Bibliothek portabel ist.
+3. **Bot-Ansicht im Web-UI:** Vorschlag nein. Steuerung nur in CoinMonsterMaui.Net; das Web-UI bekommt nur die Notify-Flags.
