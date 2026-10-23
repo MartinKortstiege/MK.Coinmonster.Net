@@ -3,6 +3,7 @@ using CoinMonsterMaui.Net.Data;
 using CoinMonsterMaui.Net.Services;
 using CoinMonsterMaui.Net.Services.ChartAdapters;
 using CoinMonsterMaui.Net.Services.Rest;
+using CryptoManager.Net.Bots.Market;
 using CryptoManager.Net.Charts.Abstractions;
 using CryptoManager.Net.CoinGecko;
 using CryptoManager.Net.Trading;
@@ -68,6 +69,13 @@ namespace CoinMonsterMaui.Net
             builder.Services.AddSingleton(_ => new TradingViewIndicatorCache(appConfig));
             builder.Services.AddSingleton<AppTradingViewIndicatorProvider>();
             builder.Services.AddTransient<AppTradingViewChartIndicators>();
+
+            // DCA-Futures-Bot backtest data (doc/Architeture/Feature DCA-Futures-Bot, story DCA-2): PERPETUAL candles,
+            // funding and symbol rules straight from the exchange's public API - no server, no API key - kept
+            // permanently in their own backtest.db (CandleCache above prunes 1m candles after two days and holds spot
+            // candles, unusable for a futures backtest).
+            builder.Services.AddSingleton<IPerpMarketDataSource>(_ => new ExchangePerpMarketDataSource());
+            builder.Services.AddSingleton(sp => new BacktestDataStore(appConfig.DataPath, sp.GetRequiredService<IPerpMarketDataSource>()));
 
             builder.Services.AddTransient<IChartDataProvider, AppChartDataProvider>();
             builder.Services.AddTransient<IWatchlistProvider, AppWatchlistProvider>();

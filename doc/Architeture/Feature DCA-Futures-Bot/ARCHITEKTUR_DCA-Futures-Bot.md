@@ -57,7 +57,9 @@ CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences
                 DcaPresetFactory.cs + Presets/dca-presets.json (EmbeddedResource)
                 DcaEngine.cs · DcaEngineStep.cs · DcaBotState.cs (+ Serializer) · DcaConfigEditor.cs (P6)
   Gates/        IEntryGate.cs (+ GateContext, GateDecision, CloseSample) · PumpDumpGate.cs · PriceRangeGate.cs · GateFactory.cs
-  Market/       MarketContext.cs · IMarketContextProvider.cs · NullMarketContextProvider.cs · IPerpMarketDataSource.cs
+  Market/       MarketContext.cs (+ IMarketContextProvider, NullMarketContextProvider)
+                IPerpMarketDataSource.cs (+ PerpSymbolInfo, FundingPoint, DataLoadProgress, MarketDataException)
+                CoverageCalculator.cs (+ TimeRange) · PerpSymbolResolver.cs
   Backtesting/  BacktestRunner.cs · SimulatedVenue.cs · IntrabarPath.cs · FeeModel.cs · FundingModel.cs
                 BacktestSettings.cs · BacktestResult.cs · BacktestMetrics.cs · EquityCurve.cs · DataFingerprint.cs
                 IBacktestScorer.cs · DefaultBacktestScorer.cs
@@ -374,11 +376,15 @@ CloseReason: TakeProfit | TrailingTakeProfit | StopLoss | TrailingStopLoss | Pro
 ### 7.1 Marktdaten
 
 ```
-IPerpMarketDataSource (Bots/Market, I/O-Abstraktion)
-  Task<IReadOnlyList<PerpSymbolInfo>> GetSymbolsAsync(exchange, ct)                 // Regeln + Mapping Basis/Quote → Perp-Symbol
-  Task<SymbolTradingRules> GetRulesAsync(exchange, symbol, ct)                       // Tick, QtyStep, MinQty, MinNotional, MaxLeverage, MMR?
-  Task<IReadOnlyList<Candle>> GetKlinesAsync(exchange, symbol, interval, from, to, ct)   // eine Seite (≤ Börsenlimit)
+IPerpMarketDataSource (Bots/Market, I/O-Abstraktion; umgesetzt in P3)
+  IReadOnlyList<string> SupportedExchanges
+  Task<IReadOnlyList<PerpSymbolInfo>> GetSymbolsAsync(exchange, ct)                 // alle USDT-Perpetuals, Regeln ohne MMR
+  Task<PerpSymbolInfo> GetSymbolAsync(exchange, symbol, ct)                          // ein Symbol komplett: Regeln inkl. MMR + Annahmen
+  int GetKlinePageSize(exchange) · int GetFundingPageSize(exchange)                  // Seitenlimit der Börse (SDK-Optionen)
+  Task<IReadOnlyList<Candle>> GetKlinesAsync(exchange, symbol, interval, from, to, ct)   // eine Seite, [from, to)
   Task<IReadOnlyList<FundingPoint>> GetFundingHistoryAsync(exchange, symbol, from, to, ct)
+  PerpSymbolInfo = (Exchange, Symbol, BaseAsset, QuoteAsset, Rules, ListingTime?, Assumptions[])
+                   Assumptions = deutsche Hinweise auf Default-Werte (Gebühren, MMR, Kontraktgröße)
 
 ExchangePerpMarketDataSource (CryptoManager.Net.Trading)  → CryptoClients.Net SharedApis mit TradingMode.PerpetualLinear,
                                                             öffentliche Endpunkte, kein API-Key. Exakte Interface-Namen
@@ -391,14 +397,17 @@ ExchangePerpMarketDataSource (CryptoManager.Net.Trading)  → CryptoClients.Net 
 BacktestDataStore (CoinMonsterMaui.Net/Data, SQLite backtest.db, PRAGMA user_version = Schema-Version)
   Tabellen: PerpCandles(Exchange, Symbol, IntervalSec, OpenTime, O, H, L, C, V; PK alle Schlüssel;
                         Preise als TEXT (decimal, invariant) statt REAL → exakter, reproduzierbarer Daten-Fingerprint)
-            FundingRates(Exchange, Symbol, Time, Rate) · SymbolRules(Exchange, Symbol, Json, FetchedAt) · Coverage(…)
-  EnsureRangeAsync(exchange, symbol, from, to, IProgress, ct)  → lädt nur Lücken, seitenweise, schreibt je Seite transaktional
-  LoadSeriesAsync(...) → CandleSeries (unveränderlich)
+            FundingRates(Exchange, Symbol, Time, Rate) · SymbolRules(Exchange, Symbol, Json, FetchedAt) · SymbolLists(Exchange, Json, FetchedAt)
+            Coverage(Exchange, Symbol, Kind, IntervalSec, FromTime, ToTime)   ← erfolgreich abgefragte Bereiche, auch ohne Daten
+  EnsureRangeAsync(exchange, symbol, from, to, IProgress, ct, interval?)  → lädt nur Lücken, Fenster ≤ Seitengröße − 1 Intervalle,
+                                              jedes Fenster + seine Coverage in EINER Transaktion; Listing-Suche über Tageskerzen
+  LoadSeriesAsync(...) → CandleSeries (unveränderlich) · EnsureFundingRangeAsync / LoadFundingAsync
+  GetSymbolsAsync / GetSymbolInfoAsync / ResolveWatchlistSymbolAsync (24-h-Cache) · DeleteSymbolAsync · GetStorageInfoAsync
 ```
 
 - **Getrennt von `candles.db`:** Marktdaten sind löschbar und neu ladbar, `bots.db` (Benutzerdaten) nicht. Muster `EnsureInitializedAsync` + `Task.Run` wie die bestehenden Caches, aber **mit** Schema-Version.
 - **Symbol-Mapping:** `Bybit-BTC-USDT` (Watchlist, Spot) → Perpetual über die Symbolliste der Börse (Basis/Quote-Vergleich). Für Präfix-Kontrakte wie `1000PEPEUSDT` in v1 keine Heuristik, sondern der Hinweis „nicht als Perpetual verfügbar".
-- **Mengengerüst:** 1m × 365 Tage ≈ 525 600 Zeilen ≈ 30–40 MB je Symbol. Das ist der Grund für eine Ansicht „Daten verwalten" (je Symbol löschen) in den Einstellungen.
+- **Mengengerüst:** 1m × 365 Tage ≈ 525 600 Zeilen ≈ 45 MB je Symbol (gemessen im Smoke-Test: ca. 83 Byte je Kerze, Preise als TEXT). Das ist der Grund für eine Ansicht „Daten verwalten" (je Symbol löschen) in den Einstellungen.
 - **Rate-Limits und Seitengröße je Börse:** Die maximale Kerzenzahl je Request unterscheidet sich je Börse (Bybit 1000, andere teils deutlich weniger). Die Seitengröße kommt deshalb aus den Optionen des SharedApis-Kline-Clients, nicht hart codiert. Geladen wird seitenweise mit kleiner Pause; ein Abbruch hinterlässt nur vollständige Seiten.
 - **Alle Börsen, unterschiedlich tiefe Historie:** Wie weit 1m-Kerzen und Funding-Historie zurückreichen, ist je Börse verschieden. Liefert die Börse für den gewählten Zeitraum keine älteren Daten, meldet der Store „Daten erst ab X verfügbar“ und begrenzt den Zeitraum. Er rät nicht und füllt nichts auf.
 - **Fehlende Börsen-Metadaten:**

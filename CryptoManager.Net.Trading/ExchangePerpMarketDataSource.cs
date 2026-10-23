@@ -1,0 +1,302 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using Bybit.Net.Enums;
+using CryptoClients.Net;
+using CryptoClients.Net.Interfaces;
+using CryptoExchange.Net.SharedApis;
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Market;
+
+namespace CryptoManager.Net.Trading;
+
+/// <summary>Maker/taker fee as FRACTIONS (0.0002 = 0.02 %).</summary>
+public readonly record struct FeeSchedule(decimal Maker, decimal Taker);
+
+/// <summary>
+/// Public USDT-perpetual market data of every exchange CryptoClients.Net offers (ARCHITEKTUR §7.1, decided
+/// 2026-10-23: all exchanges, not only Bybit) - candles, symbols with trading rules, funding history. No API key and
+/// no CryptoManager.Net server involved.
+/// </summary>
+/// <remarks>
+/// <para>Findings from probing the live public APIs (2026-10-23) that shape this class:</para>
+/// <list type="bullet">
+/// <item>Page limits differ widely (Bybit 1000, OKX 100, Kucoin 200, GateIo/Mexc 2000 candles) - always taken from
+/// the SDK's endpoint options, never hard-coded.</item>
+/// <item>Bybit treats a kline request's end time as exclusive (start..start+999 min returned 999 candles) - the
+/// caller's window rule (≤ page size − 1 intervals) works for inclusive and exclusive ends alike; results are
+/// filtered to [from, to) here.</item>
+/// <item>Bitget needs ProductType, GateIo SettleAsset as exchange parameters (same quirks as
+/// <see cref="DirectExchangeTradingClient"/>).</item>
+/// <item>Some exchanges quote quantities in CONTRACTS (OKX BTC-USDT-SWAP: contract size 0.01 BTC) - converted to base
+/// asset via ContractSize. UNVERIFIED for exchanges other than Bybit/OKX.</item>
+/// <item>Bitget reports PriceStep = 1 with PriceDecimals = 1 for BTCUSDT (its "priceEndStep") - the real tick is
+/// step × 10^-decimals = 0.1.</item>
+/// <item>Maintenance margin rate is not part of SharedApis; for Bybit it comes from the native risk-limit endpoint
+/// (lowest tier - BTCUSDT 0.33 %), everywhere else it stays unknown (→ 1 % default in the planner).</item>
+/// </list>
+/// </remarks>
+public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
+{
+    /// <summary>Standard (VIP 0) perpetual fees, as of 2026 - starting values without guarantee, overridable.</summary>
+    public static readonly IReadOnlyDictionary<string, FeeSchedule> DefaultFees = new Dictionary<string, FeeSchedule>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Bybit"] = new(0.0002m, 0.00055m),
+        ["Binance"] = new(0.0002m, 0.0005m),
+        ["OKX"] = new(0.0002m, 0.0005m),
+        ["Bitget"] = new(0.0002m, 0.0006m)
+    };
+
+    /// <summary>For exchanges not in the fee table - flagged as an assumption.</summary>
+    public static readonly FeeSchedule GenericFees = new(0.0002m, 0.0006m);
+
+    private const string QuoteAsset = "USDT";
+    private static readonly TimeSpan SymbolCacheDuration = TimeSpan.FromHours(1);
+
+    private static readonly Dictionary<TimeSpan, SharedKlineInterval> Intervals = new()
+    {
+        [TimeSpan.FromMinutes(1)] = SharedKlineInterval.OneMinute,
+        [TimeSpan.FromMinutes(3)] = SharedKlineInterval.ThreeMinutes,
+        [TimeSpan.FromMinutes(5)] = SharedKlineInterval.FiveMinutes,
+        [TimeSpan.FromMinutes(15)] = SharedKlineInterval.FifteenMinutes,
+        [TimeSpan.FromMinutes(30)] = SharedKlineInterval.ThirtyMinutes,
+        [TimeSpan.FromHours(1)] = SharedKlineInterval.OneHour,
+        [TimeSpan.FromHours(2)] = SharedKlineInterval.TwoHours,
+        [TimeSpan.FromHours(4)] = SharedKlineInterval.FourHours,
+        [TimeSpan.FromHours(6)] = SharedKlineInterval.SixHours,
+        [TimeSpan.FromHours(8)] = SharedKlineInterval.EightHours,
+        [TimeSpan.FromHours(12)] = SharedKlineInterval.TwelveHours,
+        [TimeSpan.FromDays(1)] = SharedKlineInterval.OneDay,
+        [TimeSpan.FromDays(7)] = SharedKlineInterval.OneWeek
+    };
+
+    // Constructing an ExchangeRestClient loads every exchange SDK CryptoClients.Net bundles (see
+    // DirectExchangeTradingClient's client cache) - so only once, and only when market data is first needed.
+    private readonly Lazy<IExchangeRestClient> _client;
+    private readonly IReadOnlyDictionary<string, FeeSchedule> _fees;
+    private readonly ConcurrentDictionary<string, (DateTime FetchedAt, IReadOnlyList<SharedFuturesSymbol> Symbols)> _symbolCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lazy<IReadOnlyList<string>> _supportedExchanges;
+
+    /// <param name="client">Null = a new public (credential-less) CryptoClients.Net client.</param>
+    /// <param name="feeOverrides">Replaces/extends <see cref="DefaultFees"/> per exchange.</param>
+    public ExchangePerpMarketDataSource(IExchangeRestClient? client = null, IReadOnlyDictionary<string, FeeSchedule>? feeOverrides = null)
+    {
+        _client = new Lazy<IExchangeRestClient>(() => client ?? new ExchangeRestClient());
+        var fees = new Dictionary<string, FeeSchedule>(DefaultFees, StringComparer.OrdinalIgnoreCase);
+        foreach (var (exchange, fee) in feeOverrides ?? new Dictionary<string, FeeSchedule>())
+        {
+            fees[exchange] = fee;
+        }
+
+        _fees = fees;
+        _supportedExchanges = new Lazy<IReadOnlyList<string>>(() =>
+        {
+            var symbolExchanges = Client.GetFuturesSymbolClients(TradingMode.PerpetualLinear).Select(c => c.Exchange).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Client.GetKlineClients(TradingMode.PerpetualLinear)
+                .Select(c => c.Exchange)
+                .Where(symbolExchanges.Contains)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        });
+    }
+
+    private IExchangeRestClient Client => _client.Value;
+
+    public IReadOnlyList<string> SupportedExchanges => _supportedExchanges.Value;
+
+    public async Task<IReadOnlyList<PerpSymbolInfo>> GetSymbolsAsync(string exchange, CancellationToken ct = default)
+        => (await GetSharedSymbolsAsync(exchange, ct)).Select(s => ToInfo(exchange, s, maintenanceMarginRate: null)).ToList();
+
+    public async Task<PerpSymbolInfo> GetSymbolAsync(string exchange, string symbol, CancellationToken ct = default)
+    {
+        var shared = await FindSharedSymbolAsync(exchange, symbol, ct);
+        var maintenanceMarginRate = string.Equals(exchange, "Bybit", StringComparison.OrdinalIgnoreCase)
+            ? await GetBybitMaintenanceMarginRateAsync(shared.Name, ct)
+            : null;
+        return ToInfo(exchange, shared, maintenanceMarginRate);
+    }
+
+    public int GetKlinePageSize(string exchange)
+    {
+        var options = KlineClient(exchange).GetKlinesOptions;
+        if (!options.TimePeriodFilterSupport)
+        {
+            throw new MarketDataException($"{exchange} unterstützt keine Kerzenabfrage nach Zeitraum.");
+        }
+
+        return options.MaxLimit;
+    }
+
+    public async Task<IReadOnlyList<Candle>> GetKlinesAsync(string exchange, string symbol, TimeSpan interval, DateTime from, DateTime to,
+        CancellationToken ct = default)
+    {
+        if (!Intervals.TryGetValue(interval, out var sharedInterval))
+        {
+            throw new MarketDataException($"Kerzen-Intervall {interval} wird nicht unterstützt.");
+        }
+
+        var shared = await FindSharedSymbolAsync(exchange, symbol, ct);
+        var request = new GetKlinesRequest(shared.SharedSymbol, sharedInterval, from, to, GetKlinePageSize(exchange), exchangeParameters: Parameters(exchange));
+        var result = await KlineClient(exchange).GetKlinesAsync(request, null, ct);
+        if (!result.Success)
+        {
+            throw new MarketDataException($"Kerzen von {exchange} {symbol} konnten nicht geladen werden: {result.Error?.Message}");
+        }
+
+        return result.Data
+            .Where(k => k.OpenTime >= from && k.OpenTime < to)
+            .OrderBy(k => k.OpenTime)
+            .Select(k => new Candle(DateTime.SpecifyKind(k.OpenTime, DateTimeKind.Utc), k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
+            .ToList();
+    }
+
+    public int GetFundingPageSize(string exchange) => FundingClient(exchange).GetFundingRateHistoryOptions.MaxLimit;
+
+    public async Task<IReadOnlyList<FundingPoint>> GetFundingHistoryAsync(string exchange, string symbol, DateTime from, DateTime to,
+        CancellationToken ct = default)
+    {
+        var shared = await FindSharedSymbolAsync(exchange, symbol, ct);
+        var request = new GetFundingRateHistoryRequest(shared.SharedSymbol, from, to, GetFundingPageSize(exchange), exchangeParameters: Parameters(exchange));
+        var result = await FundingClient(exchange).GetFundingRateHistoryAsync(request, null, ct);
+        if (!result.Success)
+        {
+            throw new MarketDataException($"Funding-Historie von {exchange} {symbol} konnte nicht geladen werden: {result.Error?.Message}");
+        }
+
+        return result.Data
+            .Where(f => f.Timestamp >= from && f.Timestamp < to)
+            .OrderBy(f => f.Timestamp)
+            .Select(f => new FundingPoint(DateTime.SpecifyKind(f.Timestamp, DateTimeKind.Utc), f.FundingRate))
+            .ToList();
+    }
+
+    private IKlineRestClient KlineClient(string exchange)
+        => Client.GetKlineClient(TradingMode.PerpetualLinear, exchange)
+           ?? throw new MarketDataException($"{exchange} bietet keine Perpetual-Kerzen an.");
+
+    private IFundingRateRestClient FundingClient(string exchange)
+        => Client.GetFundingRateClient(TradingMode.PerpetualLinear, exchange)
+           ?? throw new MarketDataException($"{exchange} bietet keine Funding-Historie an.");
+
+    private async Task<IReadOnlyList<SharedFuturesSymbol>> GetSharedSymbolsAsync(string exchange, CancellationToken ct)
+    {
+        if (_symbolCache.TryGetValue(exchange, out var cached) && DateTime.UtcNow - cached.FetchedAt < SymbolCacheDuration)
+        {
+            return cached.Symbols;
+        }
+
+        var client = Client.GetFuturesSymbolClient(TradingMode.PerpetualLinear, exchange)
+                     ?? throw new MarketDataException($"{exchange} bietet keine Perpetual-Symbole an.");
+        var result = await client.GetFuturesSymbolsAsync(new GetSymbolsRequest(TradingMode.PerpetualLinear, Parameters(exchange)), ct);
+        if (!result.Success)
+        {
+            throw new MarketDataException($"Symbole von {exchange} konnten nicht geladen werden: {result.Error?.Message}");
+        }
+
+        IReadOnlyList<SharedFuturesSymbol> symbols = result.Data
+            .Where(s => s.TradingMode == TradingMode.PerpetualLinear && s.DeliveryTime == null && s.Trading
+                        && string.Equals(s.QuoteAsset, QuoteAsset, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        _symbolCache[exchange] = (DateTime.UtcNow, symbols);
+        return symbols;
+    }
+
+    private async Task<SharedFuturesSymbol> FindSharedSymbolAsync(string exchange, string symbol, CancellationToken ct)
+        => (await GetSharedSymbolsAsync(exchange, ct)).FirstOrDefault(s => string.Equals(s.Name, symbol, StringComparison.OrdinalIgnoreCase))
+           ?? throw new MarketDataException($"{symbol} ist auf {exchange} kein handelbares USDT-Perpetual.");
+
+    private async Task<decimal?> GetBybitMaintenanceMarginRateAsync(string symbol, CancellationToken ct)
+    {
+        try
+        {
+            var result = await Client.Bybit.V5Api.ExchangeData.GetRiskLimitAsync(Category.Linear, symbol, ct: ct);
+            if (!result.Success)
+            {
+                return null;
+            }
+
+            // Lowest risk tier = the tier a bot-sized position sits in.
+            var tier = result.Data.List.FirstOrDefault(t => t.IsLowestRisk) ?? result.Data.List.OrderBy(t => t.RiskLimitValue).FirstOrDefault();
+            return tier?.MaintenanceMargin;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private PerpSymbolInfo ToInfo(string exchange, SharedFuturesSymbol symbol, decimal? maintenanceMarginRate)
+    {
+        var assumptions = new List<string>();
+        var contractSize = symbol.ContractSize is > 0 ? symbol.ContractSize.Value : 1m;
+        if (contractSize != 1m)
+        {
+            assumptions.Add(string.Create(CultureInfo.InvariantCulture,
+                $"Kontraktgröße {contractSize}: Mengen wurden in die Basiswährung umgerechnet."));
+        }
+
+        var fees = _fees.TryGetValue(exchange, out var known) ? known : GenericFees;
+        if (!_fees.ContainsKey(exchange))
+        {
+            assumptions.Add("Gebühren: generischer Standardwert 0,02 % / 0,06 % – die Börse ist nicht in der Gebührentabelle.");
+        }
+
+        var maxLeverage = symbol.MaxLongLeverage is { } longLeverage && symbol.MaxShortLeverage is { } shortLeverage
+            ? Math.Min(longLeverage, shortLeverage)
+            : symbol.MaxLongLeverage ?? symbol.MaxShortLeverage;
+        if (maxLeverage == null)
+        {
+            assumptions.Add("Max. Hebel des Symbols unbekannt – der Hebel kann nicht geprüft werden.");
+        }
+
+        if (maintenanceMarginRate == null)
+        {
+            assumptions.Add("Maintenance-Margin-Rate unbekannt – es wird mit 1 % gerechnet.");
+        }
+
+        var rules = new SymbolTradingRules(
+            TickSize: TickSize(exchange, symbol),
+            QtyStep: (Step(symbol.QuantityStep, symbol.QuantityDecimals) ?? 0m) * contractSize,
+            MinQty: (symbol.MinTradeQuantity ?? 0m) * contractSize,
+            MinNotional: symbol.MinNotionalValue ?? 0m,
+            MaxLeverage: maxLeverage,
+            MaintenanceMarginRate: maintenanceMarginRate,
+            MakerFeeRate: fees.Maker,
+            TakerFeeRate: fees.Taker);
+
+        return new PerpSymbolInfo(exchange, symbol.Name, symbol.BaseAsset, symbol.QuoteAsset, rules, ListingTime: null, assumptions);
+    }
+
+    private static decimal TickSize(string exchange, SharedFuturesSymbol symbol)
+    {
+        // Bitget's "priceEndStep" (PriceStep) is the step of the LAST decimal: tick = step × 10^-decimals.
+        if (string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase) && symbol.PriceStep is { } endStep && symbol.PriceDecimals is { } decimals)
+        {
+            return endStep * Pow10(-decimals);
+        }
+
+        return Step(symbol.PriceStep, symbol.PriceDecimals) ?? 0m;
+    }
+
+    private static decimal? Step(decimal? step, int? decimals)
+        => step is > 0 ? step : decimals is { } d ? Pow10(-d) : null;
+
+    private static decimal Pow10(int exponent)
+    {
+        var value = 1m;
+        for (var i = 0; i < Math.Abs(exponent); i++)
+        {
+            value = exponent < 0 ? value / 10 : value * 10;
+        }
+
+        return value;
+    }
+
+    /// <summary>Same per-exchange required parameters as DirectExchangeTradingClient: Bitget needs the product type,
+    /// GateIo (and harmlessly others) the settle asset.</summary>
+    private static ExchangeParameters Parameters(string exchange)
+        => string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase)
+            ? new ExchangeParameters(new ExchangeParameter(exchange, "ProductType", "UsdtFutures"))
+            : new ExchangeParameters(new ExchangeParameter(exchange, "SettleAsset", QuoteAsset));
+}

@@ -86,6 +86,8 @@
 		<ProjectReference Include="..\CryptoManager.Net.CoinGecko\CryptoManager.Net.CoinGecko.csproj" />
 		<ProjectReference Include="..\CryptoManager.Net.Indicators\CryptoManager.Net.Indicators.csproj" />
 		<ProjectReference Include="..\CryptoManager.Net.Trading\CryptoManager.Net.Trading.csproj" />
+		<!-- DCA-Futures-Bot: strategy core, backtester and market-data abstractions (doc/Architeture/Feature DCA-Futures-Bot). -->
+		<ProjectReference Include="..\CryptoManager.Net.Bots\CryptoManager.Net.Bots.csproj" />
 	</ItemGroup>
 
 </Project>
