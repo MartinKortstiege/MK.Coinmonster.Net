@@ -1,0 +1,143 @@
+using CryptoManager.Net.Bots.Core;
+
+namespace CryptoManager.Net.Bots.Backtesting;
+
+public enum BacktestEndReason
+{
+    /// <summary>The data ran out - a position may still be open (see the metrics).</summary>
+    EndOfData,
+
+    /// <summary>The bot stopped itself (profit target, max loss, stop loss with "stop bot", liquidation).</summary>
+    BotStopped,
+
+    /// <summary>The bot went to Error without an open position.</summary>
+    Error
+}
+
+public enum BacktestFillKind
+{
+    /// <summary>One of the bot's own orders (base, averaging, take-profit limit, market close).</summary>
+    Order,
+
+    /// <summary>The native stop loss triggered.</summary>
+    StopLoss,
+
+    /// <summary>The native market take profit triggered.</summary>
+    TakeProfitStop,
+
+    /// <summary>Closed by liquidation at the bankruptcy price.</summary>
+    Liquidation
+}
+
+/// <summary>One execution - for the chart markers and the fill list.</summary>
+/// <param name="OrderRef">The bot's order reference; null for stop/liquidation executions.</param>
+public sealed record BacktestFill(DateTime Time, OrderRef? OrderRef, BacktestFillKind Kind, OrderSide Side, decimal Quantity, decimal Price,
+    decimal Fee, bool IsMaker);
+
+/// <summary>One bucket of the condensed equity curve (realized + unrealized).</summary>
+public sealed record EquityPoint(DateTime Time, decimal Close, decimal Min, decimal Max);
+
+/// <summary>
+/// The key figures of a run (story DCA-4 AK3, formulas ARCHITEKTUR §5.6). Percentages are in PERCENT, drawdown also.
+/// </summary>
+public sealed record BacktestMetrics
+{
+    public required DateTime From { get; init; }
+    public required DateTime To { get; init; }
+    public int Candles { get; init; }
+
+    /// <summary>Candles missing inside the data (exchange gaps).</summary>
+    public int MissingCandles { get; init; }
+
+    /// <summary>The bot's initial margin - the base of all percentages.</summary>
+    public decimal InitialCapital { get; init; }
+
+    public decimal FinalEquity { get; init; }
+
+    /// <summary>FinalEquity − InitialCapital, including an open position at its last price.</summary>
+    public decimal NetProfit { get; init; }
+
+    public decimal NetProfitPct { get; init; }
+
+    /// <summary>(1 + ROI)^(365/days) − 1 in percent; null for runs shorter than 7 days.</summary>
+    public decimal? AnnualizedPct { get; init; }
+
+    /// <summary>Sum of all exits' PnL before fees and funding.</summary>
+    public decimal RealizedGross { get; init; }
+
+    public decimal Fees { get; init; }
+
+    /// <summary>Signed: negative = paid.</summary>
+    public decimal Funding { get; init; }
+
+    public int Cycles { get; init; }
+
+    public int CyclesWon { get; init; }
+
+    public decimal WinRatePct { get; init; }
+
+    public TimeSpan AverageCycleDuration { get; init; }
+
+    public TimeSpan MaxCycleDuration { get; init; }
+
+    /// <summary>Σ winning cycles / |Σ losing cycles|; null without losing cycles.</summary>
+    public decimal? ProfitFactor { get; init; }
+
+    /// <summary>Largest peak-to-trough decline of the equity in percent of the peak.</summary>
+    public decimal MaxDrawdownPct { get; init; }
+
+    public decimal MaxDrawdownUsdt { get; init; }
+
+    /// <summary>Most averaging orders filled in one cycle.</summary>
+    public int MaxAveragingDepth { get; init; }
+
+    /// <summary>Index = averaging orders filled, value = number of cycles.</summary>
+    public IReadOnlyList<int> AveragingDepthHistogram { get; init; } = [];
+
+    public decimal TimeInMarketPct { get; init; }
+
+    /// <summary>Highest initial margin bound by the open position.</summary>
+    public decimal MaxBoundMargin { get; init; }
+
+    /// <summary>Closest the price came to the estimated liquidation price, in percent of the price; null without position.</summary>
+    public decimal? MinLiquidationDistancePct { get; init; }
+
+    public bool Liquidated { get; init; }
+
+    /// <summary>Candles with fills above AND below their open - the intrabar model decided their outcome.</summary>
+    public int AmbiguousCandles { get; init; }
+
+    public BacktestEndReason EndReason { get; init; }
+
+    public BotStopReason? StopReason { get; init; }
+
+    /// <summary>Signed open position at the end (0 = flat).</summary>
+    public decimal OpenPositionQuantity { get; init; }
+
+    public decimal OpenPositionAveragePrice { get; init; }
+
+    public decimal OpenPositionUnrealized { get; init; }
+}
+
+/// <summary>Everything needed to reproduce a run (ARCHITEKTUR §7.2): same info → bit-identical result.</summary>
+public sealed record BacktestRunInfo(
+    string EngineVersion,
+    string DataFingerprint,
+    DateTime From,
+    DateTime To,
+    int Candles,
+    BacktestSettings Settings,
+    SymbolTradingRules Rules)
+{
+    public string? ConfigHash { get; init; }
+
+    public int? ConfigSchemaVersion { get; init; }
+}
+
+public sealed record BacktestResult(
+    BacktestRunInfo Info,
+    BacktestMetrics Metrics,
+    IReadOnlyList<CycleSummary> Cycles,
+    IReadOnlyList<BacktestFill> Fills,
+    IReadOnlyList<EquityPoint> EquityCurve,
+    IReadOnlyList<string> Notices);

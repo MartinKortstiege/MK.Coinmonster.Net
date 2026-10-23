@@ -168,7 +168,7 @@ Akzeptanzkriterien:
 **Als** Benutzer **möchte ich** eine Konfiguration über einen gewählten Zeitraum backtesten und aussagekräftige Kennzahlen sehen, **damit** ich vor dem Live-Einsatz einschätzen kann, wie profitabel und wie riskant sie ist.
 
 Akzeptanzkriterien:
-1. `BacktestRunner` treibt die Engine aus DCA-3 mit 1m-Kerzen. Ein `SimulatedVenue` füllt Orders anhand eines dokumentierten Intrabar-Pfads (O→H→L→C bzw. O→L→H→C, TradingView-Heuristik; optional pessimistisch). Limit-Orders füllen zum Limit (Maker), Markt-/Stop-Orders zum Pfadpreis ± Slippage (Taker), Gaps zum Eröffnungskurs.
+1. `BacktestRunner` treibt die Engine aus DCA-3 mit 1m-Kerzen. Ein `SimulatedVenue` füllt Orders anhand eines dokumentierten Intrabar-Pfads (O→H→L→C bzw. O→L→H→C, TradingView-Heuristik; optional pessimistisch). Limit-Orders füllen zum Limit (Maker), auch bei Kurssprüngen; Markt-/Stop-Orders zum Pfadpreis ± Slippage (Taker), Stops bei einem Kurssprung zum ersten Preis danach; Liquidation zum Bankrottpreis.
 2. Gebühren, Funding (historisch/konstant/aus) und Liquidation (Formel Architektur §5.5, Isolated mit Bot-Marge, Cross mit Kontokapital) werden simuliert.
 3. Ergebnis `BacktestResult`: Netto-Gewinn (USDT/% der Marge), annualisiert, Anzahl Zyklen, Gewinnquote, Ø/max. Zyklusdauer, max. Drawdown (inkl. unrealisiert), max. erreichte MO-Tiefe plus Histogramm, Zeit im Markt, max. gebundene Marge, min. Abstand zur Liquidation, Gebühren, Funding, Profit-Faktor, Beendigungsgrund, offene Position am Ende, Anzahl mehrdeutiger Kerzen (TP und SL in derselben Kerze), Datenlücken.
 4. Equity-Kurve (realisiert + unrealisiert, für die Anzeige verdichtet), Zyklusliste und Füllungsliste.

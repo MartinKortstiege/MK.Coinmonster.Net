@@ -1,0 +1,400 @@
+using System.Globalization;
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Market;
+
+namespace CryptoManager.Net.Bots.Backtesting;
+
+/// <summary>
+/// Runs a bot engine over historical candles against the <see cref="SimulatedVenue"/> (ARCHITEKTUR §7.2, story DCA-4).
+/// The engine is the SAME one the live server runs (decision E1); this class only drives it: per candle the
+/// intrabar path is walked segment by segment, every order/stop/liquidation reached on the way executes at its
+/// price, the resulting events are fed back into the engine (whose new orders can fill later in the same segment),
+/// and each segment end is reported as a price.
+/// </summary>
+/// <remarks>Pure and deterministic: same inputs → bit-identical result (no clock, no randomness). The candle series is
+/// only read, so many runs may share one series in parallel (stage 3).</remarks>
+public static class BacktestRunner
+{
+    /// <summary>Backtest of a DCA configuration - fee overrides of the settings applied to the symbol rules.</summary>
+    public static BacktestResult Run(DcaBotConfig config, CandleSeries candles, IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules,
+        BacktestSettings settings, IMarketContextProvider? marketContext = null, IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        var effectiveRules = rules with
+        {
+            MakerFeeRate = settings.MakerFeeRate ?? rules.MakerFeeRate,
+            TakerFeeRate = settings.TakerFeeRate ?? rules.TakerFeeRate
+        };
+        var result = Run(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin, candles, funding,
+            effectiveRules, settings, marketContext, progress, ct);
+        return result with { Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion } };
+    }
+
+    /// <summary>Generic over the engine - DCA is the only implementation so far.</summary>
+    /// <param name="capital">The bot's own capital (initial margin) - base of equity, ROI and drawdown.</param>
+    public static BacktestResult Run<TState>(IBotEngine<TState> engine, TState initialState, decimal capital, CandleSeries candles,
+        IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules, BacktestSettings settings, IMarketContextProvider? marketContext = null,
+        IProgress<double>? progress = null, CancellationToken ct = default)
+        => new BacktestSimulation<TState>(engine, initialState, capital, rules, settings)
+            .Run(candles, funding, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
+}
+
+internal sealed class BacktestSimulation<TState>
+{
+    /// <summary>Events one price point may cause before something is clearly wrong (an engine re-placing an order that
+    /// fills again and again).</summary>
+    private const int MaxCascade = 10_000;
+
+    private const int ProgressInterval = 10_000;
+    private static readonly TimeSpan ConstantFundingInterval = TimeSpan.FromHours(8);
+    private static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-CH");
+
+    private readonly IBotEngine<TState> _engine;
+    private readonly decimal _capital;
+    private readonly SymbolTradingRules _rules;
+    private readonly BacktestSettings _settings;
+    private readonly SimulatedVenue _venue;
+    private readonly EquityTracker _equity;
+    private readonly Queue<BotEvent> _queue = new();
+    private readonly List<BotEvent> _venueEvents = [];
+    private readonly List<BotEvent> _executionEvents = [];
+    private readonly List<CycleSummary> _cycles = [];
+    private readonly List<string> _notices = [];
+
+    private TState _state;
+    private BotStatus _status = BotStatus.Draft;
+    private BotStopReason? _stopReason;
+    private string? _statusMessage;
+    private bool _positionDuringCandle;
+    private decimal _maxBoundMargin;
+    private decimal? _minLiquidationDistancePct;
+
+    private FundingMode _fundingMode;
+    private IReadOnlyList<FundingPoint> _funding = [];
+    private int _fundingIndex;
+    private DateTime _nextConstantFunding;
+    private DateTime _start;
+
+    public BacktestSimulation(IBotEngine<TState> engine, TState initialState, decimal capital, SymbolTradingRules rules, BacktestSettings settings)
+    {
+        _engine = engine;
+        _state = initialState;
+        _capital = capital;
+        _rules = rules;
+        _settings = settings;
+        _venue = new SimulatedVenue(rules, settings.SlippageBps, settings.AccountEquity ?? capital);
+        _equity = new EquityTracker(capital, settings.EquitySampling);
+    }
+
+    private bool Finished => _status == BotStatus.Stopped || (_status == BotStatus.Error && _venue.Position == 0);
+
+    public BacktestResult Run(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, IMarketContextProvider marketContext,
+        IProgress<double>? progress, CancellationToken ct)
+    {
+        PrepareFunding(candles, funding);
+        if (candles.Gaps.Count > 0)
+        {
+            _notices.Add(string.Create(German,
+                $"Datenlücken: {candles.Gaps.Sum(g => g.MissingCandles)} Kerzen fehlen in {candles.Gaps.Count} Lücken – dort wurde nicht simuliert."));
+        }
+
+        var info = new BacktestRunInfo(_engine.Version,
+            DataFingerprint.Compute(candles, _fundingMode == FundingMode.Historical ? _funding : null),
+            candles.FirstOpenTime ?? default, candles.Count > 0 ? candles.LastOpenTime!.Value + candles.Interval : default,
+            candles.Count, _settings, _rules);
+
+        if (candles.Count == 0)
+        {
+            _notices.Add("Keine Kursdaten im Zeitraum.");
+            return BuildResult(info, candles, processed: 0, end: default, lastPrice: 0);
+        }
+
+        _start = candles.OpenTime(0);
+        var interval = candles.Interval;
+        var third = interval / 3;
+        var open0 = candles.Open(0);
+        Dispatch(new BotStarted(_start, open0), open0);
+        Track(_start, open0);
+
+        var previousClose = open0;
+        var processed = 0;
+        var end = _start;
+        for (var i = 0; i < candles.Count && !Finished; i++)
+        {
+            if (i % ProgressInterval == 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                progress?.Report((double)i / candles.Count);
+            }
+
+            var openTime = candles.OpenTime(i);
+            var open = candles.Open(i);
+            var close = candles.Close(i);
+            _venue.BeginCandle(open);
+            _positionDuringCandle = _venue.Position != 0;
+
+            if (i > 0 && open != previousClose)
+            {
+                RunSegment(previousClose, open, openTime, gap: true);
+            }
+
+            ApplyDueFunding(openTime, open);
+
+            var path = IntrabarPath.Create(open, candles.High(i), candles.Low(i), close, _settings.IntrabarModel, _venue.PositionSign);
+            var closeTime = openTime + interval;
+            RunSegment(open, path.First, openTime + third, gap: false);
+            RunSegment(path.First, path.Second, openTime + third + third, gap: false);
+            RunSegment(path.Second, close, closeTime, gap: false);
+
+            if (_venue.CandleWasAmbiguous)
+            {
+                AmbiguousCandles++;
+            }
+
+            if (_positionDuringCandle)
+            {
+                CandlesInMarket++;
+            }
+
+            Dispatch(new CandleClosed(closeTime, candles[i], marketContext.GetContext(closeTime)), close);
+            previousClose = close;
+            end = closeTime;
+            processed++;
+        }
+
+        progress?.Report(1);
+        return BuildResult(info, candles, processed, end, previousClose);
+    }
+
+    private int AmbiguousCandles { get; set; }
+
+    private int CandlesInMarket { get; set; }
+
+    // ================================================================================== event loop
+
+    /// <summary>Feeds an event into the engine and lets the venue execute the resulting commands - repeatedly, until
+    /// no new events arise (an order placed at a marketable price fills right away, its fill is the next event).</summary>
+    private void Dispatch(BotEvent evt, decimal price)
+    {
+        _queue.Enqueue(evt);
+        var steps = 0;
+        while (_queue.TryDequeue(out var current))
+        {
+            if (++steps > MaxCascade)
+            {
+                throw new InvalidOperationException($"Backtest aborted: more than {MaxCascade} events at {current.Time:o} - the engine does not settle.");
+            }
+
+            var (state, commands) = _engine.Handle(_state, current);
+            _state = state;
+            foreach (var command in commands)
+            {
+                switch (command)
+                {
+                    case StatusChanged status:
+                        _status = status.Status;
+                        _stopReason = status.Reason;
+                        _statusMessage = status.Message;
+                        break;
+                    case CycleClosed cycle:
+                        _cycles.Add(cycle.Summary);
+                        break;
+                    case Journal or ScheduleTimer:
+                        break;
+                    default:
+                        _venueEvents.Clear();
+                        _venue.Apply(command, current.Time, price, _venueEvents);
+                        foreach (var venueEvent in _venueEvents)
+                        {
+                            _queue.Enqueue(venueEvent);
+                        }
+
+                        break;
+                }
+            }
+        }
+    }
+
+    /// <summary>Walks one straight price move: executes every trigger reached, in path order (new orders become
+    /// reachable from the fill price on), then reports the segment end to the engine.</summary>
+    private void RunSegment(decimal from, decimal to, DateTime time, bool gap)
+    {
+        var current = from;
+        var triggers = 0;
+        while (_venue.TryFindTrigger(current, to, out var trigger))
+        {
+            if (++triggers > MaxCascade)
+            {
+                throw new InvalidOperationException($"Backtest aborted: more than {MaxCascade} triggers in one price segment at {time:o}.");
+            }
+
+            current = trigger.Price;
+            _executionEvents.Clear();
+            _venue.Execute(trigger, time, gap, to, _executionEvents);
+            foreach (var evt in _executionEvents.ToArray())
+            {
+                Dispatch(evt, current);
+            }
+
+            Track(time, current);
+        }
+
+        Dispatch(new PriceObserved(time, to), to);
+        Track(time, to);
+    }
+
+    private void Track(DateTime time, decimal price)
+    {
+        _equity.Add(time, _capital + _venue.RealizedGross - _venue.Fees + _venue.Funding + _venue.Unrealized(price));
+        if (_venue.Position == 0)
+        {
+            return;
+        }
+
+        _positionDuringCandle = true;
+        if (_venue.PositionMargin > _maxBoundMargin)
+        {
+            _maxBoundMargin = _venue.PositionMargin;
+        }
+
+        if (_venue.LiquidationPrice is { } liquidation && price > 0)
+        {
+            var distance = Math.Abs(price - liquidation) / price * 100;
+            if (_minLiquidationDistancePct == null || distance < _minLiquidationDistancePct)
+            {
+                _minLiquidationDistancePct = distance;
+            }
+        }
+    }
+
+    // ================================================================================== funding
+
+    private void PrepareFunding(CandleSeries candles, IReadOnlyList<FundingPoint>? funding)
+    {
+        _fundingMode = _settings.FundingMode;
+        if (_fundingMode == FundingMode.Historical && funding is not { Count: > 0 })
+        {
+            _fundingMode = FundingMode.Off;
+            _notices.Add("Funding nicht verfügbar – ohne Funding simuliert.");
+        }
+
+        _funding = funding ?? [];
+        if (candles.Count > 0)
+        {
+            var start = candles.OpenTime(0);
+            var next = CoverageCalculator.Floor(start, ConstantFundingInterval);
+            _nextConstantFunding = next < start ? next + ConstantFundingInterval : next;
+            while (_fundingIndex < _funding.Count && _funding[_fundingIndex].Time < start)
+            {
+                _fundingIndex++;
+            }
+        }
+    }
+
+    private void ApplyDueFunding(DateTime openTime, decimal markPrice)
+    {
+        switch (_fundingMode)
+        {
+            case FundingMode.Historical:
+                while (_fundingIndex < _funding.Count && _funding[_fundingIndex].Time <= openTime)
+                {
+                    SettleFunding(openTime, _funding[_fundingIndex++].Rate, markPrice);
+                }
+
+                break;
+            case FundingMode.Constant:
+                while (_nextConstantFunding <= openTime)
+                {
+                    SettleFunding(openTime, _settings.ConstantFundingRate, markPrice);
+                    _nextConstantFunding += ConstantFundingInterval;
+                }
+
+                break;
+        }
+    }
+
+    private void SettleFunding(DateTime time, decimal rate, decimal markPrice)
+    {
+        _executionEvents.Clear();
+        _venue.ApplyFunding(time, rate, markPrice, _executionEvents);
+        foreach (var evt in _executionEvents.ToArray())
+        {
+            Dispatch(evt, markPrice);
+        }
+    }
+
+    // ================================================================================== result
+
+    private BacktestResult BuildResult(BacktestRunInfo info, CandleSeries candles, int processed, DateTime end, decimal lastPrice)
+    {
+        var unrealized = _venue.Unrealized(lastPrice);
+        var finalEquity = _capital + _venue.RealizedGross - _venue.Fees + _venue.Funding + unrealized;
+        var netProfit = finalEquity - _capital;
+        var netProfitPct = _capital > 0 ? netProfit / _capital * 100 : 0;
+        var days = processed > 0 ? (end - _start).TotalDays : 0;
+
+        var won = _cycles.Count(c => c.NetPnl > 0);
+        var gains = _cycles.Where(c => c.NetPnl > 0).Sum(c => c.NetPnl);
+        var losses = _cycles.Where(c => c.NetPnl < 0).Sum(c => c.NetPnl);
+        var durations = _cycles.Select(c => c.ClosedAt - c.StartedAt).ToList();
+        var maxDepth = _cycles.Count == 0 ? 0 : _cycles.Max(c => c.AveragingOrdersFilled);
+        var histogram = new int[maxDepth + 1];
+        foreach (var cycle in _cycles)
+        {
+            histogram[cycle.AveragingOrdersFilled]++;
+        }
+
+        if (_status == BotStatus.Error && _statusMessage != null)
+        {
+            _notices.Add($"Bot-Fehler: {_statusMessage}");
+        }
+
+        var metrics = new BacktestMetrics
+        {
+            From = _start,
+            To = processed > 0 ? end : _start,
+            Candles = processed,
+            MissingCandles = candles.Gaps.Sum(g => g.MissingCandles),
+            InitialCapital = _capital,
+            FinalEquity = finalEquity,
+            NetProfit = netProfit,
+            NetProfitPct = netProfitPct,
+            AnnualizedPct = days >= 7 && 1 + netProfitPct / 100 > 0
+                ? (decimal)(Math.Pow((double)(1 + netProfitPct / 100), 365.0 / days) - 1) * 100
+                : null,
+            RealizedGross = _venue.RealizedGross,
+            Fees = _venue.Fees,
+            Funding = _venue.Funding,
+            Cycles = _cycles.Count,
+            CyclesWon = won,
+            WinRatePct = _cycles.Count > 0 ? (decimal)won / _cycles.Count * 100 : 0,
+            AverageCycleDuration = durations.Count > 0 ? TimeSpan.FromTicks((long)durations.Average(d => d.Ticks)) : TimeSpan.Zero,
+            MaxCycleDuration = durations.Count > 0 ? durations.Max() : TimeSpan.Zero,
+            ProfitFactor = losses < 0 ? gains / -losses : null,
+            MaxDrawdownPct = _equity.MaxDrawdownPct,
+            MaxDrawdownUsdt = _equity.MaxDrawdownUsdt,
+            MaxAveragingDepth = maxDepth,
+            AveragingDepthHistogram = histogram,
+            TimeInMarketPct = processed > 0 ? (decimal)CandlesInMarket / processed * 100 : 0,
+            MaxBoundMargin = _maxBoundMargin,
+            MinLiquidationDistancePct = _minLiquidationDistancePct,
+            Liquidated = _venue.Liquidated,
+            AmbiguousCandles = AmbiguousCandles,
+            EndReason = _status == BotStatus.Stopped ? BacktestEndReason.BotStopped
+                : _status == BotStatus.Error ? BacktestEndReason.Error
+                : BacktestEndReason.EndOfData,
+            StopReason = _status is BotStatus.Stopped or BotStatus.Error ? _stopReason : null,
+            OpenPositionQuantity = _venue.Position,
+            OpenPositionAveragePrice = _venue.EntryPrice,
+            OpenPositionUnrealized = unrealized
+        };
+
+        if (metrics.AmbiguousCandles > 0)
+        {
+            _notices.Add(string.Create(German,
+                $"{metrics.AmbiguousCandles} Kerzen mit Füllungen ober- und unterhalb des Eröffnungskurses – ihr Ergebnis hängt vom Intrabar-Modell ab."));
+        }
+
+        return new BacktestResult(info, metrics, _cycles.ToList(), _venue.Fills.ToList(), _equity.Complete().ToList(), _notices.ToList());
+    }
+}

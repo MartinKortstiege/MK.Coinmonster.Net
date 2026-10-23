@@ -60,9 +60,9 @@ CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences
   Market/       MarketContext.cs (+ IMarketContextProvider, NullMarketContextProvider)
                 IPerpMarketDataSource.cs (+ PerpSymbolInfo, FundingPoint, DataLoadProgress, MarketDataException)
                 CoverageCalculator.cs (+ TimeRange) · PerpSymbolResolver.cs
-  Backtesting/  BacktestRunner.cs · SimulatedVenue.cs · IntrabarPath.cs · FeeModel.cs · FundingModel.cs
-                BacktestSettings.cs · BacktestResult.cs · BacktestMetrics.cs · EquityCurve.cs · DataFingerprint.cs
-                IBacktestScorer.cs · DefaultBacktestScorer.cs
+  Backtesting/  BacktestRunner.cs (+ intern BacktestSimulation) · SimulatedVenue.cs (Gebühren, Funding, Liquidation) · IntrabarPath.cs
+                BacktestSettings.cs · BacktestResult.cs (+ BacktestMetrics, BacktestFill, EquityPoint, BacktestRunInfo)
+                EquityTracker.cs · DataFingerprint.cs · IBacktestScorer.cs (+ DefaultBacktestScorer)
   Parameters/   ParameterDescriptor.cs · DcaParameterCatalog.cs
 CryptoManager.Net.Bots.Tests/                   NUnit 4 (wie CryptoManager.Net.Charts.Tests)
 ```
@@ -434,13 +434,20 @@ für jede 1m-Kerze c:
   Equity-Punkt erfassen (für die Anzeige verdichtet: je Stunde Close/Min/Max)
 ```
 
-**Fill-Regeln des `SimulatedVenue`:**
-- Limit füllt zum Limitpreis als Maker.
-- Gap: Eröffnet die Kerze bereits jenseits des Limits, füllt die Order zum Open.
-- Markt- und Stop-Orders füllen zum Pfadpreis ± Slippage als Taker.
-- Eine marktfähige Limit-Order beim Platzieren füllt sofort als Taker.
-- Liquidation wird an jedem Pfadpunkt nach §5.5 geprüft.
-- Füllungen sind im Backtest immer vollständig (dokumentierte Vereinfachung).
+**Fill-Regeln des `SimulatedVenue`** (umgesetzt in P4):
+- Eine ruhende Limit-Order füllt zu IHREM Limitpreis als Maker, sobald der Pfad sie erreicht – **auch bei einem Kurssprung** (Gap). Geändert gegenüber dem ersten Entwurf („Gap → Fill zum Open“): Eine ruhende Order wird im Orderbuch zu ihrem eigenen Preis gematcht, ein Fill zum besseren Open wäre zu optimistisch.
+- Eine beim Platzieren marktfähige Limit-Order (Kauf über / Verkauf unter dem aktuellen Preis) füllt sofort zum aktuellen Preis als Taker. Eine Limit-Order genau zum aktuellen Preis ruht.
+- Markt-Orders und Closes füllen zum Pfadpreis mit nachteiliger Slippage als Taker.
+- Native Stops (SL, Markt-TP) lösen bei ihrem Preis aus und füllen dort mit Slippage als Taker; bei einem **Gap** zum ersten Preis nach dem Sprung (Ende des Gap-Segments).
+- Liquidation löst am geschätzten Liquidationspreis (§5.5) aus und schließt zum **Bankrottpreis**: Bei Isolated ist die ganze Positionsmarge verloren, bei Cross das ganze Kontoguthaben.
+- Füllungen sind immer vollständig (dokumentierte Vereinfachung). Reduce-only-Orders werden auf die Position begrenzt und bei flacher Position storniert (wie bei Bybit).
+- Gleicher Preis: Liquidation vor SL vor TP-Stop vor Limit-Orders.
+
+**Ablaufdetails:**
+- Ein Kurssprung zwischen dem Close einer Kerze und dem Open der nächsten wird als eigenes Gap-Segment simuliert.
+- Die drei Pfadsegmente einer 1m-Kerze enden nach 20 s, 40 s und 60 s; das sind die Ereigniszeiten für Engine und Timer.
+- Funding wird zur Kerze abgerechnet, deren Open-Zeit den Termin erreicht, mit deren Open als Mark-Preis. Der Modus `Constant` rechnet um 00/08/16 UTC ab; ohne historische Daten wird ohne Funding simuliert, mit Hinweis.
+- Hält der Bot an (Stopped, oder Error ohne Position), endet der Lauf vorzeitig.
 
 **Mehrdeutige Kerze:** In derselben Kerze gibt es Fills sowohl oberhalb als auch unterhalb des Opens. Solche Kerzen werden gezählt und ausgewiesen.
 
@@ -455,7 +462,7 @@ für jede 1m-Kerze c:
 **Performance:**
 - `CandleSeries` als Arrays, ohne LINQ im Hot-Path.
 - Keine Allokation je Pfadpunkt außer bei Fills.
-- Ziel: 30 Tage < 0.5 s, 365 Tage < 5 s. Ein Benchmark-Test misst das (als `[Explicit]` markiert).
+- Ziel: 30 Tage < 0.5 s, 365 Tage < 5 s. Ein Benchmark-Test misst das (als `[Explicit]` markiert). **Gemessen 2026-10-23 (Release, synthetische Daten): 30 Tage 221 ms, 365 Tage 1 352 ms.**
 - `CandleSeries` ist unveränderlich und thread-safe lesbar. Stufe 3 lässt viele Läufe parallel auf **einer** geladenen Serie laufen.
 
 ### 7.3 Chart-Erweiterung (`CryptoManager.Net.Charts`)
