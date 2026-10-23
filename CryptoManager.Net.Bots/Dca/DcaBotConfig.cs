@@ -1,0 +1,236 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CryptoManager.Net.Bots.Core;
+
+namespace CryptoManager.Net.Bots.Dca;
+
+/// <summary>
+/// The complete, immutable configuration of one DCA futures bot - exactly the schema in ARCHITEKTUR §4.1. The same
+/// JSON travels from CoinMonsterMaui.Net (backtest) to the server (live bot) and later to the optimizer, so it is
+/// versioned (<see cref="SchemaVersion"/>) and hashed over its canonical form (<see cref="DcaConfigSchema"/>).
+/// </summary>
+/// <remarks>
+/// Property declaration order IS the canonical JSON property order - don't reorder properties casually, it changes
+/// every config hash. Defaults of every property are the documented defaults (decided 2026-10-23, ARCHITEKTUR
+/// §12.1) and must stay in sync with <see cref="Parameters.DcaParameterCatalog"/> (a test enforces this).
+/// </remarks>
+public sealed record DcaBotConfig
+{
+    public int SchemaVersion { get; init; } = DcaConfigSchema.CurrentVersion;
+
+    public required string Exchange { get; init; }
+
+    /// <summary>The exchange's PERPETUAL symbol (e.g. "BTCUSDT"), not the watchlist's spot id "Bybit-BTC-USDT".</summary>
+    public required string Symbol { get; init; }
+
+    public required TradeDirection Direction { get; init; }
+
+    public required decimal Leverage { get; init; }
+
+    public required MarginMode MarginMode { get; init; }
+
+    public StartCondition StartCondition { get; init; } = new();
+
+    public required BaseOrderSettings BaseOrder { get; init; }
+
+    public required AveragingSettings Averaging { get; init; }
+
+    public required TakeProfitSettings TakeProfit { get; init; }
+
+    public required StopLossSettings StopLoss { get; init; }
+
+    public required RiskSettings Risk { get; init; }
+
+    public int CycleCooldownSeconds { get; init; }
+
+    /// <summary>Stage 3 extension point (market phase / volume strategy / AI gates). Always empty in stage 1 - any
+    /// entry is rejected by validation rule V01 instead of being silently ignored.</summary>
+    public IReadOnlyList<EntryGateDefinition> EntryGates { get; init; } = [];
+
+    /// <summary>"Anfängliche Marge" - derived, never stored: base order margin + total averaging margin.</summary>
+    [JsonIgnore]
+    public decimal InitialMargin => BaseOrder.Margin + Averaging.Margin;
+
+    /// <summary>The documented default configuration (Bitsgap-style "DCA-Futures Bot erstellen" initial state).</summary>
+    public static DcaBotConfig CreateDefault(string exchange, string symbol, TradeDirection direction = TradeDirection.Long) => new()
+    {
+        Exchange = exchange,
+        Symbol = symbol,
+        Direction = direction,
+        Leverage = 10m,
+        MarginMode = MarginMode.Cross,
+        BaseOrder = new BaseOrderSettings(),
+        Averaging = new AveragingSettings(),
+        TakeProfit = new TakeProfitSettings(),
+        StopLoss = new StopLossSettings(),
+        Risk = new RiskSettings()
+    };
+}
+
+public enum StartConditionKind
+{
+    /// <summary>"Sofort" - the only start condition in stages 1/2. Signal-based starts come with stage 3 via
+    /// <see cref="DcaBotConfig.EntryGates"/>.</summary>
+    Immediate
+}
+
+public enum DcaOrderType
+{
+    Limit,
+    Market
+}
+
+public enum TakeProfitMode
+{
+    Regular,
+    Trailing
+}
+
+public enum TakeProfitReference
+{
+    AveragePrice,
+    BaseOrderPrice
+}
+
+public enum StopLossMode
+{
+    Regular,
+    Trailing
+}
+
+public enum StopLossReference
+{
+    /// <summary>Bitsgap's "maximal gewichteter Durchschnittspreis": the average price as if ALL averaging orders
+    /// were filled - fixed from the cycle's anchor on, so the stop doesn't move while averaging.</summary>
+    MaxWeightedAverage,
+
+    /// <summary>The current average price - the stop moves with every averaging fill.</summary>
+    AveragePrice
+}
+
+public enum AfterStopLossAction
+{
+    StopBot,
+    NewCycle
+}
+
+public enum ThresholdUnit
+{
+    PercentOfMargin,
+    Usdt
+}
+
+public sealed record StartCondition
+{
+    public StartConditionKind Kind { get; init; } = StartConditionKind.Immediate;
+}
+
+public sealed record BaseOrderSettings
+{
+    /// <summary>"Betrag Basisorder, USDT" - margin, i.e. WITHOUT leverage.</summary>
+    public decimal Margin { get; init; } = 25m;
+
+    public DcaOrderType OrderType { get; init; } = DcaOrderType.Limit;
+
+    /// <summary>A limit base order not (fully) filled after this many seconds is cancelled and re-priced.</summary>
+    public int LimitTimeoutSec { get; init; } = 120;
+
+    /// <summary>After this many re-prices the base order is placed as a market order.</summary>
+    public int MaxReprices { get; init; } = 3;
+}
+
+public sealed record AveragingSettings
+{
+    /// <summary>"Betrag mittelwertb. Orders, USDT" - total margin of ALL averaging orders, WITHOUT leverage.</summary>
+    public decimal Margin { get; init; } = 75m;
+
+    public int Count { get; init; } = 5;
+
+    /// <summary>Distance of the 1st averaging order from the anchor, in percent.</summary>
+    public decimal StepPct { get; init; } = 1.5m;
+
+    public decimal StepMultiplier { get; init; } = 1m;
+
+    public decimal AmountMultiplier { get; init; } = 1m;
+
+    /// <summary>"Limit aktiver Orders" - only the next N unfilled averaging orders rest on the exchange.</summary>
+    public int MaxActive { get; init; } = 5;
+}
+
+public sealed record TakeProfitSettings
+{
+    public TakeProfitMode Mode { get; init; } = TakeProfitMode.Regular;
+
+    public decimal Pct { get; init; } = 1.0m;
+
+    public TakeProfitReference Reference { get; init; } = TakeProfitReference.AveragePrice;
+
+    public DcaOrderType OrderType { get; init; } = DcaOrderType.Limit;
+
+    /// <summary>Only used (and then required) in <see cref="TakeProfitMode.Trailing"/>.</summary>
+    public decimal? TrailingActivationPct { get; init; }
+
+    /// <summary>Only used (and then required) in <see cref="TakeProfitMode.Trailing"/>; must be below the
+    /// activation.</summary>
+    public decimal? TrailingDeviationPct { get; init; }
+}
+
+public sealed record StopLossSettings
+{
+    public bool Enabled { get; init; }
+
+    public StopLossMode Mode { get; init; } = StopLossMode.Regular;
+
+    public decimal Pct { get; init; } = 5m;
+
+    public StopLossReference Reference { get; init; } = StopLossReference.MaxWeightedAverage;
+
+    public AfterStopLossAction AfterHit { get; init; } = AfterStopLossAction.StopBot;
+}
+
+public sealed record RiskSettings
+{
+    public PumpDumpSettings PumpDump { get; init; } = new();
+
+    public ThresholdSetting? TotalProfitTarget { get; init; }
+
+    public ThresholdSetting? MaxTotalLoss { get; init; }
+
+    public decimal? MaxPrice { get; init; }
+
+    public decimal? MinPrice { get; init; }
+
+    public bool ReinvestProfit { get; init; }
+}
+
+/// <summary>"Schutz vor Pump/Dump" - blocks the START of a new cycle after an abnormal move. The thresholds are
+/// this project's own definition (Bitsgap does not document any), decided 2026-10-23.</summary>
+public sealed record PumpDumpSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    public int WindowMinutes { get; init; } = 15;
+
+    public decimal ThresholdPct { get; init; } = 3m;
+
+    public int CooldownMinutes { get; init; } = 30;
+}
+
+public sealed record ThresholdSetting
+{
+    public decimal Value { get; init; }
+
+    public ThresholdUnit Unit { get; init; } = ThresholdUnit.PercentOfMargin;
+}
+
+/// <summary>
+/// Stage 3 placeholder: a named gate plus free-form settings (kept as raw JSON so a newer gate's parameters
+/// round-trip unchanged). Stage 1 knows no gate kinds at all - see <see cref="DcaBotConfig.EntryGates"/>.
+/// </summary>
+public sealed record EntryGateDefinition
+{
+    public required string Kind { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Settings { get; init; }
+}

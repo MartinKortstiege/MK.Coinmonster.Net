@@ -6,4 +6,6 @@
   <Project Path="CryptoManager.Net.Trading.Abstractions/CryptoManager.Net.Trading.Abstractions.csproj" />
   <Project Path="CryptoManager.Net.Trading/CryptoManager.Net.Trading.csproj" />
   <Project Path="CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj" />
+  <Project Path="CryptoManager.Net.Bots/CryptoManager.Net.Bots.csproj" />
+  <Project Path="CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj" />
 </Solution>

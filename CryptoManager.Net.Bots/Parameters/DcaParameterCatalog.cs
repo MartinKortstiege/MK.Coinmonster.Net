@@ -1,0 +1,126 @@
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Dca;
+
+namespace CryptoManager.Net.Bots.Parameters;
+
+/// <summary>
+/// <see cref="ParameterDescriptor"/> for every numeric, enum and boolean field of <see cref="DcaBotConfig"/>
+/// (identity strings like exchange/symbol and the stage-3 entry gates excluded). Defaults match
+/// <see cref="DcaBotConfig.CreateDefault"/> and field classes match <see cref="DcaConfigSchema.GetFieldClass"/> -
+/// both enforced by tests.
+/// </summary>
+public static class DcaParameterCatalog
+{
+    private const decimal MaxMargin = 10_000_000m;
+    private const decimal MaxPrice = 100_000_000m;
+
+    public static IReadOnlyList<ParameterDescriptor> All { get; } =
+    [
+        Enum<TradeDirection>("direction", "Strategie", TradeDirection.Long, FieldClass.Identity, optimizable: false,
+            "Long profitiert von steigenden Kursen (Nachkäufe unter dem Einstieg), Short von fallenden (Nachverkäufe darüber)."),
+        Number("leverage", "Hebel", "x", 1m, 125m, 0.01m, 10m, FieldClass.Ladder, optimizable: true,
+            "Hebel auf die Marge: Positionswert = Marge × Hebel. Höherer Hebel bringt den Liquidationspreis näher."),
+        Enum<MarginMode>("marginMode", "Margin-Modus", MarginMode.Cross, FieldClass.Ladder, optimizable: false,
+            "Cross: das Kontoguthaben stützt die Position. Isolated: nur die Marge der gefüllten Orders."),
+        Enum<StartConditionKind>("startCondition.kind", "Basisorder platzieren", StartConditionKind.Immediate, FieldClass.Ladder, optimizable: false,
+            "Wann ein neuer Zyklus startet. In Stufe 1 und 2 immer sofort (sobald die Schutzregeln es erlauben)."),
+
+        Number("baseOrder.margin", "Betrag Basisorder", "USDT", 1m, MaxMargin, 0.01m, 25m, FieldClass.Ladder, optimizable: true,
+            "Marge (ohne Hebel) der ersten Order eines Zyklus."),
+        Enum<DcaOrderType>("baseOrder.orderType", "Basisorder Limit/Markt", DcaOrderType.Limit, FieldClass.Ladder, optimizable: false,
+            "Limit platziert zum aktuellen Preis (Maker-Gebühr), Markt füllt sofort (Taker-Gebühr, evtl. Slippage)."),
+        Integer("baseOrder.limitTimeoutSec", "Limit-Timeout Basisorder", "s", 10, 3600, 120, FieldClass.Ladder, optimizable: false,
+            "Wird die Limit-Basisorder in dieser Zeit nicht gefüllt, wird sie zum aktuellen Preis neu platziert."),
+        Integer("baseOrder.maxReprices", "Max. Neubepreisungen", null, 0, 10, 3, FieldClass.Ladder, optimizable: false,
+            "Nach so vielen erfolglosen Neubepreisungen wird die Basisorder als Markt-Order platziert."),
+
+        Number("averaging.margin", "Betrag mittelwertb. Orders", "USDT", 0m, MaxMargin, 0.01m, 75m, FieldClass.Ladder, optimizable: true,
+            "Gesamte Marge (ohne Hebel) aller mittelwertbildenden Orders zusammen."),
+        Integer("averaging.count", "Menge mittelwertb. Orders", null, 0, 50, 5, FieldClass.Ladder, optimizable: true,
+            "Anzahl der Nachkauf- (Long) bzw. Nachverkauf-Orders (Short) eines Zyklus."),
+        Number("averaging.stepPct", "Schritt", "%", 0.01m, 50m, 0.01m, 1.5m, FieldClass.Ladder, optimizable: true,
+            "Abstand der ersten mittelwertbildenden Order vom Basispreis."),
+        Number("averaging.stepMultiplier", "Schritt-Multiplikator", null, 1m, 3m, 0.01m, 1m, FieldClass.Ladder, optimizable: true,
+            "Jeder weitere Abstand wird mit diesem Faktor multipliziert – die Leiter wird nach unten (Long) weiter."),
+        Number("averaging.amountMultiplier", "Betrags-Multiplikator", null, 1m, 3m, 0.01m, 1m, FieldClass.Ladder, optimizable: true,
+            "Jede weitere Order-Marge wird mit diesem Faktor multipliziert. Über 2 steigt das Risiko stark (Martingale)."),
+        Integer("averaging.maxActive", "Limit aktiver Orders", null, 1, 50, 5, FieldClass.Ladder, optimizable: true,
+            "Nur so viele der nächsten mittelwertbildenden Orders liegen gleichzeitig an der Börse; die Marge der übrigen bleibt frei."),
+
+        Enum<TakeProfitMode>("takeProfit.mode", "Take Profit Regulär/Trailing", TakeProfitMode.Regular, FieldClass.Risk, optimizable: false,
+            "Regulär schließt beim Zielpreis, Trailing folgt dem Kurs nach Erreichen des Auslösers und schließt beim Rücklauf."),
+        Number("takeProfit.pct", "Preisänderung (Take Profit)", "%", 0.01m, 100m, 0.01m, 1m, FieldClass.Risk, optimizable: true,
+            "Gewinnziel in Prozent vom Bezugspreis; muss die Gebühren für Ein- und Ausstieg decken."),
+        Enum<TakeProfitReference>("takeProfit.reference", "Prozent von", TakeProfitReference.AveragePrice, FieldClass.Risk, optimizable: false,
+            "Bezugspreis des Take Profits: Durchschnittspreis der Position oder Preis der Basisorder."),
+        Enum<DcaOrderType>("takeProfit.orderType", "Take Profit Limit/Markt", DcaOrderType.Limit, FieldClass.Risk, optimizable: false,
+            "Limit liegt als Order an der Börse (Maker-Gebühr), Markt wird beim Erreichen ausgeführt (Taker-Gebühr)."),
+        Number("takeProfit.trailingActivationPct", "Auslöser Trailing", "%", 0.01m, 100m, 0.01m, 1m, FieldClass.Risk, optimizable: true,
+            "Ab dieser Preisänderung vom Bezugspreis wird der Trailing Take Profit aktiv.", optional: true),
+        Number("takeProfit.trailingDeviationPct", "Preisabweichung Trailing", "%", 0.01m, 50m, 0.01m, 0.3m, FieldClass.Risk, optimizable: true,
+            "Läuft der Kurs vom besten Preis um diesen Wert zurück, wird die Position geschlossen. Muss kleiner als der Auslöser sein.", optional: true),
+
+        Bool("stopLoss.enabled", "Stop Loss", false, FieldClass.Risk,
+            "Schließt die Position mit Verlust, wenn sich der Kurs zu weit gegen sie bewegt."),
+        Enum<StopLossMode>("stopLoss.mode", "Stop Loss Regulär/Trailing", StopLossMode.Regular, FieldClass.Risk, optimizable: false,
+            "Trailing zieht den Stop Loss in Gewinnrichtung nach (nie zurück) und storniert Orders dahinter."),
+        Number("stopLoss.pct", "Preisänderung (Stop Loss)", "%", 0.01m, 100m, 0.01m, 5m, FieldClass.Risk, optimizable: true,
+            "Abstand des Stop Loss vom Bezugspreis; muss vor dem Liquidationspreis liegen."),
+        Enum<StopLossReference>("stopLoss.reference", "Stop Loss Prozent von", StopLossReference.MaxWeightedAverage, FieldClass.Risk, optimizable: false,
+            "Max. gewichteter Durchschnitt (fix ab Zyklusstart, als wären alle Orders gefüllt) oder aktueller Durchschnittspreis."),
+        Enum<AfterStopLossAction>("stopLoss.afterHit", "Nach Stop Loss", AfterStopLossAction.StopBot, FieldClass.Risk, optimizable: false,
+            "Nach einem ausgelösten Stop Loss den Bot stoppen oder einen neuen Zyklus starten."),
+
+        Bool("risk.pumpDump.enabled", "Schutz vor Pump/Dump", true, FieldClass.Risk,
+            "Startet keinen neuen Zyklus direkt nach einer ungewöhnlich starken Kursbewegung."),
+        Integer("risk.pumpDump.windowMinutes", "Pump/Dump-Zeitfenster", "min", 1, 1440, 15, FieldClass.Risk, optimizable: true,
+            "Zeitraum, über den die Kursbewegung für den Pump/Dump-Schutz gemessen wird."),
+        Number("risk.pumpDump.thresholdPct", "Pump/Dump-Schwelle", "%", 0.1m, 50m, 0.1m, 3m, FieldClass.Risk, optimizable: true,
+            "Bewegt sich der Kurs im Zeitfenster um mindestens diesen Wert, wird der Zyklusstart gesperrt."),
+        Integer("risk.pumpDump.cooldownMinutes", "Pump/Dump-Sperrzeit", "min", 0, 1440, 30, FieldClass.Risk, optimizable: true,
+            "So lange bleibt der Zyklusstart nach einer erkannten Pump/Dump-Bewegung gesperrt."),
+        Number("risk.totalProfitTarget.value", "Ziel Gesamtgewinn", null, 0.01m, MaxMargin, 0.01m, 20m, FieldClass.Risk, optimizable: false,
+            "Erreicht der Gesamtgewinn (realisiert + unrealisiert) diesen Wert, wird die Position geschlossen und der Bot gestoppt.", optional: true),
+        Enum<ThresholdUnit>("risk.totalProfitTarget.unit", "Ziel Gesamtgewinn Einheit", ThresholdUnit.PercentOfMargin, FieldClass.Risk, optimizable: false,
+            "Gesamtgewinn-Ziel in Prozent der anfänglichen Marge oder in USDT.", optional: true),
+        Number("risk.maxTotalLoss.value", "Erlaubter max. Verlust", null, 0.01m, MaxMargin, 0.01m, 20m, FieldClass.Risk, optimizable: false,
+            "Erreicht der Gesamtverlust diesen Wert, wird die Position geschlossen und der Bot gestoppt.", optional: true),
+        Enum<ThresholdUnit>("risk.maxTotalLoss.unit", "Max. Verlust Einheit", ThresholdUnit.PercentOfMargin, FieldClass.Risk, optimizable: false,
+            "Maximaler Verlust in Prozent der anfänglichen Marge oder in USDT.", optional: true),
+        Number("risk.maxPrice", "Max. Preis", "USDT", 0.00000001m, MaxPrice, null, null, FieldClass.Risk, optimizable: false,
+            "Über diesem Preis startet kein neuer Zyklus; Orders darüber werden nicht platziert.", optional: true),
+        Number("risk.minPrice", "Min. Preis", "USDT", 0.00000001m, MaxPrice, null, null, FieldClass.Risk, optimizable: false,
+            "Unter diesem Preis startet kein neuer Zyklus; Orders darunter werden nicht platziert.", optional: true),
+        Bool("risk.reinvestProfit", "Gewinn reinvestieren", false, FieldClass.Risk,
+            "Vergrößert die Order-Margen neuer Zyklen um den bisher realisierten Gewinn."),
+
+        Integer("cycleCooldownSeconds", "Wartezeit zwischen Zyklen", "s", 0, 86400, 0, FieldClass.Ladder, optimizable: true,
+            "Pause nach dem Abschluss eines Zyklus, bevor der nächste startet.")
+    ];
+
+    private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.ToDictionary(d => d.Path, StringComparer.Ordinal);
+
+    public static ParameterDescriptor? Find(string path) => ByPath.GetValueOrDefault(path);
+
+    public static ParameterDescriptor Get(string path)
+        => Find(path) ?? throw new ArgumentException($"No parameter descriptor for path '{path}'.", nameof(path));
+
+    private static ParameterDescriptor Number(string path, string name, string? unit, decimal min, decimal max, decimal? step,
+        decimal? defaultValue, FieldClass fieldClass, bool optimizable, string info, bool optional = false)
+        => new(path, name, ParameterKind.Decimal, unit, min, max, step, defaultValue, fieldClass, optimizable, info) { IsOptional = optional };
+
+    private static ParameterDescriptor Integer(string path, string name, string? unit, int min, int max, int defaultValue,
+        FieldClass fieldClass, bool optimizable, string info)
+        => new(path, name, ParameterKind.Integer, unit, min, max, 1m, (decimal)defaultValue, fieldClass, optimizable, info);
+
+    private static ParameterDescriptor Enum<TEnum>(string path, string name, TEnum defaultValue, FieldClass fieldClass, bool optimizable,
+        string info, bool optional = false) where TEnum : struct, System.Enum
+        => new(path, name, ParameterKind.Enum, null, null, null, null, defaultValue, fieldClass, optimizable, info)
+        {
+            IsOptional = optional,
+            EnumType = typeof(TEnum)
+        };
+
+    private static ParameterDescriptor Bool(string path, string name, bool defaultValue, FieldClass fieldClass, string info)
+        => new(path, name, ParameterKind.Boolean, null, null, null, null, defaultValue, fieldClass, Optimizable: false, info);
+}

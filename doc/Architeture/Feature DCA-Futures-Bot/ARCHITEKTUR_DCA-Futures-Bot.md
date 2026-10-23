@@ -49,9 +49,11 @@
 ```
 CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences, keine ProjectReferences
   Core/         Candle.cs (readonly record struct) · CandleSeries.cs (unveränderlich, Arrays, thread-safe lesbar)
-                SymbolTradingRules.cs · BotEvent.cs · BotCommand.cs · OrderRef.cs · IBotEngine.cs
+                SymbolTradingRules.cs · TradeDirection.cs (+ MarginMode) · DecimalRounding.cs
+                BotEvent.cs · BotCommand.cs · OrderRef.cs · IBotEngine.cs
   Dca/          DcaBotConfig.cs (+ Sub-Records) · DcaConfigSchema.cs (Version, Kanonisierung, Hash, Feldklassen)
-                DcaPlanner.cs · DcaLadder.cs · LiquidationEstimator.cs · DcaConfigValidator.cs
+                DcaPlanner.cs · DcaPlan.cs · DcaLadder.cs · LiquidationEstimator.cs
+                DcaConfigValidator.cs (+ ValidationIssue, ConfigFix, DcaValidationContext, DcaEvaluation)
                 DcaPresetFactory.cs + Presets/dca-presets.json (EmbeddedResource)
                 DcaEngine.cs · DcaBotState.cs · DcaConfigEditor.cs (Editor-Zustand für die UI, rein)
   Gates/        IEntryGate.cs · GateContext.cs · PumpDumpGate.cs · PriceRangeGate.cs
