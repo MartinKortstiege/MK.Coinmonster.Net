@@ -1,0 +1,338 @@
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Parameters;
+
+namespace CryptoManager.Net.Bots.Dca;
+
+/// <summary>What the editor plans against: the current price (P₀ of the preview) and the symbol's trading rules.</summary>
+public sealed record DcaEditorMarket(decimal ReferencePrice, SymbolTradingRules Rules);
+
+/// <summary>
+/// The configuration panel's state and all of its arithmetic (story DCA-5, AK 4: no computing in Razor). Every
+/// operation replaces <see cref="Config"/> (it stays immutable), re-plans and re-validates synchronously, so after any
+/// call <see cref="Evaluation"/> matches <see cref="Config"/>. The component only debounces input and renders.
+/// </summary>
+/// <remarks>
+/// <para>Numeric input is clamped to the bounds of <see cref="DcaParameterCatalog"/> and rounded to its step, so the
+/// panel can't produce a V01 range error - V01 stays for configs from elsewhere (imports, the server).</para>
+/// <para>Nothing is corrected silently beyond that: a preset that runs into liquidation stays as it is and the
+/// validator's fix ("Hebel auf X reduzieren") is offered via <see cref="ApplyFix"/>.</para>
+/// </remarks>
+public sealed class DcaConfigEditor
+{
+    /// <summary>Base share used when the margin is set while it was 0 (nothing to scale proportionally) - the
+    /// documented default split 25/75.</summary>
+    private const decimal DefaultBaseSharePct = 25m;
+
+    private DcaBotConfig? _beforePreset;
+
+    /// <param name="market">Null while price/rules are not loaded yet - then there is no <see cref="Evaluation"/>.</param>
+    /// <param name="availableCapital">"Verfügbar für die Bot-Nutzung" - the slider's 100 %. Null disables the slider.</param>
+    public DcaConfigEditor(DcaBotConfig config, DcaEditorMarket? market = null, decimal? availableCapital = null, DcaValidationContext? validation = null)
+    {
+        Config = config ?? throw new ArgumentNullException(nameof(config));
+        Market = market;
+        AvailableCapital = availableCapital;
+        ValidationContext = validation ?? DcaValidationContext.Default;
+        Evaluate();
+    }
+
+    public DcaBotConfig Config { get; private set; }
+
+    public DcaEditorMarket? Market { get; private set; }
+
+    public decimal? AvailableCapital { get; private set; }
+
+    public DcaValidationContext ValidationContext { get; }
+
+    /// <summary>Plan + issues of <see cref="Config"/>; null while <see cref="Market"/> is unknown.</summary>
+    public DcaEvaluation? Evaluation { get; private set; }
+
+    public DcaPlan? Plan => Evaluation?.Plan;
+
+    /// <summary>Config side of Bitsgap's "Durchführbar": planned and no validation error.</summary>
+    public bool IsFeasible => Evaluation?.IsFeasible == true;
+
+    /// <summary>Counts every change of config, market or capital - a cheap "did anything change" for the UI.</summary>
+    public int Revision { get; private set; }
+
+    public decimal InitialMargin => Config.InitialMargin;
+
+    /// <summary>The slider position: initial margin in percent of <see cref="AvailableCapital"/> (can exceed 100).</summary>
+    public decimal? MarginPercent => AvailableCapital is { } capital && capital > 0
+        ? Math.Round(InitialMargin / capital * 100, 2, MidpointRounding.AwayFromZero)
+        : null;
+
+    public bool ExceedsAvailableCapital => AvailableCapital is { } capital && InitialMargin > capital;
+
+    /// <summary>"GuV ≈ …" of the take profit section: the result if ALL orders filled and the TP is hit - Bitsgap's
+    /// "Positionswert × TP-%" (gross) plus the net value after the estimated fees.</summary>
+    public ProfitEstimate? TakeProfitEstimate => Plan?.LastOrder.ProfitAtTakeProfit;
+
+    /// <summary>The preset applied last, until any other change.</summary>
+    public string? ActivePresetKey { get; private set; }
+
+    public bool CanUndoPreset => _beforePreset != null;
+
+    // ------------------------------------------------------------------ market & capital
+
+    /// <summary>Another symbol (from the panel or the chart): identity, rules and price change together.</summary>
+    public void SetMarket(string exchange, string symbol, DcaEditorMarket? market)
+    {
+        Market = market;
+        Commit(Config with { Exchange = exchange, Symbol = symbol }, keepPreset: true);
+    }
+
+    /// <summary>Live price update - the preview ladder follows the price.</summary>
+    public void SetReferencePrice(decimal referencePrice)
+    {
+        if (Market == null || Market.ReferencePrice == referencePrice)
+        {
+            return;
+        }
+
+        Market = Market with { ReferencePrice = referencePrice };
+        Revision++;
+        Evaluate();
+    }
+
+    public void SetAvailableCapital(decimal? availableCapital)
+    {
+        AvailableCapital = availableCapital;
+        Revision++;
+    }
+
+    // ------------------------------------------------------------------ margin
+
+    /// <summary>"Anfängliche Marge": scales base and averaging margin PROPORTIONALLY (Userstories §3). Base margin
+    /// is rounded to cents, the averaging margin takes the rest, so the sum is exactly the new margin.</summary>
+    public void SetInitialMargin(decimal margin)
+    {
+        var minimum = DcaParameterCatalog.Get("baseOrder.margin").Min ?? 0m;
+        margin = Math.Max(minimum, RoundToStep(margin, 0.01m));
+
+        var current = Config.InitialMargin;
+        var baseMargin = current > 0
+            ? Math.Round(Config.BaseOrder.Margin * margin / current, 2, MidpointRounding.AwayFromZero)
+            : Math.Round(margin * DefaultBaseSharePct / 100, 2, MidpointRounding.AwayFromZero);
+        baseMargin = Math.Min(margin, Math.Max(minimum, baseMargin));
+
+        Commit(Config with
+        {
+            BaseOrder = Config.BaseOrder with { Margin = baseMargin },
+            Averaging = Config.Averaging with { Margin = margin - baseMargin }
+        });
+    }
+
+    /// <summary>The slider: percent of <see cref="AvailableCapital"/>, rounded DOWN to cents (never more than
+    /// available at 100 %).</summary>
+    /// <exception cref="InvalidOperationException">No available capital known.</exception>
+    public void SetMarginPercent(decimal percent)
+    {
+        if (AvailableCapital is not { } capital || capital <= 0)
+        {
+            throw new InvalidOperationException("Ohne verfügbares Kapital gibt es keinen Prozent-Regler.");
+        }
+
+        percent = Math.Clamp(percent, 0m, 100m);
+        SetInitialMargin(DecimalRounding.FloorToStep(capital * percent / 100, 0.01m));
+    }
+
+    // ------------------------------------------------------------------ fields
+
+    public void SetDirection(TradeDirection direction) => Commit(Config with { Direction = direction });
+
+    public void SetMarginMode(MarginMode marginMode) => Commit(Config with { MarginMode = marginMode });
+
+    /// <summary>
+    /// Sets one numeric field by its catalog path, clamped to the catalog bounds and rounded to its step. Two
+    /// fields follow along: changing the averaging count keeps "Limit aktiver Orders" at "all" if it was, and
+    /// never above the new count; the limit itself can't exceed the count (range "1 … Anzahl").
+    /// </summary>
+    /// <exception cref="ArgumentException">Unknown or non-numeric path.</exception>
+    public void SetNumber(string path, decimal value)
+    {
+        var clamped = Clamp(path, value);
+        Commit(WithNumber(Config, path, clamped));
+    }
+
+    /// <summary>Switches an on/off field. Optional values get their catalog default when switched on; the price
+    /// range starts 10 % above/below the current price (tick-rounded) - without a known price it stays off.</summary>
+    /// <param name="path">"stopLoss.enabled", "risk.pumpDump.enabled", "risk.reinvestProfit",
+    /// "risk.totalProfitTarget", "risk.maxTotalLoss", "risk.maxPrice", "risk.minPrice".</param>
+    public void SetEnabled(string path, bool enabled)
+    {
+        var c = Config;
+        var risk = c.Risk;
+        var updated = path switch
+        {
+            "stopLoss.enabled" => c with { StopLoss = c.StopLoss with { Enabled = enabled } },
+            "risk.pumpDump.enabled" => c with { Risk = risk with { PumpDump = risk.PumpDump with { Enabled = enabled } } },
+            "risk.reinvestProfit" => c with { Risk = risk with { ReinvestProfit = enabled } },
+            "risk.totalProfitTarget" => c with { Risk = risk with { TotalProfitTarget = enabled ? risk.TotalProfitTarget ?? DefaultThreshold("risk.totalProfitTarget.value") : null } },
+            "risk.maxTotalLoss" => c with { Risk = risk with { MaxTotalLoss = enabled ? risk.MaxTotalLoss ?? DefaultThreshold("risk.maxTotalLoss.value") : null } },
+            "risk.maxPrice" => c with { Risk = risk with { MaxPrice = enabled ? risk.MaxPrice ?? DefaultRangePrice(110m) : null } },
+            "risk.minPrice" => c with { Risk = risk with { MinPrice = enabled ? risk.MinPrice ?? DefaultRangePrice(90m) : null } },
+            _ => throw new ArgumentException($"'{path}' is not a switchable field.", nameof(path))
+        };
+
+        Commit(updated);
+    }
+
+    /// <summary>Regular ↔ trailing take profit. Trailing gets the catalog defaults for activation/deviation if it
+    /// has none; back to regular they are removed (they would otherwise change the config hash without effect).</summary>
+    public void SetTakeProfitMode(TakeProfitMode mode)
+    {
+        var tp = Config.TakeProfit;
+        var updated = mode == TakeProfitMode.Trailing
+            ? tp with
+            {
+                Mode = mode,
+                TrailingActivationPct = tp.TrailingActivationPct ?? CatalogDefault("takeProfit.trailingActivationPct"),
+                TrailingDeviationPct = tp.TrailingDeviationPct ?? CatalogDefault("takeProfit.trailingDeviationPct")
+            }
+            : tp with { Mode = mode, TrailingActivationPct = null, TrailingDeviationPct = null };
+        Commit(Config with { TakeProfit = updated });
+    }
+
+    /// <summary>Any other change (enum/select fields) - no clamping needed there.</summary>
+    public void Update(Func<DcaBotConfig, DcaBotConfig> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        Commit(change(Config));
+    }
+
+    // ------------------------------------------------------------------ presets & fixes
+
+    /// <summary>"Schnelle Einrichtung": takes ONLY what the preset defines - base/averaging split of the current
+    /// initial margin, the whole averaging block, TP % - and keeps everything else (direction, leverage, margin
+    /// mode, SL, risk). Can be undone once via <see cref="UndoPreset"/> until the next other change.</summary>
+    public void ApplyPreset(string presetKey)
+    {
+        var c = Config;
+        var preset = DcaPresetFactory.Create(presetKey, c.InitialMargin, c.Leverage, c.MarginMode, c.Direction, c.Symbol, c.Exchange);
+        var before = c;
+
+        Commit(c with
+        {
+            BaseOrder = c.BaseOrder with { Margin = preset.BaseOrder.Margin },
+            Averaging = preset.Averaging,
+            TakeProfit = c.TakeProfit with { Pct = preset.TakeProfit.Pct }
+        });
+
+        _beforePreset = before;
+        ActivePresetKey = DcaPresetFactory.Get(presetKey).Key;
+    }
+
+    /// <summary>Restores the config from right before the last preset; false if there is nothing to undo.</summary>
+    public bool UndoPreset()
+    {
+        if (_beforePreset is not { } before)
+        {
+            return false;
+        }
+
+        Commit(before);
+        return true;
+    }
+
+    /// <summary>Applies a one-click fix of the current <see cref="Evaluation"/>.</summary>
+    public void ApplyFix(ConfigFix fix)
+    {
+        ArgumentNullException.ThrowIfNull(fix);
+        Commit(fix.Apply(Config));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /// <summary>The value the panel would store for <paramref name="path"/>: catalog bounds, then its step.</summary>
+    public static decimal Clamp(string path, decimal value)
+    {
+        var descriptor = DcaParameterCatalog.Get(path);
+        if (!descriptor.IsNumeric)
+        {
+            throw new ArgumentException($"'{path}' is not a numeric field.", nameof(path));
+        }
+
+        if (descriptor.Min is { } min && value < min)
+        {
+            value = min;
+        }
+
+        if (descriptor.Max is { } max && value > max)
+        {
+            value = max;
+        }
+
+        return descriptor.Kind == ParameterKind.Integer
+            ? Math.Round(value, 0, MidpointRounding.AwayFromZero)
+            : descriptor.Step is { } step ? RoundToStep(value, step) : value;
+    }
+
+    private static DcaBotConfig WithNumber(DcaBotConfig c, string path, decimal v)
+    {
+        var risk = c.Risk;
+        return path switch
+        {
+            "leverage" => c with { Leverage = v },
+            "baseOrder.margin" => c with { BaseOrder = c.BaseOrder with { Margin = v } },
+            "baseOrder.limitTimeoutSec" => c with { BaseOrder = c.BaseOrder with { LimitTimeoutSec = (int)v } },
+            "baseOrder.maxReprices" => c with { BaseOrder = c.BaseOrder with { MaxReprices = (int)v } },
+            "averaging.margin" => c with { Averaging = c.Averaging with { Margin = v } },
+            "averaging.count" => WithAveragingCount(c, (int)v),
+            "averaging.stepPct" => c with { Averaging = c.Averaging with { StepPct = v } },
+            "averaging.stepMultiplier" => c with { Averaging = c.Averaging with { StepMultiplier = v } },
+            "averaging.amountMultiplier" => c with { Averaging = c.Averaging with { AmountMultiplier = v } },
+            "averaging.maxActive" => c with { Averaging = c.Averaging with { MaxActive = Math.Min((int)v, Math.Max(1, c.Averaging.Count)) } },
+            "takeProfit.pct" => c with { TakeProfit = c.TakeProfit with { Pct = v } },
+            "takeProfit.trailingActivationPct" => c with { TakeProfit = c.TakeProfit with { TrailingActivationPct = v } },
+            "takeProfit.trailingDeviationPct" => c with { TakeProfit = c.TakeProfit with { TrailingDeviationPct = v } },
+            "stopLoss.pct" => c with { StopLoss = c.StopLoss with { Pct = v } },
+            "risk.pumpDump.windowMinutes" => c with { Risk = risk with { PumpDump = risk.PumpDump with { WindowMinutes = (int)v } } },
+            "risk.pumpDump.thresholdPct" => c with { Risk = risk with { PumpDump = risk.PumpDump with { ThresholdPct = v } } },
+            "risk.pumpDump.cooldownMinutes" => c with { Risk = risk with { PumpDump = risk.PumpDump with { CooldownMinutes = (int)v } } },
+            "risk.totalProfitTarget.value" => c with { Risk = risk with { TotalProfitTarget = (risk.TotalProfitTarget ?? new ThresholdSetting()) with { Value = v } } },
+            "risk.maxTotalLoss.value" => c with { Risk = risk with { MaxTotalLoss = (risk.MaxTotalLoss ?? new ThresholdSetting()) with { Value = v } } },
+            "risk.maxPrice" => c with { Risk = risk with { MaxPrice = v } },
+            "risk.minPrice" => c with { Risk = risk with { MinPrice = v } },
+            "cycleCooldownSeconds" => c with { CycleCooldownSeconds = (int)v },
+            _ => throw new ArgumentException($"'{path}' is not an editable numeric field.", nameof(path))
+        };
+    }
+
+    private static DcaBotConfig WithAveragingCount(DcaBotConfig c, int count)
+    {
+        var averaging = c.Averaging;
+        var maxActive = averaging.MaxActive >= averaging.Count ? count : Math.Min(averaging.MaxActive, count);
+        return c with { Averaging = averaging with { Count = count, MaxActive = Math.Max(1, maxActive) } };
+    }
+
+    private static ThresholdSetting DefaultThreshold(string valuePath) => new() { Value = CatalogDefault(valuePath) };
+
+    private static decimal CatalogDefault(string path) => (decimal)DcaParameterCatalog.Get(path).DefaultValue!;
+
+    private decimal? DefaultRangePrice(decimal percentOfPrice)
+        => Market is { } market
+            ? RoundToStep(market.ReferencePrice * percentOfPrice / 100, market.Rules.TickSize)
+            : null;
+
+    private static decimal RoundToStep(decimal value, decimal step)
+        => step > 0 ? Math.Round(value / step, 0, MidpointRounding.AwayFromZero) * step : value;
+
+    private void Commit(DcaBotConfig config, bool keepPreset = false)
+    {
+        Config = config;
+        if (!keepPreset)
+        {
+            _beforePreset = null;
+            ActivePresetKey = null;
+        }
+
+        Revision++;
+        Evaluate();
+    }
+
+    private void Evaluate()
+        => Evaluation = Market is { } market
+            ? DcaConfigValidator.Evaluate(Config, market.ReferencePrice, market.Rules, ValidationContext)
+            : null;
+}

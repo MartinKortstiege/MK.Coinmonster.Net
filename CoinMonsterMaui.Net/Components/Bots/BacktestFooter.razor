@@ -1,0 +1,78 @@
+@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, "Backtest", "Speichern".
+   Backtest and Speichern are wired in P7 - until then they're visible but disabled. *@
+<div class="dca-footer">
+	@if (_calendarOpen)
+	{
+		<div class="dca-card dca-period-picker">
+			<div class="dca-period-chips">
+				@foreach (var days in BacktestPeriod.Presets)
+				{
+					<MudButton Size="Size.Small" Variant="@(Period.Days == days ? Variant.Filled : Variant.Outlined)" Color="@(Period.Days == days ? Color.Info : Color.Default)"
+							   DropShadow="false" OnClick="@(() => SelectAsync(BacktestPeriod.LastDays(days)))">@($"{days}d")</MudButton>
+				}
+			</div>
+			<MudDateRangePicker Label="Eigener Zeitraum" DateRange="_range" DateRangeChanged="OnRangeChangedAsync" Variant="Variant.Filled"
+								MinDate="@DateTime.Today.AddDays(-BacktestPeriod.MaxDays)" MaxDate="@DateTime.Today" Culture="BotFormat.Culture"
+								DateFormat="dd.MM.yyyy" Class="dca-field" />
+		</div>
+	}
+
+	<div class="dca-card dca-footer-card">
+		<div class="dca-footer-status">
+			<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
+			<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
+				<span class="@StatusClass">@StatusText</span>
+			</MudTooltip>
+		</div>
+		<MudIconButton Icon="@Icons.Material.Outlined.CalendarMonth" Variant="Variant.Filled" Color="@(_calendarOpen ? Color.Info : Color.Dark)" DropShadow="false"
+					   OnClick="@(() => _calendarOpen = !_calendarOpen)" />
+		<MudTooltip Text="Backtest folgt mit P7">
+			<MudButton Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" EndIcon="@Icons.Material.Filled.PlayCircle" Disabled="true">Backtest</MudButton>
+		</MudTooltip>
+	</div>
+
+	<MudTooltip Text="Speichern folgt mit P7" RootStyle="display:block;">
+		<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save" Disabled="true">Speichern</MudButton>
+	</MudTooltip>
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public BacktestPeriod Period { get; set; } = BacktestPeriod.Default;
+
+	[Parameter]
+	public EventCallback<BacktestPeriod> PeriodChanged { get; set; }
+
+	[Parameter]
+	public PanelStatus Status { get; set; }
+
+	private bool _calendarOpen;
+	private DateRange? _range;
+
+	private string StatusText => Status switch
+	{
+		PanelStatus.Feasible => "Durchführbar",
+		PanelStatus.Loading => "Daten werden geladen",
+		PanelStatus.NotAvailable => "Nicht verfügbar",
+		_ => "Konfigurationsfehler"
+	};
+
+	private string StatusClass => Status switch
+	{
+		PanelStatus.Feasible => "dca-ok",
+		PanelStatus.Loading => "dca-muted",
+		_ => "dca-loss"
+	};
+
+	protected override void OnParametersSet()
+		=> _range = Period.Days == null ? new DateRange(Period.From, Period.To) : null;
+
+	private async Task SelectAsync(BacktestPeriod period)
+	{
+		_calendarOpen = false;
+		await PeriodChanged.InvokeAsync(period);
+	}
+
+	private Task OnRangeChangedAsync(DateRange? range)
+		=> range?.Start is { } start && range.End is { } end ? SelectAsync(BacktestPeriod.Range(start, end)) : Task.CompletedTask;
+}

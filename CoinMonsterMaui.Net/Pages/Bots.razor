@@ -1,0 +1,75 @@
+@page "/bots"
+@implements IAsyncDisposable
+@inject PerpChartDataProvider ChartData
+@inject IWatchlistProvider WatchlistProvider
+@inject IIndicatorDataProvider IndicatorProvider
+@inject AppBotsChartSettingsStore SettingsStore
+@inject AppStatusService StatusService
+@inject DcaOverlaySource Overlay
+@inject BacktestDataStore DataStore
+@inject IPerpMarketDataSource PerpSource
+@inject AppConfiguration AppConfig
+
+@* DCA-bot page (story DCA-5/DCA-6, ARCHITEKTUR §7.4): perpetual chart with the configuration panel as its side
+   panel and the bot list below. Same 48 px app bar + 30 px status bar budget as Home. *@
+<MudBreakpointProvider OnBreakpointChanged="OnBreakpointChanged">
+	<div class="bots-host" style="height:calc(100vh - 48px - 30px);display:flex;flex-direction:column;">
+		@if (IsMobile)
+		{
+			<div style="flex:0 0 auto;padding:6px 8px;">
+				<ChoiceButtons T="bool" Options="MobileViews" Value="_mobileShowPanel" ValueChanged="@(v => _mobileShowPanel = v)" />
+			</div>
+		}
+
+		<div style="flex:1 1 auto;min-height:0;@(IsMobile && _mobileShowPanel ? "display:none;" : "")">
+			<TradingChartPage @ref="_chart"
+							   DataProvider="ChartData" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
+							   SettingsStore="SettingsStore"
+							   StatusChanged="StatusService.SetStatus"
+							   Overlay="Overlay"
+							   SymbolChanged="OnChartSymbolChangedAsync"
+							   SidePanel="@(!IsMobile && _panelOpen ? Panel : null)"
+							   WatchlistCollapsible="true" />
+		</div>
+
+		@if (IsMobile && _mobileShowPanel)
+		{
+			<div style="flex:1 1 auto;min-height:0;">@Panel</div>
+		}
+
+		@if (!IsMobile)
+		{
+			@* Placeholder - the bot list ("Konfigurationen" | "Backtests") follows with P7. *@
+			<div style="flex:0 0 160px;min-height:0;border-top:1px solid #333;background:#161a1c;display:flex;flex-direction:column;">
+				<div style="display:flex;align-items:center;gap:16px;padding:6px 12px;border-bottom:1px solid #262b30;">
+					<span style="font-weight:600;color:#eef0f2;">Konfigurationen</span>
+					<span style="color:#7b8590;">Backtests</span>
+					<MudSpacer />
+					@if (!_panelOpen)
+					{
+						<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => _panelOpen = true)">DCA-Futures Bot erstellen</MudButton>
+					}
+				</div>
+				<div style="flex:1 1 auto;display:flex;align-items:center;justify-content:center;color:#7b8590;">
+					Gespeicherte Konfigurationen und Backtest-Läufe erscheinen hier (folgt mit P7).
+				</div>
+			</div>
+		}
+	</div>
+</MudBreakpointProvider>
+
+@code {
+	private RenderFragment Panel => @<DcaBotPanel Editor="_editor"
+												  Exchanges="_exchanges"
+												  Symbols="_symbols"
+												  Loading="_loadingMarket"
+												  MarketError="@(_resolution?.Error ?? _priceError)"
+												  Period="_period"
+												  PeriodChanged="@(p => _period = p)"
+												  EditorChanged="UpdateOverlay"
+												  ExchangeSelected="OnExchangeSelectedAsync"
+												  SymbolSelected="SelectPerpAsync"
+												  AvailableCapitalChanged="OnAvailableCapitalChanged"
+												  Close="@(() => { _panelOpen = false; _mobileShowPanel = false; })"
+												  FullWidth="IsMobile" />;
+}

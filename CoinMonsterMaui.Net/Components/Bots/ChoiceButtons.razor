@@ -1,0 +1,36 @@
+@typeparam T
+@* Bitsgap's side-by-side choice (Long | Short, Limit | Markt, Regulär | Trailing): the selected one filled. *@
+<div class="dca-choice" style="grid-template-columns:repeat(@Options.Count, 1fr);">
+	@foreach (var option in Options)
+	{
+		var selected = EqualityComparer<T>.Default.Equals(option.Value, Value);
+		<MudButton Variant="@(selected ? Variant.Filled : Variant.Outlined)"
+				   Color="@(selected ? SelectedColor : Color.Default)"
+				   DropShadow="false"
+				   Disabled="Disabled"
+				   OnClick="@(() => SelectAsync(option.Value))"
+				   Class="dca-choice-button">
+			@option.Label
+		</MudButton>
+	}
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public IReadOnlyList<(T Value, string Label)> Options { get; set; } = [];
+
+	[Parameter]
+	public T? Value { get; set; }
+
+	[Parameter]
+	public EventCallback<T> ValueChanged { get; set; }
+
+	[Parameter]
+	public Color SelectedColor { get; set; } = Color.Info;
+
+	[Parameter]
+	public bool Disabled { get; set; }
+
+	private Task SelectAsync(T value)
+		=> EqualityComparer<T>.Default.Equals(value, Value) ? Task.CompletedTask : ValueChanged.InvokeAsync(value);
+}

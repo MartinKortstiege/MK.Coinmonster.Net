@@ -25,7 +25,6 @@ before a session and restore it afterwards:
 
 ```bash
 node .claude/skills/run-coinmonstermaui/driver.mjs settings backup
-node .claude/skills/run-coinmonstermaui/driver.mjs settings set Features.ChartOverlayDemo true   # optional: Debug-only overlay demo (P5)
 ```
 
 `settings set` and `settings restore` refuse while the app runs (it would overwrite them on close).
@@ -46,13 +45,28 @@ node .claude/skills/run-coinmonstermaui/driver.mjs launch          # waits until
 node .claude/skills/run-coinmonstermaui/driver.mjs ss               # screenshot -> prints the path (%TEMP%\coinmonster-driver\shots\)
 node .claude/skills/run-coinmonstermaui/driver.mjs symbol ETHUSDT   # watchlist click, waits until loaded
 node .claude/skills/run-coinmonstermaui/driver.mjs interval 1H
-node .claude/skills/run-coinmonstermaui/driver.mjs click "Segmente A"   # a button of the overlay demo panel
 node .claude/skills/run-coinmonstermaui/driver.mjs state            # visible range + every series' extent
 node .claude/skills/run-coinmonstermaui/driver.mjs quit
 node .claude/skills/run-coinmonstermaui/driver.mjs settings restore
 ```
 
 Look at every screenshot (Read the PNG) - the chart is a canvas, most of what matters is not in the DOM.
+
+Pages: Markets (`/`, the default) and the DCA-bot page `/bots` (perpetual chart with the "DCA-Futures Bot erstellen"
+panel as side panel). Typing into a panel field: focus/select it via `eval`, then `type` and `press`:
+
+```bash
+node .claude/skills/run-coinmonstermaui/driver.mjs click "DCA-Bots"
+node .claude/skills/run-coinmonstermaui/driver.mjs wait-idle
+node .claude/skills/run-coinmonstermaui/driver.mjs eval "(() => { const c = [...document.querySelectorAll('.dca-panel .mud-input-control')].find(x => x.querySelector('label')?.innerText.trim() === 'Anfängliche Marge, USDT'); const i = c.querySelector('input'); i.focus(); i.select(); return 'focused'; })()"
+node .claude/skills/run-coinmonstermaui/driver.mjs type 500
+node .claude/skills/run-coinmonstermaui/driver.mjs press Tab
+node .claude/skills/run-coinmonstermaui/driver.mjs click "Mittelfristig"
+```
+
+MudSelect/MudAutocomplete lists open in a popover outside the panel: pick an entry with
+`eval "[...document.querySelectorAll('.mud-popover-open .mud-list-item')].find(i => i.innerText.trim() === 'ETHUSDT').click()"`
+(`click ETHUSDT` would hit the watchlist row first).
 
 | command | what it does |
 |---|---|
@@ -64,6 +78,8 @@ Look at every screenshot (Read the PNG) - the chart is a canvas, most of what ma
 | `click <text>` | clicks the visible button/element with that text (exact first, then prefix; case-insensitive) |
 | `symbol <NAME>` | clicks the watchlist row (display name, e.g. `BTCUSDT`), waits until loaded |
 | `interval <1M\|5M\|15M\|1H\|4H\|1D>` | toolbar interval, waits until loaded |
+| `type <text>` | types into the focused element (real input events - setting `.value` from JS does nothing in MudBlazor) |
+| `press <Enter\|Tab\|Escape\|Backspace\|ArrowDown\|ArrowUp>` | key press on the focused element |
 | `drag x1 y1 x2 y2 [steps]` | mouse drag in CSS pixels; dragging right pans into the past (history loads at the left edge) |
 | `state` | `symbol`, time scale logical/visible range, all series with type, visibility, count, first..last time |
 | `trace start` / `trace dump` | records `setVisibleRange`/`setVisibleLogicalRange`/`getVisibleRange`, range changes and candle `setData` |
@@ -102,14 +118,22 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
   "Microsoft Visual Studio (…), CoinMonsterMaui.Net (…)"`. To only check that it compiles, build elsewhere (gitignored):
   `dotnet build CoinMonsterMaui.Net.csproj -f net10.0-windows10.0.22621.0 -p:OutDir=bin/verify/`. To launch the fresh
   build, the user has to stop their instance - don't kill it.
-- **`#if DEBUG` code** (e.g. the overlay demo) disappears in Release - check it compiles there too:
+- **Smart App Control blocks fresh builds**: on 2026-10-25 Windows (Smart App Control = On) refused to start a newly
+  built, unsigned `CoinMonsterMaui.Net.exe` - earlier builds the same morning ran. Node only says `spawn UNKNOWN`,
+  `Start-Process` says "An Application Control policy has blocked this file"; the Code Integrity log
+  (`Microsoft-Windows-CodeIntegrity/Operational`, IDs 3033/3077) names the file. It's a security control: don't
+  disable, sign around or copy around it - tell the user and continue with what doesn't need the running app.
+- **`#if DEBUG` code** disappears in Release - check it compiles there too:
   `dotnet build CoinMonsterMaui.Net.csproj -c Release -f net10.0-windows10.0.22621.0 -p:OutDir=bin/verify-release/`.
 - **Server down = empty app, not a crash**: watchlist "Alle Börsen" with no rows, "Kein Symbol ausgewählt", blank chart.
   `launch` therefore checks the server before starting anything.
 - **Canvas, not DOM**: price-line titles, axis labels, marker texts are drawn on canvas. Use `ss` or `state`;
   `eval` only sees the Blazor/MudBlazor DOM (toolbar, watchlist, side panels).
 - **Getting at lightweight-charts**: `window.lightweightChartsBlazor.storedReferencesMap` holds the time scale and pane
-  objects; series are reached via `pane.getSeries()` (`addSeries` results are not in the map).
+  objects; series are reached via `pane.getSeries()` (`addSeries` results are not in the map). The map is never
+  cleaned up: after navigating Home → `/bots` it still holds the disposed Home chart (seen live: `state` reported
+  Home's 15m candles on the 4h bot chart). `state`/`trace` therefore take the time scale stored LAST and only panes
+  whose element is still in the DOM.
 - **Blazor caches JS interop functions**: wrapping `lightweightChartsBlazor.lightweightChartsInvoke` captures nothing.
   `trace` patches the time-scale and candle-series instances instead.
 - **Pixels**: screenshots are device pixels (DPR 1.5 -> 2859x1479 for a 1906x986 CSS viewport); `drag` takes CSS
@@ -131,6 +155,8 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 - **`server https://localhost:7300 not reachable`** from `launch`: the server is down (an earlier driver version
   instead ran into `timeout after 120000 ms waiting for chart ready` with an empty watchlist). Ask the user to start it.
 - **`error MSB3021: Unable to copy file … being used by another process`**: see the first Gotcha.
+- **`spawn UNKNOWN - most likely Windows Application Control …`** from `launch`: Smart App Control blocked the exe
+  (see Gotchas). Not something to fix from here.
 - **A hand-written trace stays `[]`**: it wrapped `lightweightChartsBlazor.lightweightChartsInvoke`, which Blazor has
   already cached. Use the driver's `trace start` (patches the instances).
 - **`already running (pid …)` on `launch`**: an instance from Visual Studio or an earlier `launch`; `quit` only closes

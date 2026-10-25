@@ -1,0 +1,100 @@
+@* "Risikomanagement" (Screenshot bitsgap-05): one card per rule, switch on the right, its fields below when on. *@
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.pumpDump.enabled" /> Schutz vor Pump/Dump</span>
+		<MudSwitch T="bool" Value="Risk.PumpDump.Enabled" ValueChanged="@(on => SetEnabledAsync("risk.pumpDump.enabled", on))" Color="Color.Info" />
+	</div>
+	@if (Risk.PumpDump.Enabled)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.pumpDump.windowMinutes" Title="Zeitfenster, min" Get="c => c.Risk.PumpDump.WindowMinutes" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.pumpDump.thresholdPct" Title="Schwelle, %" Get="c => c.Risk.PumpDump.ThresholdPct" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.pumpDump.cooldownMinutes" Title="Sperrzeit, min" Get="c => c.Risk.PumpDump.CooldownMinutes" />
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.totalProfitTarget.value" /> Ziel Gesamtgewinn</span>
+		<MudSwitch T="bool" Value="@(Risk.TotalProfitTarget != null)" ValueChanged="@(on => SetEnabledAsync("risk.totalProfitTarget", on))" Color="Color.Info" />
+	</div>
+	@if (Risk.TotalProfitTarget is { } target)
+	{
+		<div class="dca-two-columns">
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.totalProfitTarget.value" Title="Wert" Get="c => c.Risk.TotalProfitTarget?.Value" />
+			<MudSelect T="ThresholdUnit" Value="target.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { TotalProfitTarget = c.Risk.TotalProfitTarget! with { Unit = unit } } }))">
+				<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
+				<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
+			</MudSelect>
+		</div>
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.maxTotalLoss.value" /> Erlaubter max. Verlust</span>
+		<MudSwitch T="bool" Value="@(Risk.MaxTotalLoss != null)" ValueChanged="@(on => SetEnabledAsync("risk.maxTotalLoss", on))" Color="Color.Info" />
+	</div>
+	@if (Risk.MaxTotalLoss is { } maxLoss)
+	{
+		<div class="dca-two-columns">
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.maxTotalLoss.value" Title="Wert" Get="c => c.Risk.MaxTotalLoss?.Value" />
+			<MudSelect T="ThresholdUnit" Value="maxLoss.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { MaxTotalLoss = c.Risk.MaxTotalLoss! with { Unit = unit } } }))">
+				<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
+				<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
+			</MudSelect>
+		</div>
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.maxPrice" /> Max. Preis</span>
+		<MudSwitch T="bool" Value="@(Risk.MaxPrice != null)" ValueChanged="@(on => SetEnabledAsync("risk.maxPrice", on))" Color="Color.Info" Disabled="@(Editor.Market == null)" />
+	</div>
+	@if (Risk.MaxPrice != null)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.maxPrice" Title="Max. Preis, USDT" Get="c => c.Risk.MaxPrice" />
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.minPrice" /> Min. Preis</span>
+		<MudSwitch T="bool" Value="@(Risk.MinPrice != null)" ValueChanged="@(on => SetEnabledAsync("risk.minPrice", on))" Color="Color.Info" Disabled="@(Editor.Market == null)" />
+	</div>
+	@if (Risk.MinPrice != null)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.minPrice" Title="Min. Preis, USDT" Get="c => c.Risk.MinPrice" />
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="risk.reinvestProfit" /> Gewinn reinvestieren</span>
+		<MudSwitch T="bool" Value="Risk.ReinvestProfit" ValueChanged="@(on => SetEnabledAsync("risk.reinvestProfit", on))" Color="Color.Info" />
+	</div>
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private RiskSettings Risk => Editor.Config.Risk;
+
+	private async Task SetEnabledAsync(string path, bool enabled)
+	{
+		Editor.SetEnabled(path, enabled);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task UpdateAsync(Func<DcaBotConfig, DcaBotConfig> change)
+	{
+		Editor.Update(change);
+		await Changed.InvokeAsync();
+	}
+}

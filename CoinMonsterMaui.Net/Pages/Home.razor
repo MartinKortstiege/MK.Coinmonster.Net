@@ -7,8 +7,6 @@
 @inject AppStatusService StatusService
 @inject ITradingClient TradingClient
 @inject IOrderPanelSettingsStore OrderPanelSettingsStore
-@inject AppConfiguration AppConfig
-@implements IDisposable
 
 @* 48px app bar + 30px bottom status bar (MainLayout.razor), both fixed/out of normal flow. *@
 <div class="trading-chart-host" style="height:calc(100vh - 48px - 30px);">
@@ -16,100 +14,15 @@
 	   watchlist follows the actually-connected exchange (see AppWatchlistProvider.EffectiveExchange) -
 	   TradingChartPage already falls back to the watchlist's own first (top-by-volume) entry when
 	   InitialSymbol/a saved symbol aren't available, which is always a real, tradeable symbol. *@
-	<TradingChartPage @ref="_chart"
-					   DataProvider="ChartDataProvider" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
+	<TradingChartPage DataProvider="ChartDataProvider" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
 					   SettingsStore="SettingsStore"
 					   StatusChanged="StatusService.SetStatus"
 					   TradingClient="TradingClient"
-					   OrderPanelSettingsStore="OrderPanelSettingsStore"
-					   Overlay="_overlay"
-					   SymbolChanged="_symbolChanged"
-					   SidePanel="_sidePanel"
-					   WatchlistCollapsible="_overlay != null" />
+					   OrderPanelSettingsStore="OrderPanelSettingsStore" />
 </div>
 
 @code {
-	// All stay null/default unless the Debug-only overlay demo is on (AppFeatures.ChartOverlayDemo) - the
-	// chart then behaves exactly as without them. Explicitly initialized: Release never assigns them (CS0649).
-	private TradingChartPage? _chart;
-	private IChartOverlaySource? _overlay = null;
-	private EventCallback<string> _symbolChanged = default;
-	private RenderFragment? _sidePanel = null;
-
-	protected override void OnInitialized()
-	{
-		// Fire-and-forget: the periodic cache-wide cleanup sweep (see CandleCache.RunScheduledCleanupIfDueAsync)
-		// is a maintenance concern, not something the chart needs to wait on before it can render.
-		_ = CandleCache.RunScheduledCleanupIfDueAsync();
-
-#if DEBUG
-		if (AppConfig.Features.ChartOverlayDemo)
-		{
-			_demo = new DemoChartOverlaySource(ChartDataProvider);
-			_overlay = _demo;
-			_symbolChanged = EventCallback.Factory.Create<string>(this, OnDemoSymbolChangedAsync);
-			_sidePanel = DemoPanel;
-		}
-#endif
-	}
-
-	public void Dispose() => (_overlay as IDisposable)?.Dispose();
-
-#if DEBUG
-	// Overlay demo (doc/Architeture/Feature DCA-Futures-Bot, P5) - exercises the host side of TradingChartPage's
-	// new API: SymbolChanged in, SelectSymbolAsync/RevealRangeAsync out, SidePanel, WatchlistCollapsible.
-	// Goes again with DemoChartOverlaySource once the DCA-bot page (P6) exists.
-	private DemoChartOverlaySource? _demo;
-	private string? _demoSymbol;
-	private string? _demoPreviousSymbol;
-	private string _demoStatus = string.Empty;
-
-	private async Task OnDemoSymbolChangedAsync(string symbol)
-	{
-		if (_demoSymbol != null && _demoSymbol != symbol)
-		{
-			_demoPreviousSymbol = _demoSymbol;
-		}
-
-		_demoSymbol = symbol;
-		_demoStatus = $"SymbolChanged: {symbol}";
-		await _demo!.SetSymbolAsync(symbol);
-	}
-
-	/// <summary>Host → chart: the host knows its own choice, so it updates its overlay itself - the chart
-	/// deliberately doesn't raise SymbolChanged for it.</summary>
-	private async Task DemoBackAsync()
-	{
-		if (_demoPreviousSymbol == null || _chart == null)
-		{
-			return;
-		}
-
-		(_demoSymbol, _demoPreviousSymbol) = (_demoPreviousSymbol, _demoSymbol);
-		_demoStatus = $"SelectSymbolAsync({_demoSymbol})";
-		await _demo!.SetSymbolAsync(_demoSymbol);
-		await _chart.SelectSymbolAsync(_demoSymbol);
-	}
-
-	private async Task DemoRevealAsync(double fromHoursAgo, double toHoursAgo)
-	{
-		if (_chart == null)
-		{
-			return;
-		}
-
-		var now = DateTime.UtcNow;
-		var revealed = await _chart.RevealRangeAsync(now.AddHours(-fromHoursAgo), now.AddHours(-toHoursAgo));
-		_demoStatus = $"RevealRangeAsync(-{fromHoursAgo}h, -{toHoursAgo}h) = {revealed}";
-	}
-
-	private RenderFragment DemoPanel => @<div style="width:220px;padding:12px;display:flex;flex-direction:column;gap:8px;">
-		<MudText Typo="Typo.subtitle2">Overlay-Demo (P5)</MudText>
-		<MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_demoPreviousSymbol == null" OnClick="DemoBackAsync">Zurück zu @(_demoPreviousSymbol ?? "…")</MudButton>
-		<MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => DemoRevealAsync(30, 6))">Segmente A–C zeigen</MudButton>
-		<MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => DemoRevealAsync(24 * 7, 24 * 6))">Vor 7 Tagen zeigen</MudButton>
-		<MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => DemoRevealAsync(24 * 30, 24 * 29))">Vor 30 Tagen zeigen</MudButton>
-		<MudText Typo="Typo.caption" Style="word-break:break-all;">@_demoStatus</MudText>
-	</div>;
-#endif
+	// Fire-and-forget: the periodic cache-wide cleanup sweep (see CandleCache.RunScheduledCleanupIfDueAsync)
+	// is a maintenance concern, not something the chart needs to wait on before it can render.
+	protected override void OnInitialized() => _ = CandleCache.RunScheduledCleanupIfDueAsync();
 }

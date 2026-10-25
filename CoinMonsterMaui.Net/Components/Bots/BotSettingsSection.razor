@@ -1,0 +1,67 @@
+@* "Bot-Einstellungen" (Screenshot bitsgap-03): start conditions, averaging orders, cycle pause. *@
+<div class="dca-card">
+	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.StartConditions" /> Bot-Startbedingungen</div>
+
+	<MudSelect T="StartConditionKind" Value="Config.StartCondition.Kind" Label="Basisorder platzieren" Variant="Variant.Filled" Class="dca-field"
+			   ValueChanged="@(kind => UpdateAsync(c => c with { StartCondition = c.StartCondition with { Kind = kind } }))">
+		<MudSelectItem Value="StartConditionKind.Immediate">Sofort</MudSelectItem>
+	</MudSelect>
+
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="baseOrder.margin" Title="Betrag Basisorder, USDT" Get="c => c.BaseOrder.Margin" />
+
+	<ChoiceButtons T="DcaOrderType" Options="OrderTypes" Value="Config.BaseOrder.OrderType"
+				   ValueChanged="@(type => UpdateAsync(c => c with { BaseOrder = c.BaseOrder with { OrderType = type } }))" />
+
+	@if (Config.BaseOrder.OrderType == DcaOrderType.Limit)
+	{
+		<div class="dca-two-columns">
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="baseOrder.limitTimeoutSec" Title="Neu bepreisen nach, s" Get="c => c.BaseOrder.LimitTimeoutSec" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="baseOrder.maxReprices" Title="Max. Neubepreisungen" Get="c => c.BaseOrder.MaxReprices" />
+		</div>
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.AveragingOrders" /> Mittelwertbildende Orders</div>
+
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.margin" Title="Betrag mittelwertb. Orders, USDT" Get="c => c.Averaging.Margin" />
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.count" Title="Menge mittelwertb. Orders" Get="c => c.Averaging.Count" Stepper="true" />
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.maxActive" Title="Limit aktiver Orders" Get="c => c.Averaging.MaxActive" Stepper="true"
+					Disabled="@(Config.Averaging.Count == 0)" />
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.stepPct" Title="Schritt, %" Get="c => c.Averaging.StepPct" />
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.stepMultiplier" Title="Schritt-Multiplikator" Get="c => c.Averaging.StepMultiplier" />
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="averaging.amountMultiplier" Title="Betrags-Multiplikator" Get="c => c.Averaging.AmountMultiplier" />
+
+	@if (Editor.Plan is { } plan && Config.Averaging.Count > 0)
+	{
+		<div class="dca-summary">
+			<span>Abdeckung</span><span>@BotFormat.Percent(plan.CoveragePct) %</span>
+			<span>Max. gewichteter Durchschnitt</span><span>@BotFormat.Price(plan.MaxWeightedAveragePrice, TickSize)</span>
+		</div>
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.Cycle" /> Zyklus</div>
+	<DcaNumberField Editor="Editor" Changed="Changed" Path="cycleCooldownSeconds" Title="Wartezeit zwischen Zyklen, s" Get="c => c.CycleCooldownSeconds" />
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(DcaOrderType Value, string Label)> OrderTypes = [(DcaOrderType.Limit, "Limit"), (DcaOrderType.Market, "Markt")];
+
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private DcaBotConfig Config => Editor.Config;
+
+	private decimal TickSize => Editor.Market?.Rules.TickSize ?? 0.01m;
+
+	private async Task UpdateAsync(Func<DcaBotConfig, DcaBotConfig> change)
+	{
+		Editor.Update(change);
+		await Changed.InvokeAsync();
+	}
+}

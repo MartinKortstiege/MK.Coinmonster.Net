@@ -122,18 +122,28 @@ const CLICK_TEXT = text => `(() => {
   return el.innerText.trim();
 })()`;
 
-const CHART_STATE = `(() => {
+// The bridge's storedReferencesMap is never cleaned up: after navigating between pages it still holds the time
+// scale and panes of DISPOSED charts (seen live: Home's 15m chart reported while /bots showed 4h). The current chart
+// is the one stored last; panes count only while their element is still in the DOM.
+const LIVE_CHART = `
   const map = window.lightweightChartsBlazor?.storedReferencesMap;
-  if (!map) return 'chart not initialized (no lightweightChartsBlazor.storedReferencesMap)';
+  const all = map ? [...map.values()].filter(Boolean) : [];
+  const timeScale = all.filter(o => typeof o.getVisibleLogicalRange === 'function').at(-1) ?? null;
+  const panes = all.filter(o => typeof o.getSeries === 'function' && o.getHTMLElement?.()?.isConnected !== false);`;
+
+const CHART_STATE = `(() => {
+  ${LIVE_CHART}
+  if (!timeScale) return 'chart not initialized (no time scale in lightweightChartsBlazor.storedReferencesMap)';
   const fmt = t => (typeof t === 'number' ? new Date(t * 1000).toISOString().slice(0, 16) + 'Z' : JSON.stringify(t));
-  const out = { symbol: document.querySelector('input')?.value, timeScale: null, series: [] };
+  const lr = timeScale.getVisibleLogicalRange(), vr = timeScale.getVisibleRange();
+  const out = {
+    symbol: document.querySelector('input')?.value,
+    timeScale: { logical: lr && [Math.round(lr.from), Math.round(lr.to)], visible: vr && [fmt(vr.from), fmt(vr.to)] },
+    series: []
+  };
   const seen = new Set();
-  for (const [, obj] of map) {
-    if (obj && typeof obj.getVisibleLogicalRange === 'function' && !out.timeScale) {
-      const lr = obj.getVisibleLogicalRange(), vr = obj.getVisibleRange();
-      out.timeScale = { logical: lr && [Math.round(lr.from), Math.round(lr.to)], visible: vr && [fmt(vr.from), fmt(vr.to)] };
-    }
-    if (obj && typeof obj.getSeries === 'function') {
+  for (const obj of panes) {
+    {
       let pane = '?'; try { pane = obj.paneIndex(); } catch { }
       for (const s of obj.getSeries()) {
         if (seen.has(s)) continue;
@@ -150,11 +160,12 @@ const CHART_STATE = `(() => {
 // window.lightweightChartsBlazor.lightweightChartsInvoke catches nothing).
 const TRACE_START = `(() => {
   window.__cmmTrace = [];
+  ${LIVE_CHART}
   const fmt = t => (typeof t === 'number' ? new Date(t * 1000).toISOString().slice(5, 16) : JSON.stringify(t));
   const log = s => window.__cmmTrace.push(Math.round(performance.now()) + ' ' + s);
   let patched = 0;
-  for (const [, obj] of window.lightweightChartsBlazor.storedReferencesMap) {
-    if (obj && typeof obj.getVisibleLogicalRange === 'function' && !obj.__cmmTraced) {
+  for (const obj of [timeScale, ...panes].filter(Boolean)) {
+    if (typeof obj.getVisibleLogicalRange === 'function' && !obj.__cmmTraced) {
       const ts = obj, svr = ts.setVisibleRange.bind(ts), svlr = ts.setVisibleLogicalRange.bind(ts), gvr = ts.getVisibleRange.bind(ts);
       ts.setVisibleRange = r => { const x = svr(r); log('setVisibleRange ' + fmt(r.from) + '..' + fmt(r.to) + ' -> logical ' + JSON.stringify(ts.getVisibleLogicalRange())); return x; };
       ts.setVisibleLogicalRange = r => { const x = svlr(r); log('setVisibleLogicalRange ' + JSON.stringify(r) + ' -> ' + JSON.stringify(ts.getVisibleLogicalRange())); return x; };
@@ -162,7 +173,7 @@ const TRACE_START = `(() => {
       ts.subscribeVisibleLogicalRangeChange(r => log('rangeChanged ' + JSON.stringify(r && [Math.round(r.from), Math.round(r.to)])));
       ts.__cmmTraced = true; patched++;
     }
-    if (obj && typeof obj.getSeries === 'function') {
+    if (typeof obj.getSeries === 'function') {
       for (const s of obj.getSeries()) {
         if (s.seriesType() !== 'Candlestick' || s.__cmmTraced) continue;
         const sd = s.setData.bind(s);
@@ -201,12 +212,19 @@ const commands = {
     const running = runningInstances();
     if (running.length) fail(`already running (pid ${running.join(', ')}) - quit it first (another instance would share AppSettings.json and lock the build output)`);
     mkdirSync(STATE_DIR, { recursive: true });
-    const child = spawn(exe, [], {
-      cwd: dirname(exe),
-      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
-      detached: true,
-      stdio: 'ignore',
-    });
+    let child;
+    try {
+      child = spawn(exe, [], {
+        cwd: dirname(exe),
+        env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+        detached: true,
+        stdio: 'ignore',
+      });
+    } catch (e) {
+      // Seen live: Smart App Control blocked a freshly built (unsigned) exe - Node only reports "spawn UNKNOWN".
+      if (e.code === 'UNKNOWN') fail(`spawn UNKNOWN - most likely Windows Application Control / Smart App Control blocked ${exe} (Event Viewer: Microsoft-Windows-CodeIntegrity/Operational, IDs 3033/3077). Don't work around it - tell the user.`);
+      throw e;
+    }
     child.unref();
     writeFileSync(PID_FILE, String(child.pid));
     console.log(`launched pid ${child.pid}, CDP port ${PORT}`);
@@ -253,6 +271,26 @@ const commands = {
     await sleep(300);
     await waitFor(IS_READY, 60_000, `interval ${label} loaded`);
     console.log(`interval ${label}`);
+  },
+
+  /** Types into the focused element like a user (CDP Input.insertText) - focus/select it first via eval or click.
+   *  MudBlazor inputs only see real input events, setting .value from JS does nothing. */
+  async type(...words) {
+    const text = words.join(' ');
+    await withCdp(send => send('Input.insertText', { text }));
+    console.log(`typed: ${text}`);
+  },
+
+  /** Presses a key on the focused element: Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp. */
+  async press(key = 'Enter') {
+    const codes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ArrowDown: 40, ArrowUp: 38 };
+    if (!codes[key]) fail(`unknown key "${key}" - one of ${Object.keys(codes).join(', ')}`);
+    await withCdp(async send => {
+      for (const type of ['keyDown', 'keyUp']) {
+        await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: codes[key], text: key === 'Enter' ? '\r' : undefined });
+      }
+    });
+    console.log(`pressed: ${key}`);
   },
 
   /** Drag across the chart in CSS pixels - dragging right pans into the past (triggers history loading at the edge). */

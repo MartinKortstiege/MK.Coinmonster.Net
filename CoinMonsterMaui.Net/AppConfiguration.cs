@@ -92,6 +92,16 @@ namespace CoinMonsterMaui.Net
         /// </summary>
         public ChartSettingsSnapshot? ChartSettings { get; set; }
 
+        /// <summary>The DCA-bot page's own chart state (<see cref="Data.AppBotsChartSettingsStore"/>) - separate from
+        /// <see cref="ChartSettings"/> so working on a bot never moves the Markets chart's symbol/interval, and the
+        /// bot page's collapsed watchlist stays there.</summary>
+        public ChartSettingsSnapshot? BotsChartSettings { get; set; }
+
+        /// <summary>"Verfügbar für die Bot-Nutzung" in stage 1: an editable backtest capital - the 100 % of the
+        /// margin slider. Stage 2 takes the account's available futures margin from the server instead
+        /// (ARCHITEKTUR §7.4).</summary>
+        public decimal BotBacktestCapital { get; set; } = 1000m;
+
         /// <summary>OrderPanel's risk rules and SL/TP field layout, persisted here by
         /// <see cref="Data.AppOrderPanelSettingsStore"/> - unlike the per-coin order draft itself (which
         /// OrderPanel deliberately keeps in-memory only, resetting on app restart), these are the user's own
@@ -223,13 +233,5 @@ namespace CoinMonsterMaui.Net
         /// "Indikatoren" menu while this is on.
         /// </summary>
         public bool TradingViewIndicators { get; set; }
-
-        /// <summary>
-        /// Debug builds only: draws a fixed test overlay (3 price lines, 2 segments, 5 markers, one line moving
-        /// every few seconds) on the Home chart, to check TradingChartPage's overlay rendering by eye - see
-        /// Services/ChartAdapters/DemoChartOverlaySource.cs. No effect at all in Release. Temporary: goes again
-        /// once the DCA-bot page (doc/Architeture/Feature DCA-Futures-Bot, P6) draws a real overlay.
-        /// </summary>
-        public bool ChartOverlayDemo { get; set; }
     }
 }

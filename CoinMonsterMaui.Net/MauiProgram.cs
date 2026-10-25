@@ -1,6 +1,7 @@
 using CoinMonsterMaui.Net.Auth;
 using CoinMonsterMaui.Net.Data;
 using CoinMonsterMaui.Net.Services;
+using CoinMonsterMaui.Net.Services.Bots;
 using CoinMonsterMaui.Net.Services.ChartAdapters;
 using CoinMonsterMaui.Net.Services.Rest;
 using CryptoManager.Net.Bots.Market;
@@ -76,6 +77,12 @@ namespace CoinMonsterMaui.Net
             // candles, unusable for a futures backtest).
             builder.Services.AddSingleton<IPerpMarketDataSource>(_ => new ExchangePerpMarketDataSource());
             builder.Services.AddSingleton(sp => new BacktestDataStore(appConfig.DataPath, sp.GetRequiredService<IPerpMarketDataSource>()));
+
+            // DCA-bot page (/bots, ARCHITEKTUR §7.4): per page instance - perpetual chart data (its symbol resolutions are
+            // cached per instance), the overlay preview and the page's own chart state.
+            builder.Services.AddTransient<PerpChartDataProvider>();
+            builder.Services.AddTransient<DcaOverlaySource>();
+            builder.Services.AddTransient<AppBotsChartSettingsStore>();
 
             builder.Services.AddTransient<IChartDataProvider, AppChartDataProvider>();
             builder.Services.AddTransient<IWatchlistProvider, AppWatchlistProvider>();

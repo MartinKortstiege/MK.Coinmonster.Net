@@ -405,7 +405,9 @@ Aufgabe:
      das gespeicherte Ergebnis geladen statt neu gerechnet
    - Abbruch jederzeit; Ereignis RunCompleted
 3. BacktestFooter: "Backtest" startet den Lauf (Button → Abbrechen während des Laufs),
-   "Speichern" speichert die Konfiguration (Name-Dialog).
+   "Speichern" speichert die Konfiguration (Name-Dialog). Vorhanden aus P6: beide
+   Buttons (deaktiviert), der Zeitraum als Services/Bots/BacktestPeriod (Resolve → [from, to))
+   in Pages/Bots.razor.cs und der Platzhalter der Bot-Liste in Pages/Bots.razor.
 4. Components/Bots/BacktestResultView (im Panel unter der Fußzeile bzw. als Tab):
    - Kennzahlen-Kacheln (Netto %, USDT, Max. Drawdown, Zyklen, Gewinnquote, Ø/Max.
      Zyklusdauer, Max. MO-Tiefe, Zeit im Markt, min. Liquidationsabstand, Gebühren,

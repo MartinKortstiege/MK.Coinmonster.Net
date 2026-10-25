@@ -119,7 +119,7 @@ public static class DcaConfigValidator
         if (plan != null)
         {
             CheckLiquidation(config, plan, rules, context, issues);  // V04
-            CheckStopLoss(config, plan, issues);                     // V05
+            CheckStopLoss(config, plan, rules, issues);              // V05
         }
 
         CheckPriceRange(config, plan, issues);                   // V06
@@ -309,7 +309,7 @@ public static class DcaConfigValidator
 
         var severity = config.MarginMode == MarginMode.Isolated ? ValidationSeverity.Error : ValidationSeverity.Warning;
         var lastName = plan.LastOrder.Role == PlannedOrderRole.Base ? "der Basisorder" : $"der letzten mittelwertb. Order (MO {plan.LastOrder.Index})";
-        var message = $"Der geschätzte Liquidationspreis ({Format(plan.LastOrder.LiquidationPrice)}) liegt weniger als {Format(context.LiquidationBufferPct)} % hinter {lastName} ({Format(plan.LastOrder.Price)}).";
+        var message = $"Der geschätzte Liquidationspreis ({FormatPrice(plan.LastOrder.LiquidationPrice, rules)}) liegt weniger als {Format(context.LiquidationBufferPct)} % hinter {lastName} ({FormatPrice(plan.LastOrder.Price, rules)}).";
 
         var fixes = new List<ConfigFix>();
         if (FindSafeLeverage(config, plan.AnchorPrice, rules, context) is { } safeLeverage)
@@ -351,7 +351,7 @@ public static class DcaConfigValidator
 
     // ---- V05: stop loss before liquidation (error) and not in front of averaging orders (warning) ----
 
-    private static void CheckStopLoss(DcaBotConfig config, DcaPlan plan, List<ValidationIssue> issues)
+    private static void CheckStopLoss(DcaBotConfig config, DcaPlan plan, SymbolTradingRules rules, List<ValidationIssue> issues)
     {
         if (!config.StopLoss.Enabled)
         {
@@ -369,7 +369,7 @@ public static class DcaConfigValidator
             if (isLong ? stopLoss <= liquidation : stopLoss >= liquidation)
             {
                 issues.Add(Error("V05",
-                    $"Der Stop Loss ({Format(stopLoss)}) liegt hinter dem geschätzten Liquidationspreis ({Format(liquidation)}) nach {DescribeStage(order)} – die Position würde vorher liquidiert."));
+                    $"Der Stop Loss ({FormatPrice(stopLoss, rules)}) liegt hinter dem geschätzten Liquidationspreis ({FormatPrice(liquidation, rules)}) nach {DescribeStage(order)} – die Position würde vorher liquidiert."));
                 break;
             }
         }
@@ -492,6 +492,20 @@ public static class DcaConfigValidator
 
     private static string Format(decimal? value)
         => value is { } v ? v.ToString("#,##0.########", Display) : "–";
+
+    /// <summary>A price with the symbol's tick precision - the liquidation estimate otherwise shows 8 decimals
+    /// ("74’254.69321945", seen live) that no exchange would ever quote.</summary>
+    private static string FormatPrice(decimal? value, SymbolTradingRules rules)
+    {
+        if (value is not { } v || rules.TickSize <= 0)
+        {
+            return Format(value);
+        }
+
+        // Dividing by 1.000… drops trailing zeros (0.10 -> 0.1); the scale is then the tick's number of decimals.
+        var decimals = (decimal.GetBits(rules.TickSize / 1.000000000000000000000000000000000m)[3] >> 16) & 0xFF;
+        return Format(Math.Round(v, decimals, MidpointRounding.AwayFromZero));
+    }
 
     private static ConfigFix Fix(string description, Func<DcaBotConfig, DcaBotConfig> apply) => new(description, apply);
 
