@@ -1,0 +1,137 @@
+---
+name: run-coinmonstermaui
+description: Build, start, drive and screenshot CoinMonsterMaui.Net, the Windows MAUI/Blazor trading-chart app - launch it with the WebView2 DevTools port, click watchlist/toolbar/panel buttons, switch symbol or interval, pan the chart, read the lightweight-charts state, trace time-scale calls, take screenshots, run its tests. Use when asked to run, start, test in the real app, check a chart/TradingChartPage/overlay/DCA-bot change live, or screenshot CoinMonsterMaui.
+---
+
+CoinMonsterMaui.Net is an unpackaged WinUI (MAUI) app whose whole UI is one Blazor page in WebView2. Drive it with
+`.claude/skills/run-coinmonstermaui/driver.mjs`: it starts the exe with the WebView2 DevTools port (9333) open and
+talks the Chrome DevTools Protocol to the page - screenshots, JS evaluation, clicks, drags. One command per call.
+
+All paths below are relative to `CoinMonsterMaui.Net/` (the shell commands work the same in Git Bash and PowerShell).
+
+## Prerequisites
+
+- Windows, .NET 10 SDK with the MAUI Windows workload, Node >= 22 (verified with SDK 10.0.201, Node 24.15). No npm packages.
+- **The CryptoManager.Net server at `ServerUrl` from AppSettings.json must be running** (here `https://localhost:7300`) -
+  watchlist and candles come from it. Check: `node .claude/skills/run-coinmonstermaui/driver.mjs server`.
+  If it is down, ask the user to start it. **Never start a server runtime yourself** - its background services can
+  trade on real accounts.
+
+## Setup: protect the user's settings
+
+The app's only config is `%APPDATA%\CoinMonsterMaui.Net\AppSettings.json` - the user's real settings (symbol, interval,
+pane heights, connection mode, feature flags). The app rewrites it on every chart change and on close. Back it up
+before a session and restore it afterwards:
+
+```bash
+node .claude/skills/run-coinmonstermaui/driver.mjs settings backup
+node .claude/skills/run-coinmonstermaui/driver.mjs settings set Features.ChartOverlayDemo true   # optional: Debug-only overlay demo (P5)
+```
+
+`settings set` and `settings restore` refuse while the app runs (it would overwrite them on close).
+
+## Build
+
+```bash
+dotnet build CoinMonsterMaui.Net.csproj -f net10.0-windows10.0.22621.0
+```
+
+Output: `bin/Debug/net10.0-windows10.0.22621.0/win-x64/CoinMonsterMaui.Net.exe` (the driver's default). 0 errors, 2
+pre-existing CS0618 warnings (`App.xaml.cs`, `MainPage`).
+
+## Run (agent path)
+
+```bash
+node .claude/skills/run-coinmonstermaui/driver.mjs launch          # waits until the chart is loaded (~4 s), prints the symbol
+node .claude/skills/run-coinmonstermaui/driver.mjs ss               # screenshot -> prints the path (%TEMP%\coinmonster-driver\shots\)
+node .claude/skills/run-coinmonstermaui/driver.mjs symbol ETHUSDT   # watchlist click, waits until loaded
+node .claude/skills/run-coinmonstermaui/driver.mjs interval 1H
+node .claude/skills/run-coinmonstermaui/driver.mjs click "Segmente A"   # a button of the overlay demo panel
+node .claude/skills/run-coinmonstermaui/driver.mjs state            # visible range + every series' extent
+node .claude/skills/run-coinmonstermaui/driver.mjs quit
+node .claude/skills/run-coinmonstermaui/driver.mjs settings restore
+```
+
+Look at every screenshot (Read the PNG) - the chart is a canvas, most of what matters is not in the DOM.
+
+| command | what it does |
+|---|---|
+| `server` | is `ServerUrl` reachable (TCP)? exit 1 if not |
+| `launch [exe]` | refuses if any instance runs or the server is down; starts the exe with CDP on 9333, waits for chart ready |
+| `wait-idle [ms]` | waits until no loading overlay ("Lade …") is shown in the chart |
+| `ss [file.png]` | screenshot in device pixels |
+| `eval "<js>"` | evaluates in the page (promises awaited), prints JSON |
+| `click <text>` | clicks the visible button/element with that text (exact first, then prefix; case-insensitive) |
+| `symbol <NAME>` | clicks the watchlist row (display name, e.g. `BTCUSDT`), waits until loaded |
+| `interval <1M\|5M\|15M\|1H\|4H\|1D>` | toolbar interval, waits until loaded |
+| `drag x1 y1 x2 y2 [steps]` | mouse drag in CSS pixels; dragging right pans into the past (history loads at the left edge) |
+| `state` | `symbol`, time scale logical/visible range, all series with type, visibility, count, first..last time |
+| `trace start` / `trace dump` | records `setVisibleRange`/`setVisibleLogicalRange`/`getVisibleRange`, range changes and candle `setData` |
+| `quit` | closes the window gracefully - only the instance `launch` started |
+| `settings show [path] \| backup [--force] \| restore \| set <path> <json>` | see Setup |
+
+Chasing a chart/view bug: `trace start`, do the action, `trace dump`. Example that found a real race (symbol switch
+after panning into the past):
+
+```bash
+node .claude/skills/run-coinmonstermaui/driver.mjs interval 4H
+node .claude/skills/run-coinmonstermaui/driver.mjs trace start
+node .claude/skills/run-coinmonstermaui/driver.mjs drag 200 300 1150 300
+node .claude/skills/run-coinmonstermaui/driver.mjs wait-idle
+node .claude/skills/run-coinmonstermaui/driver.mjs trace dump
+```
+
+## Run (human path)
+
+The user normally runs it from Visual Studio (F5). That instance locks the build output and shares AppSettings.json -
+see Gotchas; `launch` refuses to start a second one.
+
+## Test
+
+```bash
+dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
+dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
+```
+
+157 and 36 tests pass. CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+(DCA engine, backtest) and `CryptoManager.Net.Charts` (overlay diff/layout, order calculator).
+
+## Gotchas
+
+- **Build output locked by the running app** (Visual Studio debug session or a driver instance) -> `MSB3021 … locked by:
+  "Microsoft Visual Studio (…), CoinMonsterMaui.Net (…)"`. To only check that it compiles, build elsewhere (gitignored):
+  `dotnet build CoinMonsterMaui.Net.csproj -f net10.0-windows10.0.22621.0 -p:OutDir=bin/verify/`. To launch the fresh
+  build, the user has to stop their instance - don't kill it.
+- **`#if DEBUG` code** (e.g. the overlay demo) disappears in Release - check it compiles there too:
+  `dotnet build CoinMonsterMaui.Net.csproj -c Release -f net10.0-windows10.0.22621.0 -p:OutDir=bin/verify-release/`.
+- **Server down = empty app, not a crash**: watchlist "Alle Börsen" with no rows, "Kein Symbol ausgewählt", blank chart.
+  `launch` therefore checks the server before starting anything.
+- **Canvas, not DOM**: price-line titles, axis labels, marker texts are drawn on canvas. Use `ss` or `state`;
+  `eval` only sees the Blazor/MudBlazor DOM (toolbar, watchlist, side panels).
+- **Getting at lightweight-charts**: `window.lightweightChartsBlazor.storedReferencesMap` holds the time scale and pane
+  objects; series are reached via `pane.getSeries()` (`addSeries` results are not in the map).
+- **Blazor caches JS interop functions**: wrapping `lightweightChartsBlazor.lightweightChartsInvoke` captures nothing.
+  `trace` patches the time-scale and candle-series instances instead.
+- **Pixels**: screenshots are device pixels (DPR 1.5 -> 2859x1479 for a 1906x986 CSS viewport); `drag` takes CSS
+  pixels. The candle pane is roughly y 100-440 CSS.
+- **Crosshair stays** at the last `drag` position and shows up in later screenshots.
+- **Symbol names**: the watchlist/toolbar show `ETHUSDT`; the chart's symbol id (SymbolChanged, AppSettings) is
+  `Bitget-ETH-USDT`.
+- **Server history limit**: a kline request starting 30 days back on 15m returns only the newest 1000 bars - an
+  `RevealRangeAsync` that far back correctly returns false.
+- **TradingView pane** (bottom) is filled in the background: it can be empty (`n=0` in `state`) for a while after a
+  switch, with "Lade TradingView-Indikator Wellenanker…" in the status bar (`Features.TradingViewIndicators`). That is
+  not part of chart readiness - `wait-idle` doesn't wait for it.
+- **Never submit orders**: the TRADE panel talks to real exchange accounts (`ConnectionMode`, `ServerApiKeyId` in
+  AppSettings). Driving charts/panels is fine; don't press an order button.
+- **Close with `quit`**, not a kill: TradingChartPage persists pane heights while disposing.
+
+## Troubleshooting
+
+- **`server https://localhost:7300 not reachable`** from `launch`: the server is down (an earlier driver version
+  instead ran into `timeout after 120000 ms waiting for chart ready` with an empty watchlist). Ask the user to start it.
+- **`error MSB3021: Unable to copy file … being used by another process`**: see the first Gotcha.
+- **A hand-written trace stays `[]`**: it wrapped `lightweightChartsBlazor.lightweightChartsInvoke`, which Blazor has
+  already cached. Use the driver's `trace start` (patches the instances).
+- **`already running (pid …)` on `launch`**: an instance from Visual Studio or an earlier `launch`; `quit` only closes
+  the latter - ask the user about the former.
