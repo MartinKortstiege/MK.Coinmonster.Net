@@ -37,7 +37,7 @@ namespace CoinMonsterMaui.Net.Data
     /// </remarks>
     public sealed class BacktestDataStore
     {
-        public const int CurrentSchemaVersion = 1;
+        public const int CurrentSchemaVersion = 2;
 
         private const string CandleKind = "Candles";
         private const string FundingKind = "Funding";
@@ -147,8 +147,11 @@ namespace CoinMonsterMaui.Net.Data
                     if (missing.Count > 0 && missing[0].From == requested.From)
                     {
                         progress?.Report(new DataLoadProgress("Listing-Suche", 0, 1));
+                        // Only what lies a whole day before the first daily candle is surely empty: a daily candle can open
+                        // before the range and still cover its start (Bitget's open at 16:00 UTC, midnight UTC+8 - seen
+                        // live: 16 hours of every Bitget range were wrongly marked as "no data", "Daten erst ab … 16:00").
                         var firstDay = await FindFirstAvailableDayAsync(exchange, symbol, missing[0], ct);
-                        var noDataUntil = firstDay == null ? missing[0].To : Max(requested.From, firstDay.Value);
+                        var noDataUntil = firstDay == null ? missing[0].To : Max(requested.From, firstDay.Value - TimeSpan.FromDays(1));
                         if (noDataUntil > requested.From)
                         {
                             await AddCoverageAsync(exchange, symbol, CandleKind, intervalSec, new TimeRange(requested.From, noDataUntil));
@@ -583,7 +586,7 @@ namespace CoinMonsterMaui.Net.Data
                         $"backtest.db hat Schema-Version {version}, diese App-Version kennt höchstens {CurrentSchemaVersion}.");
                 }
 
-                // Migration steps, one per schema version - add "if (version < 2) { ... }" for the next change.
+                // Migration steps, one per schema version - add "if (version < 3) { ... }" for the next change.
                 if (version < 1)
                 {
                     using var transaction = connection.BeginTransaction();
@@ -603,6 +606,20 @@ namespace CoinMonsterMaui.Net.Data
                         "  PRIMARY KEY (Exchange, Symbol));" +
                         "PRAGMA user_version = 1;";
                     await create.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                // 2: Ranges were recorded as covered although data was missing - Bitget candles (no history beyond ~31
+                // days, first candle of every window lost) and funding (only the newest page), and the start of ranges
+                // on exchanges whose daily candles don't open at 00:00 UTC (listing detection). Forgetting the coverage
+                // makes the next request fetch again; the stored candles and funding rates stay.
+                if (version < 2)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var migrate = connection.CreateCommand();
+                    migrate.Transaction = transaction;
+                    migrate.CommandText = "DELETE FROM Coverage; PRAGMA user_version = 2;";
+                    await migrate.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }
 

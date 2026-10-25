@@ -34,6 +34,33 @@ In P8 behoben bzw. ergänzt:
 - **Export/Import in die Bots-Bibliothek** (DCA-7 AK 5): `DcaConfigExport` mit Tests. Der Import ist live nicht
   bedienbar (nativer Dateidialog); Stufe 2 liest dasselbe Format auf dem Server.
 - **Debounce der Annahmen-Felder** auf 150 ms (DCA-5 AK 3).
+- **Eingefrorene UI bei einem Zeitraum ganz ohne Daten** (nach der Abnahme vom Benutzer gemeldet: Bitget,
+  01.07.–31.07.2026 – die Datenquelle lieferte dafür keine Kerzen, siehe nächster Punkt). Ein Lauf mit 0 Kerzen wurde
+  mit dem Zeitraum 01.01.0001 gespeichert. Danach warf `RevealRangeAsync` bei `from − padding` eine
+  `ArgumentOutOfRangeException`, und die Exception aus dem Event-Handler stoppte Blazors Renderer (rote Fehlerleiste).
+  Behoben an drei Stellen: Ohne Kerzen gibt es keinen Lauf mehr, sondern die Meldung „Für den gewählten Zeitraum liefert
+  Bitget keine 1m-Kursdaten – kein Backtest möglich …“ (`App/Services/Bots/BacktestService.cs`). `RevealRangeAsync`
+  rechnet sättigend (`Charts/TradingChartPage.Overlay.cs`). Die Seite fängt Fehler beim Anzeigen im Chart ab
+  (`App/Pages/Bots.razor.cs`, `ShowRunAsync`). Ein schon gespeicherter leerer Lauf zeigt den Zeitraum als „–“ und lässt
+  sich ohne Absturz öffnen und löschen. Live nachgestellt (Fehlerleiste) und nach der Korrektur geprüft.
+- **Bitget-Kursdaten unvollständig** (an der öffentlichen API nachgemessen, 25.10.2026). Bitget hat die Daten, nur
+  kamen sie nicht an:
+  - Bitget.Net (auch 4.10) nutzt in den SharedApis nur den Endpunkt `candles`. Der reicht bei 1m nur ~31 Tage zurück
+    und behandelt die Startzeit **exklusiv**, deshalb fehlte jedem Download-Fenster seine erste Kerze. Das ergab die
+    „Datenlücken“ im 30-Tage-Lauf: einzelne Minuten im Abstand von genau 999 Minuten, keine echten Lücken. Jetzt holt
+    `ExchangePerpMarketDataSource` den fehlenden Anfang eines Fensters über `history-candles` nach (Startzeit inklusiv,
+    1m-Historie > 400 Tage, 200 Kerzen je Abfrage).
+  - Die Listing-Erkennung des Stores sucht den ersten Tag mit Daten über Tageskerzen. Bitgets Tageskerzen beginnen um
+    16:00 UTC (Mitternacht UTC+8). Die Kerze, die den Start abdeckt, beginnt also davor und wurde weggefiltert, und die
+    ersten 16 Stunden jedes Zeitraums galten als „keine Daten“ (daher „Daten erst ab 25.09.2026 16:01“). Jetzt gilt nur
+    als sicher leer, was einen ganzen Tag vor der ersten Tageskerze liegt.
+  - Funding: Bitget blättert seine Historie nur seitenweise, neueste zuerst. Die Datenquelle holte nur die erste Seite
+    (~33 Tage) und blättert jetzt weiter. Bitget liefert öffentlich höchstens 270 Abrechnungen (~90 Tage); davor meldet
+    das Ergebnis „Funding-Historie erst ab …“.
+  - `backtest.db` Schema 2 vergisst die bisherige Abdeckung (Kerzen und Funding bleiben gespeichert), damit falsch als
+    „abgedeckt“ markierte Bereiche neu geladen werden.
+  - Live geprüft: Juli 2026 = 44 640 Kerzen (vollständig), 19 Zyklen; 30 Tage = 43 200 Kerzen ohne Lücken und ohne
+    „Daten erst ab“.
 
 Offen zur Entscheidung: **Befund B1** (Abschnitt 4.4): Die Basisorder des Folgezyklus nimmt im Backtest den letzten
 Pfadpreis vor der TP-Füllung.
@@ -87,12 +114,12 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 
 | AK | Status | Fundstelle | Bemerkung |
 |---|---|---|---|
-| 1 1m-Perpetual-Kerzen bis 365 Tage, jede Börse, ohne Server/API-Key, Seitengröße aus SharedApis | ✅ | `Trading/ExchangePerpMarketDataSource.cs:84, 92-101, 120-155`, `App/Services/Bots/BacktestPeriod.cs:12` | Von Hand geprüft für Bybit, OKX und Bitget ([SMOKETEST_Backtestdaten.md](SMOKETEST_Backtestdaten.md)); der Datenpfad hat keine automatischen Tests. |
-| 2 `backtest.db` ohne Pruning, Lücken nachladen, nichts doppelt | ✅ | `App/Data/BacktestDataStore.cs:63, 143, 213` (`INSERT OR REPLACE`), Primärschlüssel `:595` · `Tests/MarketDataTests.cs:13, 21, 33` | Gelöscht wird nur auf Wunsch („Daten verwalten“, `App/Data/BacktestDataStore.cs:429`). Fenster, für die die Börse nichts liefert, gelten als abgedeckt und werden nicht erneut angefragt (gewollt). |
-| 3 Handelsregeln laden und cachen, sichtbare Annahmen | ⚠️ | `Trading/ExchangePerpMarketDataSource.cs:236-272`, `App/Data/BacktestDataStore.cs:379` · `Tests/DcaPlannerTests.cs:142`, `Tests/DcaConfigValidatorTests.cs:189` | MMR 1 %, unbekannter Max-Hebel (V03 „kann nicht geprüft werden“) und generische Gebühren erscheinen als Hinweis im Ergebnis. Für Bybit, Binance, OKX und Bitget kommen die Gebühren aus einer VIP-0-Tabelle (`Trading/ExchangePerpMarketDataSource.cs:41-47`) ohne eigenen Hinweis. Sie stehen aber in der Annahmen-Zeile jedes Ergebnisses und in der Annahmen-Karte; ⓘ „Gebühren“ nennt die Herkunft. |
-| 4 Historisches Funding oder Hinweis | ✅ | `Trading/ExchangePerpMarketDataSource.cs:157-176`, `App/Services/Bots/BacktestService.cs:80-97`, `Bots/Backtesting/BacktestRunner.cs:285-289` · `Tests/BacktestTests.cs:333, 343` | Neu in P8: Hinweis bei spät beginnender Historie (`BacktestDataStore.cs:305-309`). |
-| 5 Fortschritt, abbrechbar, nur vollständige Seiten | ✅ | `App/Services/Bots/BacktestService.cs:70` („Lade Kursdaten … 12/44“), `App/Data/BacktestDataStore.cs:163, 209-239` (eine Transaktion je Seite) | Abbruch nach 10/44 Seiten ergab 9 990 Kerzen (Smoketest). |
-| 6 Datenlücken erkennen und ausweisen; Listing-Datum begrenzt den Zeitraum | ⚠️ | Lücken: `Bots/Core/CandleSeries.cs`, `Bots/Backtesting/BacktestRunner.cs:105-109`, Kachel `App/Components/Bots/BacktestResultView.razor:199` · `Tests/MarketDataTests.cs:94`. „Daten erst ab …“: `App/Data/BacktestDataStore.cs:653-663` | Das Listing-Datum begrenzt den Kalender **nicht**: Die SharedApis liefern kein Listing-Datum (`PerpSymbolInfo.ListingTime` bleibt null). Stattdessen meldet der Lauf „Daten erst ab 25.09.2026 16:01 UTC verfügbar.“ – live gesehen bei Bitget, dessen 1m-Historie kürzer als 30 Tage ist. |
+| 1 1m-Perpetual-Kerzen bis 365 Tage, jede Börse, ohne Server/API-Key, Seitengröße aus SharedApis | ✅ | `Trading/ExchangePerpMarketDataSource.cs:94, 102-111, 130-207`, `App/Services/Bots/BacktestPeriod.cs:12` | Von Hand geprüft für Bybit, OKX und Bitget ([SMOKETEST_Backtestdaten.md](SMOKETEST_Backtestdaten.md)); der Datenpfad hat keine automatischen Tests. Bitget brauchte einen Sonderweg über `history-candles` (Abschnitt 1). |
+| 2 `backtest.db` ohne Pruning, Lücken nachladen, nichts doppelt | ✅ | `App/Data/BacktestDataStore.cs:63, 143, 216` (`INSERT OR REPLACE`), Primärschlüssel `:598` · `Tests/MarketDataTests.cs:13, 21, 33` | Gelöscht wird nur auf Wunsch („Daten verwalten“, `App/Data/BacktestDataStore.cs:432`). Fenster, für die die Börse nichts liefert, gelten als abgedeckt und werden nicht erneut angefragt (gewollt). |
+| 3 Handelsregeln laden und cachen, sichtbare Annahmen | ⚠️ | `Trading/ExchangePerpMarketDataSource.cs:304-343`, `App/Data/BacktestDataStore.cs:382` · `Tests/DcaPlannerTests.cs:142`, `Tests/DcaConfigValidatorTests.cs:189` | MMR 1 %, unbekannter Max-Hebel (V03 „kann nicht geprüft werden“) und generische Gebühren erscheinen als Hinweis im Ergebnis. Für Bybit, Binance, OKX und Bitget kommen die Gebühren aus einer VIP-0-Tabelle (`Trading/ExchangePerpMarketDataSource.cs:44-50`) ohne eigenen Hinweis. Sie stehen aber in der Annahmen-Zeile jedes Ergebnisses und in der Annahmen-Karte; ⓘ „Gebühren“ nennt die Herkunft. |
+| 4 Historisches Funding oder Hinweis | ✅ | `Trading/ExchangePerpMarketDataSource.cs:209-245`, `App/Services/Bots/BacktestService.cs:80-97`, `Bots/Backtesting/BacktestRunner.cs:285-289` · `Tests/BacktestTests.cs:333, 343` | Neu in P8: Hinweis bei spät beginnender Historie (`BacktestDataStore.cs:308-312`); seitenweise Funding-Historien (Bitget) werden bis zum Zeitraum zurückgeblättert. |
+| 5 Fortschritt, abbrechbar, nur vollständige Seiten | ✅ | `App/Services/Bots/BacktestService.cs:70` („Lade Kursdaten … 12/44“), `App/Data/BacktestDataStore.cs:166, 212-242` (eine Transaktion je Seite) | Abbruch nach 10/44 Seiten ergab 9 990 Kerzen (Smoketest). |
+| 6 Datenlücken erkennen und ausweisen; Listing-Datum begrenzt den Zeitraum | ⚠️ | Lücken: `Bots/Core/CandleSeries.cs`, `Bots/Backtesting/BacktestRunner.cs:105-109`, Kachel `App/Components/Bots/BacktestResultView.razor:199` · `Tests/MarketDataTests.cs:94`. „Daten erst ab …“: `App/Data/BacktestDataStore.cs:670-680` | Das Listing-Datum begrenzt den Kalender **nicht**: Die SharedApis liefern kein Listing-Datum (`PerpSymbolInfo.ListingTime` bleibt null). Stattdessen meldet der Lauf „Daten erst ab …“, wenn die Historie der Börse später beginnt. Liegt der ganze Zeitraum davor, bricht der Backtest mit einer Meldung ab, statt einen leeren Lauf zu speichern. (Das in P8 zunächst bei Bitget gesehene „Daten erst ab 25.09.2026 16:01“ war ein Fehler der Listing-Erkennung, behoben – Abschnitt 1.) |
 
 ### DCA-3 – Zyklus-Engine
 
@@ -115,7 +142,7 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 | 2 Gebühren, Funding, Liquidation (Isolated/Cross) | ✅ | `SimulatedVenue.cs:89-100, 314-324`, `BacktestRunner.cs:304-324` · `Tests/BacktestTests.cs:144, 157, 239, 343, 356` | |
 | 3 Kennzahlen | ✅ | `Bots/Backtesting/BacktestResult.cs:43-120` · `Tests/BacktestTests.cs:293` | „Mehrdeutige Kerzen“ zählt Kerzen mit Füllungen über **und** unter dem Open – eine Obermenge von „TP und SL in derselben Kerze“ (auch TP + MO, S4). |
 | 4 Equity-Kurve, Zyklus- und Füllungsliste | ✅ | `BacktestResult.cs:137-143`, `EquityTracker.cs` · `Tests/BacktestTests.cs:417`; Anzeige `App/Components/Bots/BacktestResultView.razor:40-41` (Equity/Drawdown), `:96` (Füllungen, neu) | |
-| 5 Performance, Hintergrund, abbrechbar, Fortschritt | ✅ | `App/Services/Bots/BacktestService.cs:112` (`Task.Run`), `BacktestRunner.cs:136-137` · `Tests/BacktestTests.cs:366`; Benchmark `:391` | Benchmark ist `[Explicit]`: 221 ms / 1 352 ms (30/365 Tage, Release, ARCHITEKTUR §7.2). Live in P8: 251 ms für 42 796 Kerzen (Debug). |
+| 5 Performance, Hintergrund, abbrechbar, Fortschritt | ✅ | `App/Services/Bots/BacktestService.cs:120` (`Task.Run`), `BacktestRunner.cs:136-137` · `Tests/BacktestTests.cs:366`; Benchmark `:391` | Benchmark ist `[Explicit]`: 221 ms / 1 352 ms (30/365 Tage, Release, ARCHITEKTUR §7.2). Live in P8: 251 ms für 42 796 Kerzen (Debug). |
 | 6 Reproduzierbar, bitidentisch | ✅ | `Bots/Backtesting/BacktestRunKey.cs:16`, `DataFingerprint.cs` · `Tests/BacktestTests.cs:260, 272`, `Tests/BacktestPersistenceTests.cs:61-103` | Gleicher Schlüssel → Ergebnis „aus Speicher“ (live geprüft in P7). |
 | 7 „Durchführbar“ = Daten vollständig **und** keine Fehler | ⚠️ | `App/Components/Bots/DcaBotPanel.razor.cs:136` | Vor dem Lauf prüft das Panel Konfiguration und Annahmen. Ob die Börse den Zeitraum lückenlos liefert, zeigt erst der Download: Die Daten werden bei Bedarf geladen und liegen vorher nicht vor. Fehlende Daten erscheinen im Ergebnis als Hinweis und Kachel „Datenlücken“. Das ⓘ an „Durchführbar“ sagt das (`App/Components/Bots/DcaInfoTexts.cs`, `Feasible`). |
 
@@ -135,7 +162,7 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 | AK | Status | Fundstelle | Bemerkung |
 |---|---|---|---|
 | 1 Vorschau: Basis, MO n · Menge, TP, SL, Liquidation; bei jeder Änderung | ✅ | `App/Services/Bots/DcaOverlaySource.cs:38, 90-112`; `Bots.razor.cs:290` (`OnEditorChanged`) | |
-| 2 Marker je Füllung, zeitlich begrenzte Segmente je Zyklus, Klick springt | ✅ | `DcaOverlaySource.cs:47-78`, `Bots/Backtesting/BacktestCycleLevels.cs:18` · `Tests/BacktestPersistenceTests.cs:122-159`; Sprung `Bots.razor.cs:421`, `Charts/TradingChartPage.Overlay.cs:325` | |
+| 2 Marker je Füllung, zeitlich begrenzte Segmente je Zyklus, Klick springt | ✅ | `DcaOverlaySource.cs:47-78`, `Bots/Backtesting/BacktestCycleLevels.cs:18` · `Tests/BacktestPersistenceTests.cs:122-159`; Sprung `Bots.razor.cs:431`, `Charts/TradingChartPage.Overlay.cs:325` | |
 | 3 Equity und Drawdown als Ergebnis-Tab bzw. Dialog | ✅ | `BacktestResultView.razor:40-41`, Vergleich `App/Components/Bots/BacktestCompareDialog.razor:42` | |
 | 4 Host-unabhängige Overlay-Schnittstelle; Chart und `CryptoManager.Net.UI` lauffähig | ✅ | `Charts/Abstractions/ChartOverlay.cs:10, 21`, `Charts/Overlays/ChartOverlayDiff.cs:12`, `Charts/Overlays/OverlayLayout.cs:41` · `CryptoManager.Net.Charts.Tests` (36) | `CryptoManager.Net.UI` referenziert Charts und baut unverändert (P8); der Parameter `Overlay` ist optional. |
 
@@ -145,7 +172,7 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 |---|---|---|---|
 | 1 `bots.db` mit Schema-Version, Konfigurationen und Läufen | ✅ | `App/Data/BotStore.cs:43, 331-342` (Tabellen, `PRAGMA user_version`) | Zum Lauf gehören zusätzlich die Handelsregeln (`RulesJson`) und der `RunKey`. |
 | 2 Liste mit Tabs und Spalten im Bitsgap-Stil | ✅ | `App/Components/Bots/BotListPanel.razor:7-10, 99-109`, `BotCell.razor:5-8`; Status `BotListPanel.razor.cs:110` | Zusätzlich Tab „Ergebnis“. |
-| 3 Laden, Umbenennen, Duplizieren, Löschen; Lauf-Konfiguration ins Panel | ✅ | `BotListPanel.razor.cs:149-172, 229-247`; `Bots.razor.cs:438` | Live geprüft in P7. |
+| 3 Laden, Umbenennen, Duplizieren, Löschen; Lauf-Konfiguration ins Panel | ✅ | `BotListPanel.razor.cs:149-172, 229-247`; `Bots.razor.cs:448` | Live geprüft in P7. |
 | 4 Vergleich 2–5 Läufe, Kennzahlen + Equity, Default-Score | ✅ | `BotListPanel.razor:18`, `BacktestCompareDialog.razor:42, 66`, `Bots/Backtesting/IBacktestScorer.cs:24` · `Tests/BacktestTests.cs:459` | |
 | 5 Export/Import als JSON | ✅ | `Bots/Dca/DcaConfigExport.cs:20, 37`; `BotListPanel.razor.cs:175, 200` · `Tests/DcaConfigExportTests.cs` (neu, 7 Tests) | Export live geprüft (P7). Den Import decken die Tests ab: Der Dateidialog ist per CDP nicht bedienbar. |
 
@@ -154,7 +181,9 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 ### 4.1 Der Lauf
 
 Gespeicherter Lauf #2 in `bots.db` („BTCUSDT Long 10x“), Bitget BTCUSDT, Zeitraum „30d“, Daten
-25.09.2026 16:01 – 25.10.2026 08:00 UTC (42 677 Kerzen; Bitget lieferte erst ab 16:01, Hinweis im Ergebnis).
+25.09.2026 16:01 – 25.10.2026 08:00 UTC (42 677 Kerzen). Dass die Daten erst um 16:01 beginnen und 42 einzelne Minuten
+fehlen, waren Fehler beim Laden der Bitget-Daten, die nach der Abnahme behoben wurden (Abschnitt 1). Die Nachrechnung
+bleibt gültig: Sie prüft, dass die Engine auf den vorhandenen Kerzen richtig rechnet.
 Ausgelesen nur lesend (`mode=ro`) aus `bots.db` (Konfiguration, Regeln, Füllungen, Zyklen) und `backtest.db`
 (Kerzen, Funding-Raten).
 
@@ -272,13 +301,13 @@ meldet `PriceObserved` erst am Ende der Teilstrecke (`Bots/Backtesting/BacktestR
 |---|---|---|---|
 | Reine Engine, allokationsarmer Simulator, unveränderliche `CandleSeries` | ja | Backtest; 8 Läufe parallel auf einer Serie getestet | `Bots/Dca/DcaEngine.cs:28`, `Bots/Core/CandleSeries.cs` · `Tests/BacktestTests.cs:272`, `Tests/MarketDataTests.cs:121`. „Allokationsarm“ ist relativ: je Kerze ein `CandleClosed`-Ereignis und unveränderliche Zustandskopien. |
 | `ParameterDescriptor`-Katalog | ja | UI-Grenzen, V01, ⓘ-Texte; `Optimizable` noch ohne Nutzer | `Bots/Parameters/DcaParameterCatalog.cs:17`; `Bots/Dca/DcaConfigValidator.cs`, `Bots/Dca/DcaConfigEditor.cs` |
-| Lauf mit Config-Hash, Daten-Fingerprint, Engine-Version, Annahmen, Kennzahlen | ja | Deduplizierung „aus Speicher“, Vergleich | `Bots/Backtesting/BacktestRunKey.cs:16`, `App/Data/BotStore.cs:334-341`, `App/Services/Bots/BacktestService.cs:102-107` |
-| `IBacktestScorer` / `DefaultBacktestScorer` | ja | Score + Version je Lauf, Sortierung im Vergleich | `Bots/Backtesting/IBacktestScorer.cs:7, 24`, `BacktestService.cs:121`, `BacktestCompareDialog.razor:66` |
+| Lauf mit Config-Hash, Daten-Fingerprint, Engine-Version, Annahmen, Kennzahlen | ja | Deduplizierung „aus Speicher“, Vergleich | `Bots/Backtesting/BacktestRunKey.cs:16`, `App/Data/BotStore.cs:334-341`, `App/Services/Bots/BacktestService.cs:110-115` |
+| `IBacktestScorer` / `DefaultBacktestScorer` | ja | Score + Version je Lauf, Sortierung im Vergleich | `Bots/Backtesting/IBacktestScorer.cs:7, 24`, `BacktestService.cs:129`, `BacktestCompareDialog.razor:66` |
 | `IEntryGate`, `entryGates` im Schema, `MarketContext` in `CandleClosed`, `IMarketContextProvider` | ja | Gates im Engine-Start (`DcaEngineStep.cs:566`); Kontext durchgereicht, in Stufe 1 null (`NullMarketContextProvider`, `BacktestRunner.cs:49`); `entryGates` lehnt V01 ab (`DcaConfigValidator.cs:189-192`) | `Bots/Gates/IEntryGate.cs:37`, `Bots/Dca/DcaBotConfig.cs:48, 230`, `Bots/Market/MarketContext.cs:26, 34` |
 | Feldklassen + `PendingConfig` | ja | Engine; kein Host sendet in Stufe 1 `ConfigChangeRequested` (erst Stufe 2) | `Bots/Dca/DcaConfigSchema.cs:11-21`, `Bots/Dca/DcaEngineStep.cs:541` · `Tests/DcaEngineTests.cs:370` |
 | Konfigurationshistorie, Zyklus-Historie, Journal mit `DecisionTrace` (Server-DB) | Vorstufen | Stufe 2: Server-Tabellen fehlen noch; die Engine erzeugt `Journal`/`DecisionTrace`/`CycleSummary` schon (`Bots/Core/BotCommand.cs:85, 105, 120`), der Backtest verwirft das Journal (`BacktestRunner.cs:212`) | – |
 | Presets als Daten (JSON) | ja | Panel „Schnelle Einrichtung“ | `Bots/Dca/Presets/dca-presets.json`, `Bots/Dca/DcaPresetFactory.cs:48` |
-| Schema-versionierte SQLite-Stores | ja | `bots.db` und `backtest.db` mit `PRAGMA user_version` 1 und Migrationsschritt `if (version < 1)`; neuere Version wird abgewiesen | `App/Data/BotStore.cs:43, 317-342`, `App/Data/BacktestDataStore.cs:578-606` |
+| Schema-versionierte SQLite-Stores | ja | `bots.db` (`PRAGMA user_version` 1) und `backtest.db` (2 – der erste echte Migrationsschritt, siehe Abschnitt 1) mit Schritten `if (version < n)`; neuere Version wird abgewiesen | `App/Data/BotStore.cs:43, 317-342`, `App/Data/BacktestDataStore.cs:581-623` |
 
 ## 6. Abhängigkeiten von `CryptoManager.Net.Bots`
 
@@ -292,5 +321,7 @@ meldet `PriceObserved` erst am Ende der Teilstrecke (`Bots/Backtesting/BacktestR
 ## 7. Testdaten und Hinweise
 
 - Der Live-Test in P8 hat in `bots.db` den Lauf #4 (geänderte Annahmen) hinterlassen; P7 hinterließ „P7 Test Standard“
-  und die Läufe #2/#3. `AppSettings.json` wurde nach dem Test wiederhergestellt.
+  und die Läufe #2/#3. Lauf #5 („BTCUSDT Long 10x 2026-07“, Zeitraum „–“, 0 Kerzen) ist der leere Juli-Lauf, der vor
+  der Korrektur gespeichert wurde. Er kann in der Liste gelöscht werden. `AppSettings.json` wurde nach jedem Test
+  wiederhergestellt.
 - Die Abnahme ändert keine Engine-Logik, gespeicherte Läufe bleiben gültig (Engine-Version 1.0.0).

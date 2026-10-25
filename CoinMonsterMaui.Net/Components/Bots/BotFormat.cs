@@ -23,10 +23,10 @@ namespace CoinMonsterMaui.Net.Components.Bots
             ? $"{(int)value.TotalDays} T {value.Hours} h"
             : value.TotalHours >= 1 ? $"{(int)value.TotalHours} h {value.Minutes} min" : $"{Math.Max(0, (int)value.TotalMinutes)} min";
 
-        /// <summary>Local time, "24.10.2026 14:05".</summary>
-        public static string Time(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm", Culture);
+        /// <summary>Local time, "24.10.2026 14:05"; "–" for no time (a stored run without data has no period).</summary>
+        public static string Time(DateTime utc) => utc == default ? "–" : utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm", Culture);
 
-        public static string Date(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy", Culture);
+        public static string Date(DateTime utc) => utc == default ? "–" : utc.ToLocalTime().ToString("dd.MM.yyyy", Culture);
 
         /// <summary>A price with as many decimals as the symbol's tick size has.</summary>
         public static string Price(decimal value, decimal tickSize) => value.ToString("N" + Decimals(tickSize), Culture);

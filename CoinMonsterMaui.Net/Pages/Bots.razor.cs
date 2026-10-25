@@ -410,11 +410,21 @@ namespace CoinMonsterMaui.Net.Pages
             _listTab = BotListTab.Result;
             StateHasChanged();
 
-            await ShowSymbolOfAsync(run.Config);
-            RedrawOverlay();
-            if (_chart != null)
+            // The result is already in the list; the chart part must not take the page down - an exception escaping
+            // an event handler stops Blazor's renderer for good (seen live: frozen UI after a run without data).
+            try
             {
-                await _chart.RevealRangeAsync(run.From, run.To);
+                await ShowSymbolOfAsync(run.Config);
+                RedrawOverlay();
+                if (_chart != null)
+                {
+                    await _chart.RevealRangeAsync(run.From, run.To);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Bots] showing run {run.Id} in the chart failed: {ex}");
+                Snackbar.Add($"Das Ergebnis konnte im Chart nicht angezeigt werden: {ex.Message}", Severity.Warning);
             }
         }
 

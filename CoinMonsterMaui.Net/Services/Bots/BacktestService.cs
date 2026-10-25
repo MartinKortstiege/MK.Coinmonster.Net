@@ -99,6 +99,14 @@ namespace CoinMonsterMaui.Net.Services.Bots
             progress?.Report(new BacktestProgress("Lese Kursdaten …", null));
             var candles = await _data.LoadSeriesAsync(config.Exchange, config.Symbol, range.From, range.To, ct: ct);
 
+            // Nothing to simulate - and a stored run without data has no period (seen live: "01.01.0001", which then
+            // crashed the page when the chart tried to show it).
+            if (candles.Count == 0)
+            {
+                throw new MarketDataException($"Für den gewählten Zeitraum liefert {config.Exchange} keine 1m-Kursdaten – kein Backtest möglich. " +
+                                              "Die 1m-Historie der Börse reicht vermutlich nicht so weit zurück.");
+            }
+
             var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
                 BacktestRunner.Fingerprint(candles, funding, settings), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
             if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)

@@ -39,4 +39,10 @@ Der Test läuft am einfachsten als kleine Konsolen-App. Sie bindet `CoinMonsterM
 - Die Seitengrößen sind sehr unterschiedlich: Bybit/Binance/Bitget/BingX 1000, OKX 100, Kucoin 200, GateIo/Mexc 2000.
 - Bitget verlangt `ProductType`, GateIo `SettleAsset` als Börsenparameter.
 
+**Nachtrag P8 (25.10.2026), Bitget nachgemessen** – der Smoketest oben hatte nur aktuelle Zeiträume:
+- Endpunkt `candles` (den die SharedApis nutzen): 1m nur ~31 Tage zurück; Start **exklusiv**, Ende inklusiv (Start 08:00 → erste Kerze 08:01). Endpunkt `history-candles`: 1m > 400 Tage, Start inklusiv, Ende exklusiv, höchstens 200 Kerzen je Abfrage. `ExchangePerpMarketDataSource` ergänzt fehlende Fensteranfänge aus `history-candles`.
+- Tageskerzen beginnen um 16:00 UTC (Mitternacht UTC+8) – relevant für die Listing-Erkennung im Store.
+- Funding-Historie: nur Seiten (neueste zuerst, 100 je Seite), öffentlich höchstens 270 Abrechnungen (~90 Tage).
+- Juli 2026 (BTCUSDT, 1m): vorher 0 Kerzen, jetzt 44 640 in 45 Fenstern (~80 s Download); Funding ab 27.07.2026.
+
 Im MAUI-App-Kontext (DI, `/bots`-Seite) wird der Store ab P6 benutzt. Dort ist der Test dann als Teil der Abnahme von Stufe 1 (P8) erneut vom User auszuführen.

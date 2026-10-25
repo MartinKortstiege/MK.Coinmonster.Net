@@ -342,9 +342,12 @@ public partial class TradingChartPage
             (from, to) = (to, from);
         }
 
+        // Saturating: from − padding threw for DateTime.MinValue-ish input (seen live: a stored backtest without data
+        // reported 01.01.0001 and the ArgumentOutOfRangeException froze the host page). Such a range is then simply
+        // too far back and nothing is revealed.
         var padding = TimeSpan.FromTicks(Math.Max((long)((to - from).Ticks * RevealPaddingFraction), SelectedInterval.Ticks * RevealMinPaddingBars));
-        var viewFrom = from - padding;
-        var viewTo = to + padding;
+        var viewFrom = from.Ticks > padding.Ticks ? from - padding : DateTime.MinValue;
+        var viewTo = DateTime.MaxValue.Ticks - to.Ticks > padding.Ticks ? to + padding : DateTime.MaxValue;
 
         var previousRange = await _mainTimeScale.GetVisibleRange();
         var earliestLoaded = _candles.Min(x => x.OpenTime);

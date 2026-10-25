@@ -75,6 +75,16 @@ is [calendar, assumptions ("Tune"), Backtest, Speichern] - click via `eval`. The
 "Daten verwalten") render in `.mud-dialog`; click their buttons there via `eval`, not `click` (same labels exist
 outside). The bot list's resize handle is `[id^=bots-list-handle-]`; `drag` its centre.
 
+A custom period (MudDateRangePicker in the calendar card): open the card (footer button 0), click
+`.dca-period-picker input`, step back with `document.querySelector('.mud-picker-calendar-header button').click()`
+(two months are shown, `.mud-picker-calendar-header-transition` names them), then click the start and end day in
+the first month: `[...document.querySelectorAll('.mud-picker-calendar-container')[0].querySelectorAll('button.mud-picker-calendar-day')].find(x => x.innerText.trim() === '1').click()`.
+The footer status then reads e.g. "01.07.–31.07.2026".
+
+**After every action that could throw, check Blazor's error bar**: `getComputedStyle(document.getElementById('blazor-error-ui')).display`
+is `block` once an exception escaped a component - the renderer is dead from then on and the UI looks frozen (the
+red strip at the bottom of the window). Seen live: a backtest over a period without exchange data.
+
 MudSelect/MudAutocomplete lists open in a popover outside the panel: pick an entry with
 `eval "[...document.querySelectorAll('.mud-popover-open .mud-list-item')].find(i => i.innerText.trim() === 'ETHUSDT').click()"`
 (`click ETHUSDT` would hit the watchlist row first).

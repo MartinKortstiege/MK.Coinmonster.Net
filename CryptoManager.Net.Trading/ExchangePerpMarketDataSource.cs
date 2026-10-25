@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using Bitget.Net.Enums;
 using Bybit.Net.Enums;
 using CryptoClients.Net;
 using CryptoClients.Net.Interfaces;
@@ -31,6 +32,8 @@ public readonly record struct FeeSchedule(decimal Maker, decimal Taker);
 /// asset via ContractSize. UNVERIFIED for exchanges other than Bybit/OKX.</item>
 /// <item>Bitget reports PriceStep = 1 with PriceDecimals = 1 for BTCUSDT (its "priceEndStep") - the real tick is
 /// step × 10^-decimals = 0.1.</item>
+/// <item>Bitget's kline endpoint behind SharedApis has only ~31 days of 1m and an exclusive start (2026-10-25) - the
+/// missing head of a window comes from its history endpoint, see <see cref="GetBitgetHistoryAsync"/>.</item>
 /// <item>Maintenance margin rate is not part of SharedApis; for Bybit it comes from the native risk-limit endpoint
 /// (lowest tier - BTCUSDT 0.33 %), everywhere else it stays unknown (→ 1 % default in the planner).</item>
 /// </list>
@@ -50,6 +53,13 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
     public static readonly FeeSchedule GenericFees = new(0.0002m, 0.0006m);
 
     private const string QuoteAsset = "USDT";
+
+    /// <summary>Limit of Bitget's "history-candles" endpoint (it rejects more).</summary>
+    private const int BitgetHistoryPageSize = 200;
+
+    /// <summary>Safety stop for paging funding history back (Bitget: 100 settlements a page ≈ 33 days at 8 h, so a
+    /// year back needs ~12 pages).</summary>
+    private const int MaxFundingPages = 20;
     private static readonly TimeSpan SymbolCacheDuration = TimeSpan.FromHours(1);
 
     private static readonly Dictionary<TimeSpan, SharedKlineInterval> Intervals = new()
@@ -147,12 +157,54 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
             throw new MarketDataException($"Kerzen von {exchange} {symbol} konnten nicht geladen werden: {result.Error?.Message}");
         }
 
-        return result.Data
+        var candles = result.Data
             .Where(k => k.OpenTime >= from && k.OpenTime < to)
             .OrderBy(k => k.OpenTime)
-            .Select(k => new Candle(DateTime.SpecifyKind(k.OpenTime, DateTimeKind.Utc), k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
+            .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
             .ToList();
+
+        if (string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase) && (candles.Count == 0 || candles[0].OpenTime > from))
+        {
+            candles.InsertRange(0, await GetBitgetHistoryAsync(shared.Name, interval, from, candles.Count == 0 ? to : candles[0].OpenTime, ct));
+        }
+
+        return candles;
     }
+
+    /// <summary>
+    /// The part of [<paramref name="from"/>, <paramref name="to"/>) Bitget's "candles" endpoint left out, from its
+    /// "history-candles" endpoint. "candles" - the only one SharedApis uses, up to Bitget.Net 4.10 - reaches back only
+    /// ~31 days for 1m and treats the start time as EXCLUSIVE, so every download window lost its first candle (seen
+    /// live: a backtest over July found no data, a 30-day run one missing minute every 999 minutes). "history-candles"
+    /// has the full history (1m: > 400 days, probed 2026-10-25) with an inclusive start, but at most 200 candles a call.
+    /// </summary>
+    private async Task<List<Candle>> GetBitgetHistoryAsync(string symbol, TimeSpan interval, DateTime from, DateTime to, CancellationToken ct)
+    {
+        var bitgetInterval = (BitgetFuturesKlineInterval)(int)interval.TotalSeconds;
+        var page = interval * BitgetHistoryPageSize;
+        var candles = new List<Candle>();
+        for (var start = from; start < to; start += page)
+        {
+            var end = start + page < to ? start + page : to;
+            var result = await Client.Bitget.FuturesApiV2.ExchangeData.GetHistoricalKlinesAsync(BitgetProductTypeV2.UsdtFutures, symbol, bitgetInterval,
+                start, end, BitgetHistoryPageSize, ct);
+            if (!result.Success)
+            {
+                ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
+                throw new MarketDataException($"Kerzen von Bitget {symbol} konnten nicht geladen werden: {result.Error?.Message}");
+            }
+
+            candles.AddRange(result.Data
+                .Where(k => k.OpenTime >= start && k.OpenTime < end)
+                .OrderBy(k => k.OpenTime)
+                .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume)));
+        }
+
+        return candles;
+    }
+
+    private static Candle ToCandle(DateTime openTime, decimal open, decimal high, decimal low, decimal close, decimal volume)
+        => new(DateTime.SpecifyKind(openTime, DateTimeKind.Utc), open, high, low, close, volume);
 
     public int GetFundingPageSize(string exchange) => FundingClient(exchange).GetFundingRateHistoryOptions.MaxLimit;
 
@@ -161,15 +213,32 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
     {
         var shared = await FindSharedSymbolAsync(exchange, symbol, ct);
         var request = new GetFundingRateHistoryRequest(shared.SharedSymbol, from, to, GetFundingPageSize(exchange), exchangeParameters: Parameters(exchange));
-        var result = await FundingClient(exchange).GetFundingRateHistoryAsync(request, null, ct);
-        if (!result.Success)
+        var points = new List<SharedFundingRate>();
+        PageRequest? page = null;
+        for (var pages = 0; pages < MaxFundingPages; pages++)
         {
-            ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
-            throw new MarketDataException($"Funding-Historie von {exchange} {symbol} konnte nicht geladen werden: {result.Error?.Message}");
+            var result = await FundingClient(exchange).GetFundingRateHistoryAsync(request, page, ct);
+            if (!result.Success)
+            {
+                ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
+                throw new MarketDataException($"Funding-Historie von {exchange} {symbol} konnte nicht geladen werden: {result.Error?.Message}");
+            }
+
+            points.AddRange(result.Data);
+
+            // Exchanges without a time filter (Bitget: page number only, newest first) answer with the newest page
+            // whatever the range - follow their pages back until the range is reached (seen live: no funding for July).
+            if (result.NextPageRequest is not { } next)
+            {
+                break;
+            }
+
+            page = next;
         }
 
-        return result.Data
+        return points
             .Where(f => f.Timestamp >= from && f.Timestamp < to)
+            .DistinctBy(f => f.Timestamp)
             .OrderBy(f => f.Timestamp)
             .Select(f => new FundingPoint(DateTime.SpecifyKind(f.Timestamp, DateTimeKind.Utc), f.FundingRate))
             .ToList();
