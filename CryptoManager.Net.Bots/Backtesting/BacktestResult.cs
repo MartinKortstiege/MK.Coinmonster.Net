@@ -140,4 +140,9 @@ public sealed record BacktestResult(
     IReadOnlyList<CycleSummary> Cycles,
     IReadOnlyList<BacktestFill> Fills,
     IReadOnlyList<EquityPoint> EquityCurve,
-    IReadOnlyList<string> Notices);
+    IReadOnlyList<string> Notices)
+{
+    /// <summary>"Everything at the start and hold" over the same data - added by the host after the run (a separate
+    /// simulation the stage-3 optimizer doesn't need for every candidate); null in runs stored before it existed.</summary>
+    public HoldBenchmark? Benchmark { get; init; }
+}

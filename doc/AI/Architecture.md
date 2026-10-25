@@ -461,10 +461,10 @@ exercises exactly the code that will trade live.
 
 | Project | Purpose |
 |---|---|
-| `CryptoManager.Net.Bots` | net10.0 library with **no PackageReference and no ProjectReference** (decision E2, stated in the csproj) - shared by the app, the future server and an optimizer, so it must not drag in an exchange SDK, Blazor or a database. No clock, no randomness, no I/O: time always comes from the event. Folders: `Core` (events `BotEvent`, commands `BotCommand`, `OrderRef`, `SymbolTradingRules`, immutable `CandleSeries`, decimal rounding), `Dca` (`DcaBotConfig` + `DcaConfigSchema` (canonical JSON, SHA-256 `ComputeHash`, schema upgrades), `DcaPlanner` (order ladder, §5), `DcaConfigValidator` (V01-V08 with one-click `ConfigFix`es), `DcaPresetFactory` (presets as embedded JSON), `DcaConfigEditor` (the panel's whole UI state), `DcaEngine`/`DcaEngineStep`/`DcaBotState` (the state machine), `DcaConfigExport` (config file format)), `Gates` (`IEntryGate`, `PumpDumpGate`, `PriceRangeGate`, `GateFactory`), `Backtesting` (`BacktestRunner`, `SimulatedVenue`, `IntrabarPath`, `BacktestSettings` + `BacktestAssumptions`, `BacktestResult`/`BacktestMetrics`, `BacktestRunKey`, `BacktestResultSerializer`, `IBacktestScorer`, `BacktestCycleLevels`), `Market` (`IPerpMarketDataSource`, `CoverageCalculator`, `PerpSymbolResolver`, `MarketContext`), `Parameters` (`ParameterDescriptor`, `DcaParameterCatalog`). |
-| `CryptoManager.Net.Bots.Tests` | NUnit. Hand-computed planner/validator vectors, every engine scenario of ARCHITEKTUR §6.4 (each test is also replayed for determinism and snapshot round-trip), simulator fill rules, bit-identical reproducibility, persistence (run key, serializer), editor, assumptions, export/import. An `[Explicit]` benchmark (30 days of 1m < 0.5 s, 365 days < 5 s). |
+| `CryptoManager.Net.Bots` | net10.0 library with **no PackageReference and no ProjectReference** (decision E2, stated in the csproj) - shared by the app, the future server and an optimizer, so it must not drag in an exchange SDK, Blazor or a database. No clock, no randomness, no I/O: time always comes from the event. Folders: `Core` (events `BotEvent`, commands `BotCommand`, `OrderRef`, `SymbolTradingRules`, immutable `CandleSeries`, decimal rounding), `Dca` (`DcaBotConfig` + `DcaConfigSchema` (canonical JSON, SHA-256 `ComputeHash`, schema upgrades), `DcaPlanner` (order ladder, §5), `DcaConfigValidator` (V01-V08 with one-click `ConfigFix`es), `DcaPresetFactory` (presets as embedded JSON), `DcaConfigEditor` (the panel's whole UI state), `DcaEngine`/`DcaEngineStep`/`DcaBotState` (the state machine), `DcaConfigExport` (config file format)), `Gates` (`IEntryGate`, `PumpDumpGate`, `PriceRangeGate`, `GateFactory`), `Backtesting` (`BacktestRunner`, `SimulatedVenue`, `IntrabarPath`, `BacktestSettings` + `BacktestAssumptions`, `BacktestResult`/`BacktestMetrics`, `BacktestRunKey`, `BacktestResultSerializer`, `IBacktestScorer`, `BacktestCycleLevels`, `HoldBenchmark`), `Market` (`IPerpMarketDataSource`, `CoverageCalculator`, `PerpSymbolResolver`, `MarketContext`), `Parameters` (`ParameterDescriptor`, `DcaParameterCatalog`). |
+| `CryptoManager.Net.Bots.Tests` | NUnit. Hand-computed planner/validator vectors, every engine scenario of ARCHITEKTUR §6.4 (each test is also replayed for determinism and snapshot round-trip), simulator fill rules, bit-identical reproducibility, persistence (run key, serializer), editor, assumptions, export/import, hold benchmark. An `[Explicit]` benchmark (30 days of 1m < 0.5 s, 365 days < 5 s). |
 | `CryptoManager.Net.Trading` | Gains `ExchangePerpMarketDataSource : IPerpMarketDataSource` - perpetual symbols + trading rules, 1m klines and funding history through CryptoClients.Net's public SharedApis (no API key, no server), for every exchange that offers USDT perpetuals. Fees come from a VIP-0 table (Bybit/Binance/OKX/Bitget) or a generic 0.02 %/0.06 %; missing MMR → 1 %, both reported as assumptions. Two native bypasses where SharedApis fall short: Bybit's maintenance margin rate, and Bitget's `history-candles` (the shared kline call uses `candles`, which keeps only ~31 days of 1m and has an exclusive start). Funding history is paged back for exchanges without a time filter (Bitget, ~90 days public). |
-| `CryptoManager.Net.Charts` | Gains a host-agnostic overlay interface (`IChartOverlaySource`, `ChartOverlay`, applied via `ChartOverlayDiff`/`OverlayLayout`) and, on `TradingChartPage`: `SidePanel` (RenderFragment next to the chart), `SymbolChanged` + `SelectSymbolAsync` (two-way pair coupling), `WatchlistCollapsible`, `RevealRangeAsync(from, to)`. Hosts without an overlay are unaffected. |
+| `CryptoManager.Net.Charts` | Gains a host-agnostic overlay interface (`IChartOverlaySource`, `ChartOverlay`, applied via `ChartOverlayDiff`/`OverlayLayout`) and, on `TradingChartPage`: `SidePanel` (RenderFragment next to the chart), `SymbolChanged` + `SelectSymbolAsync` (two-way pair coupling), `WatchlistCollapsible`, `RevealRangeAsync(from, to)`, `CandleContextMenu` (host-defined right-click menu on a candle; the bot page uses it to set the backtest period's start/end). Hosts without an overlay or menu entries are unaffected. |
 | `CoinMonsterMaui.Net` | Page `Pages/Bots.razor(.cs)`, components `Components/Bots/*` (panel `DcaBotPanel`, `BacktestFooter`, `BacktestAssumptionsCard`, `BotListPanel`, `BacktestResultView`, `BacktestCompareDialog`, ...), services `Services/Bots/*` (`PerpChartDataProvider`, `DcaOverlaySource`, `BacktestService`, `BacktestPeriod`), stores `Data/BacktestDataStore.cs`, `Data/BotStore.cs`, `Data/AppBotsChartSettingsStore.cs`. |
 
 ### Data flows (stage 1)
@@ -490,10 +490,13 @@ perpetual candles via `PerpChartDataProvider`.
    path (O→H→L→C or O→L→H→C, TradingView heuristic or pessimistic); `SimulatedVenue` fills orders on the path
    (limit at its price as maker, market/stop with slippage as taker, liquidation at the bankruptcy price) and
    answers the engine with the same events a real exchange adapter would.
-6. `BotStore.InsertRunAsync` - metrics as JSON, details (cycles, fills, equity curve, notices) gzip-compressed;
+6. `HoldBenchmark.Run` - a second, trivial engine through the same generic runner: the whole initial margin in one
+   market order at the start (bot's leverage and margin mode), held to the end - gives the "buy/sell and hold"
+   comparison (profit, drawdown, liquidation) as `BacktestResult.Benchmark` (computed for older runs on demand).
+7. `BotStore.InsertRunAsync` - metrics as JSON, details (cycles, fills, equity curve, notices, hold benchmark) gzip-compressed;
    `DefaultBacktestScorer` score stored for sorting.
-7. The bot list's "Ergebnis" tab (`BacktestResultView`) shows tiles, assumptions, equity/drawdown, cycle and fill
-   lists; `DcaOverlaySource.ShowResult` draws fill markers and per-cycle average/TP segments; a cycle click calls
+8. The bot list's "Ergebnis" tab (`BacktestResultView`) shows tiles, the hold comparison, assumptions, equity/drawdown
+   (bot and hold), cycle and fill lists; `DcaOverlaySource.ShowResult` draws fill markers and per-cycle average/TP segments; a cycle click calls
    `TradingChartPage.RevealRangeAsync`.
 
 **Manage.** `BotListPanel` lists configurations and runs from `BotStore` (load, rename, duplicate, delete,
@@ -553,6 +556,15 @@ synchronous and would block the BlazorWebView's UI thread.
   never hits the run cache.
 - **CryptoExchange.Net reports a cancelled request as a failed result**, not as an exception - the data source
   calls `ct.ThrowIfCancellationRequested()` before turning a failure into `MarketDataException`.
+- **All bot-page times are UTC** (chart axis, periods, lists with "(UTC)" headers) - `BotFormat` never converts to
+  local time.
+- **The time axis is the union of ALL series' time points**: one series still holding another interval's points
+  stretches the axis there. `TradingChartPage` therefore serializes indicator pushes (`_indicatorPushLock`) and only
+  pushes when the loaded candles belong to the selected symbol/interval (`_candlesFor`). The run skill's `state`
+  command reports such points per series as `foreign=n`.
+- **Pane proportions are set as stretch factors** (`chartInterop.js setPaneStretchFactors`), not with
+  `IPaneApi.SetHeight` - that rescales every other pane, so sequential calls drift; the 4 s height poll (which saves a
+  manual resize) skips interim layouts after a pane was added/removed (`_paneLayoutPending`).
 - **lightweight-charts line series don't break at whitespace data** (they connect the neighbours) and draw a
   stretch in its STARTING point's colour - so overlay segments share a line series per "lane" and every segment's
   end point is transparent. `OverlayLayout` (pure, tested) snaps times to loaded bars and puts segments that

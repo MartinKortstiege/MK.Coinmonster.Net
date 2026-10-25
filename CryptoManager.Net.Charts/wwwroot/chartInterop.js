@@ -24,7 +24,7 @@ export function getElementRect(id) {
         return { width: 0, height: 0 };
     }
     const rect = el.getBoundingClientRect();
-    return { width: rect.width, height: rect.height };
+    return { width: rect.width, height: rect.height, left: rect.left, top: rect.top };
 }
 
 export function onResize(id, dotNetRef, methodName) {
@@ -61,6 +61,15 @@ export function offResize() {
 // through .NET's strict Int32 converter, so the fractional value deserializes fine as a double.
 export async function getPaneHeight(paneRef) {
     return await window.lightweightChartsBlazor.lightweightChartsInvoke(paneRef, "getHeight", false);
+}
+
+// Pane proportions as stretch factors (same dispatcher as above - the C# wrapper has no SetStretchFactor):
+// lightweight-charts divides the panes' space in proportion to them. setHeight() on one pane rescales all the
+// others, so several heights set one after another left only the last one as intended.
+export async function setPaneStretchFactors(paneRefs, factors) {
+    for (let i = 0; i < paneRefs.length; i++) {
+        await window.lightweightChartsBlazor.lightweightChartsInvoke(paneRefs[i], "setStretchFactor", false, factors[i]);
+    }
 }
 
 // Drag-to-resize for the watchlist column and, below it, the symbol info panel - mirrors how

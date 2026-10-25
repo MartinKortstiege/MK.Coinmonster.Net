@@ -19,7 +19,7 @@
 						{
 							<th>
 								<div><span class="compare-swatch" style="background:@SeriesColor(run);"></span>@run.Name</div>
-								<div style="font-weight:400;color:#7b8590;">@run.Config.Symbol @run.Config.Leverage.ToString("0.##", BotFormat.Culture)x · @BotFormat.Date(run.From)–@BotFormat.Date(run.To) · erstellt @BotFormat.Time(run.CreatedAt)</div>
+								<div style="font-weight:400;color:#7b8590;">@run.Config.Symbol @run.Config.Leverage.ToString("0.##", BotFormat.Culture)x · @BotFormat.Period(run.From, run.To) · erstellt @BotFormat.TimeUtc(run.CreatedAt)</div>
 							</th>
 						}
 					</tr>

@@ -110,6 +110,11 @@ public partial class TradingChartPage : IAsyncDisposable
     private IJSObjectReference? _interopModule;
     private DotNetObjectReference<TradingChartPage>? _dotNetRef;
     private bool _applyingPaneHeights;
+
+    /// <summary>A pane was created or removed since the last <see cref="ApplyProportionalPaneHeightsAsync"/>. The
+    /// height poll must not capture that interim layout as a manual resize - seen live: the TradingView pane arriving
+    /// in the background after a start replaced the user's saved proportions with lightweight-charts' default split.</summary>
+    private bool _paneLayoutPending;
     private bool _disposed;
 
     /// <summary>Enough for the symbol column's own 9-character minimum (see WatchlistPanel.razor's
@@ -704,6 +709,8 @@ public partial class TradingChartPage : IAsyncDisposable
         // the initial one) - whichever load is no longer the latest drops its result instead of pushing the
         // previous symbol's candles over the newer one's.
         var generation = ++_reloadGeneration;
+        var symbol = SelectedSymbol;
+        var interval = SelectedInterval;
 
         // Set BEFORE the first await so the full-overlay spinner (TradingChartPage.razor) and the status bar
         // text both reflect it from the very start of the fetch, not just once something is already slow.
@@ -715,14 +722,15 @@ public partial class TradingChartPage : IAsyncDisposable
         {
             _noMoreHistoryAvailable = false;
 
-            var start = DateTime.UtcNow - TimeSpan.FromTicks(SelectedInterval.Ticks * (DefaultCandleCount + 100));
-            var candles = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, start);
+            var start = DateTime.UtcNow - TimeSpan.FromTicks(interval.Ticks * (DefaultCandleCount + 100));
+            var candles = await DataProvider.GetCandlesAsync(symbol, interval, start);
             if (generation != _reloadGeneration)
             {
                 return;
             }
 
             _candles = candles;
+            _candlesFor = (symbol, interval);
 
             _heikinAshiAvailable = IndicatorProvider != null
                 && await IndicatorProvider.GetHeikinAshiAsync(SelectedSymbol, SelectedInterval, _candles) != null;
@@ -770,6 +778,10 @@ public partial class TradingChartPage : IAsyncDisposable
     }
 
     private int _reloadGeneration;
+
+    /// <summary>Symbol and interval the loaded <see cref="_candles"/> belong to. Selected* change the moment the user
+    /// picks another one, the candles only when the reload has fetched them - in between they don't match.</summary>
+    private (string? Symbol, TimeSpan Interval) _candlesFor;
 
     /// <summary>See the comment at the ReloadDataAsync call site for why this exists.</summary>
     private async Task ResetPriceScalesAsync()
@@ -1031,7 +1043,8 @@ public partial class TradingChartPage : IAsyncDisposable
         }
     }
 
-    private record ElementRect(double Width, double Height);
+    /// <summary>Size and viewport position of an element (chartInterop.js getElementRect).</summary>
+    private record ElementRect(double Width, double Height, double Left = 0, double Top = 0);
 
     /// <summary>
     /// Candlestick and Line are two always-present series whose Visible flag is toggled opposite each
@@ -1111,13 +1124,38 @@ public partial class TradingChartPage : IAsyncDisposable
             return;
         }
 
-        var series = await IndicatorProvider.GetIndicatorsAsync(SelectedSymbol, SelectedInterval, _candles);
-        await PushIndicatorDataAsync(series);
-        await PushCheckDataAsync();
-        await ClearStaleIndicatorSeriesAsync(series.Select(s => s.Key).ToHashSet());
-        await ApplyIndicatorVisibilityAsync();
-        await RemoveHiddenPanesAsync();
+        await _indicatorPushLock.WaitAsync();
+        try
+        {
+            // Read inside the lock: a push that had to wait uses the state of when it runs, not of when it was asked.
+            // While a reload still fetches, the candles are the previous interval's: indicators computed from them
+            // would carry that interval's time points onto the new chart (seen live: 5m DEMA/MACD/RSI points on the
+            // 1h chart after quick switches). The reload pushes again once its candles are in.
+            if (SelectedSymbol == null || _candlesFor != (SelectedSymbol, SelectedInterval))
+            {
+                return;
+            }
+
+            var series = await IndicatorProvider.GetIndicatorsAsync(SelectedSymbol, SelectedInterval, _candles);
+            await PushIndicatorDataAsync(series);
+            await PushCheckDataAsync();
+            await ClearStaleIndicatorSeriesAsync(series.Select(s => s.Key).ToHashSet());
+            await ApplyIndicatorVisibilityAsync();
+            await RemoveHiddenPanesAsync();
+        }
+        finally
+        {
+            _indicatorPushLock.Release();
+        }
     }
+
+    /// <summary>
+    /// One indicator push at a time. A reload and a background DataReady used to interleave at their awaits: both
+    /// found a series key not created yet and each added a series - the first stayed in the chart as an orphan,
+    /// never updated or cleared again, and its old time points kept shaping the shared time axis (seen live: the
+    /// TradingView pane's 15m points left on the 1h chart, so the newest 1h candles stood four times as far apart).
+    /// </summary>
+    private readonly SemaphoreSlim _indicatorPushLock = new(1, 1);
 
     /// <summary>
     /// Adds a series via <paramref name="add"/> (given the pane index to use) on the logical
@@ -1140,6 +1178,7 @@ public partial class TradingChartPage : IAsyncDisposable
         }
 
         var appendedAt = _paneOrder.Count;
+        _paneLayoutPending = true;
         var series = await add(appendedAt);
 
         var position = Array.IndexOf(PaneDisplayOrder, pane);
@@ -1174,6 +1213,7 @@ public partial class TradingChartPage : IAsyncDisposable
             try
             {
                 var index = _paneOrder.IndexOf(pane);
+                _paneLayoutPending = true;
                 await _mainChart.RemovePane(index);
                 _paneOrder.RemoveAt(index);
 
@@ -1857,21 +1897,17 @@ public partial class TradingChartPage : IAsyncDisposable
         _seriesPanes.Any(kv => kv.Value == pane && IsSeriesKeyVisible(kv.Key));
 
     /// <summary>
-    /// Re-derives each pane's height as a FRACTION of the chart's current total height (candle pane gets
-    /// half, the visible secondary panes split the other half evenly) instead of hardcoded pixel values.
-    /// Hardcoded absolutes (candle=320, macd=140, ...) summed to more than the actual container height once
-    /// AutoSize started controlling the real canvas size, which is exactly what clipped RSI and pushed
-    /// Checks below the visible area - a fixed pixel budget doesn't shrink when the container does. Total
-    /// current height comes from measuring the chart container's own actual rendered height via
-    /// chartInterop.js (the same measurement ResizeMainChartAsync already trusts for sizing the chart
-    /// itself), NOT by summing every pane's own GetHeight() as this originally did - that call was reported
-    /// live throwing a JsonException ("could not be converted to System.Int32") when invoked very early or
-    /// very often, which silently aborted this whole method (now caught rather than crashing the page, but
-    /// still meant panes never actually resized) - exactly why toggling MACD/RSI/Checks off wasn't
-    /// collapsing their pane. Measuring the container directly sidesteps that unreliable call entirely.
+    /// Sets the panes' proportions - the saved ones (<see cref="ChartDisplaySettings.PaneHeightFractions"/>, a
+    /// manual resize captured by <see cref="CapturePaneHeightsIfChangedAsync"/>) or, without them, the candle pane
+    /// half and the visible secondary panes splitting the other half - as lightweight-charts STRETCH FACTORS
+    /// (chartInterop.js setPaneStretchFactors), not as pixel heights. Pixel heights failed twice: summed from the
+    /// container they included the time axis and overshot, and IPaneApi.SetHeight() rescales every other pane, so
+    /// setting them one after another left only the last one right; the 4 s poll then saved that as a "manual
+    /// resize" and every interval switch moved the layout further (seen live: the TradingView pane grew from 25 %
+    /// to 37 % in three switch rounds, the RSI pane shrank to 3 %, saved proportions never came back after a start).
+    /// Stretch factors are exact, order-independent and kept by the library across resizes.
     /// Re-run on every indicator-visibility toggle and on the chart's own SizeChanged (window resize/
-    /// fullscreen). _applyingPaneHeights guards against SetHeight calls here re-triggering SizeChanged
-    /// recursively.
+    /// fullscreen). _applyingPaneHeights guards against the poll reading mid-write.
     /// </summary>
     private async Task ApplyProportionalPaneHeightsAsync()
     {
@@ -1891,58 +1927,49 @@ public partial class TradingChartPage : IAsyncDisposable
                 return;
             }
 
-            _interopModule ??= await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./_content/CryptoManager.Net.Charts/chartInterop.js");
-            var rect = await _interopModule.InvokeAsync<ElementRect>("getElementRect", _chartContainerId);
-            var totalHeight = (int)rect.Height;
-
-            if (totalHeight <= 0)
-            {
-                return;
-            }
-
             var secondaryPanes = _paneOrder.Skip(1).ToArray();
+            var visibleSecondary = secondaryPanes.Where(PaneHasVisibleSeries).ToArray();
+            var fractions = new double[_paneOrder.Count];
 
-            if (_settings.PaneHeightFractions.Count > 0 &&
-                _settings.PaneHeightFractions.TryGetValue(nameof(ChartPane.Overlay), out var overlayFraction))
+            // A manual resize was captured previously - restore exactly those proportions instead of the automatic
+            // split, so a symbol/interval switch or an app restart doesn't discard sizing the user deliberately
+            // set. Only trusted when it covers every pane visible right now - if the set of visible panes has
+            // changed since (an indicator toggled off/on), the saved ratio means nothing sensible and the automatic
+            // split takes over for this pass (the next poll captures a fresh ratio for the new layout). A saved
+            // pane that no longer exists simply has no stretch factor - the others share its space.
+            if (_settings.PaneHeightFractions.TryGetValue(nameof(ChartPane.Overlay), out var overlayFraction)
+                && overlayFraction > 0
+                && visibleSecondary.All(p => _settings.PaneHeightFractions.ContainsKey(p.ToString())))
             {
-                // A manual resize was captured previously (CapturePaneHeightsIfChangedAsync) - restore those
-                // exact proportions instead of the automatic 50/50 split below, so a symbol/interval switch
-                // or an app restart doesn't quietly discard sizing the user deliberately set. Only trusted
-                // when it covers every pane still visible right now - if the set of visible panes has
-                // changed since it was captured (an indicator toggled off/on), the saved ratio no longer
-                // means anything sensible and the automatic split takes over again for this pass (the next
-                // poll will capture a fresh ratio for the new layout).
-                var coversCurrentLayout = secondaryPanes.Where(PaneHasVisibleSeries)
-                    .All(p => _settings.PaneHeightFractions.ContainsKey(p.ToString()));
-
-                // Re-normalized over just the panes in use now: the saved set can include a pane that no
-                // longer exists (e.g. TradingView indicators switched off in AppSettings since it was
-                // captured), and its share would otherwise just go missing from the total height.
-                var usedFraction = overlayFraction + secondaryPanes.Where(PaneHasVisibleSeries)
-                    .Sum(p => _settings.PaneHeightFractions.GetValueOrDefault(p.ToString()));
-
-                if (coversCurrentLayout && usedFraction > 0)
+                fractions[0] = overlayFraction;
+                foreach (var pane in visibleSecondary)
                 {
-                    await panes[0].SetHeight((int)Math.Round(totalHeight * overlayFraction / usedFraction));
-                    foreach (var pane in secondaryPanes)
-                    {
-                        var fraction = PaneHasVisibleSeries(pane) ? _settings.PaneHeightFractions.GetValueOrDefault(pane.ToString()) : 0;
-                        await panes[_paneOrder.IndexOf(pane)].SetHeight((int)Math.Round(totalHeight * fraction / usedFraction));
-                    }
+                    fractions[_paneOrder.IndexOf(pane)] = _settings.PaneHeightFractions[pane.ToString()];
+                }
+            }
+            else
+            {
+                fractions[0] = 0.5;
+                foreach (var pane in visibleSecondary)
+                {
+                    fractions[_paneOrder.IndexOf(pane)] = 0.5 / visibleSecondary.Length;
+                }
 
-                    return;
+                if (visibleSecondary.Length == 0)
+                {
+                    fractions[0] = 1;
                 }
             }
 
-            var visibleSecondaryCount = secondaryPanes.Count(PaneHasVisibleSeries);
-            var secondaryHeight = visibleSecondaryCount > 0 ? totalHeight / 2 / visibleSecondaryCount : 0;
-            var candleHeight = totalHeight - secondaryHeight * visibleSecondaryCount;
+            // A pane without visible series is about to be removed (RemoveHiddenPanesAsync); until then it gets
+            // the smallest share instead of a factor of 0.
+            const double minimumFactor = 0.001;
+            _interopModule ??= await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./_content/CryptoManager.Net.Charts/chartInterop.js");
+            await _interopModule.InvokeVoidAsync("setPaneStretchFactors",
+                panes.Select(p => p.JsObjectReference).ToArray(),
+                fractions.Select(f => Math.Max(f, minimumFactor)).ToArray());
 
-            await panes[0].SetHeight(candleHeight);
-            foreach (var pane in secondaryPanes)
-            {
-                await panes[_paneOrder.IndexOf(pane)].SetHeight(PaneHasVisibleSeries(pane) ? secondaryHeight : 0);
-            }
+            _paneLayoutPending = false;
         }
         catch (Exception ex)
         {
@@ -2046,7 +2073,9 @@ public partial class TradingChartPage : IAsyncDisposable
     /// </summary>
     private async Task<Dictionary<string, double>?> TryReadPaneHeightFractionsAsync()
     {
-        if (_mainChart == null || _applyingPaneHeights)
+        // _paneLayoutPending: a pane was added or removed and the proportions are not re-applied yet - what the
+        // panes show now is lightweight-charts' own interim split, not the user's (see the field).
+        if (_mainChart == null || _applyingPaneHeights || _paneLayoutPending)
         {
             return null;
         }

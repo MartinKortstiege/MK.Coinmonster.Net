@@ -111,6 +111,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
                 BacktestRunner.Fingerprint(candles, funding, settings), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
             if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)
             {
+                if (storedResult.Benchmark == null)
+                {
+                    storedResult = storedResult with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };
+                    await _store.UpdateRunResultAsync(stored.Id, storedResult);
+                }
+
                 return new BacktestRunOutcome(stored, storedResult, FromStore: true);
             }
 
@@ -119,6 +125,9 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var stopwatch = Stopwatch.StartNew();
             var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct), ct);
             stopwatch.Stop();
+
+            progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
+            result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };
 
             if (notices.Count > 0 || symbol.Assumptions.Count > 0)
             {
@@ -129,6 +138,36 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var run = await _store.InsertRunAsync(configId, name, config, result, _scorer.Score(result.Metrics), _scorer.Version, stopwatch.ElapsedMilliseconds);
             RunCompleted?.Invoke(run);
             return new BacktestRunOutcome(run, result, FromStore: false);
+        }
+
+        /// <summary>
+        /// A stored run from before the hold benchmark existed gets it now - from the locally stored market data, only
+        /// if that is still exactly the run's (same candle count; it may have been deleted via "Daten verwalten").
+        /// Stored with the run, so this happens once.
+        /// </summary>
+        public async Task<BacktestResult> EnsureBenchmarkAsync(StoredBacktestRun run, BacktestResult result, CancellationToken ct = default)
+        {
+            if (result.Benchmark != null || result.Info.Candles == 0)
+            {
+                return result;
+            }
+
+            var config = run.Config;
+            var candles = await _data.LoadSeriesAsync(config.Exchange, config.Symbol, run.From, run.To, ct: ct);
+            if (candles.Count != result.Info.Candles)
+            {
+                return result;
+            }
+
+            var funding = run.Settings.FundingMode == FundingMode.Historical
+                ? await _data.LoadFundingAsync(config.Exchange, config.Symbol, run.From, run.To, ct)
+                : null;
+            var completed = result with
+            {
+                Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, result.Info.Rules, run.Settings, ct), ct)
+            };
+            await _store.UpdateRunResultAsync(run.Id, completed);
+            return completed;
         }
     }
 }

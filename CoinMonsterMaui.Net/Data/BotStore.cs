@@ -219,6 +219,18 @@ namespace CoinMonsterMaui.Net.Data
             return await cmd.ExecuteScalarAsync() is byte[] details ? BacktestResultSerializer.FromGzip(details) : null;
         });
 
+        /// <summary>Replaces a stored run's details - only for additions that don't change its result (the hold
+        /// benchmark computed later for runs stored before it existed).</summary>
+        public Task UpdateRunResultAsync(long id, BacktestResult result) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = "UPDATE BacktestRuns SET DetailsGz = $details WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$details", BacktestResultSerializer.ToGzip(result));
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync();
+        });
+
         public Task RenameRunAsync(long id, string name) => Task.Run(async () =>
         {
             using var connection = await OpenConnectionAsync();

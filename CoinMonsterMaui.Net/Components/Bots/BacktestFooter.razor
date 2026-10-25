@@ -17,7 +17,7 @@
 				}
 			</div>
 			<MudDateRangePicker Label="Eigener Zeitraum" DateRange="_range" DateRangeChanged="OnRangeChangedAsync" Variant="Variant.Filled"
-								MinDate="@DateTime.Today.AddDays(-BacktestPeriod.MaxDays)" MaxDate="@DateTime.Today" Culture="BotFormat.Culture"
+								MinDate="@DateTime.UtcNow.Date.AddDays(-BacktestPeriod.MaxDays)" MaxDate="@DateTime.UtcNow.Date" Culture="BotFormat.Culture"
 								DateFormat="dd.MM.yyyy" Class="dca-field" />
 		</div>
 	}
@@ -125,8 +125,9 @@
 		_ => "dca-loss"
 	};
 
+	/// <summary>The picker shows the days the period touches (its end is exclusive).</summary>
 	protected override void OnParametersSet()
-		=> _range = Period.Days == null ? new DateRange(Period.From, Period.To) : null;
+		=> _range = Period is { Days: null, From: { } from, To: { } to } ? new DateRange(from.Date, to.AddTicks(-1).Date) : null;
 
 	/// <summary>Calendar and assumptions share the space above the footer - one at a time.</summary>
 	private void ToggleCalendar()

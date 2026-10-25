@@ -63,6 +63,7 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
         private string? _lastSymbol;
         private TimeSpan _lastInterval;
         private int _lastCandleCount;
+        private DateTime _lastEarliestOpenTime;
         private DateTime _lastLatestOpenTime;
         private IndicatorCachePayload? _lastComputed;
 
@@ -162,9 +163,12 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 return new IndicatorCachePayload();
             }
 
+            // Both ends of the candle set are part of the key: 401 candles ending at 15:00 exist in 5m AND in 1h -
+            // with only the last one compared, a 1h request got a payload computed from 5m candles (seen live).
+            var earliestOpenTime = candles[0].OpenTime;
             var latestOpenTime = candles[^1].OpenTime;
-            if (_lastComputed != null && _lastSymbol == symbol && _lastInterval == interval &&
-                _lastCandleCount == candles.Count && _lastLatestOpenTime == latestOpenTime)
+            if (_lastComputed != null && _lastSymbol == symbol && _lastInterval == interval && _lastCandleCount == candles.Count &&
+                _lastEarliestOpenTime == earliestOpenTime && _lastLatestOpenTime == latestOpenTime)
             {
                 return _lastComputed;
             }
@@ -175,6 +179,7 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             _lastSymbol = symbol;
             _lastInterval = interval;
             _lastCandleCount = candles.Count;
+            _lastEarliestOpenTime = earliestOpenTime;
             _lastLatestOpenTime = latestOpenTime;
             _lastComputed = payload;
 

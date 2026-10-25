@@ -89,7 +89,7 @@ Labels wie in den Bitsgap-Screenshots. Die Feldnamen sind die Eigenschaften von 
 | Risikomanagement | Min. Preis | `Risk.MinPrice` | aus | Kein Zyklusstart unter diesem Preis; MOs unterhalb werden nicht platziert (Long-Leiter) |
 | Risikomanagement | Gewinn reinvestieren | `Risk.ReinvestProfit` | aus | Order-Margen eines neuen Zyklus × (Marge + realisierter Gewinn) / Marge |
 | Zyklus | Wartezeit zwischen Zyklen | `CycleCooldownSeconds` | 0 | ≥ 0 |
-| Backtest | Zeitraum (Kalender) | `BacktestSettings.From/To` | letzte 30 Tage | bis 365 Tage; Daten müssen lückenlos ladbar sein, sonst „nicht durchführbar" |
+| Backtest | Zeitraum (Kalender) | `BacktestSettings.From/To` | letzte 30 Tage | bis 365 Tage; Daten müssen lückenlos ladbar sein, sonst „nicht durchführbar". Start/Ende auch minutengenau per Rechtsklick auf eine Kerze im Chart („Bot Startzeitpunkt/Endzeitpunkt festlegen“) |
 | Backtest | Gebühren Maker/Taker | `BacktestSettings.Fees` | Börsen-Default (Bybit 0.02 % / 0.055 %) | editierbar |
 | Backtest | Slippage Markt-/Stop-Orders | `BacktestSettings.SlippageBps` | 2 bps | ≥ 0 |
 | Backtest | Funding | `BacktestSettings.Funding` | historisch (wenn ladbar), sonst aus | historisch / konstant / aus |
@@ -175,6 +175,8 @@ Akzeptanzkriterien:
 5. Performance: 30 Tage 1m (≈ 43 200 Kerzen) < 0.5 s, 365 Tage < 5 s auf dem Desktop; läuft im Hintergrund-Thread, ist abbrechbar und meldet Fortschritt.
 6. Reproduzierbar: gleiche Eingaben (Config-Hash, Daten-Fingerprint, Annahmen, Engine-Version) → bitidentisches Ergebnis.
 7. „Durchführbar"-Anzeige wie bei Bitsgap: Daten für den Zeitraum vollständig vorhanden **und** keine Validierungsfehler.
+
+Nachtrag (nach der Abnahme von Stufe 1): Jedes Ergebnis vergleicht den Bot mit „alles zum Start kaufen bzw. verkaufen und halten“ – eine Order über die gesamte anfängliche Marge mit Hebel und Margin-Modus des Bots: Netto-Gewinn, maximaler Drawdown, Liquidation ja/nein, Equity-Kurve daneben.
 
 ### DCA-5 — Bot-Konfigurationspanel (Bitsgap-Stil)
 **Als** Benutzer **möchte ich** einen DCA-Futures-Bot in einem Seitenpanel neben dem Chart so konfigurieren wie bei Bitsgap, **damit** ich schnell und ohne Rechenfehler eine plausible Konfiguration erhalte.

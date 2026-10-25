@@ -75,6 +75,12 @@ is [calendar, assumptions ("Tune"), Backtest, Speichern] - click via `eval`. The
 "Daten verwalten") render in `.mud-dialog`; click their buttons there via `eval`, not `click` (same labels exist
 outside). The bot list's resize handle is `[id^=bots-list-handle-]`; `drag` its centre.
 
+Candle context menu on `/bots`: `rclick <x> <y>` (real right click, CSS pixels) inside the chart's plot area opens it;
+the menu is the `.mud-paper` whose text starts with "Kerze …", its entries are `.mud-list-item`s ("Bot
+Startzeitpunkt festlegen" / "Bot Endzeitpunkt festlegen") - click them via `eval`. The footer status then shows e.g.
+"05.10. 16:00–19.10.2026 00:00 UTC". Find the chart container with
+`[...document.querySelectorAll('div')].find(x => x.id && x.style.position === 'relative' && x.querySelector('canvas')).getBoundingClientRect()`.
+
 A custom period (MudDateRangePicker in the calendar card): open the card (footer button 0), click
 `.dca-period-picker input`, step back with `document.querySelector('.mud-picker-calendar-header button').click()`
 (two months are shown, `.mud-picker-calendar-header-transition` names them), then click the start and end day in
@@ -102,7 +108,8 @@ MudSelect/MudAutocomplete lists open in a popover outside the panel: pick an ent
 | `type <text>` | types into the focused element (real input events - setting `.value` from JS does nothing in MudBlazor) |
 | `press <Enter\|Tab\|Escape\|Backspace\|ArrowDown\|ArrowUp>` | key press on the focused element |
 | `drag x1 y1 x2 y2 [steps]` | mouse drag in CSS pixels; dragging right pans into the past (history loads at the left edge) |
-| `state` | `symbol`, time scale logical/visible range, all series with type, visibility, count, first..last time |
+| `rclick x y` | right click in CSS pixels (candle context menu on `/bots`) |
+| `state` | `symbol`, time scale logical/visible range, all series with type, visibility, count, first..last time; `foreign=n` = points that are no candle (they stretch the time axis) |
 | `trace start` / `trace dump` | records `setVisibleRange`/`setVisibleLogicalRange`/`getVisibleRange`, range changes and candle `setData` |
 | `quit` | closes the window gracefully - only the instance `launch` started |
 | `settings show [path] \| backup [--force] \| restore \| set <path> <json>` | see Setup |
@@ -178,6 +185,12 @@ order calculator).
 - **Close with `quit`**, not a kill: TradingChartPage persists pane heights while disposing.
 - **Typed value lost once**: on a freshly opened assumptions card, `type` + an immediate `press Tab` left the field
   empty (not reproducible afterwards). Wait ~1 s (debounce) before `press Tab` and read the field back.
+- **"Candles far apart" / stretched time axis** after an interval switch = some series still holds the old
+  interval's time points. Switch quickly (`interval` several times, ~600 ms apart), wait, then `state`: every
+  `foreign=` line is such a series (seen live before the fix: TradingView pane orphans, 5m DEMA/MACD/RSI on 1h).
+- **Pane proportions**: measure the rendered panes (rows of the chart's `table`, every second row; the last odd row
+  is the time axis) and compare with `settings show BotsChartSettings.Settings.PaneHeightFractions`. Stress tests
+  change them (they are persisted) - `settings restore` afterwards.
 - **Window size is the user's**: the app opens at its last size (seen 1067×631 and 1906×986 CSS px). Check
   `innerWidth`/`innerHeight` via `eval` before judging a layout; low windows are where the panel's footer gets tight.
 

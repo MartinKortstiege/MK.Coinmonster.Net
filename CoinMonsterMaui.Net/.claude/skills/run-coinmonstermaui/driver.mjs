@@ -141,17 +141,22 @@ const CHART_STATE = `(() => {
     timeScale: { logical: lr && [Math.round(lr.from), Math.round(lr.to)], visible: vr && [fmt(vr.from), fmt(vr.to)] },
     series: []
   };
-  const seen = new Set();
+  const seen = new Set(), entries = [];
   for (const obj of panes) {
-    {
-      let pane = '?'; try { pane = obj.paneIndex(); } catch { }
-      for (const s of obj.getSeries()) {
-        if (seen.has(s)) continue;
-        seen.add(s);
-        const d = s.data();
-        out.series.push(\`pane \${pane} \${s.seriesType()} visible=\${s.options().visible} n=\${d.length}\` + (d.length ? \` \${fmt(d[0].time)} .. \${fmt(d[d.length - 1].time)}\` : ''));
-      }
+    let pane = '?'; try { pane = obj.paneIndex(); } catch { }
+    for (const s of obj.getSeries()) {
+      if (seen.has(s)) continue;
+      seen.add(s);
+      entries.push([pane, s]);
     }
+  }
+  // Time points that are no candle widen the shared time axis there ("candles far apart") - counted per series.
+  const candles = entries.find(([, s]) => s.seriesType() === 'Candlestick');
+  const candleTimes = new Set(candles ? candles[1].data().map(p => p.time) : []);
+  for (const [pane, s] of entries) {
+    const d = s.data();
+    const foreign = s.seriesType() === 'Candlestick' ? 0 : d.filter(p => !candleTimes.has(p.time)).length;
+    out.series.push(\`pane \${pane} \${s.seriesType()} visible=\${s.options().visible} n=\${d.length}\` + (d.length ? \` \${fmt(d[0].time)} .. \${fmt(d[d.length - 1].time)}\` : '') + (foreign ? \` foreign=\${foreign}\` : ''));
   }
   return out;
 })()`;
@@ -308,6 +313,18 @@ const commands = {
     console.log(`dragged ${ax},${ay} -> ${bx},${by}`);
   },
 
+  /** Real right click (CDP mouse events, button "right") at CSS pixels - opens the chart's candle context menu. */
+  async rclick(x, y) {
+    const [px, py] = [x, y].map(Number);
+    if ([px, py].some(Number.isNaN)) fail('usage: rclick <x> <y>  (CSS pixels)');
+    await withCdp(async send => {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'right', buttons: 2, clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'right', clickCount: 1 });
+    });
+    console.log(`right-clicked ${px},${py}`);
+  },
+
   async state() {
     console.log(JSON.stringify(await evaluate(CHART_STATE), null, 2));
   },
@@ -378,6 +395,7 @@ const commands = {
   symbol <NAME>                click a watchlist row (e.g. ETHUSDT) and wait until it is loaded
   interval <1M|5M|15M|1H|4H|1D> switch the chart interval and wait
   drag x1 y1 x2 y2 [steps]     mouse drag in CSS pixels (drag right = pan into the past)
+  rclick x y                   right click in CSS pixels (chart candle context menu)
   state                        time scale visible range + every series' data extent
   trace start | trace dump     record time-scale / candle setData calls
   quit                         close the window gracefully (CloseMainWindow)

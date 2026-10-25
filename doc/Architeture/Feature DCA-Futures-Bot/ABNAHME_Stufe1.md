@@ -77,8 +77,8 @@ Pfadpreis vor der TP-Füllung.
 | Eingabe bei der Fußzeile, aufklappbar wie der Kalender | Button „Tune“ neben dem Kalender, Punkt bei geänderten Werten, „Standard“ setzt zurück (`App/Components/Bots/BacktestFooter.razor:46`) |
 | Grenzen/Prüfung in einer reinen, getesteten Bots-Klasse | `BacktestAssumptions` (Normalize, Validate, ForRun, CrossAccountEquity), 8 Tests (`Tests/BacktestAssumptionsTests.cs`) |
 | Persistiert in `AppConfiguration` | `BotBacktestSettings` (`App/AppConfiguration.cs:107`) |
-| In jeden Backtest übernommen, Teil des Lauf-Schlüssels | `BacktestAssumptions.ForRun` (`App/Pages/Bots.razor.cs:341`); Fehler blockieren den Lauf (`:336`) und erscheinen in der Fehlerbox (`App/Components/Bots/DcaBotPanel.razor.cs:126`). Gleichwertige Annahmen (Kontokapital = Marge, Isolated) ergeben denselben `RunKey` (`Tests/BacktestAssumptionsTests.cs:83`). |
-| Kontokapital auch für Vorschau/V04 bei Cross | `DcaConfigEditor.SetAccountEquity` (`Bots/Dca/DcaConfigEditor.cs:106`), nach jeder Änderung von Annahmen oder Konfiguration (`Bots.razor.cs:308`) |
+| In jeden Backtest übernommen, Teil des Lauf-Schlüssels | `BacktestAssumptions.ForRun` (`App/Pages/Bots.razor.cs:353`); Fehler blockieren den Lauf (`:348`) und erscheinen in der Fehlerbox (`App/Components/Bots/DcaBotPanel.razor.cs:126`). Gleichwertige Annahmen (Kontokapital = Marge, Isolated) ergeben denselben `RunKey` (`Tests/BacktestAssumptionsTests.cs:83`). |
+| Kontokapital auch für Vorschau/V04 bei Cross | `DcaConfigEditor.SetAccountEquity` (`Bots/Dca/DcaConfigEditor.cs:106`), nach jeder Änderung von Annahmen oder Konfiguration (`Bots.razor.cs:320`) |
 | Ergebnis zeigt die Annahmen mit Werten | Zeile „Annahmen: …“ mit den tatsächlich verwendeten Gebühren aus `Info.Rules` (`App/Components/Bots/BacktestResultView.razor:213`) |
 
 Live geprüft (Bitget BTCUSDT, Standard-Konfiguration Long 10x Cross, Fenster 1067×631 und 1906×986 CSS-px):
@@ -151,7 +151,7 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 | AK | Status | Fundstelle | Bemerkung |
 |---|---|---|---|
 | 1 Seite `/bots`, Navigation, Chart + Panel + Liste, Watchlist einklappbar, Vollbild auf schmalen Bildschirmen | ✅ | `App/Pages/Bots.razor:1, 37-38, 49`, `App/Components/Layout/NavMenu.razor:3`, Umschaltung `Bots.razor:23-44` | |
-| 2 Aufbau wie `bitsgap-02..05`, Kopplung in beide Richtungen | ✅ | `App/Components/Bots/DcaBotPanel.razor` (Fehlerbox `:14`, Exchange `:43`, Paar `:56`, Strategie `:64`, Marge + Slider `:70-84`, Presets `:86`, Hebel/Margin-Modus `:101-118`, Bereiche `:128-158`, „Verfügbar“ `:161`, Fußzeile `:178`); Kopplung `App/Pages/Bots.razor.cs:122-137` | „Verfügbar“ ist in Stufe 1 ein frei einstellbares Backtest-Kapital (kein Konto verbunden). |
+| 2 Aufbau wie `bitsgap-02..05`, Kopplung in beide Richtungen | ✅ | `App/Components/Bots/DcaBotPanel.razor` (Fehlerbox `:14`, Exchange `:43`, Paar `:56`, Strategie `:64`, Marge + Slider `:70-84`, Presets `:86`, Hebel/Margin-Modus `:101-118`, Bereiche `:128-158`, „Verfügbar“ `:161`, Fußzeile `:178`); Kopplung `App/Pages/Bots.razor.cs:134-149` | „Verfügbar“ ist in Stufe 1 ein frei einstellbares Backtest-Kapital (kein Konto verbunden). |
 | 3 Sofortige Neuberechnung (≤ 150 ms), GuV live, Fixes per Klick | ✅ | `DebounceInterval="150"` in `App/Components/Bots/DcaNumberField.razor:11, 21` und `DcaBotPanel.razor:71`; GuV `TpSlSection.razor:32-40`; Fix `DcaBotPanel.razor:21, 36` | Annahmen-Felder in P8 von 300 auf 150 ms. |
 | 4 Keine Rechenlogik in Razor | ✅ | `Bots/Dca/DcaConfigEditor.cs:20` · `Tests/DcaConfigEditorTests.cs` (33 Tests) | |
 | 5 ⓘ an jedem Feld | ✅ | Texte aus dem Katalog (`DcaInfoTexts.For`, `DcaParameterCatalog`) bzw. `App/Components/Bots/DcaInfoTexts.cs` | In P8 ergänzt (Abschnitt 1). |
@@ -161,8 +161,8 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 
 | AK | Status | Fundstelle | Bemerkung |
 |---|---|---|---|
-| 1 Vorschau: Basis, MO n · Menge, TP, SL, Liquidation; bei jeder Änderung | ✅ | `App/Services/Bots/DcaOverlaySource.cs:38, 90-112`; `Bots.razor.cs:290` (`OnEditorChanged`) | |
-| 2 Marker je Füllung, zeitlich begrenzte Segmente je Zyklus, Klick springt | ✅ | `DcaOverlaySource.cs:47-78`, `Bots/Backtesting/BacktestCycleLevels.cs:18` · `Tests/BacktestPersistenceTests.cs:122-159`; Sprung `Bots.razor.cs:431`, `Charts/TradingChartPage.Overlay.cs:325` | |
+| 1 Vorschau: Basis, MO n · Menge, TP, SL, Liquidation; bei jeder Änderung | ✅ | `App/Services/Bots/DcaOverlaySource.cs:38, 90-112`; `Bots.razor.cs:302` (`OnEditorChanged`) | |
+| 2 Marker je Füllung, zeitlich begrenzte Segmente je Zyklus, Klick springt | ✅ | `DcaOverlaySource.cs:47-78`, `Bots/Backtesting/BacktestCycleLevels.cs:18` · `Tests/BacktestPersistenceTests.cs:122-159`; Sprung `Bots.razor.cs:443`, `Charts/TradingChartPage.Overlay.cs:325` | |
 | 3 Equity und Drawdown als Ergebnis-Tab bzw. Dialog | ✅ | `BacktestResultView.razor:40-41`, Vergleich `App/Components/Bots/BacktestCompareDialog.razor:42` | |
 | 4 Host-unabhängige Overlay-Schnittstelle; Chart und `CryptoManager.Net.UI` lauffähig | ✅ | `Charts/Abstractions/ChartOverlay.cs:10, 21`, `Charts/Overlays/ChartOverlayDiff.cs:12`, `Charts/Overlays/OverlayLayout.cs:41` · `CryptoManager.Net.Charts.Tests` (36) | `CryptoManager.Net.UI` referenziert Charts und baut unverändert (P8); der Parameter `Overlay` ist optional. |
 
@@ -172,7 +172,7 @@ Status: ✅ erfüllt · ⚠️ erfüllt mit begründeter Abweichung.
 |---|---|---|---|
 | 1 `bots.db` mit Schema-Version, Konfigurationen und Läufen | ✅ | `App/Data/BotStore.cs:43, 331-342` (Tabellen, `PRAGMA user_version`) | Zum Lauf gehören zusätzlich die Handelsregeln (`RulesJson`) und der `RunKey`. |
 | 2 Liste mit Tabs und Spalten im Bitsgap-Stil | ✅ | `App/Components/Bots/BotListPanel.razor:7-10, 99-109`, `BotCell.razor:5-8`; Status `BotListPanel.razor.cs:110` | Zusätzlich Tab „Ergebnis“. |
-| 3 Laden, Umbenennen, Duplizieren, Löschen; Lauf-Konfiguration ins Panel | ✅ | `BotListPanel.razor.cs:149-172, 229-247`; `Bots.razor.cs:448` | Live geprüft in P7. |
+| 3 Laden, Umbenennen, Duplizieren, Löschen; Lauf-Konfiguration ins Panel | ✅ | `BotListPanel.razor.cs:149-172, 229-247`; `Bots.razor.cs:460` | Live geprüft in P7. |
 | 4 Vergleich 2–5 Läufe, Kennzahlen + Equity, Default-Score | ✅ | `BotListPanel.razor:18`, `BacktestCompareDialog.razor:42, 66`, `Bots/Backtesting/IBacktestScorer.cs:24` · `Tests/BacktestTests.cs:459` | |
 | 5 Export/Import als JSON | ✅ | `Bots/Dca/DcaConfigExport.cs:20, 37`; `BotListPanel.razor.cs:175, 200` · `Tests/DcaConfigExportTests.cs` (neu, 7 Tests) | Export live geprüft (P7). Den Import decken die Tests ab: Der Dateidialog ist per CDP nicht bedienbar. |
 

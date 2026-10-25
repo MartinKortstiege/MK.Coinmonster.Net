@@ -6,6 +6,7 @@ using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
 using CryptoManager.Net.Bots.Market;
 using CryptoManager.Net.Charts;
+using CryptoManager.Net.Charts.Abstractions;
 using Microsoft.JSInterop;
 using MudBlazor;
 
@@ -63,6 +64,10 @@ namespace CoinMonsterMaui.Net.Pages
         /// <summary>The saved configuration the panel was loaded from (or last saved as) - "Speichern" overwrites it.</summary>
         private StoredBotConfig? _loadedConfig;
 
+        /// <summary>Right click on a candle: the backtest period from/to that candle (one instance - a new list on
+        /// every render would be a changed chart parameter each time).</summary>
+        private IReadOnlyList<ChartContextMenuItem> _candleMenu = [];
+
         /// <summary>Below Breakpoint.Sm panel and chart are switched instead of shown side by side (house convention,
         /// ARCHITEKTUR §7.4).</summary>
         private bool IsMobile => _breakpoint == Breakpoint.Xs;
@@ -74,6 +79,13 @@ namespace CoinMonsterMaui.Net.Pages
             _editor = new DcaConfigEditor(DcaBotConfig.CreateDefault(string.Empty, string.Empty), market: null, AppConfig.BotBacktestCapital);
             _assumptions = BacktestAssumptions.Normalize(AppConfig.BotBacktestSettings ?? new BacktestSettings());
             SyncAccountEquity();
+            _candleMenu =
+            [
+                new ChartContextMenuItem("Bot Startzeitpunkt festlegen", Icons.Material.Filled.FirstPage,
+                    candle => SetPeriodFromChartAsync(_period.WithStart(candle.OpenTime, DateTime.UtcNow))),
+                new ChartContextMenuItem("Bot Endzeitpunkt festlegen", Icons.Material.Filled.LastPage,
+                    candle => SetPeriodFromChartAsync(_period.WithEnd(candle.CloseTime, DateTime.UtcNow)))
+            ];
 
             try
             {
@@ -399,6 +411,24 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             await ShowRunAsync(run, result, fromStore: true);
+
+            // Runs stored before the hold benchmark existed get it once, from the local market data.
+            if (result.Benchmark == null)
+            {
+                try
+                {
+                    var completed = await Backtests.EnsureBenchmarkAsync(run, result);
+                    if (completed.Benchmark != null && _shownRun?.Id == run.Id)
+                    {
+                        _shownResult = completed;
+                        StateHasChanged();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Bots] benchmark of run {run.Id} failed: {ex}");
+                }
+            }
         }
 
         private async Task ShowRunAsync(StoredBacktestRun run, BacktestResult result, bool fromStore)
@@ -498,6 +528,16 @@ namespace CoinMonsterMaui.Net.Pages
                 await _botList.RefreshAsync();
             }
         }
+
+        /// <summary>Start = the candle's open time, end = its close time; the panel opens so the footer shows the new
+        /// period.</summary>
+        private Task SetPeriodFromChartAsync(BacktestPeriod period) => InvokeAsync(() =>
+        {
+            _period = period;
+            _panelOpen = true;
+            Snackbar.Add($"Backtest-Zeitraum: {period.Label}", Severity.Info);
+            StateHasChanged();
+        });
 
         private void OnAvailableCapitalChanged(decimal capital)
         {

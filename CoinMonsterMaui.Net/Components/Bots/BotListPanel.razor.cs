@@ -237,7 +237,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
         private async Task DeleteRunAsync(StoredBacktestRun run)
         {
-            if (await DialogService.ShowMessageBox("Backtest löschen", $"Backtest „{run.Name}“ ({BotFormat.Date(run.From)} – {BotFormat.Date(run.To)}) löschen?",
+            if (await DialogService.ShowMessageBox("Backtest löschen", $"Backtest „{run.Name}“ ({BotFormat.Period(run.From, run.To)}) löschen?",
                     yesText: "Löschen", cancelText: "Abbrechen") == true)
             {
                 await Store.DeleteRunAsync(run.Id);

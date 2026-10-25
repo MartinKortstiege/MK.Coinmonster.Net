@@ -5,7 +5,7 @@
 	<div class="result-column result-metrics">
 		<div class="result-heading">
 			<span>@Run.Name</span>
-			<span class="result-muted">@BotFormat.Date(Run.From) – @BotFormat.Date(Run.To)</span>
+			<span class="result-muted">@BotFormat.Period(Run.From, Run.To)</span>
 			@if (FromStore)
 			{
 				<MudTooltip Text="Identischer Lauf (Konfiguration, Kursdaten, Annahmen, Engine-Version) war schon gespeichert - nicht neu gerechnet.">
@@ -24,6 +24,27 @@
 				</MudTooltip>
 			}
 		</div>
+		@if (Result.Benchmark is { } hold)
+		{
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Vergleich: alles zum Start @(IsLong ? "kaufen" : "verkaufen") und halten</span>
+					<MudTooltip Text="@BenchmarkInfo" Arrow="true"><MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" /></MudTooltip>
+				</div>
+				<div class="result-tiles">
+					@foreach (var tile in BenchmarkTiles(hold))
+					{
+						<MudTooltip Text="@tile.Info" Disabled="@(tile.Info == null)">
+							<div class="result-tile">
+								<div class="result-tile-label">@tile.Label</div>
+								<div class="result-tile-value @tile.Css">@tile.Value</div>
+							</div>
+						</MudTooltip>
+					}
+				</div>
+				<div class="result-muted result-benchmark-entry">@BenchmarkEntry(hold)</div>
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">
@@ -53,7 +74,7 @@
 					<thead>
 						<tr>
 							<th>#</th>
-							<th>Start</th>
+							<th>Start (UTC)</th>
 							<th>Dauer</th>
 							<th>Grund</th>
 							<th>MOs</th>
@@ -85,7 +106,7 @@
 				<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
 					<thead>
 						<tr>
-							<th>Zeit</th>
+							<th>Zeit (UTC)</th>
 							<th>Order</th>
 							<th style="text-align:right;">Menge</th>
 							<th style="text-align:right;">Preis</th>
@@ -233,6 +254,44 @@
 		}
 	}
 
+	private const string HoldColor = "#9AA4AD";
+
+	private bool IsLong => Run.Config.Direction == TradeDirection.Long;
+
+	private string BenchmarkInfo =>
+		$"Die anfängliche Marge des Bots ({BotFormat.Money(Run.Config.InitialMargin)} USDT) mit seinem Hebel ({Run.Config.Leverage.ToString("0.##", BotFormat.Culture)}x) " +
+		$"und Margin-Modus ({(Run.Config.MarginMode == MarginMode.Cross ? "Cross" : "Isolated")}) als eine Markt-Order zum Open der ersten Kerze " +
+		$"({(IsLong ? "Kauf" : "Verkauf")}, mit Slippage und Taker-Gebühr), bis zum Ende gehalten und zum letzten Kurs bewertet (ohne Ausstiegsgebühr) - " +
+		"gleiche Kursdaten, Funding und Liquidationsregeln wie der Bot.";
+
+	private IEnumerable<Tile> BenchmarkTiles(HoldBenchmark hold)
+	{
+		var h = hold.Metrics;
+		if (hold.EntryTime == null)
+		{
+			yield return new Tile("Order", "nicht möglich", "result-warning", "Die Marge reicht nicht für die Mindestordergröße der Börse.");
+			yield break;
+		}
+
+		yield return new Tile("Netto-Gewinn halten", $"{BotFormat.SignedPercent(h.NetProfitPct)} · {BotFormat.SignedMoney(h.NetProfit)} USDT",
+			h.NetProfit >= 0 ? "result-profit" : "result-loss");
+		var difference = M.NetProfitPct - h.NetProfitPct;
+		yield return new Tile("Bot gegenüber halten", $"{difference.ToString("+0.##;−0.##;0", BotFormat.Culture)} %-Pkt.",
+			difference >= 0 ? "result-profit" : "result-loss", "Netto-Gewinn des Bots minus Netto-Gewinn beim Halten, in Prozentpunkten der Marge.");
+		yield return new Tile("Max. Drawdown halten", $"{BotFormat.Percent(h.MaxDrawdownPct)} % · {BotFormat.Money(h.MaxDrawdownUsdt)} USDT",
+			h.MaxDrawdownPct > 0 ? "result-loss" : "");
+		yield return hold.LiquidatedAt is { } liquidatedAt
+			? new Tile("Liquidiert", $"Ja · {BotFormat.TimeUtc(liquidatedAt)}", "result-loss", "Die gehaltene Position wurde liquidiert, der Verlust ist realisiert.")
+			: new Tile("Liquidiert", h.MinLiquidationDistancePct is { } distance ? $"Nein · min. Abstand {BotFormat.Percent(distance)} %" : "Nein", "",
+				"Wie nahe der Kurs dem geschätzten Liquidationspreis der gehaltenen Position kam.");
+	}
+
+	private string BenchmarkEntry(HoldBenchmark hold) => hold.EntryTime is { } entry
+		? $"Einstieg {BotFormat.TimeUtc(entry)} · {BotFormat.Quantity(hold.Quantity)} zu {BotFormat.Price(hold.EntryPrice, Result.Info.Rules.TickSize)}" +
+		  (hold.LiquidationPrice is { } liquidation ? $" · Liquidation geschätzt bei {BotFormat.Price(liquidation, Result.Info.Rules.TickSize)}" : string.Empty)
+		: string.Empty;
+
+	/// <summary>The bot's equity, with the hold benchmark's as a second line when there is one - same capital, same scale.</summary>
 	private IReadOnlyList<EquityChart.ChartSeries> EquitySeries
 	{
 		get
@@ -243,7 +302,11 @@
 			}
 
 			var start = Result.EquityCurve[0].Time;
-			return [new EquityChart.ChartSeries("Equity", "#4FC3F7", Result.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList())];
+			var bot = new EquityChart.ChartSeries(Result.Benchmark == null ? "Equity" : "Bot", "#4FC3F7",
+				Result.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList());
+			return Result.Benchmark is { EquityCurve.Count: > 0 } hold
+				? [bot, new EquityChart.ChartSeries("Halten", HoldColor, hold.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList())]
+				: [bot];
 		}
 	}
 
@@ -257,17 +320,25 @@
 			}
 
 			var start = Result.EquityCurve[0].Time;
-			var peak = decimal.MinValue;
-			var points = new List<(double, double)>(Result.EquityCurve.Count);
-			foreach (var point in Result.EquityCurve)
-			{
-				peak = Math.Max(peak, point.Max);
-				var drawdown = peak > 0 ? (double)((point.Min - peak) / peak * 100) : 0;
-				points.Add(((point.Time - start).TotalDays, drawdown));
-			}
-
-			return [new EquityChart.ChartSeries("Drawdown", "#F6465D", points)];
+			var bot = new EquityChart.ChartSeries(Result.Benchmark == null ? "Drawdown" : "Bot", "#F6465D", Drawdown(Result.EquityCurve, start));
+			return Result.Benchmark is { EquityCurve.Count: > 0 } hold
+				? [bot, new EquityChart.ChartSeries("Halten", HoldColor, Drawdown(hold.EquityCurve, start))]
+				: [bot];
 		}
+	}
+
+	private static List<(double, double)> Drawdown(IReadOnlyList<EquityPoint> curve, DateTime start)
+	{
+		var peak = decimal.MinValue;
+		var points = new List<(double, double)>(curve.Count);
+		foreach (var point in curve)
+		{
+			peak = Math.Max(peak, point.Max);
+			var drawdown = peak > 0 ? (double)((point.Min - peak) / peak * 100) : 0;
+			points.Add(((point.Time - start).TotalDays, drawdown));
+		}
+
+		return points;
 	}
 
 	public static string ReasonLabel(CloseReason reason) => reason switch
