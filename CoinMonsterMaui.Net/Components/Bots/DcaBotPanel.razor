@@ -39,20 +39,26 @@
 			</div>
 		}
 
-		<MudSelect T="string" Value="@Editor.Config.Exchange" ValueChanged="ExchangeSelected" Label="Exchange" Variant="Variant.Filled"
-				   ToStringFunc="@(e => string.IsNullOrEmpty(e) ? string.Empty : $"{e} Futures")" Class="dca-field">
-			@foreach (var exchange in Exchanges)
-			{
-				<MudSelectItem Value="@exchange">@exchange Futures</MudSelectItem>
-			}
-		</MudSelect>
+		<div class="dca-info-field">
+			<MudSelect T="string" Value="@Editor.Config.Exchange" ValueChanged="ExchangeSelected" Label="Exchange" Variant="Variant.Filled"
+					   ToStringFunc="@(e => string.IsNullOrEmpty(e) ? string.Empty : $"{e} Futures")" Class="dca-field">
+				@foreach (var exchange in Exchanges)
+				{
+					<MudSelectItem Value="@exchange">@exchange Futures</MudSelectItem>
+				}
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Exchange" /></span>
+		</div>
 
 		@* Re-created (@key) whenever its list closes: a search typed and then abandoned (Escape, click elsewhere) must
 		   not stay in the field while the pair is still the old one - seen live as "SOL" next to a BTCUSDT chart. *@
-		<MudAutocomplete @key="_symbolFieldKey" T="PerpSymbolInfo" Value="SelectedSymbol" ValueChanged="OnSymbolSelectedAsync" SearchFunc="SearchSymbolsAsync"
-						 OpenChanged="OnSymbolListOpenChanged"
-						 ToStringFunc="@(s => s?.Symbol ?? Editor.Config.Symbol)" Label="Währungspaar" Variant="Variant.Filled"
-						 MaxItems="50" ResetValueOnEmptyText="false" CoerceText="true" Disabled="@(Symbols.Count == 0)" Class="dca-field" />
+		<div class="dca-info-field">
+			<MudAutocomplete @key="_symbolFieldKey" T="PerpSymbolInfo" Value="SelectedSymbol" ValueChanged="OnSymbolSelectedAsync" SearchFunc="SearchSymbolsAsync"
+							 OpenChanged="OnSymbolListOpenChanged"
+							 ToStringFunc="@(s => s?.Symbol ?? Editor.Config.Symbol)" Label="Währungspaar" Variant="Variant.Filled"
+							 MaxItems="50" ResetValueOnEmptyText="false" CoerceText="true" Disabled="@(Symbols.Count == 0)" Class="dca-field" />
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Pair" /></span>
+		</div>
 
 		<div class="dca-label-row">
 			<span>Strategie <InfoTip Path="direction" /></span>
@@ -60,9 +66,12 @@
 		</div>
 		<ChoiceButtons T="TradeDirection" Options="Directions" Value="Editor.Config.Direction" ValueChanged="SetDirectionAsync" />
 
-		<MudNumericField T="decimal" Value="Editor.InitialMargin" ValueChanged="SetInitialMarginAsync" Label="Anfängliche Marge, USDT" Variant="Variant.Filled"
-						 HideSpinButtons="true" DebounceInterval="150" Culture="BotFormat.Culture" Error="Editor.ExceedsAvailableCapital"
-						 ErrorText="Höher als das verfügbare Kapital" Class="dca-field dca-margin" />
+		<div class="dca-info-field">
+			<MudNumericField T="decimal" Value="Editor.InitialMargin" ValueChanged="SetInitialMarginAsync" Label="Anfängliche Marge, USDT" Variant="Variant.Filled"
+							 HideSpinButtons="true" DebounceInterval="150" Culture="BotFormat.Culture" Error="Editor.ExceedsAvailableCapital"
+							 ErrorText="Höher als das verfügbare Kapital" Class="dca-field dca-margin" />
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.InitialMargin" /></span>
+		</div>
 		<div class="dca-right dca-muted">
 			≈ @BotFormat.Money(Editor.Plan?.BoundMargin ?? Editor.InitialMargin) USDT
 			@if (Editor.Plan is { RoundingRemainder: > 0.004m } plan)
@@ -89,6 +98,10 @@
 			}
 		</div>
 
+		<div class="dca-label-row">
+			<span>Hebel <InfoTip Path="leverage" /></span>
+			<span>Margin-Modus <InfoTip Path="marginMode" /></span>
+		</div>
 		<div class="dca-two-columns">
 			<MudButton Variant="Variant.Outlined" Color="Color.Info" DropShadow="false" OnClick="@(() => _leverageOpen = !_leverageOpen)" Class="dca-choice-button">
 				@($"{Editor.Config.Leverage.ToString("0.00", BotFormat.Culture)}x")
@@ -165,5 +178,11 @@
 	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" Status="Status"
 					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running)"
 					CanSave="@(Editor.Market != null && !Running)" SavedName="@SavedName"
-					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested" />
+					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested"
+					AssumptionsCustom="@(Assumptions != DefaultAssumptions)">
+		<AssumptionsContent>
+			<BacktestAssumptionsCard Settings="Assumptions" SettingsChanged="AssumptionsChanged" Rules="Editor.Market?.Rules" Config="Editor.Config"
+									 Issues="AssumptionIssues" />
+		</AssumptionsContent>
+	</BacktestFooter>
 </div>

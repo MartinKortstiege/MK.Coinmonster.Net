@@ -42,7 +42,7 @@ public sealed class DcaConfigEditor
 
     public decimal? AvailableCapital { get; private set; }
 
-    public DcaValidationContext ValidationContext { get; }
+    public DcaValidationContext ValidationContext { get; private set; }
 
     /// <summary>Plan + issues of <see cref="Config"/>; null while <see cref="Market"/> is unknown.</summary>
     public DcaEvaluation? Evaluation { get; private set; }
@@ -99,6 +99,21 @@ public sealed class DcaConfigEditor
     {
         AvailableCapital = availableCapital;
         Revision++;
+    }
+
+    /// <summary>The backtest assumption "Kontokapital" (null = the initial margin): the planner estimates the CROSS
+    /// liquidation with it, so preview and V04 match what the backtest simulates. Isolated plans don't use it.</summary>
+    public void SetAccountEquity(decimal? accountEquity)
+    {
+        var equity = accountEquity is > 0 ? accountEquity : null;
+        if (ValidationContext.CrossAccountEquity == equity)
+        {
+            return;
+        }
+
+        ValidationContext = ValidationContext with { CrossAccountEquity = equity };
+        Revision++;
+        Evaluate();
     }
 
     // ------------------------------------------------------------------ margin

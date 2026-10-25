@@ -43,6 +43,9 @@ namespace CoinMonsterMaui.Net.Data
         private const string FundingKind = "Funding";
         private static readonly TimeSpan DefaultInterval = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan FundingStep = TimeSpan.FromHours(1);
+
+        /// <summary>Longest usual settlement interval - a first settlement later than this after the start means missing history.</summary>
+        private static readonly TimeSpan MaxFundingInterval = TimeSpan.FromHours(8);
         private static readonly TimeSpan MetadataMaxAge = TimeSpan.FromHours(24);
 
         private readonly string _connectionString;
@@ -299,7 +302,11 @@ namespace CoinMonsterMaui.Net.Data
             var (count, first) = await CountAsync("SELECT COUNT(*), MIN(Time) FROM FundingRates " +
                                                   "WHERE Exchange = $exchange AND Symbol = $symbol AND Time >= $from AND Time < $to",
                 exchange, symbol, intervalSec: null, requested);
-            var notice = count == 0 ? "Für diesen Zeitraum liefert die Börse keine Funding-Historie." : null;
+            // No funding at all the run reports itself ("Funding nicht verfügbar …"); a history starting only inside the
+            // period would go unnoticed otherwise (story DCA-2 AK 4).
+            var notice = count > 0 && first is { } start && start - requested.From > MaxFundingInterval
+                ? string.Create(CultureInfo.GetCultureInfo("de-CH"), $"Funding-Historie erst ab {start:dd.MM.yyyy HH:mm} UTC – davor ohne Funding simuliert.")
+                : null;
             return new DataRangeResult(requested.From, requested.To, first, count, notice);
         }
 

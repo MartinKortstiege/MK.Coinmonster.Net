@@ -142,6 +142,19 @@ public class DcaEngineTests
         Assert.That(summary.NetPnl, Is.GreaterThan(0));
     }
 
+    [Test]
+    public void CycleCooldown_DelaysTheNextBaseOrder_UntilThePriceAfterTheWait()
+    {
+        var h = StartedInPosition(Tv1(c => c with { CycleCooldownSeconds = 300 }));
+
+        h.Price(80800m, 4);
+        Assert.That(Actions(h.FillAtLimit("1-T0r0", 4)).OfType<PlaceOrder>(), Is.Empty, "no base order right after the TP");
+        Assert.That(h.State.NextCycleAllowedAt, Is.EqualTo(At(9)), "TP at minute 4 + 300 s");
+
+        Assert.That(Actions(h.Price(80000m, 8.99)), Is.Empty, "still waiting");
+        Assert.That(Actions(h.Price(80000m, 9)), Is.EqualTo(new BotCommand[] { Limit("2-B0r0", OrderSide.Buy, 80000m, 0.003m) }));
+    }
+
     // ================================================================ S5 stop loss (rule 6)
 
     [Test]

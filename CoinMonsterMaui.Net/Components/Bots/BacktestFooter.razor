@@ -1,6 +1,11 @@
-@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, "Backtest" (→ "Abbrechen" while
-   running, with the progress in place of the status), "Speichern". *@
+@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, backtest assumptions, "Backtest"
+   (→ "Abbrechen" while running, with the progress in place of the status), "Speichern". *@
 <div class="dca-footer">
+	@if (_assumptionsOpen && !Running && AssumptionsContent != null)
+	{
+		<div class="dca-footer-extra">@AssumptionsContent</div>
+	}
+
 	@if (_calendarOpen && !Running)
 	{
 		<div class="dca-card dca-period-picker">
@@ -33,7 +38,16 @@
 			}
 		</div>
 		<MudIconButton Icon="@Icons.Material.Outlined.CalendarMonth" Variant="Variant.Filled" Color="@(_calendarOpen ? Color.Info : Color.Dark)" DropShadow="false"
-					   Disabled="Running" OnClick="@(() => _calendarOpen = !_calendarOpen)" />
+					   Disabled="Running" OnClick="ToggleCalendar" />
+		@if (AssumptionsContent != null)
+		{
+			<MudTooltip Text="@(AssumptionsCustom ? "Backtest-Annahmen (geändert)" : "Backtest-Annahmen")" Arrow="true">
+				<MudBadge Dot="true" Color="Color.Info" Visible="@(AssumptionsCustom && !_assumptionsOpen)" Overlap="true">
+					<MudIconButton Icon="@Icons.Material.Outlined.Tune" Variant="Variant.Filled" Color="@(_assumptionsOpen ? Color.Info : Color.Dark)" DropShadow="false"
+								   Disabled="Running" OnClick="ToggleAssumptions" />
+				</MudBadge>
+			</MudTooltip>
+		}
 		@if (Running)
 		{
 			<MudButton Variant="Variant.Filled" Color="Color.Error" DropShadow="false" EndIcon="@Icons.Material.Filled.StopCircle" OnClick="CancelRequested">Abbrechen</MudButton>
@@ -84,7 +98,16 @@
 	[Parameter]
 	public EventCallback SaveRequested { get; set; }
 
+	/// <summary>The backtest assumptions card, opened like the calendar.</summary>
+	[Parameter]
+	public RenderFragment? AssumptionsContent { get; set; }
+
+	/// <summary>The assumptions differ from the defaults (dot on their button).</summary>
+	[Parameter]
+	public bool AssumptionsCustom { get; set; }
+
 	private bool _calendarOpen;
+	private bool _assumptionsOpen;
 	private DateRange? _range;
 
 	private string StatusText => Status switch
@@ -104,6 +127,19 @@
 
 	protected override void OnParametersSet()
 		=> _range = Period.Days == null ? new DateRange(Period.From, Period.To) : null;
+
+	/// <summary>Calendar and assumptions share the space above the footer - one at a time.</summary>
+	private void ToggleCalendar()
+	{
+		_calendarOpen = !_calendarOpen;
+		_assumptionsOpen = false;
+	}
+
+	private void ToggleAssumptions()
+	{
+		_assumptionsOpen = !_assumptionsOpen;
+		_calendarOpen = false;
+	}
 
 	private async Task SelectAsync(BacktestPeriod period)
 	{

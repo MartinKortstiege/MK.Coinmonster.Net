@@ -102,6 +102,10 @@ namespace CoinMonsterMaui.Net
         /// (ARCHITEKTUR §7.4).</summary>
         public decimal BotBacktestCapital { get; set; } = 1000m;
 
+        /// <summary>The backtest assumptions of the DCA-bot panel (fees, slippage, funding, account equity, intrabar
+        /// model) - user preferences, not part of a bot configuration; every run stores the ones it used.</summary>
+        public CryptoManager.Net.Bots.Backtesting.BacktestSettings BotBacktestSettings { get; set; } = new();
+
         /// <summary>Height of the bot list under the chart on the DCA-bot page, dragged via its handle.</summary>
         public double BotListHeightPx { get; set; } = 260;
 

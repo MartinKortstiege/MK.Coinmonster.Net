@@ -81,7 +81,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
             {
                 try
                 {
-                    await _data.EnsureFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct);
+                    var fundingRange = await _data.EnsureFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct);
+                    if (fundingRange.Notice != null)
+                    {
+                        notices.Add(fundingRange.Notice);
+                    }
+
                     funding = await _data.LoadFundingAsync(config.Exchange, config.Symbol, range.From, range.To, ct);
                 }
                 catch (MarketDataException ex)

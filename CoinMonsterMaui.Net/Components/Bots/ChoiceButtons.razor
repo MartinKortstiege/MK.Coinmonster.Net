@@ -1,6 +1,7 @@
 @typeparam T
-@* Bitsgap's side-by-side choice (Long | Short, Limit | Markt, Regulär | Trailing): the selected one filled. *@
-<div class="dca-choice" style="grid-template-columns:repeat(@Options.Count, 1fr);">
+@* Bitsgap's side-by-side choice (Long | Short, Limit | Markt, Regulär | Trailing): the selected one filled. An ⓘ
+   (InfoPath from the catalog or InfoText) sits after the buttons. *@
+<div class="dca-choice" style="grid-template-columns:repeat(@Options.Count, 1fr)@(HasInfo ? " auto" : "");align-items:center;">
 	@foreach (var option in Options)
 	{
 		var selected = EqualityComparer<T>.Default.Equals(option.Value, Value);
@@ -12,6 +13,10 @@
 				   Class="dca-choice-button">
 			@option.Label
 		</MudButton>
+	}
+	@if (HasInfo)
+	{
+		<InfoTip Path="@InfoPath" Text="@InfoText" />
 	}
 </div>
 
@@ -30,6 +35,14 @@
 
 	[Parameter]
 	public bool Disabled { get; set; }
+
+	[Parameter]
+	public string? InfoPath { get; set; }
+
+	[Parameter]
+	public string? InfoText { get; set; }
+
+	private bool HasInfo => InfoPath != null || InfoText != null;
 
 	private Task SelectAsync(T value)
 		=> EqualityComparer<T>.Default.Equals(value, Value) ? Task.CompletedTask : ValueChanged.InvokeAsync(value);

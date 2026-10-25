@@ -1,0 +1,102 @@
+@* Backtest assumptions (Userstories §3 "Backtest", P8 Nachtrag): fees, slippage, funding, account equity (cross only),
+   intrabar model. Bounds and checks are in BacktestAssumptions (Bots); this only shows and forwards. *@
+<div class="dca-card">
+	<div class="dca-card-title" style="justify-content:space-between;">
+		<span><InfoTip Text="@DcaInfoTexts.Assumptions" /> Backtest-Annahmen</span>
+		<MudLink Typo="Typo.body2" Color="Color.Info" OnClick="@(() => SetAsync(new BacktestSettings()))" Disabled="@(Settings == new BacktestSettings())">Standard</MudLink>
+	</div>
+
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.Fees" /> Gebühren der Börse</span>
+		<MudSwitch T="bool" Value="UsesExchangeFees" ValueChanged="SetExchangeFeesAsync" Color="Color.Info" />
+	</div>
+	@if (UsesExchangeFees)
+	{
+		<div class="dca-hint">@(Rules is { } r ? $"Maker {Pct(r.MakerFeeRate)} % · Taker {Pct(r.TakerFeeRate)} %" : "werden mit den Handelsregeln geladen")</div>
+	}
+	else
+	{
+		<div class="dca-two-columns">
+			<MudNumericField T="decimal" Label="Maker, %" Value="@((Settings.MakerFeeRate ?? 0m) * 100)" Variant="Variant.Filled" HideSpinButtons="true"
+							 DebounceInterval="150" Culture="BotFormat.Culture" Format="0.####" Class="dca-field"
+							 ValueChanged="@(v => SetAsync(Settings with { MakerFeeRate = v / 100 }))" />
+			<MudNumericField T="decimal" Label="Taker, %" Value="@((Settings.TakerFeeRate ?? 0m) * 100)" Variant="Variant.Filled" HideSpinButtons="true"
+							 DebounceInterval="150" Culture="BotFormat.Culture" Format="0.####" Class="dca-field"
+							 ValueChanged="@(v => SetAsync(Settings with { TakerFeeRate = v / 100 }))" />
+		</div>
+	}
+
+	<div class="dca-info-field">
+		<MudNumericField T="decimal" Label="Slippage Markt-/Stop-Orders, bps" Value="Settings.SlippageBps" Variant="Variant.Filled" HideSpinButtons="true"
+						 DebounceInterval="150" Culture="BotFormat.Culture" Class="dca-field"
+						 ValueChanged="@(v => SetAsync(Settings with { SlippageBps = v }))" />
+		<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Slippage" /></span>
+	</div>
+
+	<div class="dca-info-field">
+		<MudSelect T="FundingMode" Label="Funding" Value="Settings.FundingMode" Variant="Variant.Filled" Class="dca-field"
+				   ValueChanged="@(mode => SetAsync(Settings with { FundingMode = mode }))">
+			<MudSelectItem Value="FundingMode.Historical">Historisch (wenn verfügbar)</MudSelectItem>
+			<MudSelectItem Value="FundingMode.Constant">Konstant</MudSelectItem>
+			<MudSelectItem Value="FundingMode.Off">Aus</MudSelectItem>
+		</MudSelect>
+		<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Funding" /></span>
+	</div>
+	@if (Settings.FundingMode == FundingMode.Constant)
+	{
+		<MudNumericField T="decimal" Label="Rate je 8 Stunden, %" Value="@(Settings.ConstantFundingRate * 100)" Variant="Variant.Filled" HideSpinButtons="true"
+						 DebounceInterval="150" Culture="BotFormat.Culture" Format="0.####" Class="dca-field"
+						 ValueChanged="@(v => SetAsync(Settings with { ConstantFundingRate = v / 100 }))" />
+	}
+
+	<div class="dca-info-field">
+		<MudNumericField T="decimal?" Label="Kontokapital, USDT (nur Cross)" Value="Settings.AccountEquity" Variant="Variant.Filled" HideSpinButtons="true"
+						 DebounceInterval="150" Culture="BotFormat.Culture" Class="dca-field" Clearable="true"
+						 Placeholder="@($"= anfängliche Marge ({BotFormat.Money(Config.InitialMargin)})")"
+						 Disabled="@(Config.MarginMode != MarginMode.Cross)"
+						 ValueChanged="@(v => SetAsync(Settings with { AccountEquity = v }))" />
+		<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.AccountEquity" /></span>
+	</div>
+
+	<div class="dca-label-row"><span>Intrabar-Modell <InfoTip Text="@DcaInfoTexts.Intrabar" /></span></div>
+	<ChoiceButtons T="IntrabarModel" Options="IntrabarModels" Value="Settings.IntrabarModel"
+				   ValueChanged="@(model => SetAsync(Settings with { IntrabarModel = model }))" />
+
+	@foreach (var issue in Issues)
+	{
+		<div class="dca-loss" style="font-weight:400;font-size:13px;">@issue.Message</div>
+	}
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(IntrabarModel Value, string Label)> IntrabarModels =
+		[(IntrabarModel.TradingView, "TradingView-Heuristik"), (IntrabarModel.Pessimistic, "Pessimistisch")];
+
+	[Parameter, EditorRequired]
+	public BacktestSettings Settings { get; set; } = new();
+
+	[Parameter]
+	public EventCallback<BacktestSettings> SettingsChanged { get; set; }
+
+	/// <summary>The symbol's rules - the exchange fees shown while "Gebühren der Börse" is on.</summary>
+	[Parameter]
+	public SymbolTradingRules? Rules { get; set; }
+
+	[Parameter, EditorRequired]
+	public DcaBotConfig Config { get; set; } = null!;
+
+	[Parameter]
+	public IReadOnlyList<AssumptionIssue> Issues { get; set; } = [];
+
+	private bool UsesExchangeFees => Settings.MakerFeeRate == null && Settings.TakerFeeRate == null;
+
+	private static string Pct(decimal fraction) => (fraction * 100).ToString("0.###", BotFormat.Culture);
+
+	/// <summary>Switching the exchange fees off starts from the exchange's values, not from 0.</summary>
+	private Task SetExchangeFeesAsync(bool useExchange)
+		=> SetAsync(useExchange
+			? Settings with { MakerFeeRate = null, TakerFeeRate = null }
+			: Settings with { MakerFeeRate = Rules?.MakerFeeRate ?? 0.0002m, TakerFeeRate = Rules?.TakerFeeRate ?? 0.0006m });
+
+	private Task SetAsync(BacktestSettings settings) => SettingsChanged.InvokeAsync(BacktestAssumptions.Normalize(settings));
+}

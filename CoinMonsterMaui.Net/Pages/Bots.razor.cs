@@ -40,6 +40,7 @@ namespace CoinMonsterMaui.Net.Pages
         private string? _symbolsExchange;
         private int _marketLoadVersion;
         private BacktestPeriod _period = BacktestPeriod.Default;
+        private BacktestSettings _assumptions = new();
         private bool _panelOpen = true;
         private bool _mobileShowPanel;
         private Breakpoint _breakpoint = Breakpoint.Lg;
@@ -71,6 +72,8 @@ namespace CoinMonsterMaui.Net.Pages
             // Exchange/symbol are filled in as soon as the chart reports its pair (SymbolChanged fires once after the
             // chart chose its initial symbol).
             _editor = new DcaConfigEditor(DcaBotConfig.CreateDefault(string.Empty, string.Empty), market: null, AppConfig.BotBacktestCapital);
+            _assumptions = BacktestAssumptions.Normalize(AppConfig.BotBacktestSettings ?? new BacktestSettings());
+            SyncAccountEquity();
 
             try
             {
@@ -287,8 +290,22 @@ namespace CoinMonsterMaui.Net.Pages
         private void OnEditorChanged()
         {
             _resultOverlayRun = null;
+            SyncAccountEquity();
             RedrawOverlay();
         }
+
+        private void OnAssumptionsChanged(BacktestSettings settings)
+        {
+            _assumptions = settings;
+            AppConfig.BotBacktestSettings = settings;
+            _ = AppConfig.SaveAsync();
+            SyncAccountEquity();
+            RedrawOverlay();
+        }
+
+        /// <summary>Cross liquidation in preview and V04 with the same account equity the backtest will use (P8 Nachtrag) -
+        /// after every change of the assumptions and of the config (margin mode).</summary>
+        private void SyncAccountEquity() => _editor.SetAccountEquity(BacktestAssumptions.CrossAccountEquity(_assumptions, _editor.Config));
 
         /// <summary>Result while one is shown for the chart's pair, otherwise the live preview of the panel.</summary>
         private void RedrawOverlay()
@@ -315,12 +332,13 @@ namespace CoinMonsterMaui.Net.Pages
 
         private async Task RunBacktestAsync()
         {
-            if (_running || !_editor.IsFeasible)
+            var config = _editor.Config;
+            if (_running || !_editor.IsFeasible || BacktestAssumptions.Validate(_assumptions, config).Count > 0)
             {
                 return;
             }
 
-            var config = _editor.Config;
+            var settings = BacktestAssumptions.ForRun(_assumptions, config);
             var (from, to) = _period.Resolve(DateTime.UtcNow);
             var linkedConfig = _loadedConfig?.ConfigHash == DcaConfigSchema.ComputeHash(config) ? _loadedConfig : null;
             var name = linkedConfig?.Name ?? $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
@@ -340,7 +358,7 @@ namespace CoinMonsterMaui.Net.Pages
             BacktestRunOutcome? outcome = null;
             try
             {
-                outcome = await Backtests.RunAsync(config, new BacktestSettings(), from, to, linkedConfig?.Id, name, progress, _runCts.Token);
+                outcome = await Backtests.RunAsync(config, settings, from, to, linkedConfig?.Id, name, progress, _runCts.Token);
                 if (outcome.FromStore)
                 {
                     Snackbar.Add("Identischer Backtest war schon gespeichert - Ergebnis aus dem Speicher.", Severity.Info);
@@ -429,6 +447,7 @@ namespace CoinMonsterMaui.Net.Pages
             _panelOpen = true;
             _editor.Update(_ => config);
             _resultOverlayRun = null;
+            SyncAccountEquity();
             await ShowSymbolOfAsync(config);
             RedrawOverlay();
             StateHasChanged();

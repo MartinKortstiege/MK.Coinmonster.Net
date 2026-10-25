@@ -2,7 +2,7 @@
 <div class="dca-card">
 	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.TakeProfit" /> Take Profit</div>
 
-	<ChoiceButtons T="TakeProfitMode" Options="TakeProfitModes" Value="Tp.Mode" ValueChanged="SetTakeProfitModeAsync" />
+	<ChoiceButtons T="TakeProfitMode" Options="TakeProfitModes" Value="Tp.Mode" ValueChanged="SetTakeProfitModeAsync" InfoPath="takeProfit.mode" />
 
 	@if (Tp.Mode == TakeProfitMode.Regular)
 	{
@@ -14,16 +14,19 @@
 		<DcaNumberField Editor="Editor" Changed="Changed" Path="takeProfit.trailingDeviationPct" Title="Preisabweichung, %" Get="c => c.TakeProfit.TrailingDeviationPct" />
 	}
 
-	<MudSelect T="TakeProfitReference" Value="Tp.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
-			   ValueChanged="@(reference => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { Reference = reference } }))">
-		<MudSelectItem Value="TakeProfitReference.AveragePrice">Durchschnittspreis</MudSelectItem>
-		<MudSelectItem Value="TakeProfitReference.BaseOrderPrice">Basisorderpreis</MudSelectItem>
-	</MudSelect>
+	<div class="dca-info-field">
+		<MudSelect T="TakeProfitReference" Value="Tp.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
+				   ValueChanged="@(reference => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { Reference = reference } }))">
+			<MudSelectItem Value="TakeProfitReference.AveragePrice">Durchschnittspreis</MudSelectItem>
+			<MudSelectItem Value="TakeProfitReference.BaseOrderPrice">Basisorderpreis</MudSelectItem>
+		</MudSelect>
+		<span class="dca-field-info"><InfoTip Path="takeProfit.reference" /></span>
+	</div>
 
 	@if (Tp.Mode == TakeProfitMode.Regular)
 	{
 		<ChoiceButtons T="DcaOrderType" Options="OrderTypes" Value="Tp.OrderType"
-					   ValueChanged="@(type => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { OrderType = type } }))" />
+					   ValueChanged="@(type => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { OrderType = type } }))" InfoPath="takeProfit.orderType" />
 	}
 
 	@if (Editor.TakeProfitEstimate is { } estimate)
@@ -46,18 +49,24 @@
 	@if (Sl.Enabled)
 	{
 		<ChoiceButtons T="StopLossMode" Options="StopLossModes" Value="Sl.Mode"
-					   ValueChanged="@(mode => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Mode = mode } }))" />
+					   ValueChanged="@(mode => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Mode = mode } }))" InfoPath="stopLoss.mode" />
 		<DcaNumberField Editor="Editor" Changed="Changed" Path="stopLoss.pct" Title="Preisänderung, %" Get="c => c.StopLoss.Pct" Stepper="true" StepperIncrement="0.5m" />
-		<MudSelect T="StopLossReference" Value="Sl.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
-				   ValueChanged="@(reference => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Reference = reference } }))">
-			<MudSelectItem Value="StopLossReference.MaxWeightedAverage">Max. gewichteter Durchschnitt</MudSelectItem>
-			<MudSelectItem Value="StopLossReference.AveragePrice">Durchschnittspreis</MudSelectItem>
-		</MudSelect>
-		<MudSelect T="AfterStopLossAction" Value="Sl.AfterHit" Label="Nach Stop Loss" Variant="Variant.Filled" Class="dca-field"
-				   ValueChanged="@(action => UpdateAsync(c => c with { StopLoss = c.StopLoss with { AfterHit = action } }))">
-			<MudSelectItem Value="AfterStopLossAction.StopBot">Bot stoppen</MudSelectItem>
-			<MudSelectItem Value="AfterStopLossAction.NewCycle">Neuen Zyklus starten</MudSelectItem>
-		</MudSelect>
+		<div class="dca-info-field">
+			<MudSelect T="StopLossReference" Value="Sl.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(reference => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Reference = reference } }))">
+				<MudSelectItem Value="StopLossReference.MaxWeightedAverage">Max. gewichteter Durchschnitt</MudSelectItem>
+				<MudSelectItem Value="StopLossReference.AveragePrice">Durchschnittspreis</MudSelectItem>
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Path="stopLoss.reference" /></span>
+		</div>
+		<div class="dca-info-field">
+			<MudSelect T="AfterStopLossAction" Value="Sl.AfterHit" Label="Nach Stop Loss" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(action => UpdateAsync(c => c with { StopLoss = c.StopLoss with { AfterHit = action } }))">
+				<MudSelectItem Value="AfterStopLossAction.StopBot">Bot stoppen</MudSelectItem>
+				<MudSelectItem Value="AfterStopLossAction.NewCycle">Neuen Zyklus starten</MudSelectItem>
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Path="stopLoss.afterHit" /></span>
+		</div>
 
 		@if (Editor.Plan?.StopLossPrice is { } stopLoss)
 		{

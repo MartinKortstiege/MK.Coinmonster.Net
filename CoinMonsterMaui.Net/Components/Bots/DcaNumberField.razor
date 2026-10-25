@@ -6,7 +6,7 @@
 	<div class="dca-stepper">
 		<MudIconButton Icon="@Icons.Material.Outlined.RemoveCircleOutline" Color="Color.Info" Disabled="@(Disabled || Current <= Min)" OnClick="@(() => SetAsync(Current - Increment))" />
 		<div class="dca-stepper-center">
-			<div class="dca-stepper-label">@Label</div>
+			<div class="dca-stepper-label">@Label <InfoTip Path="@Path" /></div>
 			<MudNumericField T="decimal" Value="Current" ValueChanged="SetAsync" Variant="Variant.Text" Underline="false" HideSpinButtons="true"
 							 DebounceInterval="150" Culture="BotFormat.Culture" Disabled="Disabled" Class="dca-stepper-input" />
 		</div>
@@ -15,9 +15,13 @@
 }
 else
 {
-	<MudNumericField T="decimal" Value="Current" ValueChanged="SetAsync" Label="@Label" Variant="Variant.Filled" HideSpinButtons="true"
-					 DebounceInterval="150" Culture="BotFormat.Culture" Disabled="Disabled" Error="Error"
-					 Adornment="@(Unit == null ? Adornment.None : Adornment.End)" AdornmentText="@Unit" Class="dca-field" />
+	@* ⓘ from the catalog in the top right corner - story DCA-5 AK 5: every field explained in one sentence. *@
+	<div class="dca-info-field">
+		<MudNumericField T="decimal" Value="Current" ValueChanged="SetAsync" Label="@Label" Variant="Variant.Filled" HideSpinButtons="true"
+						 DebounceInterval="150" Culture="BotFormat.Culture" Disabled="Disabled" Error="Error"
+						 Adornment="@(Unit == null ? Adornment.None : Adornment.End)" AdornmentText="@Unit" Class="dca-field" />
+		<span class="dca-field-info"><InfoTip Path="@Path" /></span>
+	</div>
 }
 
 @code {

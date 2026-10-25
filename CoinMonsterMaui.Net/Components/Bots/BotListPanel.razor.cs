@@ -174,7 +174,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
         /// <summary>Windows: into the Downloads folder; elsewhere via the share sheet.</summary>
         private async Task ExportAsync(StoredBotConfig config)
         {
-            var json = BotStore.ExportConfig(config.Name, config.Config, config.Note);
+            var json = DcaConfigExport.Write(config.Name, config.Config, config.Note, DateTime.UtcNow);
             var fileName = string.Concat(config.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)) + ".dca.json";
             try
             {
@@ -209,7 +209,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
                 using var stream = await file.OpenReadAsync();
                 using var reader = new StreamReader(stream);
-                var (name, config, note) = BotStore.ImportConfig(await reader.ReadToEndAsync());
+                var (name, config, note) = DcaConfigExport.Read(await reader.ReadToEndAsync());
                 var stored = await Store.InsertConfigAsync(name, config, note);
                 await RefreshAsync();
                 Snackbar.Add($"„{stored.Name}“ importiert.", Severity.Success);

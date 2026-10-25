@@ -66,9 +66,12 @@ node .claude/skills/run-coinmonstermaui/driver.mjs click "Mittelfristig"
 
 Backtests (P7): `click "Backtest"` starts one; while it runs the footer button reads "ABBRECHEN" (poll
 `document.body.innerText.includes('ABBRECHEN')` until false), progress text is in `.dca-footer-status`, the result
-appears in the bot list tab "Ergebnis" (`.result-heading`, `.result-tile`, `.result-cycles tbody tr`). The first
-30-day BTC run downloads ~20 s of 1m data; repeats in the same UTC hour come "aus Speicher". The period chips open
-via the calendar icon button in `.dca-footer` (no text - click it via `eval`). MudDialogs (save/rename/compare/
+appears in the bot list tab "Ergebnis" (`.result-heading`, `.result-tile`, `.result-assumptions`, list switch
+`.result-list-tabs button` "Zyklen (n)" / "Füllungen (n)", rows `.result-list tbody tr` - the fill list is virtualized,
+its first row is an empty spacer). The first 30-day BTC run downloads ~20 s of 1m data; repeats in the same UTC hour
+come "aus Speicher". The footer's icon buttons have no text: `[...document.querySelectorAll('.dca-footer button')]`
+is [calendar, assumptions ("Tune"), Backtest, Speichern] - click via `eval`. The assumptions card renders in
+`.dca-footer-extra`; it persists to AppSettings.json (`settings show BotBacktestSettings`). MudDialogs (save/rename/compare/
 "Daten verwalten") render in `.mud-dialog`; click their buttons there via `eval`, not `click` (same labels exist
 outside). The bot list's resize handle is `[id^=bots-list-handle-]`; `drag` its centre.
 
@@ -117,8 +120,9 @@ dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
 ```
 
-157 and 36 tests pass. CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
-(DCA engine, backtest) and `CryptoManager.Net.Charts` (overlay diff/layout, order calculator).
+216 and 36 tests pass. CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+(DCA engine, backtest, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
+order calculator).
 
 ## Gotchas
 
@@ -162,6 +166,10 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 - **Never submit orders**: the TRADE panel talks to real exchange accounts (`ConnectionMode`, `ServerApiKeyId` in
   AppSettings). Driving charts/panels is fine; don't press an order button.
 - **Close with `quit`**, not a kill: TradingChartPage persists pane heights while disposing.
+- **Typed value lost once**: on a freshly opened assumptions card, `type` + an immediate `press Tab` left the field
+  empty (not reproducible afterwards). Wait ~1 s (debounce) before `press Tab` and read the field back.
+- **Window size is the user's**: the app opens at its last size (seen 1067×631 and 1906×986 CSS px). Check
+  `innerWidth`/`innerHeight` via `eval` before judging a layout; low windows are where the panel's footer gets tight.
 
 ## Troubleshooting
 

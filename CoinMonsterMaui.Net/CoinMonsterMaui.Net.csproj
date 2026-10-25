@@ -75,7 +75,8 @@
 		     dependency, via CoinGecko.Net) requires - otherwise NuGet reports a package downgrade error. -->
 		<PackageReference Include="Microsoft.Extensions.Http" Version="10.0.1" />
 		<PackageReference Include="MudBlazor" Version="8.14.0" />
-		<!-- Local candle cache (1m-only, coarser intervals aggregated on the fly) - see Data/CandleCache.cs.
+		<!-- Local SQLite stores: the chart's candle cache (every interval stored directly, retention per interval -
+		     Data/CandleCache.cs) and the DCA bot's backtest.db/bots.db (Data/BacktestDataStore.cs, Data/BotStore.cs).
 		     SQLitePCLRaw.bundle_e_sqlite3 supplies the native SQLite binding on every MAUI platform. -->
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
 		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />

@@ -1,5 +1,6 @@
-@* Result of one backtest (story DCA-4 AK 3, DCA-6 AK 2-3): key figures, equity/drawdown, cycle list. A click on a
-   cycle asks the page to show it in the chart (TradingChartPage.RevealRangeAsync). *@
+@* Result of one backtest (story DCA-4 AK 3-4, DCA-6 AK 2-3): key figures, equity/drawdown, cycle and fill list. A click
+   on a cycle (or a fill) asks the page to show the cycle in the chart (TradingChartPage.RevealRangeAsync). *@
+@using Microsoft.AspNetCore.Components.Web.Virtualization
 <div class="result-view">
 	<div class="result-column result-metrics">
 		<div class="result-heading">
@@ -40,36 +41,71 @@
 		<EquityChart Title="Drawdown, %" Series="DrawdownSeries" Height="50" FillToZero="true" FormatY="@(y => y.ToString("0.#", BotFormat.Culture) + " %")" />
 	</div>
 
-	<div class="result-column result-cycles">
-		<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
-			<thead>
-				<tr>
-					<th>#</th>
-					<th>Start</th>
-					<th>Dauer</th>
-					<th>Grund</th>
-					<th>MOs</th>
-					<th style="text-align:right;">Netto, USDT</th>
-				</tr>
-			</thead>
-			<tbody>
-				@foreach (var cycle in Result.Cycles.Reverse())
+	<div class="result-column result-lists">
+		<div class="result-list-tabs">
+			<MudButton Size="Size.Small" Variant="Variant.Text" Color="@(_showFills ? Color.Default : Color.Info)" OnClick="@(() => _showFills = false)">Zyklen (@Result.Cycles.Count)</MudButton>
+			<MudButton Size="Size.Small" Variant="Variant.Text" Color="@(_showFills ? Color.Info : Color.Default)" OnClick="@(() => _showFills = true)">Füllungen (@Result.Fills.Count)</MudButton>
+		</div>
+		<div class="result-list">
+			@if (!_showFills)
+			{
+				<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+					<thead>
+						<tr>
+							<th>#</th>
+							<th>Start</th>
+							<th>Dauer</th>
+							<th>Grund</th>
+							<th>MOs</th>
+							<th style="text-align:right;">Netto, USDT</th>
+						</tr>
+					</thead>
+					<tbody>
+						@foreach (var cycle in Result.Cycles.Reverse())
+						{
+							<tr @onclick="@(() => CycleSelected.InvokeAsync(cycle))" style="cursor:pointer;">
+								<td>@cycle.Number</td>
+								<td>@BotFormat.Time(cycle.StartedAt)</td>
+								<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
+								<td>@ReasonLabel(cycle.Reason)</td>
+								<td>@cycle.AveragingOrdersFilled</td>
+								<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
+							</tr>
+						}
+					</tbody>
+				</MudSimpleTable>
+				@if (Result.Cycles.Count == 0)
 				{
-					<tr @onclick="@(() => CycleSelected.InvokeAsync(cycle))" style="cursor:pointer;">
-						<td>@cycle.Number</td>
-						<td>@BotFormat.Time(cycle.StartedAt)</td>
-						<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
-						<td>@ReasonLabel(cycle.Reason)</td>
-						<td>@cycle.AveragingOrdersFilled</td>
-						<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
-					</tr>
+					<div class="result-muted" style="padding:8px;">Kein abgeschlossener Zyklus im Zeitraum.</div>
 				}
-			</tbody>
-		</MudSimpleTable>
-		@if (Result.Cycles.Count == 0)
-		{
-			<div class="result-muted" style="padding:8px;">Kein abgeschlossener Zyklus im Zeitraum.</div>
-		}
+			}
+			else
+			{
+				@* Virtualized: a year can have thousands of fills. A click shows the fill's cycle like the cycle list. *@
+				<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+					<thead>
+						<tr>
+							<th>Zeit</th>
+							<th>Order</th>
+							<th style="text-align:right;">Menge</th>
+							<th style="text-align:right;">Preis</th>
+							<th style="text-align:right;">Gebühr</th>
+						</tr>
+					</thead>
+					<tbody>
+						<Virtualize Items="_fillsNewestFirst" Context="fill" ItemSize="33" SpacerElement="tr">
+							<tr @onclick="@(() => SelectFillAsync(fill))" style="cursor:pointer;">
+								<td>@BotFormat.Time(fill.Time)</td>
+								<td>@FillLabel(fill)</td>
+								<td style="text-align:right;">@BotFormat.Quantity(fill.Quantity)</td>
+								<td style="text-align:right;">@BotFormat.Price(fill.Price, Result.Info.Rules.TickSize)</td>
+								<td style="text-align:right;">@BotFormat.Money(fill.Fee) @(fill.IsMaker ? "M" : "T")</td>
+							</tr>
+						</Virtualize>
+					</tbody>
+				</MudSimpleTable>
+			}
+		</div>
 	</div>
 </div>
 
@@ -89,6 +125,41 @@
 	public EventCallback<CycleSummary> CycleSelected { get; set; }
 
 	private BacktestMetrics M => Result.Metrics;
+
+	private bool _showFills;
+	private BacktestResult? _fillsOf;
+	private List<BacktestFill> _fillsNewestFirst = [];
+
+	protected override void OnParametersSet()
+	{
+		if (!ReferenceEquals(_fillsOf, Result))
+		{
+			_fillsOf = Result;
+			_fillsNewestFirst = Result.Fills.Reverse().ToList();
+		}
+	}
+
+	private Task SelectFillAsync(BacktestFill fill)
+	{
+		var cycle = fill.OrderRef is { } orderRef
+			? Result.Cycles.FirstOrDefault(c => c.Number == orderRef.Cycle)
+			: Result.Cycles.FirstOrDefault(c => c.StartedAt <= fill.Time && fill.Time <= c.ClosedAt);
+		return cycle != null ? CycleSelected.InvokeAsync(cycle) : Task.CompletedTask;
+	}
+
+	private static string FillLabel(BacktestFill fill) => fill.Kind switch
+	{
+		BacktestFillKind.StopLoss => "Stop Loss",
+		BacktestFillKind.TakeProfitStop => "TP (Markt)",
+		BacktestFillKind.Liquidation => "Liquidation",
+		_ => fill.OrderRef?.Role switch
+		{
+			OrderRole.Base => $"Basis · Z{fill.OrderRef.Value.Cycle}",
+			OrderRole.Averaging => $"MO {fill.OrderRef.Value.Index} · Z{fill.OrderRef.Value.Cycle}",
+			OrderRole.TakeProfit => $"TP · Z{fill.OrderRef.Value.Cycle}",
+			_ => "Schließen"
+		}
+	};
 
 	private IEnumerable<Tile> Tiles
 	{
@@ -137,15 +208,28 @@
 		_ => "Ende der Daten"
 	};
 
+	private static string FeePercent(decimal fraction) => (fraction * 100).ToString("0.####", BotFormat.Culture);
+
 	private string Assumptions
 	{
 		get
 		{
+			// The values the run actually used: Info.Rules carries the fees after the settings' overrides.
 			var s = Run.Settings;
-			var fees = s.MakerFeeRate == null && s.TakerFeeRate == null ? "Gebühren der Börse" : "Gebühren angepasst";
-			var funding = s.FundingMode switch { FundingMode.Historical => "Funding historisch", FundingMode.Constant => "Funding konstant", _ => "ohne Funding" };
+			var rules = Result.Info.Rules;
+			var feeSource = s.MakerFeeRate == null && s.TakerFeeRate == null ? "der Börse" : "angepasst";
+			var fees = $"Gebühren {feeSource} (Maker {FeePercent(rules.MakerFeeRate)} %, Taker {FeePercent(rules.TakerFeeRate)} %)";
+			var funding = s.FundingMode switch
+			{
+				FundingMode.Historical => "Funding historisch",
+				FundingMode.Constant => $"Funding konstant {FeePercent(s.ConstantFundingRate)} % je 8 h",
+				_ => "ohne Funding"
+			};
+			var equity = Run.Config.MarginMode == MarginMode.Cross
+				? $" · Kontokapital {(s.AccountEquity is { } e ? $"{BotFormat.Money(e)} USDT" : "= anfängliche Marge")}"
+				: string.Empty;
 			var intrabar = s.IntrabarModel == IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
-			return $"Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+			return $"Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
 		}
 	}
 

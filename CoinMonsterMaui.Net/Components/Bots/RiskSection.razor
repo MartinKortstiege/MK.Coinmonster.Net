@@ -21,11 +21,14 @@
 	{
 		<div class="dca-two-columns">
 			<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.totalProfitTarget.value" Title="Wert" Get="c => c.Risk.TotalProfitTarget?.Value" />
-			<MudSelect T="ThresholdUnit" Value="target.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
-					   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { TotalProfitTarget = c.Risk.TotalProfitTarget! with { Unit = unit } } }))">
-				<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
-				<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
-			</MudSelect>
+			<div class="dca-info-field">
+				<MudSelect T="ThresholdUnit" Value="target.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
+						   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { TotalProfitTarget = c.Risk.TotalProfitTarget! with { Unit = unit } } }))">
+					<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
+					<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
+				</MudSelect>
+				<span class="dca-field-info"><InfoTip Path="risk.totalProfitTarget.unit" /></span>
+			</div>
 		</div>
 	}
 </div>
@@ -39,11 +42,14 @@
 	{
 		<div class="dca-two-columns">
 			<DcaNumberField Editor="Editor" Changed="Changed" Path="risk.maxTotalLoss.value" Title="Wert" Get="c => c.Risk.MaxTotalLoss?.Value" />
-			<MudSelect T="ThresholdUnit" Value="maxLoss.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
-					   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { MaxTotalLoss = c.Risk.MaxTotalLoss! with { Unit = unit } } }))">
-				<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
-				<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
-			</MudSelect>
+			<div class="dca-info-field">
+				<MudSelect T="ThresholdUnit" Value="maxLoss.Unit" Label="Einheit" Variant="Variant.Filled" Class="dca-field"
+						   ValueChanged="@(unit => UpdateAsync(c => c with { Risk = c.Risk with { MaxTotalLoss = c.Risk.MaxTotalLoss! with { Unit = unit } } }))">
+					<MudSelectItem Value="ThresholdUnit.PercentOfMargin">% der Marge</MudSelectItem>
+					<MudSelectItem Value="ThresholdUnit.Usdt">USDT</MudSelectItem>
+				</MudSelect>
+				<span class="dca-field-info"><InfoTip Path="risk.maxTotalLoss.unit" /></span>
+			</div>
 		</div>
 	}
 </div>

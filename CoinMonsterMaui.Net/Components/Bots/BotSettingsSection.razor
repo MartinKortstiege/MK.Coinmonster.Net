@@ -2,15 +2,18 @@
 <div class="dca-card">
 	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.StartConditions" /> Bot-Startbedingungen</div>
 
-	<MudSelect T="StartConditionKind" Value="Config.StartCondition.Kind" Label="Basisorder platzieren" Variant="Variant.Filled" Class="dca-field"
-			   ValueChanged="@(kind => UpdateAsync(c => c with { StartCondition = c.StartCondition with { Kind = kind } }))">
-		<MudSelectItem Value="StartConditionKind.Immediate">Sofort</MudSelectItem>
-	</MudSelect>
+	<div class="dca-info-field">
+		<MudSelect T="StartConditionKind" Value="Config.StartCondition.Kind" Label="Basisorder platzieren" Variant="Variant.Filled" Class="dca-field"
+				   ValueChanged="@(kind => UpdateAsync(c => c with { StartCondition = c.StartCondition with { Kind = kind } }))">
+			<MudSelectItem Value="StartConditionKind.Immediate">Sofort</MudSelectItem>
+		</MudSelect>
+		<span class="dca-field-info"><InfoTip Path="startCondition.kind" /></span>
+	</div>
 
 	<DcaNumberField Editor="Editor" Changed="Changed" Path="baseOrder.margin" Title="Betrag Basisorder, USDT" Get="c => c.BaseOrder.Margin" />
 
 	<ChoiceButtons T="DcaOrderType" Options="OrderTypes" Value="Config.BaseOrder.OrderType"
-				   ValueChanged="@(type => UpdateAsync(c => c with { BaseOrder = c.BaseOrder with { OrderType = type } }))" />
+				   ValueChanged="@(type => UpdateAsync(c => c with { BaseOrder = c.BaseOrder with { OrderType = type } }))" InfoPath="baseOrder.orderType" />
 
 	@if (Config.BaseOrder.OrderType == DcaOrderType.Limit)
 	{

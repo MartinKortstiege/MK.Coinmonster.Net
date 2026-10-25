@@ -310,7 +310,7 @@ indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept
 | Project | Purpose |
 |---|---|
 | `CryptoManager.Net.Charts` | Host-agnostic Blazor component library: `TradingChartPage`, `ChartToolbar`, `WatchlistPanel`, `SymbolInfoPanel`, `OrderPanel`/`RuleBoard` (see below), plus every `Abstractions/*` interface a host implements. Wraps the `LightweightCharts.Blazor` JS chart component. |
-| `CryptoManager.Net.Charts.Tests` | NUnit tests for the pure calculation pieces (`OrderCalculatorTests` today) - no Blazor component test rig (no bUnit) exists yet. |
+| `CryptoManager.Net.Charts.Tests` | NUnit tests for the pure calculation pieces (`OrderCalculatorTests`, `ChartOverlayDiffTests`, `OverlayLayoutTests`) - no Blazor component test rig (no bUnit) exists yet. |
 | `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the in-memory result shape for one symbol/interval's full computed set - despite the name, nothing persists it to disk, see below). Used by `CoinMonsterMaui.Net` only today. |
 | `CryptoManager.Net.CoinGecko` | Host-agnostic wrapper over CoinGecko's public API (`ICoinMetadataService`/`CoinGeckoMetadataService`) - name/logo/genesis-date/market-cap-rank lookups, used to build a "real, recognized cryptocurrency" watchlist rather than trusting an exchange's own volume ranking (which can be skewed by non-crypto tokenized products - confirmed live on Bitget). Deliberately pinned to `CoinGecko.Net 6.1.0`, not latest - see the `.csproj`'s own comment (a `CryptoExchange.Net` version-skew `TypeLoadException` incident). |
 | `CryptoManager.Net.Trading.Abstractions` | Tiny, dependency-free assembly holding just `ITradingClient` + its request/response models - the seam `OrderPanel` submits orders through. No `CryptoClients.Net`/`CryptoExchange.Net` reference, so `CryptoManager.Net.Charts` (shared with the WASM `CryptoManager.Net.UI`) never pulls exchange-SDK weight into a browser bundle. |
@@ -327,6 +327,7 @@ indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept
 | `IIndicatorBackgroundStatus` | No, companion to the above | For indicators needing history beyond the visible candle window (e.g. a calendar-period-anchored VWAP) - `StatusChanged`/`DataReady` events let the provider fill in a value later instead of blocking the fast path or showing something silently wrong. |
 | `IChartSettingsStore` / `IOrderPanelSettingsStore` | No | Persist `ChartDisplaySettings` / `RuleSet`+`OrderPanelFieldVisibility` across restarts - null just keeps everything in-memory-only for that session. |
 | `ITradingClient` (lives in `Trading.Abstractions`, not `Charts.Abstractions`) | No | See "Order-Panel" below. |
+| `IChartOverlaySource` | No | Host-drawn price lines, time-bounded segments and markers (`ChartOverlay`), applied as a diff - see "DCA bots" below. |
 
 `TradingChartPage` builds its "Indikatoren" menu **dynamically** from whatever `IndicatorSeries`/`CheckSeries`
 the provider actually returns (`RegisterIndicatorEntry`, once per series key first seen) - grouped by a label
@@ -360,9 +361,9 @@ in an existing group** - otherwise it's not wrong, just dropped into the catch-a
    candles via the already-injected `KlineService`, patch the payload in place, then fire `DataReady`.
 6. Only touch `TradingChartPage.GroupLabelFor` if the new indicator doesn't already share a prefix with an
    existing group and deserves its own menu heading.
-7. No dedicated indicator-math test project exists yet - `CryptoManager.Net.Charts.Tests` only covers
-   `OrderCalculator` so far. A new pure `IndicatorMath` function with non-obvious warm-up/edge behavior is a
-   good candidate to add one.
+7. No dedicated indicator-math test project exists yet - `CryptoManager.Net.Charts.Tests` covers
+   `OrderCalculator` and the overlay diff/layout only. A new pure `IndicatorMath` function with non-obvious
+   warm-up/edge behavior is a good candidate to add one.
 
 Nothing here touches the server - candles still come from the existing `[AllowAnonymous]`
 `SymbolsController`/`KlinesController`, unchanged. All indicator computation is client-side in
@@ -402,12 +403,16 @@ orders when an `ITradingClient` is supplied:
 
 ### `CoinMonsterMaui.Net` app specifics
 
-- **Local SQLite cache, 1-minute candles only**: `CandleCache` stores only 1m candles with a retention window
-  (`AppConfiguration.CandleCacheRetentionDays`, per interval, pruned once per session); every coarser interval
-  (5m/15m/.../1d) is aggregated from 1m rows on the fly in `AppChartDataProvider`, never stored separately -
-  deliberately different from the server (which persists no candles at all) and from CryptoSeeker.Net's old
-  one-JSON-file-per-interval approach (which grew unbounded - the actual reason this app exists as a fresh
-  start rather than a CryptoSeeker.Net patch). `CoinMetadataCache` is another small SQLite-backed cache
+- **Local SQLite chart cache, every interval stored directly**: `CandleCache` (`candles.db`) caches each
+  (symbol, interval) pair's own candles as the server delivers them - 1m, 5m, 15m, ... 1d each in their own rows,
+  nothing is aggregated from 1m (that was tried first and made a 4h chart page in tens of thousands of 1m candles
+  before showing anything). Retention is per interval in days (`AppConfiguration.CandleCacheRetentionDays`, default
+  1m: 2, 5m: 7, 15m: 14, 30m: 30, 1h: 60, 4h: 180, 1d: never; 0 = never delete): every upsert trims the pair just
+  written, plus a cache-wide sweep every `CandleCacheCleanupIntervalDays` (checked at app start) for symbols no
+  longer viewed. Deliberately different from the server (which persists no candles at all) and from
+  CryptoSeeker.Net's old one-JSON-file-per-interval approach (which grew unbounded - the actual reason this app
+  exists as a fresh start rather than a CryptoSeeker.Net patch). The DCA backtester keeps its 1m history in a
+  separate, never-pruned `backtest.db` (see "DCA bots" below). `CoinMetadataCache` is another small SQLite-backed cache
   alongside it (CoinGecko coin metadata). A third, `IndicatorCache`, used to cache computed indicator
   payloads the same way but was removed - `AppIndicatorDataProvider` always recomputes from candles and
   nothing ever read the cached copy back.
@@ -418,12 +423,140 @@ orders when an `ITradingClient` is supplied:
 - **Settings persistence**: one `AppSettings.json` in the platform app-data folder
   (`AppConfiguration.LoadAppConfiguration`/`SaveAsync`), holding `ServerUrl`, per-interval cache retention,
   `ChartSettings` (symbol/interval/`ChartDisplaySettings`), `OrderPanelSettings` (`RuleSet` +
-  `OrderPanelFieldVisibility`), and the Standalone/ServerAccount connection config - every
+  `OrderPanelFieldVisibility`), the DCA-bot page's own state (`BotsChartSettings`, `BotBacktestCapital`,
+  `BotListHeightPx`, `BotBacktestSettings`), and the Standalone/ServerAccount connection config - every
   `IChartSettingsStore`/`IOrderPanelSettingsStore` call is really just a typed read/write into this one file
   (see `AppChartSettingsStore`/`AppOrderPanelSettingsStore`).
 - **Auth**: only needed for ServerAccount trading mode (`SecureStorageAuthStore` holds the JWT in MAUI
   `SecureStorage`, never in `AppSettings.json`) - candle/symbol data (`SymbolsController`/`KlinesController`)
   is `[AllowAnonymous]` and needs no login at all, matching the server side.
+
+## DCA bots (CoinMonsterMaui + CryptoManager.Net.Bots)
+
+> Added 2026-10-25 with the acceptance of stage 1 (prompt P8). Like the Charts section, not tied to the
+> Server/UI/Database version line at the top. The binding specification is German and lives in
+> `doc/Architeture/Feature DCA-Futures-Bot/`: `ARCHITEKTUR_DCA-Futures-Bot.md` (formulas §5, engine rules §6,
+> backtest §7, stage-3 provisions §9), `FEATURE_DCA-Futures-Bot_Userstories.md` (stories DCA-1..15, settings table
+> §3, validation rules V01-V12), `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md` (implementation prompts P0-P15),
+> `ABNAHME_Stufe1.md` (stage-1 acceptance incl. a hand-checked backtest).
+
+### What this is
+
+A Bitsgap-style **DCA futures bot** for USDT perpetuals: a base order, N averaging orders ("MOs", German
+"mittelwertbildende Orders") at growing distance below (Long) / above (Short) the entry, one take profit on the
+average price that moves after every fill, optional stop loss and risk rules (pump/dump protection, price range,
+total profit target, max loss, reinvest). Three stages:
+
+| Stage | Where | State |
+|---|---|---|
+| 1 - configure + backtest locally | `CoinMonsterMaui.Net`, page `/bots` ("DCA-Bots") | done (P0-P8) |
+| 2 - live bots | `CryptoManager.Net` server (`DcaBotEngineService`, Bybit first), monitored from the app | not built yet (P9+) |
+| 3 - optimizer, market phases, AI analyst | - | only architectural provisions (see "Extension points") |
+
+The central decision (E1): **one pure, deterministic engine** (`DcaEngine`) makes every trading decision; the
+backtester and the future live runner only feed it events and execute the commands it returns. A backtest therefore
+exercises exactly the code that will trade live.
+
+### Projects
+
+| Project | Purpose |
+|---|---|
+| `CryptoManager.Net.Bots` | net10.0 library with **no PackageReference and no ProjectReference** (decision E2, stated in the csproj) - shared by the app, the future server and an optimizer, so it must not drag in an exchange SDK, Blazor or a database. No clock, no randomness, no I/O: time always comes from the event. Folders: `Core` (events `BotEvent`, commands `BotCommand`, `OrderRef`, `SymbolTradingRules`, immutable `CandleSeries`, decimal rounding), `Dca` (`DcaBotConfig` + `DcaConfigSchema` (canonical JSON, SHA-256 `ComputeHash`, schema upgrades), `DcaPlanner` (order ladder, §5), `DcaConfigValidator` (V01-V08 with one-click `ConfigFix`es), `DcaPresetFactory` (presets as embedded JSON), `DcaConfigEditor` (the panel's whole UI state), `DcaEngine`/`DcaEngineStep`/`DcaBotState` (the state machine), `DcaConfigExport` (config file format)), `Gates` (`IEntryGate`, `PumpDumpGate`, `PriceRangeGate`, `GateFactory`), `Backtesting` (`BacktestRunner`, `SimulatedVenue`, `IntrabarPath`, `BacktestSettings` + `BacktestAssumptions`, `BacktestResult`/`BacktestMetrics`, `BacktestRunKey`, `BacktestResultSerializer`, `IBacktestScorer`, `BacktestCycleLevels`), `Market` (`IPerpMarketDataSource`, `CoverageCalculator`, `PerpSymbolResolver`, `MarketContext`), `Parameters` (`ParameterDescriptor`, `DcaParameterCatalog`). |
+| `CryptoManager.Net.Bots.Tests` | NUnit. Hand-computed planner/validator vectors, every engine scenario of ARCHITEKTUR §6.4 (each test is also replayed for determinism and snapshot round-trip), simulator fill rules, bit-identical reproducibility, persistence (run key, serializer), editor, assumptions, export/import. An `[Explicit]` benchmark (30 days of 1m < 0.5 s, 365 days < 5 s). |
+| `CryptoManager.Net.Trading` | Gains `ExchangePerpMarketDataSource : IPerpMarketDataSource` - perpetual symbols + trading rules, 1m klines and funding history through CryptoClients.Net's public SharedApis (no API key, no server), for every exchange that offers USDT perpetuals. Fees come from a VIP-0 table (Bybit/Binance/OKX/Bitget) or a generic 0.02 %/0.06 %; missing MMR → 1 %, both reported as assumptions. |
+| `CryptoManager.Net.Charts` | Gains a host-agnostic overlay interface (`IChartOverlaySource`, `ChartOverlay`, applied via `ChartOverlayDiff`/`OverlayLayout`) and, on `TradingChartPage`: `SidePanel` (RenderFragment next to the chart), `SymbolChanged` + `SelectSymbolAsync` (two-way pair coupling), `WatchlistCollapsible`, `RevealRangeAsync(from, to)`. Hosts without an overlay are unaffected. |
+| `CoinMonsterMaui.Net` | Page `Pages/Bots.razor(.cs)`, components `Components/Bots/*` (panel `DcaBotPanel`, `BacktestFooter`, `BacktestAssumptionsCard`, `BotListPanel`, `BacktestResultView`, `BacktestCompareDialog`, ...), services `Services/Bots/*` (`PerpChartDataProvider`, `DcaOverlaySource`, `BacktestService`, `BacktestPeriod`), stores `Data/BacktestDataStore.cs`, `Data/BotStore.cs`, `Data/AppBotsChartSettingsStore.cs`. |
+
+### Data flows (stage 1)
+
+**Configure (live preview).** Every panel input calls a method on `DcaConfigEditor` (pure, tested): it clamps the
+value by the `DcaParameterCatalog`, re-plans the ladder (`DcaPlanner.Plan`) and re-validates
+(`DcaConfigValidator.Evaluate`). The page then calls `DcaOverlaySource.ShowPreview(plan)`, which raises
+`IChartOverlaySource.Changed`; `TradingChartPage` diffs the new `ChartOverlay` against the drawn one and only
+touches what changed (price lines for base order, MOs, TP, SL, estimated liquidation). The chart's pair and the
+panel's pair are coupled both ways (`SymbolChanged` → panel; panel → `SelectSymbolAsync`). The chart itself shows
+perpetual candles via `PerpChartDataProvider`.
+
+**Backtest.** `Bots.razor.cs` → `BacktestService.RunAsync(config, BacktestAssumptions.ForRun(settings, config), from, to, …)`
+(one run at a time, cancellable, progress):
+1. `BacktestDataStore.GetSymbolInfoAsync` - trading rules (cached 24 h in `backtest.db`).
+2. `EnsureRangeAsync` - downloads only the missing 1m pages (`CoverageCalculator.Missing`), one transaction per
+   page, so a cancelled download leaves complete pages only; reports "Daten erst ab …" when the exchange's
+   history starts later. `EnsureFundingRangeAsync` likewise for funding.
+3. `LoadSeriesAsync` → immutable `CandleSeries`.
+4. `BacktestRunKey` = SHA-256 over engine version, config hash, data fingerprint, assumptions and effective rules.
+   An identical stored run is returned "aus Speicher" instead of recomputed.
+5. `BacktestRunner.Run` on a worker thread: per candle a gap segment, funding due, then the 3-segment intrabar
+   path (O→H→L→C or O→L→H→C, TradingView heuristic or pessimistic); `SimulatedVenue` fills orders on the path
+   (limit at its price as maker, market/stop with slippage as taker, liquidation at the bankruptcy price) and
+   answers the engine with the same events a real exchange adapter would.
+6. `BotStore.InsertRunAsync` - metrics as JSON, details (cycles, fills, equity curve, notices) gzip-compressed;
+   `DefaultBacktestScorer` score stored for sorting.
+7. The bot list's "Ergebnis" tab (`BacktestResultView`) shows tiles, assumptions, equity/drawdown, cycle and fill
+   lists; `DcaOverlaySource.ShowResult` draws fill markers and per-cycle average/TP segments; a cycle click calls
+   `TradingChartPage.RevealRangeAsync`.
+
+**Manage.** `BotListPanel` lists configurations and runs from `BotStore` (load, rename, duplicate, delete,
+compare 2-5 runs, JSON export to Downloads / import via `DcaConfigExport`, data management of `backtest.db`).
+
+### Stores
+
+| File (`%APPDATA%\CoinMonsterMaui.Net\` on Windows) | Class | Content | Character |
+|---|---|---|---|
+| `backtest.db` | `BacktestDataStore` | `PerpCandles` (1m, never pruned), `FundingRates`, `Coverage` (what was asked for, incl. ranges the exchange had no data for), `SymbolLists`, `SymbolRules` | cache - can be deleted per symbol ("Daten verwalten") and reloaded; `PRAGMA user_version` 1 |
+| `bots.db` | `BotStore` | `BotConfigs` (config JSON + hash + note), `BacktestRuns` (config snapshot, period, assumptions, rules, engine version, data fingerprint, unique `RunKey`, metrics, score, gzip details) | user data; `PRAGMA user_version` 1, migration steps `if (version < n)` |
+| `candles.db` | `CandleCache` | chart candles | unrelated to backtests (retention!) |
+| `AppSettings.json` | `AppConfiguration` | `BotsChartSettings`, `BotBacktestCapital`, `BotListHeightPx`, `BotBacktestSettings` | preferences |
+
+Both SQLite stores do all work inside `Task.Run` with a connection per call - Microsoft.Data.Sqlite's async API is
+synchronous and would block the BlazorWebView's UI thread.
+
+### Extension points
+
+| Point | Today | Meant for |
+|---|---|---|
+| `IEntryGate` + `DcaBotConfig.EntryGates` (`EntryGateDefinition`: `Kind` + raw JSON settings) | `PumpDumpGate`, `PriceRangeGate` (from `config.Risk`); any `EntryGates` entry is rejected by V01 and `GateFactory` | stage 3 market-phase / volume / AI gates |
+| `IMarketContextProvider` → `MarketContext` in every `CandleClosed` → `GateContext.MarketContext` | `NullMarketContextProvider` (null context) | features/phases computed per closed candle, replayed identically in backtests |
+| `IBacktestScorer` | `DefaultBacktestScorer` (score + version stored per run) | multi-objective ranking for the optimizer |
+| `DcaParameterCatalog` (`ParameterDescriptor`: min/max/step/unit/optimizable/field class/info text) | UI bounds, V01, ⓘ texts | optimizer search space |
+| Field classes + `DcaBotState.PendingConfig` | `ConfigChangeRequested` applies risk fields at once, ladder fields at the next cycle | switching config variants per market phase |
+| `IPerpMarketDataSource` | `ExchangePerpMarketDataSource` | another data source (e.g. a server-side cache) |
+| `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |
+| `DcaConfigSchema.Upgrades`, store migrations | schema version 1 everywhere | new config fields / tables without breaking stored data |
+
+### How to add an entry gate (stage 3)
+
+1. Implement `IEntryGate` in `CryptoManager.Net.Bots/Gates/` - pure and deterministic: `Evaluate(GateContext)`
+   sees only the event time, the last price, the last `RequiredHistoryMinutes` 1m closes and the
+   `MarketContext`. Return a `GateDecision` with a **stable** German reason (no timestamps - the engine journals a
+   gate only when its decision changes) and optionally `BlockedUntil` for a cooldown. Use `PriceRangeGate` (no
+   history) and `PumpDumpGate` (history + cooldown) as templates.
+2. Give it a `Kind` and read its parameters from `EntryGateDefinition.Settings` (raw JSON, so unknown parameters
+   survive a round-trip).
+3. `GateFactory.Create`: build it for its `Kind` instead of throwing `NotSupportedException`.
+4. `DcaConfigValidator` (V01): stop rejecting that `Kind`, validate its settings instead.
+5. If it needs more than closes: add the data to `MarketContext` and fill it in an `IMarketContextProvider` - for
+   the backtest via `BacktestRunner.Run(..., marketContext)`, live via the runner. Never compute it inside the
+   gate from anything but the context (look-ahead and backtest/live drift).
+6. Tests: a gate unit test (open/blocked/cooldown) plus an engine scenario through `EngineHarness` - the harness
+   replays every scenario for determinism and snapshot round-trip automatically.
+7. UI: the panel has no gate section yet - add fields via `DcaParameterCatalog` entries so bounds and ⓘ texts come
+   for free.
+
+### Gotchas
+
+- **Money is `decimal` everywhere** (prices, quantities, fees, funding); quantities are always rounded DOWN to the
+  quantity step, prices away from the market (MOs) or so the target is never missed (TP) - `DcaPriceRules`.
+- **Changing engine behavior changes results**: bump `DcaEngine.EngineVersion`, otherwise stored runs with the old
+  results are served "aus Speicher" for identical inputs.
+- **Rolling periods are aligned to the last full UTC hour** (`BacktestPeriod.Resolve`) - otherwise "last 30 days"
+  never hits the run cache.
+- **CryptoExchange.Net reports a cancelled request as a failed result**, not as an exception - the data source
+  calls `ct.ThrowIfCancellationRequested()` before turning a failure into `MarketDataException`.
+- **lightweight-charts line series don't break at whitespace data** (they connect the neighbours) and draw a
+  stretch in its STARTING point's colour - so overlay segments share a line series per "lane" and every segment's
+  end point is transparent. `OverlayLayout` (pure, tested) snaps times to loaded bars and puts segments that
+  overlap in time into separate lanes.
 
 ## Deployment / versioning
 

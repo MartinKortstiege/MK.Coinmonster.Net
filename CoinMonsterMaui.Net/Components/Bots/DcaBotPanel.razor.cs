@@ -1,4 +1,5 @@
 using CoinMonsterMaui.Net.Services.Bots;
+using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
 using CryptoManager.Net.Bots.Market;
@@ -13,6 +14,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
         private const decimal FallbackMaxLeverage = 125m;
 
         private static readonly IReadOnlyList<(TradeDirection Value, string Label)> Directions = [(TradeDirection.Long, "Long"), (TradeDirection.Short, "Short")];
+        private static readonly BacktestSettings DefaultAssumptions = new();
 
         private enum Section
         {
@@ -90,6 +92,13 @@ namespace CoinMonsterMaui.Net.Components.Bots
         [Parameter]
         public EventCallback SaveRequested { get; set; }
 
+        /// <summary>Backtest assumptions (footer, "Tune" button) - not part of the configuration.</summary>
+        [Parameter]
+        public BacktestSettings Assumptions { get; set; } = DefaultAssumptions;
+
+        [Parameter]
+        public EventCallback<BacktestSettings> AssumptionsChanged { get; set; }
+
         /// <summary>Mobile: the panel replaces the chart instead of sitting next to it.</summary>
         [Parameter]
         public bool FullWidth { get; set; }
@@ -113,9 +122,13 @@ namespace CoinMonsterMaui.Net.Components.Bots
                     list.AddRange(evaluation.Issues.Where(i => i.Severity == ValidationSeverity.Error).Select(i => (i.Message, i.Fixes)));
                 }
 
+                // Also here, not only in the assumptions card: it may be closed while its error blocks the backtest.
+                list.AddRange(AssumptionIssues.Select(i => ($"Backtest-Annahmen: {i.Message}", (IReadOnlyList<ConfigFix>)[])));
                 return list;
             }
         }
+
+        private IReadOnlyList<AssumptionIssue> AssumptionIssues => BacktestAssumptions.Validate(Assumptions, Editor.Config);
 
         private IReadOnlyList<ValidationIssue> Warnings
             => Editor.Evaluation?.Issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList() ?? [];
@@ -124,7 +137,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
             ? PanelStatus.Loading
             : MarketError != null || Editor.Market == null
                 ? PanelStatus.NotAvailable
-                : Editor.IsFeasible ? PanelStatus.Feasible : PanelStatus.ConfigError;
+                : Editor.IsFeasible && AssumptionIssues.Count == 0 ? PanelStatus.Feasible : PanelStatus.ConfigError;
 
         private static string MarginModeLabel(MarginMode mode) => mode == MarginMode.Cross ? "Cross" : "Isolated";
 

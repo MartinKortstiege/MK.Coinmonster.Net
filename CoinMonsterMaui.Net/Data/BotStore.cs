@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
@@ -42,9 +41,6 @@ namespace CoinMonsterMaui.Net.Data
     public sealed class BotStore
     {
         public const int CurrentSchemaVersion = 1;
-
-        /// <summary>Format marker of exported configurations.</summary>
-        public const string ExportFormat = "coinmonster.dca-config";
 
         private readonly string _connectionString;
         private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -137,42 +133,6 @@ namespace CoinMonsterMaui.Net.Data
             await cmd.ExecuteNonQueryAsync();
             transaction.Commit();
         });
-
-        // ============================================================================ export / import
-
-        /// <summary>One configuration as a self-describing JSON file - the basis for "auf Server übertragen" in stage 2.</summary>
-        public static string ExportConfig(string name, DcaBotConfig config, string? note)
-        {
-            var root = new JsonObject
-            {
-                ["format"] = ExportFormat,
-                ["name"] = name,
-                ["note"] = note,
-                ["exportedAt"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
-                ["config"] = JsonNode.Parse(DcaConfigSchema.ToCanonicalJson(config))
-            };
-            return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-        }
-
-        /// <exception cref="FormatException">Not an exported configuration (German message).</exception>
-        public static (string Name, DcaBotConfig Config, string? Note) ImportConfig(string json)
-        {
-            try
-            {
-                var root = JsonNode.Parse(json) as JsonObject ?? throw new FormatException("Die Datei enthält kein JSON-Objekt.");
-                if ((string?)root["format"] != ExportFormat || root["config"] is not JsonObject config)
-                {
-                    throw new FormatException("Die Datei ist keine exportierte DCA-Bot-Konfiguration.");
-                }
-
-                var parsed = DcaConfigSchema.Deserialize(config.ToJsonString());
-                return ((string?)root["name"] ?? $"{parsed.Symbol} Import", parsed, (string?)root["note"]);
-            }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
-            {
-                throw new FormatException($"Die Konfiguration kann nicht gelesen werden: {ex.Message}", ex);
-            }
-        }
 
         // ============================================================================ backtest runs
 

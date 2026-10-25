@@ -77,6 +77,8 @@
 												  RunRequested="RunBacktestAsync"
 												  CancelRequested="@(() => _runCts?.Cancel())"
 												  SaveRequested="SaveConfigAsync"
+												  Assumptions="_assumptions"
+												  AssumptionsChanged="OnAssumptionsChanged"
 												  Close="@(() => { _panelOpen = false; _mobileShowPanel = false; })"
 												  FullWidth="IsMobile" />;
 }

@@ -10,6 +10,8 @@ namespace CoinMonsterMaui.Net.Components.Bots
     public static class DcaInfoTexts
     {
         public const string Panel = "Ein DCA-Bot eröffnet eine Position und kauft (Long) bzw. verkauft (Short) bei Gegenbewegung in festen Abständen nach. Der Take Profit bezieht sich auf den Durchschnittspreis, schon ein kleiner Rücklauf schließt den Zyklus mit Gewinn.";
+        public const string Exchange = "Börse des Bots: in Ausbaustufe 1 jede Börse, die CryptoClients.Net mit USDT-Perpetuals anbietet (Backtest mit deren Perpetual-Kerzen).";
+        public const string Pair = "Das USDT-Perpetual muss auf der Börse existieren, sonst erscheint der Hinweis „nicht als Perpetual verfügbar“.";
         public const string InitialMargin = "Eingesetztes Kapital ohne Hebel: Betrag der Basisorder plus aller mittelwertbildenden Orders. Der Regler zeigt den Anteil am verfügbaren Kapital; Änderungen verteilen sich anteilig auf beide Teile.";
         public const string QuickSetup = "Startwerte für kurz-, mittel- oder langfristiges Trading. Übernimmt Aufteilung der Marge, Leiter und Take Profit; Hebel, Margin-Modus, Stop Loss und Risikomanagement bleiben.";
         public const string StartConditions = "Wann und womit ein neuer Zyklus startet: Betrag und Ordertyp der Basisorder.";
@@ -21,6 +23,13 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string BacktestPeriod = "Zeitraum, über den die Konfiguration auf echten 1-Minuten-Perpetual-Kerzen getestet wird (bis 365 Tage).";
         public const string Feasible = "Durchführbar: Die Konfiguration hat keine Fehler. Ob die Kursdaten für den Zeitraum vollständig geladen werden können, prüft der Backtest.";
         public const string RoundingRemainder = "Mengen werden immer auf den Mengenschritt der Börse abgerundet. Dieser Teil der Marge bleibt deshalb ungenutzt.";
+
+        public const string Assumptions = "Annahmen, mit denen der Backtest rechnet. Sie gehören nicht zur Bot-Konfiguration, werden aber mit jedem Lauf gespeichert, weil sie das Ergebnis verändern.";
+        public const string Fees = "Maker-Gebühr für ruhende Limit-Orders, Taker-Gebühr für Markt-, Stop- und sofort ausgeführte Orders. Standard: die Standardgebühren (VIP 0) der Börse ohne Kontorabatte, für Börsen ohne hinterlegte Werte 0.02 % / 0.06 %.";
+        public const string Slippage = "Ungünstige Preisabweichung von Markt- und Stop-Orders in Basispunkten (1 bp = 0.01 %). Limit-Orders füllen immer zu ihrem Preis.";
+        public const string Funding = "Historisch: echte Funding-Zahlungen der Börse (fehlen sie, ohne Funding mit Hinweis). Konstant: feste Rate alle 8 Stunden. Positive Rate: Long zahlt.";
+        public const string AccountEquity = "Nur bei Cross: Kontoguthaben, das die Position stützt. Mehr Guthaben schiebt die Liquidation weiter weg. Leer = nur die anfängliche Marge (vorsichtig). Gilt auch für Vorschau und Prüfung im Panel.";
+        public const string Intrabar = "Reihenfolge der Preise innerhalb einer 1-Minuten-Kerze. TradingView-Heuristik: zuerst das Extrem näher am Open. Pessimistisch: zuerst das für die Position ungünstige Extrem.";
 
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }

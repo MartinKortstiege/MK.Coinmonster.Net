@@ -442,6 +442,18 @@ Kontext: Repository CryptoManager.Net, P1–P7 sind umgesetzt. Lies alle Dokumen
 Ordner doc/Architeture/Feature DCA-Futures-Bot/.
 
 Aufgabe:
+0. Nachtrag aus P7 (2026-10-25): Backtest-Annahmen einstellbar machen. P7 rechnet immer mit
+   den Standardwerten von BacktestSettings; die Userstories (§3, Bereich „Backtest") sehen
+   sie als einstellbar vor:
+   - Gebühren Maker/Taker (Default: Börse, sonst editierbar), Slippage Markt-/Stop-Orders
+     (2 bps, ≥ 0), Funding (historisch / konstant mit Rate / aus), Kontokapital (nur Cross,
+     Default = anfängliche Marge, ≥ Marge), Intrabar-Modell (TradingView / pessimistisch)
+   - Eingabe im Panel bei der Fußzeile (aufklappbar wie der Kalender), Grenzen und Prüfung
+     in einer reinen, getesteten Klasse in CryptoManager.Net.Bots, dauerhaft gespeichert
+     (AppConfiguration), in jeden Backtest übernommen (Teil des Lauf-Schlüssels)
+   - Das Kontokapital gilt auch für Vorschau und Validierung (V04 bei Cross), sonst weichen
+     Panel und Backtest voneinander ab
+   - Die Ergebnisansicht zeigt die verwendeten Annahmen mit ihren Werten
 1. Gehe jede Akzeptanzkriterien-Zeile von DCA-1 bis DCA-7 durch und liste Abweichungen
    mit Datei:Zeile auf. Behebe sie oder begründe, warum nicht.
 2. Rechne zwei Backtest-Zyklen eines realen 30-Tage-Laufs von Hand nach (Ø-Preis, TP,
