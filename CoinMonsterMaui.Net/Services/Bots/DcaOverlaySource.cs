@@ -1,4 +1,6 @@
 using System.Globalization;
+using CryptoManager.Net.Bots.Backtesting;
+using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
 using CryptoManager.Net.Charts.Abstractions;
 using TradingColors = CryptoManager.Net.Charts.Theme.AppTheme.TradingColors;
@@ -39,7 +41,45 @@ namespace CoinMonsterMaui.Net.Services.Bots
             Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan));
         }
 
+        /// <summary>Backtest result (story DCA-6 AK 2): a marker per fill and, per cycle, time-bounded segments for the
+        /// average price and the take profit as they moved with every averaging fill. Stays until <see cref="ShowPreview"/>
+        /// - the page switches back as soon as the configuration changes.</summary>
+        public void ShowResult(string chartSymbol, BacktestResult result, DcaBotConfig config)
+        {
+            Mode = DcaOverlayMode.Result;
+            Publish(BuildResult(chartSymbol, result, config));
+        }
+
         public void Clear() => Publish(ChartOverlay.Empty);
+
+        public static ChartOverlay BuildResult(string chartSymbol, BacktestResult result, DcaBotConfig config)
+        {
+            var segments = new List<OverlaySegment>();
+            foreach (var (level, index) in BacktestCycleLevels.Compute(result, config).Select((l, i) => (l, i)))
+            {
+                segments.Add(new OverlaySegment($"avg-{index}", level.From, level.To, level.AveragePrice, TradingColors.Entry, OverlayLineStyle.Solid, null));
+                segments.Add(new OverlaySegment($"tp-{index}", level.From, level.To, level.TakeProfitPrice, TradingColors.Up, OverlayLineStyle.Dashed, null));
+            }
+
+            // Entries point in the trade's direction (Long buys: up), exits the other way.
+            var entryShape = config.Direction == TradeDirection.Long ? OverlayMarkerShape.ArrowUp : OverlayMarkerShape.ArrowDown;
+            var exitShape = config.Direction == TradeDirection.Long ? OverlayMarkerShape.ArrowDown : OverlayMarkerShape.ArrowUp;
+            var markers = result.Fills.Select(fill => fill.Kind switch
+            {
+                BacktestFillKind.StopLoss => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Down, "SL"),
+                BacktestFillKind.TakeProfitStop => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Up, "TP"),
+                BacktestFillKind.Liquidation => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Liquidation, "Liq"),
+                _ => fill.OrderRef?.Role switch
+                {
+                    OrderRole.Base => new OverlayMarker(fill.Time, fill.Price, entryShape, TradingColors.Entry, "B"),
+                    OrderRole.Averaging => new OverlayMarker(fill.Time, fill.Price, entryShape, TradingColors.Averaging, $"MO{fill.OrderRef.Value.Index}"),
+                    OrderRole.TakeProfit => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Up, "TP"),
+                    _ => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Neutral, "Close")
+                }
+            }).ToList();
+
+            return new ChartOverlay([], segments, markers) { Symbol = chartSymbol };
+        }
 
         public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan)
         {

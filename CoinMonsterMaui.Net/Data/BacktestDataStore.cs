@@ -78,6 +78,18 @@ namespace CoinMonsterMaui.Net.Data
             CancellationToken ct = default)
             => Task.Run(() => LoadSeriesCoreAsync(exchange, symbol, from, to, interval ?? DefaultInterval, ct), ct);
 
+        /// <summary>Close of the newest stored 1m candle - a price to validate saved configurations against without
+        /// asking the exchange (null when nothing of the symbol is stored).</summary>
+        public Task<decimal?> GetLastCloseAsync(string exchange, string symbol) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT Close FROM PerpCandles WHERE Exchange = $e AND Symbol = $s AND IntervalSec = 60 ORDER BY OpenTime DESC LIMIT 1";
+            cmd.Parameters.AddWithValue("$e", exchange);
+            cmd.Parameters.AddWithValue("$s", symbol);
+            return await cmd.ExecuteScalarAsync() is string close ? decimal.Parse(close, CultureInfo.InvariantCulture) : (decimal?)null;
+        });
+
         // ============================================================================ funding
 
         public Task<DataRangeResult> EnsureFundingRangeAsync(string exchange, string symbol, DateTime from, DateTime to,

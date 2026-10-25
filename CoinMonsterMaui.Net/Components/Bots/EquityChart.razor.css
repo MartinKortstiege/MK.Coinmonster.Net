@@ -1,0 +1,46 @@
+.equity-chart {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.equity-chart-title {
+    font-size: 12px;
+    color: #9aa4ad;
+}
+
+.equity-chart-axis {
+    position: absolute;
+    top: 18px;
+    bottom: 0;
+    right: 4px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #7b8590;
+    pointer-events: none;
+}
+
+.equity-chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12px;
+    color: #aeb6be;
+}
+
+.equity-chart-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 3px;
+    margin-right: 4px;
+    vertical-align: middle;
+}
+
+.equity-chart-empty {
+    color: #7b8590;
+    font-size: 12px;
+    padding: 12px 0;
+}

@@ -1,0 +1,72 @@
+.botlist {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: #161a1c;
+    color: #d0d4d8;
+    font-size: 13px;
+}
+
+.botlist-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-bottom: 1px solid #262b30;
+}
+
+.botlist-tab {
+    background: none;
+    border: none;
+    color: #7b8590;
+    font-size: 14px;
+    padding: 6px 10px;
+    cursor: pointer;
+}
+
+.botlist-tab-active {
+    color: #eef0f2;
+    font-weight: 600;
+    border-bottom: 2px solid #4fc3f7;
+}
+
+.botlist-count {
+    font-size: 11px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: #2a3036;
+    margin-left: 2px;
+}
+
+.botlist-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+.botlist-empty {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #7b8590;
+}
+
+.botlist ::deep .botlist-active td {
+    background: rgba(79, 195, 247, 0.08);
+}
+
+.botlist ::deep .botlist-profit {
+    color: #3dd68c;
+}
+
+.botlist ::deep .botlist-loss {
+    color: #f6465d;
+}
+
+.botlist ::deep .botlist-muted {
+    color: #7b8590;
+    font-size: 12px;
+}

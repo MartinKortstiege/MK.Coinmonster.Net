@@ -1,0 +1,104 @@
+@* Plain SVG line chart for equity/drawdown curves - P7 asks for "vorhandene Chart-Bausteine oder einfache SVG-Komponente;
+   KEINE neue Chart-Bibliothek". One or more series share the axes (the comparison overlays several runs). *@
+<div class="equity-chart">
+	@if (Title != null)
+	{
+		<div class="equity-chart-title">@Title</div>
+	}
+	@if (_bounds is { } b)
+	{
+		<svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" style="width:100%;height:@(Height)px;display:block;">
+			@if (b.MinY < 0 && b.MaxY > 0)
+			{
+				<line x1="0" x2="@Width" y1="@Y(0)" y2="@Y(0)" stroke="#3a4148" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />
+			}
+			@foreach (var series in Series.Where(s => s.Points.Count > 1))
+			{
+				@if (FillToZero)
+				{
+					<path d="@AreaPath(series)" fill="@series.Color" fill-opacity="0.18" stroke="none" />
+				}
+				<polyline points="@Points(series)" fill="none" stroke="@series.Color" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+			}
+		</svg>
+		<div class="equity-chart-axis">
+			<span>@FormatY(b.MaxY)</span>
+			<span>@FormatY(b.MinY)</span>
+		</div>
+		@if (Series.Count > 1)
+		{
+			<div class="equity-chart-legend">
+				@foreach (var series in Series)
+				{
+					<span><span class="equity-chart-swatch" style="background:@series.Color;"></span>@series.Label</span>
+				}
+			</div>
+		}
+	}
+	else
+	{
+		<div class="equity-chart-empty">Keine Daten</div>
+	}
+</div>
+
+@code {
+	/// <summary>One curve; X is any monotonic number (days since start, unix seconds, ...).</summary>
+	public sealed record ChartSeries(string Label, string Color, IReadOnlyList<(double X, double Y)> Points);
+
+	private const double Width = 1000;
+
+	private (double MinX, double MaxX, double MinY, double MaxY)? _bounds;
+
+	[Parameter, EditorRequired]
+	public IReadOnlyList<ChartSeries> Series { get; set; } = [];
+
+	[Parameter]
+	public string? Title { get; set; }
+
+	[Parameter]
+	public double Height { get; set; } = 120;
+
+	/// <summary>Area between the curve and zero (drawdown).</summary>
+	[Parameter]
+	public bool FillToZero { get; set; }
+
+	[Parameter]
+	public Func<double, string> FormatY { get; set; } = y => y.ToString("N2", BotFormat.Culture);
+
+	protected override void OnParametersSet()
+	{
+		var points = Series.SelectMany(s => s.Points).ToList();
+		if (points.Count < 2)
+		{
+			_bounds = null;
+			return;
+		}
+
+		var minY = Math.Min(points.Min(p => p.Y), FillToZero ? 0 : double.MaxValue);
+		var maxY = Math.Max(points.Max(p => p.Y), FillToZero ? 0 : double.MinValue);
+		if (maxY - minY < 1e-9)
+		{
+			maxY += 1;
+			minY -= 1;
+		}
+
+		_bounds = (points.Min(p => p.X), points.Max(p => p.X), minY, maxY);
+	}
+
+	private double X(double x) => _bounds is { } b && b.MaxX > b.MinX ? (x - b.MinX) / (b.MaxX - b.MinX) * Width : 0;
+
+	private double Y(double y) => _bounds is { } b ? Height - (y - b.MinY) / (b.MaxY - b.MinY) * Height : 0;
+
+	private string Points(ChartSeries series)
+		=> string.Join(' ', series.Points.Select(p => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{X(p.X):0.##},{Y(p.Y):0.##}")));
+
+	private string AreaPath(ChartSeries series)
+	{
+		var inv = System.Globalization.CultureInfo.InvariantCulture;
+		var first = series.Points[0];
+		var last = series.Points[^1];
+		return string.Create(inv, $"M{X(first.X):0.##},{Y(0):0.##} ")
+			   + string.Join(' ', series.Points.Select(p => string.Create(inv, $"L{X(p.X):0.##},{Y(p.Y):0.##}")))
+			   + string.Create(inv, $" L{X(last.X):0.##},{Y(0):0.##} Z");
+	}
+}

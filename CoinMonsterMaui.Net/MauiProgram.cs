@@ -80,6 +80,8 @@ namespace CoinMonsterMaui.Net
 
             // DCA-bot page (/bots, ARCHITEKTUR §7.4): per page instance - perpetual chart data (its symbol resolutions are
             // cached per instance), the overlay preview and the page's own chart state.
+            builder.Services.AddSingleton(_ => new BotStore(appConfig.DataPath));
+            builder.Services.AddSingleton<BacktestService>();
             builder.Services.AddTransient<PerpChartDataProvider>();
             builder.Services.AddTransient<DcaOverlaySource>();
             builder.Services.AddTransient<AppBotsChartSettingsStore>();

@@ -1,0 +1,211 @@
+@* Result of one backtest (story DCA-4 AK 3, DCA-6 AK 2-3): key figures, equity/drawdown, cycle list. A click on a
+   cycle asks the page to show it in the chart (TradingChartPage.RevealRangeAsync). *@
+<div class="result-view">
+	<div class="result-column result-metrics">
+		<div class="result-heading">
+			<span>@Run.Name</span>
+			<span class="result-muted">@BotFormat.Date(Run.From) – @BotFormat.Date(Run.To)</span>
+			@if (FromStore)
+			{
+				<MudTooltip Text="Identischer Lauf (Konfiguration, Kursdaten, Annahmen, Engine-Version) war schon gespeichert - nicht neu gerechnet.">
+					<MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">aus Speicher</MudChip>
+				</MudTooltip>
+			}
+		</div>
+		<div class="result-tiles">
+			@foreach (var tile in Tiles)
+			{
+				<MudTooltip Text="@tile.Info" Disabled="@(tile.Info == null)">
+					<div class="result-tile">
+						<div class="result-tile-label">@tile.Label</div>
+						<div class="result-tile-value @tile.Css">@tile.Value</div>
+					</div>
+				</MudTooltip>
+			}
+		</div>
+		@if (Result.Notices.Count > 0)
+		{
+			<div class="result-notices">
+				@foreach (var notice in Result.Notices)
+				{
+					<div><MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" /> @notice</div>
+				}
+			</div>
+		}
+		<div class="result-muted result-assumptions">@Assumptions</div>
+	</div>
+
+	<div class="result-column result-charts">
+		<EquityChart Title="Equity (realisiert + unrealisiert), USDT" Series="EquitySeries" Height="95" />
+		<EquityChart Title="Drawdown, %" Series="DrawdownSeries" Height="50" FillToZero="true" FormatY="@(y => y.ToString("0.#", BotFormat.Culture) + " %")" />
+	</div>
+
+	<div class="result-column result-cycles">
+		<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+			<thead>
+				<tr>
+					<th>#</th>
+					<th>Start</th>
+					<th>Dauer</th>
+					<th>Grund</th>
+					<th>MOs</th>
+					<th style="text-align:right;">Netto, USDT</th>
+				</tr>
+			</thead>
+			<tbody>
+				@foreach (var cycle in Result.Cycles.Reverse())
+				{
+					<tr @onclick="@(() => CycleSelected.InvokeAsync(cycle))" style="cursor:pointer;">
+						<td>@cycle.Number</td>
+						<td>@BotFormat.Time(cycle.StartedAt)</td>
+						<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
+						<td>@ReasonLabel(cycle.Reason)</td>
+						<td>@cycle.AveragingOrdersFilled</td>
+						<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
+					</tr>
+				}
+			</tbody>
+		</MudSimpleTable>
+		@if (Result.Cycles.Count == 0)
+		{
+			<div class="result-muted" style="padding:8px;">Kein abgeschlossener Zyklus im Zeitraum.</div>
+		}
+	</div>
+</div>
+
+@code {
+	private sealed record Tile(string Label, string Value, string Css = "", string? Info = null);
+
+	[Parameter, EditorRequired]
+	public StoredBacktestRun Run { get; set; } = null!;
+
+	[Parameter, EditorRequired]
+	public BacktestResult Result { get; set; } = null!;
+
+	[Parameter]
+	public bool FromStore { get; set; }
+
+	[Parameter]
+	public EventCallback<CycleSummary> CycleSelected { get; set; }
+
+	private BacktestMetrics M => Result.Metrics;
+
+	private IEnumerable<Tile> Tiles
+	{
+		get
+		{
+			var pnlCss = M.NetProfit >= 0 ? "result-profit" : "result-loss";
+			yield return new Tile("Netto-Gewinn", $"{BotFormat.SignedPercent(M.NetProfitPct)} · {BotFormat.SignedMoney(M.NetProfit)} USDT", pnlCss,
+				"Endkapital minus anfängliche Marge, inkl. offener Position zum letzten Preis.");
+			yield return new Tile("Annualisiert", M.AnnualizedPct is { } annualized ? BotFormat.SignedPercent(annualized) : "–", "",
+				"(1 + Rendite)^(365/Tage) − 1; erst ab 7 Tagen Laufzeit.");
+			yield return new Tile("Max. Drawdown", $"{BotFormat.Percent(M.MaxDrawdownPct)} % · {BotFormat.Money(M.MaxDrawdownUsdt)} USDT", M.MaxDrawdownPct > 0 ? "result-loss" : "");
+			yield return new Tile("Zyklen", $"{M.Cycles} ({M.CyclesWon} gewonnen)");
+			yield return new Tile("Gewinnquote", $"{BotFormat.Percent(M.WinRatePct)} %");
+			yield return new Tile("Ø / Max. Zyklusdauer", $"{BotFormat.Duration(M.AverageCycleDuration)} / {BotFormat.Duration(M.MaxCycleDuration)}");
+			yield return new Tile("Max. MO-Tiefe", M.AveragingDepthHistogram.Count > 0
+				? $"{M.MaxAveragingDepth} ({string.Join(" · ", M.AveragingDepthHistogram.Select((n, depth) => $"{depth}: {n}"))})"
+				: M.MaxAveragingDepth.ToString(BotFormat.Culture), "", "Meiste gefüllte MOs in einem Zyklus; in Klammern: Anzahl Zyklen je Tiefe.");
+			yield return new Tile("Zeit im Markt", $"{BotFormat.Percent(M.TimeInMarketPct)} %");
+			yield return new Tile("Max. gebundene Marge", $"{BotFormat.Money(M.MaxBoundMargin)} USDT");
+			yield return new Tile("Min. Abstand Liquidation", M.MinLiquidationDistancePct is { } distance ? $"{BotFormat.Percent(distance)} %" : "–",
+				M.Liquidated ? "result-loss" : "", "Wie nahe der Kurs dem geschätzten Liquidationspreis kam.");
+			yield return new Tile("Gebühren", $"{BotFormat.Money(M.Fees)} USDT");
+			yield return new Tile("Funding", $"{BotFormat.SignedMoney(M.Funding)} USDT", "", "Negativ = bezahlt.");
+			yield return new Tile("Profit-Faktor", M.ProfitFactor is { } factor ? factor.ToString("0.##", BotFormat.Culture) : "–", "",
+				"Summe Gewinn-Zyklen / Summe Verlust-Zyklen.");
+			yield return new Tile("Mehrdeutige Kerzen", M.AmbiguousCandles.ToString(BotFormat.Culture), M.AmbiguousCandles > 0 ? "result-warning" : "",
+				"Kerzen mit Füllungen über UND unter dem Open - das Intrabar-Modell hat ihren Ausgang bestimmt.");
+			yield return new Tile("Ende", EndLabel, M.Liquidated ? "result-loss" : "");
+			if (M.OpenPositionQuantity != 0)
+			{
+				yield return new Tile("Offene Position am Ende", $"{BotFormat.Quantity(M.OpenPositionQuantity)} · {BotFormat.SignedMoney(M.OpenPositionUnrealized)} USDT", "",
+					"Am Ende des Zeitraums noch offen, zum letzten Preis bewertet.");
+			}
+
+			if (M.MissingCandles > 0)
+			{
+				yield return new Tile("Datenlücken", $"{M.MissingCandles} Kerzen", "result-warning");
+			}
+		}
+	}
+
+	private string EndLabel => M.Liquidated ? "Liquidiert" : M.EndReason switch
+	{
+		BacktestEndReason.BotStopped => $"Bot gestoppt{(M.StopReason is { } reason ? $" ({StopLabel(reason)})" : string.Empty)}",
+		BacktestEndReason.Error => "Fehler",
+		_ => "Ende der Daten"
+	};
+
+	private string Assumptions
+	{
+		get
+		{
+			var s = Run.Settings;
+			var fees = s.MakerFeeRate == null && s.TakerFeeRate == null ? "Gebühren der Börse" : "Gebühren angepasst";
+			var funding = s.FundingMode switch { FundingMode.Historical => "Funding historisch", FundingMode.Constant => "Funding konstant", _ => "ohne Funding" };
+			var intrabar = s.IntrabarModel == IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
+			return $"Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+		}
+	}
+
+	private IReadOnlyList<EquityChart.ChartSeries> EquitySeries
+	{
+		get
+		{
+			if (Result.EquityCurve.Count == 0)
+			{
+				return [];
+			}
+
+			var start = Result.EquityCurve[0].Time;
+			return [new EquityChart.ChartSeries("Equity", "#4FC3F7", Result.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList())];
+		}
+	}
+
+	private IReadOnlyList<EquityChart.ChartSeries> DrawdownSeries
+	{
+		get
+		{
+			if (Result.EquityCurve.Count == 0)
+			{
+				return [];
+			}
+
+			var start = Result.EquityCurve[0].Time;
+			var peak = decimal.MinValue;
+			var points = new List<(double, double)>(Result.EquityCurve.Count);
+			foreach (var point in Result.EquityCurve)
+			{
+				peak = Math.Max(peak, point.Max);
+				var drawdown = peak > 0 ? (double)((point.Min - peak) / peak * 100) : 0;
+				points.Add(((point.Time - start).TotalDays, drawdown));
+			}
+
+			return [new EquityChart.ChartSeries("Drawdown", "#F6465D", points)];
+		}
+	}
+
+	public static string ReasonLabel(CloseReason reason) => reason switch
+	{
+		CloseReason.TakeProfit => "TP",
+		CloseReason.TrailingTakeProfit => "Trailing-TP",
+		CloseReason.StopLoss => "SL",
+		CloseReason.TrailingStopLoss => "Trailing-SL",
+		CloseReason.ProfitTarget => "Gewinnziel",
+		CloseReason.MaxLoss => "Max. Verlust",
+		CloseReason.Liquidation => "Liquidation",
+		CloseReason.BotStop => "Stopp",
+		_ => "Extern"
+	};
+
+	private static string StopLabel(BotStopReason reason) => reason switch
+	{
+		BotStopReason.StopLoss => "Stop Loss",
+		BotStopReason.ProfitTarget => "Gewinnziel",
+		BotStopReason.MaxLoss => "Max. Verlust",
+		BotStopReason.Liquidation => "Liquidation",
+		BotStopReason.Error => "Fehler",
+		_ => "Stopp"
+	};
+}

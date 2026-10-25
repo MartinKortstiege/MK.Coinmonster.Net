@@ -1,7 +1,12 @@
+using CoinMonsterMaui.Net.Components.Bots;
+using CoinMonsterMaui.Net.Data;
 using CoinMonsterMaui.Net.Services.Bots;
+using CryptoManager.Net.Bots.Backtesting;
+using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
 using CryptoManager.Net.Bots.Market;
 using CryptoManager.Net.Charts;
+using Microsoft.JSInterop;
 using MudBlazor;
 
 namespace CoinMonsterMaui.Net.Pages
@@ -11,13 +16,20 @@ namespace CoinMonsterMaui.Net.Pages
     /// picked in the chart (toolbar/watchlist) arrives via SymbolChanged and loads the panel's market; a pair picked in
     /// the panel switches the chart via SelectSymbolAsync (which deliberately doesn't raise SymbolChanged again).
     /// The chart keeps speaking watchlist ids ("Bybit-BTC-USDT"), the editor the exchange's perpetual ("BTCUSDT").
+    /// Since P7 it also runs backtests and shows their results (bot list tab "Ergebnis" + chart overlay).
     /// </summary>
     public partial class Bots
     {
+        private const double MinListHeightPx = 120;
+        private const double MaxListHeightPx = 700;
         private static readonly TimeSpan PricePollInterval = TimeSpan.FromSeconds(5);
         private static readonly IReadOnlyList<(bool Value, string Label)> MobileViews = [(false, "Chart"), (true, "Bot")];
 
+        private readonly string _listHandleId = $"bots-list-handle-{Guid.NewGuid():N}";
+        private readonly string _listContainerId = $"bots-list-{Guid.NewGuid():N}";
+
         private TradingChartPage? _chart;
+        private BotListPanel? _botList;
         private DcaConfigEditor _editor = null!;
         private string? _chartSymbol;
         private PerpResolution? _resolution;
@@ -32,6 +44,23 @@ namespace CoinMonsterMaui.Net.Pages
         private bool _mobileShowPanel;
         private Breakpoint _breakpoint = Breakpoint.Lg;
         private PeriodicTimer? _priceTimer;
+        private IJSObjectReference? _interop;
+        private DotNetObjectReference<Bots>? _dotNetRef;
+
+        // Backtest state
+        private bool _running;
+        private BacktestProgress? _progress;
+        private CancellationTokenSource? _runCts;
+        private BotListTab _listTab = BotListTab.Configs;
+        private StoredBacktestRun? _shownRun;
+        private BacktestResult? _shownResult;
+        private bool _shownFromStore;
+
+        /// <summary>The run drawn in the chart, as long as the overlay shows a result instead of the preview.</summary>
+        private StoredBacktestRun? _resultOverlayRun;
+
+        /// <summary>The saved configuration the panel was loaded from (or last saved as) - "Speichern" overwrites it.</summary>
+        private StoredBotConfig? _loadedConfig;
 
         /// <summary>Below Breakpoint.Sm panel and chart are switched instead of shown side by side (house convention,
         /// ARCHITEKTUR §7.4).</summary>
@@ -56,11 +85,35 @@ namespace CoinMonsterMaui.Net.Pages
             _ = PollPriceAsync(_priceTimer);
         }
 
+        protected override async Task OnAfterRenderAsync(bool firstRender)
+        {
+            if (!firstRender)
+            {
+                return;
+            }
+
+            // Same drag-resize helper as the chart's watchlist info panel: the handle sits above the list, dragging up
+            // grows it.
+            _interop = await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./_content/CryptoManager.Net.Charts/chartInterop.js");
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await _interop.InvokeVoidAsync("setupRowResize", _listHandleId, _listContainerId, _dotNetRef, nameof(OnBotListResized), MinListHeightPx, MaxListHeightPx);
+        }
+
+        [JSInvokable]
+        public Task OnBotListResized(double heightPx)
+        {
+            AppConfig.BotListHeightPx = Math.Clamp(heightPx, MinListHeightPx, MaxListHeightPx);
+            _ = AppConfig.SaveAsync();
+            return Task.CompletedTask;
+        }
+
         private void OnBreakpointChanged(Breakpoint breakpoint)
         {
             _breakpoint = breakpoint;
             StateHasChanged();
         }
+
+        // ================================================================== market (panel <-> chart)
 
         /// <summary>Chart → panel.</summary>
         private Task OnChartSymbolChangedAsync(string symbol) => LoadMarketAsync(symbol);
@@ -68,7 +121,7 @@ namespace CoinMonsterMaui.Net.Pages
         /// <summary>Panel → chart.</summary>
         private async Task SelectPerpAsync(PerpSymbolInfo symbol)
         {
-            var id = $"{symbol.Exchange}-{symbol.BaseAsset}-{symbol.QuoteAsset}";
+            var id = ChartId(symbol);
             if (string.Equals(id, _chartSymbol, StringComparison.OrdinalIgnoreCase))
             {
                 return;
@@ -152,7 +205,7 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             _loadingMarket = false;
-            UpdateOverlay();
+            RedrawOverlay();
             StateHasChanged();
         }
 
@@ -176,6 +229,26 @@ namespace CoinMonsterMaui.Net.Pages
             }
         }
 
+        /// <summary>Switches the chart (and the panel's market) to the configuration's perpetual, if it isn't shown.</summary>
+        private async Task ShowSymbolOfAsync(DcaBotConfig config)
+        {
+            if (string.Equals(config.Exchange, _editor.Config.Exchange, StringComparison.OrdinalIgnoreCase)
+                && config.Symbol == _editor.Config.Symbol && _chartSymbol != null)
+            {
+                RedrawOverlay();
+                return;
+            }
+
+            var perp = (await DataStore.GetSymbolsAsync(config.Exchange)).FirstOrDefault(s => s.Symbol == config.Symbol);
+            if (perp == null)
+            {
+                Snackbar.Add($"{config.Symbol} ist auf {config.Exchange} nicht (mehr) als Perpetual verfügbar.", Severity.Warning);
+                return;
+            }
+
+            await SelectPerpAsync(perp);
+        }
+
         /// <summary>The preview follows the price (Bitsgap's ladder moves with the market until the bot starts).</summary>
         private async Task PollPriceAsync(PeriodicTimer timer)
         {
@@ -196,7 +269,7 @@ namespace CoinMonsterMaui.Net.Pages
                         }
 
                         _editor.SetReferencePrice(price);
-                        UpdateOverlay();
+                        RedrawOverlay();
                         StateHasChanged();
                     });
                 }
@@ -207,11 +280,193 @@ namespace CoinMonsterMaui.Net.Pages
             }
         }
 
-        private void UpdateOverlay()
+        // ================================================================== overlay
+
+        /// <summary>A config change ends the result view in the chart - the levels no longer belong to what the panel
+        /// shows (P7: "Umschalten Preview ↔ Result, sobald die Config geändert wird").</summary>
+        private void OnEditorChanged()
         {
-            if (_chartSymbol != null && !_loadingMarket)
+            _resultOverlayRun = null;
+            RedrawOverlay();
+        }
+
+        /// <summary>Result while one is shown for the chart's pair, otherwise the live preview of the panel.</summary>
+        private void RedrawOverlay()
+        {
+            if (_chartSymbol == null || _loadingMarket)
             {
-                Overlay.ShowPreview(_chartSymbol, _editor.Plan);
+                return;
+            }
+
+            if (_resultOverlayRun is { } run && _shownResult != null && _shownRun?.Id == run.Id
+                && string.Equals(run.Config.Exchange, _editor.Config.Exchange, StringComparison.OrdinalIgnoreCase) && run.Config.Symbol == _editor.Config.Symbol)
+            {
+                // Unconditionally: after a symbol switch the overlay was cleared; an unchanged result costs nothing,
+                // the chart diffs it away (ChartOverlayDiff).
+                Overlay.ShowResult(_chartSymbol, _shownResult, run.Config);
+                return;
+            }
+
+            _resultOverlayRun = null;
+            Overlay.ShowPreview(_chartSymbol, _editor.Plan);
+        }
+
+        // ================================================================== backtests
+
+        private async Task RunBacktestAsync()
+        {
+            if (_running || !_editor.IsFeasible)
+            {
+                return;
+            }
+
+            var config = _editor.Config;
+            var (from, to) = _period.Resolve(DateTime.UtcNow);
+            var linkedConfig = _loadedConfig?.ConfigHash == DcaConfigSchema.ComputeHash(config) ? _loadedConfig : null;
+            var name = linkedConfig?.Name ?? $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
+
+            _runCts = new CancellationTokenSource();
+            _running = true;
+            _progress = null;
+            StateHasChanged();
+
+            // Created on the UI context, so every report lands there.
+            var progress = new Progress<BacktestProgress>(p =>
+            {
+                _progress = p;
+                StateHasChanged();
+            });
+
+            BacktestRunOutcome? outcome = null;
+            try
+            {
+                outcome = await Backtests.RunAsync(config, new BacktestSettings(), from, to, linkedConfig?.Id, name, progress, _runCts.Token);
+                if (outcome.FromStore)
+                {
+                    Snackbar.Add("Identischer Backtest war schon gespeichert - Ergebnis aus dem Speicher.", Severity.Info);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException || _runCts.IsCancellationRequested)
+            {
+                // Also an exchange error while cancelling: whatever the cancelled request reported, the user cancelled.
+                Snackbar.Add("Backtest abgebrochen.", Severity.Normal);
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add($"Backtest fehlgeschlagen: {ex.Message}", Severity.Error);
+            }
+            finally
+            {
+                _running = false;
+                _progress = null;
+                _runCts.Dispose();
+                _runCts = null;
+                StateHasChanged();
+            }
+
+            // After the footer is back to normal - revealing the period can load chart history for a while.
+            if (outcome != null)
+            {
+                await ShowRunAsync(outcome.Run, outcome.Result, outcome.FromStore);
+            }
+        }
+
+        /// <summary>A run from the list: its pair into the chart (the panel keeps its own configuration), then the result.</summary>
+        private async Task ShowStoredRunAsync(StoredBacktestRun run)
+        {
+            if (await Store.GetRunResultAsync(run.Id) is not { } result)
+            {
+                Snackbar.Add("Backtest-Ergebnis nicht gefunden.", Severity.Warning);
+                return;
+            }
+
+            await ShowRunAsync(run, result, fromStore: true);
+        }
+
+        private async Task ShowRunAsync(StoredBacktestRun run, BacktestResult result, bool fromStore)
+        {
+            _shownRun = run;
+            _shownResult = result;
+            _shownFromStore = fromStore;
+            _resultOverlayRun = run;
+            _listTab = BotListTab.Result;
+            StateHasChanged();
+
+            await ShowSymbolOfAsync(run.Config);
+            RedrawOverlay();
+            if (_chart != null)
+            {
+                await _chart.RevealRangeAsync(run.From, run.To);
+            }
+        }
+
+        private async Task RevealCycleAsync(CycleSummary cycle)
+        {
+            if (_chart != null && !await _chart.RevealRangeAsync(cycle.StartedAt, cycle.ClosedAt))
+            {
+                Snackbar.Add("Der Zyklus liegt zu weit zurück für dieses Intervall - ein gröberes Intervall wählen.", Severity.Info);
+            }
+        }
+
+        // ================================================================== saved configurations
+
+        private async Task LoadConfigAsync(StoredBotConfig stored)
+        {
+            _loadedConfig = stored;
+            await LoadIntoPanelAsync(stored.Config);
+        }
+
+        /// <summary>A run's configuration into the panel; it counts as the saved one only if that is still identical.</summary>
+        private async Task LoadRunConfigAsync(StoredBacktestRun run)
+        {
+            var saved = run.ConfigId is { } id ? await Store.GetConfigAsync(id) : null;
+            _loadedConfig = saved?.ConfigHash == run.ConfigHash ? saved : null;
+            await LoadIntoPanelAsync(run.Config);
+        }
+
+        private async Task LoadIntoPanelAsync(DcaBotConfig config)
+        {
+            _panelOpen = true;
+            _editor.Update(_ => config);
+            _resultOverlayRun = null;
+            await ShowSymbolOfAsync(config);
+            RedrawOverlay();
+            StateHasChanged();
+        }
+
+        private async Task SaveConfigAsync()
+        {
+            var config = _editor.Config;
+            var defaultName = $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
+            var parameters = new DialogParameters<NameDialog>
+            {
+                { d => d.Title, "Konfiguration speichern" },
+                { d => d.Name, _loadedConfig?.Name ?? defaultName },
+                { d => d.Note, _loadedConfig?.Note },
+                { d => d.ShowNote, true },
+                { d => d.SubmitLabel, _loadedConfig != null ? "Überschreiben" : "Speichern" },
+                { d => d.SecondaryLabel, _loadedConfig != null ? "Als neue Konfiguration" : null }
+            };
+            var dialog = await DialogService.ShowAsync<NameDialog>("Konfiguration speichern", parameters, new DialogOptions { CloseOnEscapeKey = true });
+            if (await dialog.Result is not { Canceled: false, Data: NameDialog.NameResult named })
+            {
+                return;
+            }
+
+            if (_loadedConfig != null && !named.Secondary)
+            {
+                await Store.UpdateConfigAsync(_loadedConfig.Id, named.Name, config, named.Note);
+                _loadedConfig = await Store.GetConfigAsync(_loadedConfig.Id);
+            }
+            else
+            {
+                _loadedConfig = await Store.InsertConfigAsync(named.Name, config, named.Note);
+            }
+
+            Snackbar.Add($"„{named.Name}“ gespeichert.", Severity.Success);
+            if (_botList != null)
+            {
+                await _botList.RefreshAsync();
             }
         }
 
@@ -221,6 +476,10 @@ namespace CoinMonsterMaui.Net.Pages
             _ = AppConfig.SaveAsync();
             _editor.SetAvailableCapital(capital);
         }
+
+        // ================================================================== helpers
+
+        private static string ChartId(PerpSymbolInfo symbol) => $"{symbol.Exchange}-{symbol.BaseAsset}-{symbol.QuoteAsset}";
 
         private static (string Exchange, string BaseAsset, string QuoteAsset) TryParse(string watchlistId)
         {
@@ -234,11 +493,26 @@ namespace CoinMonsterMaui.Net.Pages
             }
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             _priceTimer?.Dispose();
+            _runCts?.Cancel();
             Overlay.Clear();
-            return ValueTask.CompletedTask;
+
+            if (_interop != null)
+            {
+                try
+                {
+                    await _interop.InvokeVoidAsync("teardownRowResize", _listHandleId);
+                    await _interop.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Bots] interop teardown failed: {ex.Message}");
+                }
+            }
+
+            _dotNetRef?.Dispose();
         }
     }
 }

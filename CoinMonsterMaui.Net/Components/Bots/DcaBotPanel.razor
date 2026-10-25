@@ -162,5 +162,8 @@
 		</div>
 	</div>
 
-	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" Status="Status" />
+	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" Status="Status"
+					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running)"
+					CanSave="@(Editor.Market != null && !Running)" SavedName="@SavedName"
+					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested" />
 </div>

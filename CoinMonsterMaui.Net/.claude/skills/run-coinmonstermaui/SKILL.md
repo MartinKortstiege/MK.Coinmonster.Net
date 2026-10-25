@@ -64,6 +64,14 @@ node .claude/skills/run-coinmonstermaui/driver.mjs press Tab
 node .claude/skills/run-coinmonstermaui/driver.mjs click "Mittelfristig"
 ```
 
+Backtests (P7): `click "Backtest"` starts one; while it runs the footer button reads "ABBRECHEN" (poll
+`document.body.innerText.includes('ABBRECHEN')` until false), progress text is in `.dca-footer-status`, the result
+appears in the bot list tab "Ergebnis" (`.result-heading`, `.result-tile`, `.result-cycles tbody tr`). The first
+30-day BTC run downloads ~20 s of 1m data; repeats in the same UTC hour come "aus Speicher". The period chips open
+via the calendar icon button in `.dca-footer` (no text - click it via `eval`). MudDialogs (save/rename/compare/
+"Daten verwalten") render in `.mud-dialog`; click their buttons there via `eval`, not `click` (same labels exist
+outside). The bot list's resize handle is `[id^=bots-list-handle-]`; `drag` its centre.
+
 MudSelect/MudAutocomplete lists open in a popover outside the panel: pick an entry with
 `eval "[...document.querySelectorAll('.mud-popover-open .mud-list-item')].find(i => i.innerText.trim() === 'ETHUSDT').click()"`
 (`click ETHUSDT` would hit the watchlist row first).
@@ -146,6 +154,11 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 - **TradingView pane** (bottom) is filled in the background: it can be empty (`n=0` in `state`) for a while after a
   switch, with "Lade TradingView-Indikator Wellenanker…" in the status bar (`Features.TradingViewIndicators`). That is
   not part of chart readiness - `wait-idle` doesn't wait for it.
+- **`settings backup/restore` covers AppSettings.json only.** Saved configurations and backtest runs go to
+  `%APPDATA%\CoinMonsterMaui.Net\bots.db` (user data), market data to `backtest.db` (cache). Test runs/configs stay
+  there - name them recognizably ("P7 Test …") and tell the user; don't delete the files. An export writes into the
+  user's Downloads folder - remove a test export afterwards.
+- **Not drivable**: the config import opens the native Windows file dialog - CDP can't reach it.
 - **Never submit orders**: the TRADE panel talks to real exchange accounts (`ConnectionMode`, `ServerApiKeyId` in
   AppSettings). Driving charts/panels is fine; don't press an order button.
 - **Close with `quit`**, not a kill: TradingChartPage persists pane heights while disposing.

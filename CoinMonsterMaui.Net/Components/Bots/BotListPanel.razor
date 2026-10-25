@@ -1,0 +1,147 @@
+@* Bot list under the chart (story DCA-7): "Ergebnis" (the run currently shown) | "Konfigurationen" | "Backtests".
+   Columns after DCA-7 AK 2; stage 2 adds "Laufende Bots" | "Verlauf". *@
+<div class="botlist">
+	<div class="botlist-header">
+		@if (ShownRun != null && ShownResult != null)
+		{
+			<button class="@TabClass(BotListTab.Result)" @onclick="@(() => SelectTabAsync(BotListTab.Result))">Ergebnis</button>
+		}
+		<button class="@TabClass(BotListTab.Configs)" @onclick="@(() => SelectTabAsync(BotListTab.Configs))">Konfigurationen <span class="botlist-count">@_configs.Count</span></button>
+		<button class="@TabClass(BotListTab.Runs)" @onclick="@(() => SelectTabAsync(BotListTab.Runs))">Backtests <span class="botlist-count">@_runs.Count</span></button>
+
+		<MudSpacer />
+
+		@if (ActiveTab == BotListTab.Runs)
+		{
+			<MudTooltip Text="2 bis 5 Backtests mit den Kästchen auswählen">
+				<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Outlined.CompareArrows"
+						   Disabled="@(_selectedRuns.Count is < 2 or > 5)" OnClick="CompareAsync">Vergleichen (@_selectedRuns.Count)</MudButton>
+			</MudTooltip>
+		}
+		@if (ActiveTab == BotListTab.Configs)
+		{
+			<MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Outlined.FileUpload" OnClick="ImportAsync">Importieren</MudButton>
+		}
+		<MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Outlined.Storage" OnClick="ManageDataAsync">Daten verwalten</MudButton>
+		@if (!PanelOpen)
+		{
+			<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Add" OnClick="OpenPanel">DCA-Futures Bot erstellen</MudButton>
+		}
+	</div>
+
+	<div class="botlist-body">
+		@switch (ActiveTab)
+		{
+			case BotListTab.Result when ShownRun != null && ShownResult != null:
+				<BacktestResultView Run="ShownRun" Result="ShownResult" FromStore="ShownFromStore" CycleSelected="CycleSelected" />
+				break;
+
+			case BotListTab.Runs:
+				@if (_runs.Count == 0)
+				{
+					<div class="botlist-empty">Noch keine Backtests. Konfiguration im Panel einstellen und unten „Backtest“ starten.</div>
+				}
+				else
+				{
+					<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+						<thead>
+							<tr>
+								<th></th>
+								<th>Bot</th>
+								<th>Zeitraum</th>
+								<th style="text-align:right;">Netto-Gewinn</th>
+								<th style="text-align:right;">Max. Drawdown</th>
+								<th style="text-align:right;">Zyklen</th>
+								<th style="text-align:right;">Ø Zyklusdauer</th>
+								<th style="text-align:right;">MO-Tiefe</th>
+								<th style="text-align:right;">Score</th>
+								<th>Erstellt</th>
+								<th></th>
+							</tr>
+						</thead>
+						<tbody>
+							@foreach (var run in _runs)
+							{
+								<tr class="@(run.Id == ShownRun?.Id ? "botlist-active" : "")" @ondblclick="@(() => RunShowRequested.InvokeAsync(run))">
+									<td><MudCheckBox T="bool" Value="@_selectedRuns.Contains(run.Id)" ValueChanged="@(v => ToggleRun(run.Id, v))" Dense="true" Size="Size.Small" /></td>
+									<td><BotCell Name="@run.Name" Config="run.Config" /></td>
+									<td>@BotFormat.Date(run.From) – @BotFormat.Date(run.To)</td>
+									<td style="text-align:right;" class="@(run.Metrics.NetProfit >= 0 ? "botlist-profit" : "botlist-loss")">
+										@BotFormat.SignedPercent(run.Metrics.NetProfitPct)<br /><span class="botlist-muted">@BotFormat.SignedMoney(run.Metrics.NetProfit) USDT</span>
+									</td>
+									<td style="text-align:right;">@BotFormat.Percent(run.Metrics.MaxDrawdownPct) %</td>
+									<td style="text-align:right;">@run.Metrics.Cycles</td>
+									<td style="text-align:right;">@BotFormat.Duration(run.Metrics.AverageCycleDuration)</td>
+									<td style="text-align:right;">@run.Metrics.MaxAveragingDepth</td>
+									<td style="text-align:right;">@run.Score.ToString("0.##", BotFormat.Culture)</td>
+									<td>@BotFormat.Time(run.CreatedAt)</td>
+									<td style="white-space:nowrap;">
+										<MudTooltip Text="Ergebnis anzeigen"><MudIconButton Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" OnClick="@(() => RunShowRequested.InvokeAsync(run))" /></MudTooltip>
+										<MudTooltip Text="Konfiguration ins Panel laden"><MudIconButton Icon="@Icons.Material.Outlined.Input" Size="Size.Small" OnClick="@(() => RunConfigLoadRequested.InvokeAsync(run))" /></MudTooltip>
+										<MudTooltip Text="Umbenennen"><MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" OnClick="@(() => RenameRunAsync(run))" /></MudTooltip>
+										<MudTooltip Text="Löschen"><MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteRunAsync(run))" /></MudTooltip>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</MudSimpleTable>
+				}
+				break;
+
+			default:
+				@if (_configs.Count == 0)
+				{
+					<div class="botlist-empty">Noch keine gespeicherten Konfigurationen. Im Panel unten „Speichern“ wählen.</div>
+				}
+				else
+				{
+					<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+						<thead>
+							<tr>
+								<th>Bot</th>
+								<th style="text-align:right;">Netto-Gewinn</th>
+								<th style="text-align:right;">Max. Drawdown</th>
+								<th style="text-align:right;">Zyklen</th>
+								<th style="text-align:right;">Ø Zyklusdauer</th>
+								<th style="text-align:right;">MO-Tiefe</th>
+								<th>Status</th>
+								<th>Geändert</th>
+								<th></th>
+							</tr>
+						</thead>
+						<tbody>
+							@foreach (var config in _configs)
+							{
+								var last = LatestRun(config);
+								<tr class="@(config.Id == LoadedConfigId ? "botlist-active" : "")" @ondblclick="@(() => ConfigLoadRequested.InvokeAsync(config))">
+									<td><BotCell Name="@config.Name" Config="config.Config" Note="@config.Note" /></td>
+									@if (last != null)
+									{
+										<td style="text-align:right;" class="@(last.Metrics.NetProfit >= 0 ? "botlist-profit" : "botlist-loss")">@BotFormat.SignedPercent(last.Metrics.NetProfitPct)</td>
+										<td style="text-align:right;">@BotFormat.Percent(last.Metrics.MaxDrawdownPct) %</td>
+										<td style="text-align:right;">@last.Metrics.Cycles</td>
+										<td style="text-align:right;">@BotFormat.Duration(last.Metrics.AverageCycleDuration)</td>
+										<td style="text-align:right;">@last.Metrics.MaxAveragingDepth</td>
+									}
+									else
+									{
+										<td colspan="5" style="text-align:center;" class="botlist-muted">kein Backtest</td>
+									}
+									<td>@StatusOf(config)</td>
+									<td>@BotFormat.Time(config.UpdatedAt)</td>
+									<td style="white-space:nowrap;">
+										<MudTooltip Text="Ins Panel laden"><MudIconButton Icon="@Icons.Material.Outlined.Input" Size="Size.Small" OnClick="@(() => ConfigLoadRequested.InvokeAsync(config))" /></MudTooltip>
+										<MudTooltip Text="Umbenennen"><MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" OnClick="@(() => RenameConfigAsync(config))" /></MudTooltip>
+										<MudTooltip Text="Duplizieren"><MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" OnClick="@(() => DuplicateConfigAsync(config))" /></MudTooltip>
+										<MudTooltip Text="Als JSON exportieren"><MudIconButton Icon="@Icons.Material.Outlined.FileDownload" Size="Size.Small" OnClick="@(() => ExportAsync(config))" /></MudTooltip>
+										<MudTooltip Text="Löschen"><MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteConfigAsync(config))" /></MudTooltip>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</MudSimpleTable>
+				}
+				break;
+		}
+	</div>
+</div>

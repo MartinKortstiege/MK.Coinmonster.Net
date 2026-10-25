@@ -102,6 +102,9 @@ namespace CoinMonsterMaui.Net
         /// (ARCHITEKTUR §7.4).</summary>
         public decimal BotBacktestCapital { get; set; } = 1000m;
 
+        /// <summary>Height of the bot list under the chart on the DCA-bot page, dragged via its handle.</summary>
+        public double BotListHeightPx { get; set; } = 260;
+
         /// <summary>OrderPanel's risk rules and SL/TP field layout, persisted here by
         /// <see cref="Data.AppOrderPanelSettingsStore"/> - unlike the per-coin order draft itself (which
         /// OrderPanel deliberately keeps in-memory only, resetting on app restart), these are the user's own

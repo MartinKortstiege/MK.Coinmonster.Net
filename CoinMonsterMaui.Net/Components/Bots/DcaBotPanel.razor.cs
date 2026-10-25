@@ -70,6 +70,26 @@ namespace CoinMonsterMaui.Net.Components.Bots
         [Parameter]
         public EventCallback Close { get; set; }
 
+        /// <summary>A backtest is running (footer shows progress and "Abbrechen").</summary>
+        [Parameter]
+        public bool Running { get; set; }
+
+        [Parameter]
+        public BacktestProgress? Progress { get; set; }
+
+        /// <summary>Name of the saved configuration loaded into the panel, if any.</summary>
+        [Parameter]
+        public string? SavedName { get; set; }
+
+        [Parameter]
+        public EventCallback RunRequested { get; set; }
+
+        [Parameter]
+        public EventCallback CancelRequested { get; set; }
+
+        [Parameter]
+        public EventCallback SaveRequested { get; set; }
+
         /// <summary>Mobile: the panel replaces the chart instead of sitting next to it.</summary>
         [Parameter]
         public bool FullWidth { get; set; }

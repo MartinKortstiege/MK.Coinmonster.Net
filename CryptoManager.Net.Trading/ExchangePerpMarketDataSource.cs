@@ -141,6 +141,9 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
         var result = await KlineClient(exchange).GetKlinesAsync(request, null, ct);
         if (!result.Success)
         {
+            // CryptoExchange.Net reports a cancelled request as a failed result, not as an exception - without this a
+            // cancelled backtest download surfaced as "Kerzen … konnten nicht geladen werden:" (seen live).
+            ct.ThrowIfCancellationRequested();
             throw new MarketDataException($"Kerzen von {exchange} {symbol} konnten nicht geladen werden: {result.Error?.Message}");
         }
 
@@ -161,6 +164,7 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
         var result = await FundingClient(exchange).GetFundingRateHistoryAsync(request, null, ct);
         if (!result.Success)
         {
+            ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
             throw new MarketDataException($"Funding-Historie von {exchange} {symbol} konnte nicht geladen werden: {result.Error?.Message}");
         }
 
@@ -191,6 +195,7 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
         var result = await client.GetFuturesSymbolsAsync(new GetSymbolsRequest(TradingMode.PerpetualLinear, Parameters(exchange)), ct);
         if (!result.Success)
         {
+            ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
             throw new MarketDataException($"Symbole von {exchange} konnten nicht geladen werden: {result.Error?.Message}");
         }
 
@@ -213,6 +218,7 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
             var result = await Client.Bybit.V5Api.ExchangeData.GetRiskLimitAsync(Category.Linear, symbol, ct: ct);
             if (!result.Success)
             {
+                ct.ThrowIfCancellationRequested();
                 return null;
             }
 

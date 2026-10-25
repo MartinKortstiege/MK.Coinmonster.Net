@@ -20,15 +20,25 @@ public static class BacktestRunner
     public static BacktestResult Run(DcaBotConfig config, CandleSeries candles, IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules,
         BacktestSettings settings, IMarketContextProvider? marketContext = null, IProgress<double>? progress = null, CancellationToken ct = default)
     {
-        var effectiveRules = rules with
-        {
-            MakerFeeRate = settings.MakerFeeRate ?? rules.MakerFeeRate,
-            TakerFeeRate = settings.TakerFeeRate ?? rules.TakerFeeRate
-        };
+        var effectiveRules = EffectiveRules(rules, settings);
         var result = Run(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin, candles, funding,
             effectiveRules, settings, marketContext, progress, ct);
         return result with { Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion } };
     }
+
+    /// <summary>The symbol rules with the settings' fee overrides applied - what a run simulates with and reports in
+    /// <see cref="BacktestRunInfo.Rules"/> (and so part of its <see cref="BacktestRunKey"/>).</summary>
+    public static SymbolTradingRules EffectiveRules(SymbolTradingRules rules, BacktestSettings settings) => rules with
+    {
+        MakerFeeRate = settings.MakerFeeRate ?? rules.MakerFeeRate,
+        TakerFeeRate = settings.TakerFeeRate ?? rules.TakerFeeRate
+    };
+
+    /// <summary>The data fingerprint a run over these inputs reports in <see cref="BacktestRunInfo.DataFingerprint"/> -
+    /// so a caller can look for a stored identical run BEFORE simulating. Funding only counts when it is actually used
+    /// (historical mode with data; without data the run falls back to no funding).</summary>
+    public static string Fingerprint(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, BacktestSettings settings)
+        => DataFingerprint.Compute(candles, settings.FundingMode == FundingMode.Historical && funding is { Count: > 0 } ? funding : null);
 
     /// <summary>Generic over the engine - DCA is the only implementation so far.</summary>
     /// <param name="capital">The bot's own capital (initial margin) - base of equity, ROI and drawdown.</param>
@@ -99,7 +109,7 @@ internal sealed class BacktestSimulation<TState>
         }
 
         var info = new BacktestRunInfo(_engine.Version,
-            DataFingerprint.Compute(candles, _fundingMode == FundingMode.Historical ? _funding : null),
+            BacktestRunner.Fingerprint(candles, funding, _settings),
             candles.FirstOpenTime ?? default, candles.Count > 0 ? candles.LastOpenTime!.Value + candles.Interval : default,
             candles.Count, _settings, _rules);
 

@@ -9,9 +9,15 @@
 @inject BacktestDataStore DataStore
 @inject IPerpMarketDataSource PerpSource
 @inject AppConfiguration AppConfig
+@inject BacktestService Backtests
+@inject BotStore Store
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IJSRuntime JsRuntime
 
-@* DCA-bot page (story DCA-5/DCA-6, ARCHITEKTUR §7.4): perpetual chart with the configuration panel as its side
-   panel and the bot list below. Same 48 px app bar + 30 px status bar budget as Home. *@
+@* DCA-bot page (stories DCA-5..7, ARCHITEKTUR §7.4): perpetual chart with the configuration panel as its side
+   panel, the bot list (results, configurations, backtests) below it behind a drag handle. Same 48 px app bar +
+   30 px status bar budget as Home. *@
 <MudBreakpointProvider OnBreakpointChanged="OnBreakpointChanged">
 	<div class="bots-host" style="height:calc(100vh - 48px - 30px);display:flex;flex-direction:column;">
 		@if (IsMobile)
@@ -37,24 +43,19 @@
 			<div style="flex:1 1 auto;min-height:0;">@Panel</div>
 		}
 
-		@if (!IsMobile)
-		{
-			@* Placeholder - the bot list ("Konfigurationen" | "Backtests") follows with P7. *@
-			<div style="flex:0 0 160px;min-height:0;border-top:1px solid #333;background:#161a1c;display:flex;flex-direction:column;">
-				<div style="display:flex;align-items:center;gap:16px;padding:6px 12px;border-bottom:1px solid #262b30;">
-					<span style="font-weight:600;color:#eef0f2;">Konfigurationen</span>
-					<span style="color:#7b8590;">Backtests</span>
-					<MudSpacer />
-					@if (!_panelOpen)
-					{
-						<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => _panelOpen = true)">DCA-Futures Bot erstellen</MudButton>
-					}
-				</div>
-				<div style="flex:1 1 auto;display:flex;align-items:center;justify-content:center;color:#7b8590;">
-					Gespeicherte Konfigurationen und Backtest-Läufe erscheinen hier (folgt mit P7).
-				</div>
-			</div>
-		}
+		@* Always rendered (hidden on mobile): the drag handle is wired up once by id. *@
+		<div id="@_listHandleId" style="flex:0 0 6px;height:6px;cursor:ns-resize;touch-action:none;background:#1c2126;border-top:1px solid #333;@(IsMobile ? "display:none;" : "")"></div>
+		<div id="@_listContainerId" style="flex:0 0 auto;height:@(AppConfig.BotListHeightPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-height:0;@(IsMobile ? "display:none;" : "")">
+			<BotListPanel @ref="_botList"
+						  ActiveTab="_listTab" ActiveTabChanged="@(tab => _listTab = tab)"
+						  ShownRun="_shownRun" ShownResult="_shownResult" ShownFromStore="_shownFromStore"
+						  LoadedConfigId="_loadedConfig?.Id"
+						  PanelOpen="_panelOpen" OpenPanel="@(() => _panelOpen = true)"
+						  ConfigLoadRequested="LoadConfigAsync"
+						  RunShowRequested="ShowStoredRunAsync"
+						  RunConfigLoadRequested="LoadRunConfigAsync"
+						  CycleSelected="RevealCycleAsync" />
+		</div>
 	</div>
 </MudBreakpointProvider>
 
@@ -66,10 +67,16 @@
 												  MarketError="@(_resolution?.Error ?? _priceError)"
 												  Period="_period"
 												  PeriodChanged="@(p => _period = p)"
-												  EditorChanged="UpdateOverlay"
+												  EditorChanged="OnEditorChanged"
 												  ExchangeSelected="OnExchangeSelectedAsync"
 												  SymbolSelected="SelectPerpAsync"
 												  AvailableCapitalChanged="OnAvailableCapitalChanged"
+												  Running="_running"
+												  Progress="_progress"
+												  SavedName="@_loadedConfig?.Name"
+												  RunRequested="RunBacktestAsync"
+												  CancelRequested="@(() => _runCts?.Cancel())"
+												  SaveRequested="SaveConfigAsync"
 												  Close="@(() => { _panelOpen = false; _mobileShowPanel = false; })"
 												  FullWidth="IsMobile" />;
 }

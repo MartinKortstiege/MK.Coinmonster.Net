@@ -13,6 +13,21 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
         public static string Quantity(decimal value) => value.ToString("0.########", Culture);
 
+        /// <summary>Signed with an explicit "+" - for profits.</summary>
+        public static string SignedMoney(decimal value) => value.ToString("+#,##0.00;−#,##0.00;0.00", Culture);
+
+        public static string SignedPercent(decimal value) => value.ToString("+0.##;−0.##;0", Culture) + " %";
+
+        /// <summary>"2 T 4 h", "3 h 12 min", "45 min".</summary>
+        public static string Duration(TimeSpan value) => value.TotalDays >= 1
+            ? $"{(int)value.TotalDays} T {value.Hours} h"
+            : value.TotalHours >= 1 ? $"{(int)value.TotalHours} h {value.Minutes} min" : $"{Math.Max(0, (int)value.TotalMinutes)} min";
+
+        /// <summary>Local time, "24.10.2026 14:05".</summary>
+        public static string Time(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy HH:mm", Culture);
+
+        public static string Date(DateTime utc) => utc.ToLocalTime().ToString("dd.MM.yyyy", Culture);
+
         /// <summary>A price with as many decimals as the symbol's tick size has.</summary>
         public static string Price(decimal value, decimal tickSize) => value.ToString("N" + Decimals(tickSize), Culture);
 

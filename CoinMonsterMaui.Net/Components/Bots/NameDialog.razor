@@ -1,0 +1,48 @@
+@* Name (and optional note) for saving or renaming a configuration/run. SecondaryLabel adds a second submit
+   ("Als neue Konfiguration") - the result says which one was used. *@
+<MudDialog>
+	<TitleContent>@Title</TitleContent>
+	<DialogContent>
+		<MudTextField T="string" @bind-Value="Name" Label="Name" Variant="Variant.Filled" Immediate="true" AutoFocus="true" MaxLength="120" />
+		@if (ShowNote)
+		{
+			<MudTextField T="string" @bind-Value="Note" Label="Notiz (optional)" Variant="Variant.Filled" Lines="2" Class="mt-3" />
+		}
+	</DialogContent>
+	<DialogActions>
+		<MudButton OnClick="@(() => MudDialog.Cancel())">Abbrechen</MudButton>
+		@if (SecondaryLabel != null)
+		{
+			<MudButton Variant="Variant.Outlined" Disabled="@string.IsNullOrWhiteSpace(Name)" OnClick="@(() => Submit(secondary: true))">@SecondaryLabel</MudButton>
+		}
+		<MudButton Variant="Variant.Filled" Color="Color.Info" Disabled="@string.IsNullOrWhiteSpace(Name)" OnClick="@(() => Submit(secondary: false))">@SubmitLabel</MudButton>
+	</DialogActions>
+</MudDialog>
+
+@code {
+	public sealed record NameResult(string Name, string? Note, bool Secondary);
+
+	[CascadingParameter]
+	private IMudDialogInstance MudDialog { get; set; } = null!;
+
+	[Parameter]
+	public string Title { get; set; } = "Name";
+
+	[Parameter]
+	public string Name { get; set; } = string.Empty;
+
+	[Parameter]
+	public string? Note { get; set; }
+
+	[Parameter]
+	public bool ShowNote { get; set; }
+
+	[Parameter]
+	public string SubmitLabel { get; set; } = "Speichern";
+
+	[Parameter]
+	public string? SecondaryLabel { get; set; }
+
+	private void Submit(bool secondary)
+		=> MudDialog.Close(DialogResult.Ok(new NameResult(Name.Trim(), string.IsNullOrWhiteSpace(Note) ? null : Note.Trim(), secondary)));
+}

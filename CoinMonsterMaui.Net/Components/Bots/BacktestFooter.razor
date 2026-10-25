@@ -1,7 +1,7 @@
-@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, "Backtest", "Speichern".
-   Backtest and Speichern are wired in P7 - until then they're visible but disabled. *@
+@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, "Backtest" (→ "Abbrechen" while
+   running, with the progress in place of the status), "Speichern". *@
 <div class="dca-footer">
-	@if (_calendarOpen)
+	@if (_calendarOpen && !Running)
 	{
 		<div class="dca-card dca-period-picker">
 			<div class="dca-period-chips">
@@ -19,21 +19,34 @@
 
 	<div class="dca-card dca-footer-card">
 		<div class="dca-footer-status">
-			<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
-			<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
-				<span class="@StatusClass">@StatusText</span>
-			</MudTooltip>
+			@if (Running)
+			{
+				<div class="dca-muted">@(Progress?.Text ?? "Backtest läuft …")</div>
+				<MudProgressLinear Color="Color.Info" Indeterminate="@(Progress?.Fraction == null)" Value="@((Progress?.Fraction ?? 0) * 100)" />
+			}
+			else
+			{
+				<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
+				<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
+					<span class="@StatusClass">@StatusText</span>
+				</MudTooltip>
+			}
 		</div>
 		<MudIconButton Icon="@Icons.Material.Outlined.CalendarMonth" Variant="Variant.Filled" Color="@(_calendarOpen ? Color.Info : Color.Dark)" DropShadow="false"
-					   OnClick="@(() => _calendarOpen = !_calendarOpen)" />
-		<MudTooltip Text="Backtest folgt mit P7">
-			<MudButton Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" EndIcon="@Icons.Material.Filled.PlayCircle" Disabled="true">Backtest</MudButton>
-		</MudTooltip>
+					   Disabled="Running" OnClick="@(() => _calendarOpen = !_calendarOpen)" />
+		@if (Running)
+		{
+			<MudButton Variant="Variant.Filled" Color="Color.Error" DropShadow="false" EndIcon="@Icons.Material.Filled.StopCircle" OnClick="CancelRequested">Abbrechen</MudButton>
+		}
+		else
+		{
+			<MudButton Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" EndIcon="@Icons.Material.Filled.PlayCircle" Disabled="@(!CanRun)"
+					   OnClick="RunRequested">Backtest</MudButton>
+		}
 	</div>
 
-	<MudTooltip Text="Speichern folgt mit P7" RootStyle="display:block;">
-		<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save" Disabled="true">Speichern</MudButton>
-	</MudTooltip>
+	<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save"
+			   Disabled="@(!CanSave)" OnClick="SaveRequested">@(SavedName == null ? "Speichern" : $"Speichern · {SavedName}")</MudButton>
 </div>
 
 @code {
@@ -45,6 +58,31 @@
 
 	[Parameter]
 	public PanelStatus Status { get; set; }
+
+	[Parameter]
+	public bool Running { get; set; }
+
+	[Parameter]
+	public BacktestProgress? Progress { get; set; }
+
+	[Parameter]
+	public bool CanRun { get; set; }
+
+	[Parameter]
+	public bool CanSave { get; set; }
+
+	/// <summary>Name of the saved configuration the panel was loaded from, if any.</summary>
+	[Parameter]
+	public string? SavedName { get; set; }
+
+	[Parameter]
+	public EventCallback RunRequested { get; set; }
+
+	[Parameter]
+	public EventCallback CancelRequested { get; set; }
+
+	[Parameter]
+	public EventCallback SaveRequested { get; set; }
 
 	private bool _calendarOpen;
 	private DateRange? _range;
