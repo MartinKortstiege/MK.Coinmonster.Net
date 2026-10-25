@@ -41,11 +41,21 @@ public partial class ChartToolbar
     [Parameter]
     public bool Refreshing { get; set; }
 
+    /// <summary>See TradingChartPage.WatchlistCollapsible.</summary>
+    [Parameter]
+    public bool ShowWatchlistToggle { get; set; }
+
     private Task OnRefreshClicked() => RefreshRequested.InvokeAsync();
 
     private Task ToggleOrderPanel()
     {
         Settings.ShowOrderPanel = !Settings.ShowOrderPanel;
+        return SettingsChanged.InvokeAsync();
+    }
+
+    private Task ToggleWatchlist()
+    {
+        Settings.WatchlistCollapsed = !Settings.WatchlistCollapsed;
         return SettingsChanged.InvokeAsync();
     }
 

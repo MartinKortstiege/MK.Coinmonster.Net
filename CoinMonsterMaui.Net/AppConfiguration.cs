@@ -223,5 +223,13 @@ namespace CoinMonsterMaui.Net
         /// "Indikatoren" menu while this is on.
         /// </summary>
         public bool TradingViewIndicators { get; set; }
+
+        /// <summary>
+        /// Debug builds only: draws a fixed test overlay (3 price lines, 2 segments, 5 markers, one line moving
+        /// every few seconds) on the Home chart, to check TradingChartPage's overlay rendering by eye - see
+        /// Services/ChartAdapters/DemoChartOverlaySource.cs. No effect at all in Release. Temporary: goes again
+        /// once the DCA-bot page (doc/Architeture/Feature DCA-Futures-Bot, P6) draws a real overlay.
+        /// </summary>
+        public bool ChartOverlayDemo { get; set; }
     }
 }

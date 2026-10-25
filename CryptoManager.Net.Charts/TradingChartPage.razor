@@ -14,7 +14,8 @@
 				  AvailableIndicators="_availableIndicators"
 				  HeikinAshiAvailable="_heikinAshiAvailable"
 				  RefreshRequested="OnRefreshClickedAsync"
-				  Refreshing="_isRefreshing" />
+				  Refreshing="_isRefreshing"
+				  ShowWatchlistToggle="WatchlistCollapsible" />
 
 	<div style="flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:row;align-items:stretch;">
 		<div id="@_chartContainerId" style="flex:1 1 auto;min-width:0;height:100%;position:relative;">
@@ -49,8 +50,21 @@
 			<OrderPanel OnClose="@(() => ToggleOrderPanel())" TradingClient="TradingClient" Symbol="@SelectedWatchlistItem" SettingsStore="OrderPanelSettingsStore" LevelsChanged="OnOrderPanelLevelsChanged" />
 		}
 
-		<div id="@_watchlistResizeHandleId" style="flex:0 0 6px;width:6px;height:100%;cursor:ew-resize;touch-action:none;background:#1c2126;"></div>
-		<div id="@_watchlistContainerId" style="flex:0 0 auto;width:@(_settings.WatchlistWidthPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-width:@(MinWatchlistWidthPx)px;height:100%;min-height:0;border-left:1px solid #333;display:flex;flex-direction:column;">
+		@* Host panel (e.g. the DCA-bot panel on /bots) - same slot pattern as the OrderPanel above: a fixed
+		   column between chart and watchlist, its width is the panel's own business. *@
+		@if (SidePanel != null)
+		{
+			<div style="flex:0 0 auto;height:100%;min-height:0;display:flex;flex-direction:column;border-left:1px solid #333;">
+				@SidePanel
+			</div>
+		}
+
+		@* Collapsed = display:none rather than removed from the DOM: chartInterop.js's drag/resize handlers
+		   stay attached to both elements by id (set up once on first render), so they must keep existing.
+		   The toggle itself lives in ChartToolbar, not on the handle - the handle captures the pointer for
+		   dragging and reports its container's width on release, a button inside it would fight both. *@
+		<div id="@_watchlistResizeHandleId" style="flex:0 0 6px;width:6px;height:100%;cursor:ew-resize;touch-action:none;background:#1c2126;@(WatchlistHidden ? "display:none;" : "")"></div>
+		<div id="@_watchlistContainerId" style="flex:0 0 auto;width:@(_settings.WatchlistWidthPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-width:@(MinWatchlistWidthPx)px;height:100%;min-height:0;border-left:1px solid #333;display:@(WatchlistHidden ? "none" : "flex");flex-direction:column;">
 			<div style="flex:1 1 auto;min-height:0;overflow:hidden;">
 				<WatchlistPanel Items="_watchlistItems" SelectedSymbol="@SelectedSymbol" SymbolSelected="OnSymbolChangedAsync" />
 			</div>

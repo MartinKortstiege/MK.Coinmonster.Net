@@ -75,4 +75,14 @@
 			   OnClick="ToggleOrderPanel" Style="margin-left:auto;min-width:0;padding:0 8px;">
 		Trade
 	</MudButton>
+
+	@* Nur wenn der Host es erlaubt (TradingChartPage.WatchlistCollapsible, z. B. /bots) - gleicher Look wie
+	   "Trade", direkt daneben, damit beide rechten Spalten an derselben Stelle geschaltet werden. *@
+	@if (ShowWatchlistToggle)
+	{
+		<MudButton Variant="Variant.Text" Color="@(Settings.WatchlistCollapsed ? Color.Default : Color.Primary)" Size="Size.Small"
+				   OnClick="ToggleWatchlist" Style="min-width:0;padding:0 8px;">
+			Watchlist
+		</MudButton>
+	}
 </div>

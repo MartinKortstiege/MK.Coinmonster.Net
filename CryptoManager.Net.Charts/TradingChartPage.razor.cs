@@ -80,6 +80,25 @@ public partial class TradingChartPage : IAsyncDisposable
     [Parameter]
     public EventCallback<string?> StatusChanged { get; set; }
 
+    /// <summary>Optional host panel on the right, placed like the OrderPanel (between chart and watchlist) -
+    /// e.g. CoinMonsterMaui's DCA-bot panel on /bots. Null renders nothing there.</summary>
+    [Parameter]
+    public RenderFragment? SidePanel { get; set; }
+
+    /// <summary>
+    /// Raised when the chart's symbol changes from inside the chart (toolbar search, watchlist click) and
+    /// once after the initial symbol is chosen, so a host panel can follow it. The other direction is
+    /// <see cref="SelectSymbolAsync"/>, which deliberately does not raise this again - no ping-pong.
+    /// </summary>
+    [Parameter]
+    public EventCallback<string> SymbolChanged { get; set; }
+
+    /// <summary>When set, ChartToolbar shows a button that collapses the watchlist column (persisted in
+    /// <see cref="ChartDisplaySettings.WatchlistCollapsed"/>) - for hosts that need the width for a
+    /// <see cref="SidePanel"/>. Off by default, so existing hosts keep their always-visible watchlist.</summary>
+    [Parameter]
+    public bool WatchlistCollapsible { get; set; }
+
     [Inject]
     private IJSRuntime JsRuntime { get; set; } = null!;
 
@@ -270,9 +289,11 @@ public partial class TradingChartPage : IAsyncDisposable
 
         var saved = SettingsStore != null ? await SettingsStore.LoadAsync() : null;
 
-        SelectedSymbol = saved?.Symbol != null && _watchlistBySymbol.ContainsKey(saved.Symbol)
-            ? saved.Symbol
-            : InitialSymbol ?? _watchlistItems.FirstOrDefault()?.Symbol;
+        SelectedSymbol = _pendingHostSymbol
+            ?? (saved?.Symbol != null && _watchlistBySymbol.ContainsKey(saved.Symbol)
+                ? saved.Symbol
+                : InitialSymbol ?? _watchlistItems.FirstOrDefault()?.Symbol);
+        _initialSymbolChosen = true;
 
         if (saved != null)
         {
@@ -282,6 +303,10 @@ public partial class TradingChartPage : IAsyncDisposable
 
         if (SelectedSymbol != null)
         {
+            // The saved symbol wins over InitialSymbol above, so a coupled host panel can't assume the chart
+            // shows what it passed in - tell it what was actually chosen.
+            await SymbolChanged.InvokeAsync(SelectedSymbol);
+
             try
             {
                 await ReloadDataAsync();
@@ -377,6 +402,8 @@ public partial class TradingChartPage : IAsyncDisposable
             backgroundStatus.StatusChanged -= OnIndicatorStatusChanged;
             backgroundStatus.DataReady -= OnIndicatorDataReady;
         }
+
+        SubscribeOverlay(null);
 
         // Best-effort FINAL capture, before _disposed is set or anything else is torn down - the periodic
         // poll (every 4s) can easily miss a resize made shortly before the user closes the app, reported
@@ -509,7 +536,32 @@ public partial class TradingChartPage : IAsyncDisposable
         }
     }
 
-    private async Task OnSymbolChangedAsync(string? symbol)
+    /// <summary>Toolbar search / watchlist click - a change from inside the chart, so the host hears about it
+    /// via <see cref="SymbolChanged"/>.</summary>
+    private Task OnSymbolChangedAsync(string? symbol) => ChangeSymbolAsync(symbol, notifyHost: true);
+
+    /// <summary>
+    /// Host panel → chart: shows <paramref name="symbol"/> exactly like a watchlist click would, but without
+    /// raising <see cref="SymbolChanged"/> (the host already knows - raising it would just bounce back).
+    /// The symbol doesn't have to be in the watchlist; DataProvider decides whether it can be charted.
+    /// </summary>
+    public Task SelectSymbolAsync(string symbol) => InvokeAsync(() =>
+    {
+        // Still inside OnInitializedAsync's awaits (watchlist/settings loading): it would overwrite
+        // SelectedSymbol with the saved one right after - so this becomes the initial symbol instead.
+        if (!_initialSymbolChosen)
+        {
+            _pendingHostSymbol = symbol;
+            return Task.CompletedTask;
+        }
+
+        return ChangeSymbolAsync(symbol, notifyHost: false);
+    });
+
+    private string? _pendingHostSymbol;
+    private bool _initialSymbolChosen;
+
+    private async Task ChangeSymbolAsync(string? symbol, bool notifyHost)
     {
         if (string.IsNullOrWhiteSpace(symbol) || symbol == SelectedSymbol)
         {
@@ -522,8 +574,14 @@ public partial class TradingChartPage : IAsyncDisposable
         await ApplyOrderLevelAsync(isStopLoss: false, show: false, 0, 0);
 
         SelectedSymbol = symbol;
+
+        // Started before the reload but not awaited first: the host panel follows while the candles load, and
+        // a slow host handler (seen live: the overlay demo fetching its own candles) doesn't delay the chart.
+        var hostNotified = notifyHost ? SymbolChanged.InvokeAsync(symbol) : Task.CompletedTask;
+
         await ReloadDataAsync();
         _ = PersistSettingsAsync();
+        await hostNotified;
     }
 
     private async Task OnIntervalChangedAsync(TimeSpan interval)
@@ -584,7 +642,12 @@ public partial class TradingChartPage : IAsyncDisposable
         to.WatchlistWidthPx = from.WatchlistWidthPx;
         to.WatchlistInfoPanelHeightPx = from.WatchlistInfoPanelHeightPx;
         to.ShowOrderPanel = from.ShowOrderPanel;
+        to.WatchlistCollapsed = from.WatchlistCollapsed;
     }
+
+    /// <summary>Only a host that opted in (<see cref="WatchlistCollapsible"/>) ever hides the watchlist - a
+    /// collapsed state saved by such a host must not hide it for one that didn't (they can share a store).</summary>
+    private bool WatchlistHidden => WatchlistCollapsible && _settings.WatchlistCollapsed;
 
     private readonly List<IndicatorMenuEntry> _availableIndicators = [];
     private readonly HashSet<string> _knownIndicatorKeys = [];
@@ -637,6 +700,11 @@ public partial class TradingChartPage : IAsyncDisposable
             return;
         }
 
+        // A host calling SelectSymbolAsync can start a switch while an earlier load is still fetching (e.g.
+        // the initial one) - whichever load is no longer the latest drops its result instead of pushing the
+        // previous symbol's candles over the newer one's.
+        var generation = ++_reloadGeneration;
+
         // Set BEFORE the first await so the full-overlay spinner (TradingChartPage.razor) and the status bar
         // text both reflect it from the very start of the fetch, not just once something is already slow.
         _isLoadingSymbol = true;
@@ -648,10 +716,20 @@ public partial class TradingChartPage : IAsyncDisposable
             _noMoreHistoryAvailable = false;
 
             var start = DateTime.UtcNow - TimeSpan.FromTicks(SelectedInterval.Ticks * (DefaultCandleCount + 100));
-            _candles = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, start);
+            var candles = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, start);
+            if (generation != _reloadGeneration)
+            {
+                return;
+            }
+
+            _candles = candles;
 
             _heikinAshiAvailable = IndicatorProvider != null
                 && await IndicatorProvider.GetHeikinAshiAsync(SelectedSymbol, SelectedInterval, _candles) != null;
+            if (generation != _reloadGeneration)
+            {
+                return;
+            }
 
             await PushAllDataAsync();
 
@@ -678,13 +756,20 @@ public partial class TradingChartPage : IAsyncDisposable
         finally
         {
             // Runs on every exit path (success or an exception, e.g. a failed fetch) so the overlay/status
-            // text can never get stuck showing "Lade ..." forever.
-            _isLoadingSymbol = false;
-            _symbolLoadStatus = null;
-            _ = PublishStatusAsync();
+            // text can never get stuck showing "Lade ..." forever - unless a newer load has taken over, which
+            // resets them itself once it's done.
+            if (generation == _reloadGeneration)
+            {
+                _isLoadingSymbol = false;
+                _symbolLoadStatus = null;
+                _ = PublishStatusAsync();
+            }
+
             SafeInvoke(StateHasChanged);
         }
     }
+
+    private int _reloadGeneration;
 
     /// <summary>See the comment at the ReloadDataAsync call site for why this exists.</summary>
     private async Task ResetPriceScalesAsync()
@@ -798,6 +883,10 @@ public partial class TradingChartPage : IAsyncDisposable
             await PushIndicatorsAndChecksAsync();
             await ApplyProportionalPaneHeightsAsync();
         }
+
+        // Every path that replaces _candles ends up here (symbol/interval switch, history/newer loads,
+        // refresh, candle-close reconcile) - the overlay's segments/markers snap onto those bars.
+        await ApplyOverlayAsync();
     }
 
     private async Task InitMainChartAsync()
@@ -2032,7 +2121,10 @@ public partial class TradingChartPage : IAsyncDisposable
     /// </summary>
     private async Task CheckLoadMoreHistoryAsync(LogicalRange range)
     {
-        if (_isLoadingMoreHistory || _noMoreHistoryAvailable || SelectedSymbol == null || _candles.Count == 0)
+        // _isLoadingSymbol: a symbol/interval switch's own SetData moves the logical range too - seen live as
+        // [0,1] when the view was scrolled far back before the switch. Loading history off that transient range
+        // and then restoring it overrode ShowRecentRangeAsync's fresh view with a two-bar zoom.
+        if (_isLoadingMoreHistory || _noMoreHistoryAvailable || _isLoadingSymbol || SelectedSymbol == null || _candles.Count == 0)
         {
             return;
         }
@@ -2053,7 +2145,15 @@ public partial class TradingChartPage : IAsyncDisposable
             var earliestLoaded = _candles.Min(x => x.OpenTime);
             var newStart = earliestLoaded - TimeSpan.FromTicks(SelectedInterval.Ticks * (DefaultCandleCount + 100));
 
+            var generation = _reloadGeneration;
             var reloaded = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, newStart);
+
+            // A symbol/interval switch started while this was fetching - these are the previous one's candles.
+            if (generation != _reloadGeneration)
+            {
+                return;
+            }
+
             if (reloaded.Count == 0 || reloaded.Min(x => x.OpenTime) >= earliestLoaded)
             {
                 _noMoreHistoryAvailable = true;
@@ -2092,7 +2192,8 @@ public partial class TradingChartPage : IAsyncDisposable
     /// </summary>
     private async Task CheckLoadNewerDataAsync(LogicalRange range)
     {
-        if (_isLoadingNewerData || SelectedSymbol == null || _candles.Count == 0)
+        // Same _isLoadingSymbol guard as CheckLoadMoreHistoryAsync - a switch's own SetData must not trigger this.
+        if (_isLoadingNewerData || _isLoadingSymbol || SelectedSymbol == null || _candles.Count == 0)
         {
             return;
         }
@@ -2114,7 +2215,13 @@ public partial class TradingChartPage : IAsyncDisposable
         SafeInvoke(StateHasChanged);
         try
         {
+            var generation = _reloadGeneration;
             var refreshed = await DataProvider.GetCandlesAsync(SelectedSymbol, SelectedInterval, latestLoaded);
+            if (generation != _reloadGeneration)
+            {
+                return;
+            }
+
             var newer = refreshed.Where(x => x.OpenTime > latestLoaded).ToArray();
             if (newer.Length == 0)
             {

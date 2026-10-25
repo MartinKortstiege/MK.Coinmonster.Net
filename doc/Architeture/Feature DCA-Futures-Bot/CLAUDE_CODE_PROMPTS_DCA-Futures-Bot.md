@@ -342,6 +342,7 @@ Aufgabe:
    - Linien: Basis (Referenzpreis), MO n mit Label "MO n · Menge", TP, SL, Liquidation
      (alle gefüllt)
    - Farben aus AppTheme
+   - ChartOverlay.Symbol immer setzen (ARCHITEKTUR §7.3, Umsetzung P5)
 4. Pages/Bots.razor (@page "/bots"), NavMenu-Eintrag "DCA-Bots":
    - TradingChartPage mit PerpChartDataProvider, AppWatchlistProvider,
      AppIndicatorDataProvider, Overlay = DcaOverlaySource, SidePanel = DcaBotPanel,
@@ -368,7 +369,9 @@ Aufgabe:
    - Debounce der Neuberechnung ≤ 150 ms
    - KEINE Rechenlogik in .razor/.razor.cs, nur DcaConfigEditor aufrufen
    - Mobil (Breakpoint.Sm): Panel/Chart umschaltbar
-6. Debug-Demo-Overlay aus P5 entfernen.
+6. Debug-Demo-Overlay aus P5 entfernen: Services/ChartAdapters/DemoChartOverlaySource.cs,
+   AppFeatures.ChartOverlayDemo und die Verdrahtung in Pages/Home.razor (Overlay,
+   SymbolChanged, IDisposable).
 
 Abnahme: App startet, /bots zeigt Chart (Perpetual) + Panel; jede Eingabe aktualisiert
 Leiter-Linien und Validierung sofort; Presets und Fixes funktionieren; Editor-Tests grün;

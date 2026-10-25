@@ -75,4 +75,8 @@ public class ChartDisplaySettings
     /// chart and the watchlist - see doc/Feature Orderpanel/README.md. Fixed 346px width per that spec, so
     /// unlike the watchlist column/info panel there's no separate width setting to persist here.</summary>
     public bool ShowOrderPanel { get; set; }
+
+    /// <summary>Whether the watchlist column (and its drag handle) is collapsed away - only honoured when the
+    /// host sets TradingChartPage.WatchlistCollapsible, see there.</summary>
+    public bool WatchlistCollapsed { get; set; }
 }
