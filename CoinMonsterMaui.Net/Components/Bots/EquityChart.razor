@@ -12,13 +12,13 @@
 			{
 				<line x1="0" x2="@Width" y1="@Y(0)" y2="@Y(0)" stroke="#3a4148" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />
 			}
-			@foreach (var series in Series.Where(s => s.Points.Count > 1))
+			@foreach (var (series, area, line) in _drawn)
 			{
 				@if (FillToZero)
 				{
-					<path d="@AreaPath(series)" fill="@series.Color" fill-opacity="0.18" stroke="none" />
+					<path d="@area" fill="@series.Color" fill-opacity="0.18" stroke="none" />
 				}
-				<polyline points="@Points(series)" fill="none" stroke="@series.Color" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+				<polyline points="@line" fill="none" stroke="@series.Color" stroke-width="1.5" vector-effect="non-scaling-stroke" />
 			}
 		</svg>
 		<div class="equity-chart-axis">
@@ -49,6 +49,11 @@
 
 	private (double MinX, double MaxX, double MinY, double MaxY)? _bounds;
 
+	/// <summary>SVG path/polyline text per series - built once per Series list, not on every render.</summary>
+	private List<(ChartSeries Series, string Area, string Line)> _drawn = [];
+	private IReadOnlyList<ChartSeries>? _drawnOf;
+	private bool _drawnFillToZero;
+
 	[Parameter, EditorRequired]
 	public IReadOnlyList<ChartSeries> Series { get; set; } = [];
 
@@ -67,6 +72,15 @@
 
 	protected override void OnParametersSet()
 	{
+		// The parent re-renders every few seconds (price poll); a five-year run has ~44 000 hourly points per series.
+		if (ReferenceEquals(_drawnOf, Series) && _drawnFillToZero == FillToZero)
+		{
+			return;
+		}
+
+		_drawnOf = Series;
+		_drawnFillToZero = FillToZero;
+		_drawn = [];
 		var points = Series.SelectMany(s => s.Points).ToList();
 		if (points.Count < 2)
 		{
@@ -83,22 +97,77 @@
 		}
 
 		_bounds = (points.Min(p => p.X), points.Max(p => p.X), minY, maxY);
+		foreach (var series in Series.Where(s => s.Points.Count > 1))
+		{
+			var drawn = Downsample(series.Points);
+			_drawn.Add((series, FillToZero ? AreaPath(drawn) : string.Empty, Points(drawn)));
+		}
 	}
 
 	private double X(double x) => _bounds is { } b && b.MaxX > b.MinX ? (x - b.MinX) / (b.MaxX - b.MinX) * Width : 0;
 
 	private double Y(double y) => _bounds is { } b ? Height - (y - b.MinY) / (b.MaxY - b.MinY) * Height : 0;
 
-	private string Points(ChartSeries series)
-		=> string.Join(' ', series.Points.Select(p => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{X(p.X):0.##},{Y(p.Y):0.##}")));
+	/// <summary>At most the lowest and highest point per pixel column (in time order) - the drawn line looks the same,
+	/// drawdown spikes included, with ~2 000 instead of tens of thousands of points.</summary>
+	private IReadOnlyList<(double X, double Y)> Downsample(IReadOnlyList<(double X, double Y)> points)
+	{
+		if (points.Count <= 2 * Width)
+		{
+			return points;
+		}
 
-	private string AreaPath(ChartSeries series)
+		var result = new List<(double X, double Y)>((int)(2 * Width) + 2) { points[0] };
+		var column = -1;
+		int minIndex = 0, maxIndex = 0;
+		for (var i = 1; i < points.Count - 1; i++)
+		{
+			var c = (int)X(points[i].X);
+			if (c != column)
+			{
+				Flush();
+				column = c;
+				minIndex = maxIndex = i;
+			}
+			else if (points[i].Y < points[minIndex].Y)
+			{
+				minIndex = i;
+			}
+			else if (points[i].Y > points[maxIndex].Y)
+			{
+				maxIndex = i;
+			}
+		}
+
+		Flush();
+		result.Add(points[^1]);
+		return result;
+
+		void Flush()
+		{
+			if (column < 0)
+			{
+				return;
+			}
+
+			result.Add(points[Math.Min(minIndex, maxIndex)]);
+			if (minIndex != maxIndex)
+			{
+				result.Add(points[Math.Max(minIndex, maxIndex)]);
+			}
+		}
+	}
+
+	private string Points(IReadOnlyList<(double X, double Y)> points)
+		=> string.Join(' ', points.Select(p => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{X(p.X):0.##},{Y(p.Y):0.##}")));
+
+	private string AreaPath(IReadOnlyList<(double X, double Y)> points)
 	{
 		var inv = System.Globalization.CultureInfo.InvariantCulture;
-		var first = series.Points[0];
-		var last = series.Points[^1];
+		var first = points[0];
+		var last = points[^1];
 		return string.Create(inv, $"M{X(first.X):0.##},{Y(0):0.##} ")
-			   + string.Join(' ', series.Points.Select(p => string.Create(inv, $"L{X(p.X):0.##},{Y(p.Y):0.##}")))
+			   + string.Join(' ', points.Select(p => string.Create(inv, $"L{X(p.X):0.##},{Y(p.Y):0.##}")))
 			   + string.Create(inv, $" L{X(last.X):0.##},{Y(0):0.##} Z");
 	}
 }

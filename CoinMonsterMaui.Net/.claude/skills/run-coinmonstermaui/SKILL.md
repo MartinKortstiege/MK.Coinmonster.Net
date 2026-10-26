@@ -137,7 +137,7 @@ dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
 ```
 
-216 and 36 tests pass. CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+239 and 36 tests pass (2026-10-26, after D1). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -191,8 +191,23 @@ order calculator).
 - **Pane proportions**: measure the rendered panes (rows of the chart's `table`, every second row; the last odd row
   is the time axis) and compare with `settings show BotsChartSettings.Settings.PaneHeightFractions`. Stress tests
   change them (they are persisted) - `settings restore` afterwards.
-- **Window size is the user's**: the app opens at its last size (seen 1067×631 and 1906×986 CSS px). Check
+- **Window size is the user's**: the app opens at its last size (seen 1067×631, 946×506 and 1906×986 CSS px). Check
   `innerWidth`/`innerHeight` via `eval` before judging a layout; low windows are where the panel's footer gets tight.
+- **Narrow window: no "DCA-Bots" text to click** - the nav menu is collapsed. Navigate with
+  `eval "document.querySelector('a[href=\"/bots\"]').click(), 'ok'"`. `launch` may also report "no symbol/watchlist
+  after 15 s" although the app is fine (slow first load) - check with `eval` before relaunching.
+- **Panel exchange select** ("Exchange", entries "Binance Futures", …) opens reliably only with a mousedown on its
+  slot plus a click: `eval "(() => { const c = [...document.querySelectorAll('.dca-panel .mud-input-control')].find(x => x.querySelector('label')?.innerText.trim() === 'Exchange'); c.querySelector('.mud-input-slot, input, .mud-select-input')?.dispatchEvent(new MouseEvent('mousedown', {bubbles:true})); c.querySelector('.mud-input')?.click(); return 'opened'; })()"`,
+  then pick from `.mud-popover-open .mud-list-item`. The bot page itself restores the chart's last pair (often Bitget).
+- **Binance backtests read the zip archive** (D1): the footer shows "Kerzen: Binance-Archiv bis <yesterday>". Every
+  request to data.binance.vision waits ~0.7 s for its first byte; a fresh 3-year symbol takes ~40 s (6 files in
+  parallel), a repeat comes "aus Speicher". Archive rows are stored as exchange "Binance-Archiv" in backtest.db.
+- **Is the UI blocked during a run?** Don't judge by a slow `eval` - measure in the page: a `PerformanceObserver`
+  for `longtask` plus a 250 ms `setInterval` that records gaps and the footer status (`.dca-footer-status`), read
+  back after the run. D1 runs showed no long task and no gap > 1 s.
+- **Backtest list rows**: the row's first button (`tbody tr button`) is "Ergebnis anzeigen"; the selection checkbox
+  for "VERGLEICHEN (n)" is `td input` in the first cell. Switch list tabs via `.botlist-tab` buttons (`click
+  "Backtests"` can hit another element).
 
 ## Troubleshooting
 

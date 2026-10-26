@@ -13,11 +13,11 @@
 				@foreach (var days in BacktestPeriod.Presets)
 				{
 					<MudButton Size="Size.Small" Variant="@(Period.Days == days ? Variant.Filled : Variant.Outlined)" Color="@(Period.Days == days ? Color.Info : Color.Default)"
-							   DropShadow="false" OnClick="@(() => SelectAsync(BacktestPeriod.LastDays(days)))">@($"{days}d")</MudButton>
+							   DropShadow="false" OnClick="@(() => SelectAsync(BacktestPeriod.LastDays(days)))">@BacktestPeriod.PresetLabel(days)</MudButton>
 				}
 			</div>
 			<MudDateRangePicker Label="Eigener Zeitraum" DateRange="_range" DateRangeChanged="OnRangeChangedAsync" Variant="Variant.Filled"
-								MinDate="@DateTime.UtcNow.Date.AddDays(-BacktestPeriod.MaxDays)" MaxDate="@DateTime.UtcNow.Date" Culture="BotFormat.Culture"
+								MinDate="@LastDay.AddDays(-BacktestPeriod.MaxDays + 1)" MaxDate="@LastDay" Culture="BotFormat.Culture"
 								DateFormat="dd.MM.yyyy" Class="dca-field" />
 		</div>
 	}
@@ -32,6 +32,10 @@
 			else
 			{
 				<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
+				@if (DataEnd is { } dataEnd)
+				{
+					<div class="dca-muted">Kerzen: Binance-Archiv bis @BotFormat.Date(dataEnd.AddDays(-1))</div>
+				}
 				<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
 					<span class="@StatusClass">@StatusText</span>
 				</MudTooltip>
@@ -69,6 +73,11 @@
 
 	[Parameter]
 	public EventCallback<BacktestPeriod> PeriodChanged { get; set; }
+
+	/// <summary>Exclusive end of the archive's data (end of its newest daily file), null without archive - the calendar
+	/// and "last N days" end there.</summary>
+	[Parameter]
+	public DateTime? DataEnd { get; set; }
 
 	[Parameter]
 	public PanelStatus Status { get; set; }
@@ -109,6 +118,9 @@
 	private bool _calendarOpen;
 	private bool _assumptionsOpen;
 	private DateRange? _range;
+
+	/// <summary>Newest day the calendar offers (UTC).</summary>
+	private DateTime LastDay => DataEnd is { } end ? end.AddDays(-1).Date : DateTime.UtcNow.Date;
 
 	private string StatusText => Status switch
 	{

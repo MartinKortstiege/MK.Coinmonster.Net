@@ -417,6 +417,28 @@ BacktestDataStore (CoinMonsterMaui.Net/Data, SQLite backtest.db, PRAGMA user_ver
   - Gebühren unbekannt → generischer Default (Maker 0.02 % / Taker 0.06 %) mit Hinweis.
   - Die Defaults sind im Backtest-Ergebnis als Annahmen sichtbar.
 
+**Nachtrag D1 (2026-10-26): Backtest-Kerzen aus dem Binance-Archiv** (Entscheidung §12.1a; in D1 für Konfigurationen mit Börse Binance, D2 erweitert es auf alle Börsen)
+
+```
+IPerpArchiveSource (Bots/Market)  ExistsAsync / GetCandlesAsync (1m, Monat oder Tag) / GetFundingAsync (nur Monat) / GetArchiveStart
+  ArchiveFile(Kind Month|Day, Start) · ArchivePlanner (rein): PlanFiles, MonthsOf, DaysOf, FindEndAsync, FindFirstAsync
+  BinanceArchiveFormat (rein): Pfade, CSV mit/ohne Kopfzeile, ms/µs, Funding, .CHECKSUM
+BinanceArchiveSource (Trading)    HttpClient → data.binance.vision, SHA-256-Prüfung (einmal neu laden), 404 → null, Retry bei Netz/5xx
+BacktestDataStore                 EnsureArchiveRangeAsync / EnsureArchiveFundingRangeAsync / GetArchiveEndAsync, Schlüssel ArchiveKey = "Binance-Archiv"
+```
+
+- **Eigener Speicherschlüssel `Binance-Archiv`:** Die REST-Kerzen des Bot-Charts (Börse „Binance“) und die Archiv-Kerzen mischen sich nie; der Daten-Fingerprint eines Backtests beruht nur auf Zip-Daten. Kein Schema-Wechsel nötig (Spalte `Exchange` trägt den Schlüssel). „Daten verwalten“ zeigt das Archiv als eigene Zeile.
+- **Aufteilung:** vergangene Monate als Monatsdatei (immer der ganze Monat, als abgedeckt eingetragen), der laufende Monat als Tagesdateien; fehlt eine Monatsdatei noch (die ersten ~2 Tage eines Monats), deren Tage. Eine Datei = eine Transaktion inkl. Coverage; 404 heißt „noch nicht veröffentlicht“ und wird nie als abgedeckt eingetragen.
+- **Zeitgrenzen aus den Dateien:** Ende = Ende der neuesten Tagesdatei (HEAD ab gestern, bis 7 Tage zurück, 30 min gecacht) – Kalender, Chips und „letzte N Tage“ enden dort, die Fußzeile zeigt „Kerzen: Binance-Archiv bis …“. Anfang = erste Monatsdatei (binäre Suche per HEAD, je Symbol einmal pro App-Lauf), davor „covered without data“ → „Daten erst ab …“. BTCUSDT: Listing 2019-09, Archiv ab 2020-01.
+- **Funding:** vergangene Monate aus den Funding-Zip-Dateien; es gibt keine Funding-Tagesdateien, der laufende Monat kommt über Binance-REST (eigene Coverage-Art `FundingRest`). Erscheint die Monatsdatei, ersetzt sie den Monat komplett (Abweichungen werden protokolliert).
+- **Parallel laden:** Jede Anfrage wartet ~0,7 s auf das erste Byte (gemessen 26.10.2026), eine Monatsdatei (1m, ~1,8 MB) braucht ~2 s. Der Store hält 6 Downloads gleichzeitig offen und speichert der Reihe nach; Zip und `.CHECKSUM` werden parallel geholt. Gemessen: 1 Jahr nacheinander 80 s → 54 Dateien parallel 17 s.
+- **Zeitraum bis 5 Jahre** (`BacktestPeriod.MaxDays` 1 826; Chips 7d/30d/90d/180d/1J/2J/3J/5J).
+  - **Gemessen (BTCUSDT, Debug-Build der App):** 3 Jahre = 1 576 800 Kerzen, Simulation 7,9 s; 5 Jahre = 2 629 440 Kerzen; Lesen aus SQLite ~5 s.
+  - **Arbeitsspeicher:** steigt bei 5 Jahren von ~400 MB auf ~1 GB; Liste und Serie liegen beim Einlesen kurz doppelt im Speicher. Für den Desktop ist das in Ordnung; auf Mobilgeräten ist es nicht geprüft.
+  - **Ergebnis in bots.db:** ~1,1 MB je 3-Jahres-Lauf (gzip).
+- **Ergebnisansicht:** Die Equity-/Drawdown-Kurven werden je Pixelspalte auf Minimum und Maximum ausgedünnt (≤ 2 000 Punkte statt ~26 000 bei 3 Jahren), einmal je Ergebnis statt bei jedem Rendern.
+- **Chart „Zum Zeitraum springen“:** `RevealRangeAsync` meldet jetzt auch `false`, wenn der Bereich mehr Kerzen hat, als der Chart breit ist. Lightweight Charts hält einen Mindestabstand zwischen den Kerzen und zeigt dann nur das Ende; z. B. 5 Jahre auf 4h. Die Seite empfiehlt in dem Fall ein gröberes Intervall (1D).
+
 ### 7.2 Backtest-Simulator
 
 ```

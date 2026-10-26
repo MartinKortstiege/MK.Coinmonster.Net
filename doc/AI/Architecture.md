@@ -483,6 +483,12 @@ perpetual candles via `PerpChartDataProvider`.
 2. `EnsureRangeAsync` - downloads only the missing 1m pages (`CoverageCalculator.Missing`), one transaction per
    page, so a cancelled download leaves complete pages only; reports "Daten erst ab …" when the exchange's
    history starts later. `EnsureFundingRangeAsync` likewise for funding.
+   **Binance (D1, 2026-10-26):** candles come only from Binance's zip archive instead -
+   `EnsureArchiveRangeAsync` (`IPerpArchiveSource` = `BinanceArchiveSource` in Trading, planning in the pure
+   `ArchivePlanner`, format in `BinanceArchiveFormat`): past months as monthly files, the running month as daily
+   files, 6 downloads in parallel, SHA-256 checked; stored under the key `"Binance-Archiv"` (never mixed with the
+   chart's REST candles); the period ends with the newest daily file (`GetArchiveEndAsync`). Funding: monthly zip
+   files, the running month via REST. `BacktestRunInfo.DataExchange/DataSymbol` record where a run's data came from.
 3. `LoadSeriesAsync` → immutable `CandleSeries`.
 4. `BacktestRunKey` = SHA-256 over engine version, config hash, data fingerprint, assumptions and effective rules.
    An identical stored run is returned "aus Speicher" instead of recomputed.
@@ -506,7 +512,7 @@ compare 2-5 runs, JSON export to Downloads / import via `DcaConfigExport`, data 
 
 | File (`%APPDATA%\CoinMonsterMaui.Net\` on Windows) | Class | Content | Character |
 |---|---|---|---|
-| `backtest.db` | `BacktestDataStore` | `PerpCandles` (1m, never pruned), `FundingRates`, `Coverage` (what was asked for, incl. ranges the exchange had no data for), `SymbolLists`, `SymbolRules` | cache - can be deleted per symbol ("Daten verwalten") and reloaded; `PRAGMA user_version` 2 (step 2 forgot coverage recorded while data was incomplete) |
+| `backtest.db` | `BacktestDataStore` | `PerpCandles` (1m, never pruned; archive data under `"<Exchange>-Archiv"`), `FundingRates`, `Coverage` (what was asked for, incl. ranges the exchange had no data for; kinds `Candles`, `Funding`, `FundingRest`), `SymbolLists`, `SymbolRules` | cache - can be deleted per symbol ("Daten verwalten") and reloaded; `PRAGMA user_version` 2 (step 2 forgot coverage recorded while data was incomplete) |
 | `bots.db` | `BotStore` | `BotConfigs` (config JSON + hash + note), `BacktestRuns` (config snapshot, period, assumptions, rules, engine version, data fingerprint, unique `RunKey`, metrics, score, gzip details) | user data; `PRAGMA user_version` 1, migration steps `if (version < n)` |
 | `candles.db` | `CandleCache` | chart candles | unrelated to backtests (retention!) |
 | `AppSettings.json` | `AppConfiguration` | `BotsChartSettings`, `BotBacktestCapital`, `BotListHeightPx`, `BotBacktestSettings` | preferences |

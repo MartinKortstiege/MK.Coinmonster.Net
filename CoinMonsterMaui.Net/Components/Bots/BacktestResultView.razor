@@ -58,8 +58,8 @@
 	</div>
 
 	<div class="result-column result-charts">
-		<EquityChart Title="Equity (realisiert + unrealisiert), USDT" Series="EquitySeries" Height="95" />
-		<EquityChart Title="Drawdown, %" Series="DrawdownSeries" Height="50" FillToZero="true" FormatY="@(y => y.ToString("0.#", BotFormat.Culture) + " %")" />
+		<EquityChart Title="Equity (realisiert + unrealisiert), USDT" Series="_equitySeries" Height="95" />
+		<EquityChart Title="Drawdown, %" Series="_drawdownSeries" Height="50" FillToZero="true" FormatY="@(y => y.ToString("0.#", BotFormat.Culture) + " %")" />
 	</div>
 
 	<div class="result-column result-lists">
@@ -151,12 +151,18 @@
 	private BacktestResult? _fillsOf;
 	private List<BacktestFill> _fillsNewestFirst = [];
 
+	private IReadOnlyList<EquityChart.ChartSeries> _equitySeries = [];
+	private IReadOnlyList<EquityChart.ChartSeries> _drawdownSeries = [];
+
 	protected override void OnParametersSet()
 	{
+		// Built once per result: the page re-renders every few seconds and a five-year run has ~44 000 equity points.
 		if (!ReferenceEquals(_fillsOf, Result))
 		{
 			_fillsOf = Result;
 			_fillsNewestFirst = Result.Fills.Reverse().ToList();
+			_equitySeries = EquitySeries;
+			_drawdownSeries = DrawdownSeries;
 		}
 	}
 

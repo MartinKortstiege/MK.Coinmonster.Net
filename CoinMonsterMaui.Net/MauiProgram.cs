@@ -75,8 +75,11 @@ namespace CoinMonsterMaui.Net
             // funding and symbol rules straight from the exchange's public API - no server, no API key - kept
             // permanently in their own backtest.db (CandleCache above prunes 1m candles after two days and holds spot
             // candles, unusable for a futures backtest).
+            // Backtest candles themselves come only from Binance's zip archive (decided 2026-10-26, ARCHITEKTUR §12.1a).
             builder.Services.AddSingleton<IPerpMarketDataSource>(_ => new ExchangePerpMarketDataSource());
-            builder.Services.AddSingleton(sp => new BacktestDataStore(appConfig.DataPath, sp.GetRequiredService<IPerpMarketDataSource>()));
+            builder.Services.AddSingleton<IPerpArchiveSource>(_ => new BinanceArchiveSource());
+            builder.Services.AddSingleton(sp => new BacktestDataStore(appConfig.DataPath, sp.GetRequiredService<IPerpMarketDataSource>(),
+                sp.GetRequiredService<IPerpArchiveSource>()));
 
             // DCA-bot page (/bots, ARCHITEKTUR §7.4): per page instance - perpetual chart data (its symbol resolutions are
             // cached per instance), the overlay preview and the page's own chart state.

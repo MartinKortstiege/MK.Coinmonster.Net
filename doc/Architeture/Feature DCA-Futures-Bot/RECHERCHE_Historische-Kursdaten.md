@@ -185,6 +185,10 @@ Eine Gegenprobe mit Kursen anderer Börsen gibt es nicht (die Empfehlung unten i
 die Prompts D1–D3 in
 [CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md](CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md).
 
+**Stand 26.10.2026:** D1 umgesetzt – Binance-Konfigurationen rechnen nur mit Zip-Daten (Zeitraum bis 5 Jahre, gemessen
+in ARCHITEKTUR §7.1 „Nachtrag D1“ und SMOKETEST_Backtestdaten.md). Stichprobe Zip gegen Binance-REST: identisch. Neu
+gemessen: Jede Anfrage an data.binance.vision wartet ~0,7 s auf das erste Byte, daher werden 6 Dateien parallel geladen.
+
 **Empfehlung:** Tragfähig. Binance als Standard-Datenquelle für Backtest und Optimierer; die übrigen Börsen nur noch für
 kurze Gegenproben auf der Live-Börse (z. B. letzte 30 Tage). Nötig wären: Import der Monats- und Tagesdateien (Kerzen,
 Funding, optional Mark-Preis) in `backtest.db`, REST nur für den laufenden Tag; Regeln und Gebühren der Live-Börse

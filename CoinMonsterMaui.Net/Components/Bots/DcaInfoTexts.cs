@@ -20,7 +20,9 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string TakeProfit = "Schließt die ganze Position mit Gewinn. Der Zielpreis wird nach jeder Füllung neu berechnet.";
         public const string StopLoss = "Begrenzt den Verlust eines Zyklus. Muss vor dem Liquidationspreis liegen.";
         public const string Available = "Kapital, auf das sich der Regler der anfänglichen Marge bezieht. In Ausbaustufe 1 ein frei einstellbares Backtest-Kapital, ab Ausbaustufe 2 das verfügbare Futures-Guthaben des Kontos.";
-        public const string BacktestPeriod = "Zeitraum, über den die Konfiguration auf echten 1-Minuten-Perpetual-Kerzen getestet wird (bis 365 Tage).";
+        public const string BacktestPeriod = "Zeitraum, über den die Konfiguration auf echten 1-Minuten-Perpetual-Kerzen getestet wird (bis 5 Jahre). " +
+                                             "Bei Binance kommen die Kerzen aus dem Binance-Archiv (Monats- und Tagesdateien); der Zeitraum endet " +
+                                             "mit der letzten veröffentlichten Tagesdatei, meist gestern.";
         public const string Feasible = "Durchführbar: Die Konfiguration hat keine Fehler. Ob die Kursdaten für den Zeitraum vollständig geladen werden können, prüft der Backtest.";
         public const string RoundingRemainder = "Mengen werden immer auf den Mengenschritt der Börse abgerundet. Dieser Teil der Marge bleibt deshalb ungenutzt.";
 

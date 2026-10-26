@@ -132,6 +132,13 @@ public sealed record BacktestRunInfo(
     public string? ConfigHash { get; init; }
 
     public int? ConfigSchemaVersion { get; init; }
+
+    /// <summary>Where the candles and funding were read from - the host's store key, e.g. "Binance-Archiv" for
+    /// Binance's zip archive (decided 2026-10-26); null in runs from before, which read the configuration's exchange.</summary>
+    public string? DataExchange { get; init; }
+
+    /// <summary>The symbol under <see cref="DataExchange"/>; null = the configuration's symbol.</summary>
+    public string? DataSymbol { get; init; }
 }
 
 public sealed record BacktestResult(

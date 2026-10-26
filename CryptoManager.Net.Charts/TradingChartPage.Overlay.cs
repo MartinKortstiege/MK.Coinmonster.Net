@@ -320,7 +320,8 @@ public partial class TradingChartPage
     /// older history first if the range starts before the loaded bars (same reload as panning to the left
     /// edge, see <see cref="CheckLoadMoreHistoryAsync"/>). Returns false - and leaves the view as it was - when
     /// nothing could be shown: no data yet, the range lies more than <see cref="RevealMaxBars"/> bars back at
-    /// the current interval, or the data provider has no bars for it.
+    /// the current interval, or the data provider has no bars for it. Also false when the range has more bars than
+    /// fit into the chart's width - the view then shows the range's end.
     /// </summary>
     public async Task<bool> RevealRangeAsync(DateTime from, DateTime to)
     {
@@ -398,6 +399,11 @@ public partial class TradingChartPage
         }
 
         await _mainTimeScale.SetVisibleRange(new TimeRange { FromTime = viewFrom, ToTime = viewTo });
-        return true;
+
+        // lightweight-charts keeps a minimum bar spacing: a range with more bars than the chart is wide (seen live: a
+        // five-year backtest on 4h) shows only its end. Reported as not revealed, so the host can suggest a coarser
+        // interval; the view keeps showing that end.
+        var shown = await _mainTimeScale.GetVisibleRange();
+        return shown == null || shown.FromTime <= from;
     }
 }

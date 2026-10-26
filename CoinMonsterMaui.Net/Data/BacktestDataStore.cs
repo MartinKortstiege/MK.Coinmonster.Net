@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using CryptoManager.Net.Bots.Core;
@@ -34,6 +35,9 @@ namespace CoinMonsterMaui.Net.Data
     /// aborted download leaves only complete windows and simply resumes with the rest.</para>
     /// <para>Same access pattern as the other caches: a new connection per call, all work inside Task.Run
     /// (Microsoft.Data.Sqlite's async methods are synchronous and would block the BlazorWebView's UI thread).</para>
+    /// <para>Backtest candles come only from an exchange's zip archive (decided 2026-10-26, ARCHITEKTUR §12.1a), stored
+    /// under <see cref="ArchiveKey"/> - apart from the REST candles the bot chart loads under the exchange's own name,
+    /// so the two never mix in one series.</para>
     /// </remarks>
     public sealed class BacktestDataStore
     {
@@ -41,6 +45,9 @@ namespace CoinMonsterMaui.Net.Data
 
         private const string CandleKind = "Candles";
         private const string FundingKind = "Funding";
+
+        /// <summary>Funding of a not yet archived month, fetched via REST - replaced once the month's file appears.</summary>
+        private const string FundingRestKind = "FundingRest";
         private static readonly TimeSpan DefaultInterval = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan FundingStep = TimeSpan.FromHours(1);
 
@@ -48,20 +55,34 @@ namespace CoinMonsterMaui.Net.Data
         private static readonly TimeSpan MaxFundingInterval = TimeSpan.FromHours(8);
         private static readonly TimeSpan MetadataMaxAge = TimeSpan.FromHours(24);
 
+        /// <summary>The newest daily file appears once a day (~08:30 UTC) - its end is asked again after this.</summary>
+        private static readonly TimeSpan ArchiveEndMaxAge = TimeSpan.FromMinutes(30);
+
+        /// <summary>Archive files downloaded at the same time: every request waits ~0.7 s for its first byte (measured
+        /// 2026-10-26), one after the other a year took 80 s.</summary>
+        private const int ArchiveDownloadsInParallel = 6;
+
         private readonly string _connectionString;
         private readonly IPerpMarketDataSource _source;
+        private readonly IPerpArchiveSource? _archive;
         private readonly TimeSpan _pauseBetweenRequests;
         private readonly SemaphoreSlim _initLock = new(1, 1);
         private readonly SemaphoreSlim _downloadLock = new(1, 1);
+        private readonly ConcurrentDictionary<string, (DateTime CheckedAt, DateTime? End)> _archiveEnds = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A symbol's first archive file - doesn't change, so searched once per app run.</summary>
+        private readonly ConcurrentDictionary<string, ArchiveFile?> _archiveStarts = new(StringComparer.OrdinalIgnoreCase);
         private bool _initialized;
 
         /// <param name="dataPath">Folder for backtest.db (the app's DataPath).</param>
+        /// <param name="archive">Zip archive for backtest candles (Binance); null = no archive (tests).</param>
         /// <param name="pauseBetweenRequests">Courtesy pause between exchange requests (on top of the SDK's own rate
         /// limiting). Default 100 ms.</param>
-        public BacktestDataStore(string dataPath, IPerpMarketDataSource source, TimeSpan? pauseBetweenRequests = null)
+        public BacktestDataStore(string dataPath, IPerpMarketDataSource source, IPerpArchiveSource? archive = null, TimeSpan? pauseBetweenRequests = null)
         {
             _connectionString = $"Data Source={Path.Combine(dataPath, "backtest.db")}";
             _source = source;
+            _archive = archive;
             _pauseBetweenRequests = pauseBetweenRequests ?? TimeSpan.FromMilliseconds(100);
         }
 
@@ -101,6 +122,37 @@ namespace CoinMonsterMaui.Net.Data
 
         public Task<IReadOnlyList<FundingPoint>> LoadFundingAsync(string exchange, string symbol, DateTime from, DateTime to, CancellationToken ct = default)
             => Task.Run(() => LoadFundingCoreAsync(exchange, symbol, from, to, ct), ct);
+
+        // ============================================================================ archive (backtest candles)
+
+        /// <summary>Store key of an exchange's archive data ("Binance-Archiv") for <see cref="LoadSeriesAsync"/> and
+        /// <see cref="LoadFundingAsync"/>; also how it appears in "Daten verwalten".</summary>
+        public static string ArchiveKey(string exchange) => $"{exchange}-Archiv";
+
+        /// <summary>Whether backtest candles of this exchange can come from its zip archive.</summary>
+        public bool HasArchive(string exchange)
+            => _archive != null && _archive.SupportedExchanges.Contains(exchange, StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Exclusive end of the archive's published data - the end of its newest daily file, usually today
+        /// 00:00 UTC (yesterday's file appears ~08:30 UTC); null when the symbol has no archive. Cached for 30 min.</summary>
+        public Task<DateTime?> GetArchiveEndAsync(string exchange, string symbol, CancellationToken ct = default)
+            => Task.Run(() => GetArchiveEndCoreAsync(exchange, symbol, ct), ct);
+
+        /// <summary>
+        /// Makes the 1m candles of [from, to) available from the zip archive: whole months from monthly files, the
+        /// running month from daily files; the end is cut to <see cref="GetArchiveEndAsync"/>. Before the symbol's first
+        /// file the range is marked as covered without data ("Daten erst ab …").
+        /// </summary>
+        /// <exception cref="MarketDataException">The symbol has no archive, or a file is damaged.</exception>
+        public Task<DataRangeResult> EnsureArchiveRangeAsync(string exchange, string symbol, DateTime from, DateTime to,
+            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default)
+            => Task.Run(() => EnsureArchiveCandlesCoreAsync(exchange, symbol, from, to, progress, ct), ct);
+
+        /// <summary>Funding for archive backtests: whole past months from the archive's monthly files, the rest (there
+        /// are no daily funding files) from the exchange's REST history until the month's file appears.</summary>
+        public Task<DataRangeResult> EnsureArchiveFundingRangeAsync(string exchange, string symbol, DateTime from, DateTime to,
+            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default)
+            => Task.Run(() => EnsureArchiveFundingCoreAsync(exchange, symbol, from, to, progress, ct), ct);
 
         // ============================================================================ symbols
 
@@ -245,6 +297,12 @@ namespace CoinMonsterMaui.Net.Data
         private async Task<CandleSeries> LoadSeriesCoreAsync(string exchange, string symbol, DateTime from, DateTime to, TimeSpan interval, CancellationToken ct)
         {
             var range = AlignedRange(from, to, interval, clampToNow: false);
+
+            // Sized up front: five years of 1m are 2.6 million candles (~230 MB) - a growing list would copy them
+            // several times on top of the series' own arrays (seen live: 1 GB peak).
+            var (expected, _) = await CountAsync("SELECT COUNT(*), MIN(OpenTime) FROM PerpCandles " +
+                                                 "WHERE Exchange = $exchange AND Symbol = $symbol AND IntervalSec = $interval AND OpenTime >= $from AND OpenTime < $to",
+                exchange, symbol, (long)interval.TotalSeconds, range);
             using var connection = await OpenConnectionAsync();
             var cmd = connection.CreateCommand();
             cmd.CommandText = "SELECT OpenTime, Open, High, Low, Close, Volume FROM PerpCandles " +
@@ -256,7 +314,7 @@ namespace CoinMonsterMaui.Net.Data
             cmd.Parameters.AddWithValue("$from", ToUnixSeconds(range.From));
             cmd.Parameters.AddWithValue("$to", ToUnixSeconds(range.To));
 
-            var candles = new List<Candle>();
+            var candles = new List<Candle>(expected);
             using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
@@ -313,7 +371,7 @@ namespace CoinMonsterMaui.Net.Data
             return new DataRangeResult(requested.From, requested.To, first, count, notice);
         }
 
-        private async Task StoreFundingAsync(string exchange, string symbol, TimeRange window, IReadOnlyList<FundingPoint> points)
+        private async Task StoreFundingAsync(string exchange, string symbol, TimeRange window, IReadOnlyList<FundingPoint> points, string kind = FundingKind)
         {
             using var connection = await OpenConnectionAsync();
             using var transaction = connection.BeginTransaction();
@@ -331,7 +389,7 @@ namespace CoinMonsterMaui.Net.Data
                 await insert.ExecuteNonQueryAsync();
             }
 
-            await InsertCoverageAsync(connection, transaction, exchange, symbol, FundingKind, 0, window);
+            await InsertCoverageAsync(connection, transaction, exchange, symbol, kind, 0, window);
             transaction.Commit();
         }
 
@@ -353,6 +411,275 @@ namespace CoinMonsterMaui.Net.Data
             }
 
             return points;
+        }
+
+        // ============================================================================ implementation: archive
+
+        private IPerpArchiveSource RequireArchive(string exchange) => HasArchive(exchange)
+            ? _archive!
+            : throw new MarketDataException($"Für {exchange} gibt es kein Kursarchiv – Backtest-Kerzen kommen aus dem Binance-Archiv.");
+
+        private async Task<DateTime?> GetArchiveEndCoreAsync(string exchange, string symbol, CancellationToken ct)
+        {
+            var archive = RequireArchive(exchange);
+            var key = $"{exchange}|{symbol}";
+            if (_archiveEnds.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.CheckedAt < ArchiveEndMaxAge)
+            {
+                return cached.End;
+            }
+
+            var end = await ArchivePlanner.FindEndAsync(file => archive.ExistsAsync(exchange, symbol, file, ct), DateTime.UtcNow);
+            _archiveEnds[key] = (DateTime.UtcNow, end);
+            return end;
+        }
+
+        private async Task<DataRangeResult> EnsureArchiveCandlesCoreAsync(string exchange, string symbol, DateTime from, DateTime to,
+            IProgress<DataLoadProgress>? progress, CancellationToken ct)
+        {
+            var archive = RequireArchive(exchange);
+            var end = await GetArchiveEndCoreAsync(exchange, symbol, ct)
+                      ?? throw new MarketDataException($"Für {symbol} gibt es keine Dateien im {exchange}-Archiv – kein Backtest möglich.");
+            var key = ArchiveKey(exchange);
+            const long intervalSec = 60;
+            var requested = AlignedRange(from, to < end ? to : end, DefaultInterval, clampToNow: false);
+            if (!requested.IsEmpty)
+            {
+                await _downloadLock.WaitAsync(ct);
+                try
+                {
+                    var missing = CoverageCalculator.Missing(requested, await GetCoverageAsync(key, symbol, CandleKind, intervalSec));
+
+                    // Listing detection, as for REST: when the start of the range was never fetched, find the symbol's
+                    // first file once instead of asking for every month before it.
+                    if (missing.Count > 0 && missing[0].From == requested.From)
+                    {
+                        progress?.Report(new DataLoadProgress("Listing-Suche", 0, 1));
+                        var startKey = $"{exchange}|{symbol}";
+                        if (!_archiveStarts.TryGetValue(startKey, out var firstFile))
+                        {
+                            firstFile = await ArchivePlanner.FindFirstAsync(file => archive.ExistsAsync(exchange, symbol, file, ct),
+                                archive.GetArchiveStart(exchange), end);
+                            _archiveStarts[startKey] = firstFile;
+                        }
+
+                        var noDataUntil = firstFile?.Start ?? requested.To;
+                        if (noDataUntil > requested.From)
+                        {
+                            await AddCoverageAsync(key, symbol, CandleKind, intervalSec,
+                                new TimeRange(requested.From, noDataUntil < requested.To ? noDataUntil : requested.To));
+                            missing = CoverageCalculator.Missing(requested, await GetCoverageAsync(key, symbol, CandleKind, intervalSec));
+                        }
+                    }
+
+                    var files = ArchivePlanner.PlanFiles(missing, ArchiveFile.Month(DateTime.UtcNow).Start).ToList();
+                    using var downloads = new ArchivePrefetch<IReadOnlyList<Candle>?>(file => archive.GetCandlesAsync(exchange, symbol, file, ct));
+                    for (var i = 0; i < files.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        progress?.Report(new DataLoadProgress($"{exchange}-Archiv", i, files.Count));
+                        var file = files[i];
+                        var candles = await downloads.TakeAsync(files, i);
+                        if (candles == null)
+                        {
+                            // A month's file appears ~2 days after the month - until then its daily files. A missing
+                            // daily file stays uncovered (asked again next time) and shows up as a data gap.
+                            if (file.Kind == ArchiveFileKind.Month)
+                            {
+                                var days = ArchivePlanner.DaysOf(new TimeRange(file.Start, file.End < end ? file.End : end))
+                                    .Where(day => missing.Any(range => range.From < day.End && day.Start < range.To));
+                                files.InsertRange(i + 1, days);
+                            }
+
+                            continue;
+                        }
+
+                        await StoreCandlesAsync(key, symbol, intervalSec, file.Range, candles);
+                    }
+
+                    progress?.Report(new DataLoadProgress($"{exchange}-Archiv", files.Count, files.Count));
+                }
+                finally
+                {
+                    await CompactCoverageAsync(key, symbol, CandleKind, intervalSec);
+                    _downloadLock.Release();
+                }
+            }
+
+            var (count, first) = await CountAsync("SELECT COUNT(*), MIN(OpenTime) FROM PerpCandles " +
+                                                  "WHERE Exchange = $exchange AND Symbol = $symbol AND IntervalSec = $interval AND OpenTime >= $from AND OpenTime < $to",
+                key, symbol, intervalSec, requested);
+            var notice = LateStartNotice(requested, first, DefaultInterval, count);
+            if (CoverageCalculator.Floor(to, DefaultInterval) > end)
+            {
+                var endNotice = string.Create(CultureInfo.GetCultureInfo("de-CH"),
+                    $"Das {exchange}-Archiv reicht bis {end:dd.MM.yyyy HH:mm} UTC (letzte Tagesdatei) – der Zeitraum endet dort.");
+                notice = notice == null ? endNotice : $"{notice} {endNotice}";
+            }
+
+            return new DataRangeResult(requested.From, requested.To, first, count, notice);
+        }
+
+        private async Task<DataRangeResult> EnsureArchiveFundingCoreAsync(string exchange, string symbol, DateTime from, DateTime to,
+            IProgress<DataLoadProgress>? progress, CancellationToken ct)
+        {
+            var archive = RequireArchive(exchange);
+            var key = ArchiveKey(exchange);
+            var requested = AlignedRange(from, to, FundingStep);
+            if (!requested.IsEmpty)
+            {
+                await _downloadLock.WaitAsync(ct);
+                try
+                {
+                    var currentMonth = ArchiveFile.Month(DateTime.UtcNow).Start;
+                    var missing = CoverageCalculator.Missing(requested, await GetCoverageAsync(key, symbol, FundingKind, 0));
+                    var months = missing.SelectMany(ArchivePlanner.MonthsOf).Distinct().ToList();
+                    var viaRest = new List<TimeRange>();
+                    using var downloads = new ArchivePrefetch<IReadOnlyList<FundingPoint>?>(month => month.End <= currentMonth
+                        ? archive.GetFundingAsync(exchange, symbol, month.Start, ct)
+                        : Task.FromResult<IReadOnlyList<FundingPoint>?>(null));
+                    for (var i = 0; i < months.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        progress?.Report(new DataLoadProgress("Funding", i, months.Count));
+                        var month = months[i];
+                        var points = await downloads.TakeAsync(months, i);
+                        if (points != null)
+                        {
+                            await ReplaceFundingAsync(key, symbol, month.Range, points);
+                            continue;
+                        }
+
+                        viaRest.AddRange(missing
+                            .Where(range => range.From < month.End && month.Start < range.To)
+                            .Select(range => new TimeRange(range.From > month.Start ? range.From : month.Start, range.To < month.End ? range.To : month.End)));
+                    }
+
+                    // Not archived (yet): the exchange's REST history, under its own coverage kind so the month's file
+                    // still replaces it later.
+                    var restCoverage = await GetCoverageAsync(key, symbol, FundingRestKind, 0);
+                    var pageSize = _source.GetFundingPageSize(exchange);
+                    var windows = viaRest
+                        .SelectMany(range => CoverageCalculator.Missing(range, restCoverage))
+                        .SelectMany(range => CoverageCalculator.SplitIntoWindows(range, FundingStep, pageSize))
+                        .ToList();
+                    for (var i = 0; i < windows.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        progress?.Report(new DataLoadProgress("Funding", i, windows.Count));
+                        var points = await _source.GetFundingHistoryAsync(exchange, symbol, windows[i].From, windows[i].To, ct);
+                        await StoreFundingAsync(key, symbol, windows[i], points, FundingRestKind);
+                    }
+
+                    progress?.Report(new DataLoadProgress("Funding", months.Count, months.Count));
+                }
+                finally
+                {
+                    await CompactCoverageAsync(key, symbol, FundingKind, 0);
+                    await CompactCoverageAsync(key, symbol, FundingRestKind, 0);
+                    _downloadLock.Release();
+                }
+            }
+
+            var (count, first) = await CountAsync("SELECT COUNT(*), MIN(Time) FROM FundingRates " +
+                                                  "WHERE Exchange = $exchange AND Symbol = $symbol AND Time >= $from AND Time < $to",
+                key, symbol, intervalSec: null, requested);
+            var notice = count > 0 && first is { } start && start - requested.From > MaxFundingInterval
+                ? string.Create(CultureInfo.GetCultureInfo("de-CH"), $"Funding-Historie erst ab {start:dd.MM.yyyy HH:mm} UTC – davor ohne Funding simuliert.")
+                : null;
+            return new DataRangeResult(requested.From, requested.To, first, count, notice);
+        }
+
+        /// <summary>A month's archived funding replaces whatever REST delivered for it before (settlement times can
+        /// differ by milliseconds between the two, so the month is replaced as a whole). Differences are logged.</summary>
+        private async Task ReplaceFundingAsync(string exchange, string symbol, TimeRange month, IReadOnlyList<FundingPoint> points)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var transaction = connection.BeginTransaction();
+
+            var select = connection.CreateCommand();
+            select.Transaction = transaction;
+            select.CommandText = "SELECT Time, Rate FROM FundingRates WHERE Exchange = $exchange AND Symbol = $symbol AND Time >= $from AND Time < $to";
+            select.Parameters.AddWithValue("$exchange", exchange);
+            select.Parameters.AddWithValue("$symbol", symbol);
+            select.Parameters.AddWithValue("$from", ToUnixSeconds(month.From));
+            select.Parameters.AddWithValue("$to", ToUnixSeconds(month.To));
+            var previous = new Dictionary<long, string>();
+            using (var reader = await select.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    previous[reader.GetInt64(0)] = reader.GetString(1);
+                }
+            }
+
+            if (previous.Count > 0)
+            {
+                var differing = points.Count(p => !previous.TryGetValue(ToUnixSeconds(p.Time), out var rate) || rate != DecimalText.Format(p.Rate));
+                System.Diagnostics.Debug.WriteLine($"[BacktestDataStore] {exchange} {symbol} funding {month.From:yyyy-MM}: archive replaces {previous.Count} REST " +
+                                                   $"settlements, {differing} of {points.Count} differ");
+            }
+
+            var delete = connection.CreateCommand();
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM FundingRates WHERE Exchange = $exchange AND Symbol = $symbol AND Time >= $from AND Time < $to";
+            delete.Parameters.AddWithValue("$exchange", exchange);
+            delete.Parameters.AddWithValue("$symbol", symbol);
+            delete.Parameters.AddWithValue("$from", ToUnixSeconds(month.From));
+            delete.Parameters.AddWithValue("$to", ToUnixSeconds(month.To));
+            await delete.ExecuteNonQueryAsync();
+
+            var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = "INSERT OR REPLACE INTO FundingRates (Exchange, Symbol, Time, Rate) VALUES ($exchange, $symbol, $time, $rate)";
+            insert.Parameters.AddWithValue("$exchange", exchange);
+            insert.Parameters.AddWithValue("$symbol", symbol);
+            var pTime = insert.Parameters.Add("$time", SqliteType.Integer);
+            var pRate = insert.Parameters.Add("$rate", SqliteType.Text);
+            foreach (var point in points)
+            {
+                pTime.Value = ToUnixSeconds(point.Time);
+                pRate.Value = DecimalText.Format(point.Rate);
+                await insert.ExecuteNonQueryAsync();
+            }
+
+            await InsertCoverageAsync(connection, transaction, exchange, symbol, FundingKind, 0, month);
+            transaction.Commit();
+        }
+
+        /// <summary>
+        /// Keeps the downloads of the next <see cref="ArchiveDownloadsInParallel"/> files running while the caller stores
+        /// one after the other (SQLite has one writer anyway). Keyed by file, so the caller may insert files (a month's
+        /// days) behind the current one.
+        /// </summary>
+        private sealed class ArchivePrefetch<T>(Func<ArchiveFile, Task<T>> download) : IDisposable
+        {
+            private readonly Dictionary<ArchiveFile, Task<T>> _running = [];
+
+            public Task<T> TakeAsync(IReadOnlyList<ArchiveFile> files, int index)
+            {
+                for (var next = index; next < files.Count && next < index + ArchiveDownloadsInParallel; next++)
+                {
+                    if (!_running.ContainsKey(files[next]))
+                    {
+                        _running[files[next]] = download(files[next]);
+                    }
+                }
+
+                var task = _running[files[index]];
+                _running.Remove(files[index]);
+                return task;
+            }
+
+            /// <summary>Downloads nobody waits for any more (cancel, error) must not end as unobserved exceptions.</summary>
+            public void Dispose()
+            {
+                foreach (var task in _running.Values)
+                {
+                    _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                }
+
+                _running.Clear();
+            }
         }
 
         // ============================================================================ implementation: symbols

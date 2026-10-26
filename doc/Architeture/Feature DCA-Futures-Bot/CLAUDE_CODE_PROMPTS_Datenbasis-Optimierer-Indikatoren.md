@@ -94,6 +94,8 @@ Warte danach auf mein OK.
 
 ## Prompt D1 — Binance-Zip-Dateien als einzige Kerzenquelle, Zeitraum bis 5 Jahre
 
+Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.1 „Nachtrag D1“ und SMOKETEST_Backtestdaten.md.
+
 ```
 Kontext: Repository CryptoManager.Net, D0 ist besprochen. Lies die Tabelle „Entscheidungen
 und Vorgaben“ im Kopf dieser Prompt-Datei, RECHERCHE_Historische-Kursdaten.md §2.3 und §5

@@ -46,3 +46,22 @@ Der Test läuft am einfachsten als kleine Konsolen-App. Sie bindet `CoinMonsterM
 - Juli 2026 (BTCUSDT, 1m): vorher 0 Kerzen, jetzt 44 640 in 45 Fenstern (~80 s Download); Funding ab 27.07.2026.
 
 Im MAUI-App-Kontext (DI, `/bots`-Seite) wird der Store ab P6 benutzt. Dort ist der Test dann als Teil der Abnahme von Stufe 1 (P8) erneut vom User auszuführen.
+
+## Nachtrag D1 (26.10.2026): Binance-Archiv (Zip-Dateien), live in der App
+
+Durchgeführt von Claude Code in der laufenden App (`/bots`, Börse Binance, Long 10x, Standard-Konfiguration).
+
+| # | Schritt | Ergebnis |
+|---|---|---|
+| 1 | Börse Binance wählen | ✅ Fußzeile „Kerzen: Binance-Archiv bis 25.10.2026“ (neueste Tagesdatei; heute 26.10.) |
+| 2 | BTCUSDT „3J“, erster Lauf (Download) | ✅ 27.10.2023–25.10.2026, 1 576 800 Kerzen (= 1 095 × 1 440, keine Lücke), Simulation 7,9 s; gespeichert 1 614 240 Kerzen (Oktober 2023 als ganzer Monat) und 3 363 Funding-Punkte (Monate aus Zip, Oktober 2026 per REST) |
+| 3 | denselben Lauf wiederholen | ✅ „aus Speicher“, kein Download |
+| 4 | ETHUSDT „1J“ (noch nacheinander geladen) | 37 Dateien ≈ 66 s, Listing-Suche ≈ 8 s, Funding 13 Monate ≈ 15 s – Grund für das parallele Laden. Die Seite blieb bedienbar (keine Long Tasks im Browser). |
+| 5 | SOLUSDT „3J“, nach 6/61 Dateien abbrechen | ✅ „Backtest abgebrochen.“, keine Fehlerleiste |
+| 6 | SOLUSDT „3J“ erneut | ✅ setzt fort: 54 Dateien in ~17 s (6 parallel), Funding 37 Monate ~4,5 s, Lesen ~3 s, Simulation 7,8 s – gesamt 36 s |
+| 7 | BTCUSDT „5J“ | ✅ 26.10.2021–25.10.2026, 2 629 440 Kerzen; 24 neue Monate ~16 s; Arbeitsspeicher der App ~400 MB → ~1 GB |
+| 8 | 3-Jahres-Lauf in Ergebnisansicht und Vergleich | ✅ Kurven mit 2 002 statt ~26 000 Punkten; Hinweis „Der Zeitraum passt bei diesem Intervall nicht ganz in den Chart …“ auf 4h |
+| 9 | Stichprobe Zip gegen Binance-REST (1m, OHLC) | ✅ BTCUSDT 24.10.2026 und SOLUSDT 20.10.2026: je 1 440 von 1 440 Minuten identisch |
+
+Zum Nachtesten: Die Testläufe (BTCUSDT/ETHUSDT/SOLUSDT Long 10x, Binance) liegen in bots.db; das Archiv belegt in backtest.db
+eigene Zeilen „Binance-Archiv“ („Daten verwalten“ → löschen, um den Download erneut zu messen).

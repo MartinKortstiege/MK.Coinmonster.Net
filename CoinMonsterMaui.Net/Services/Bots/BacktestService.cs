@@ -37,6 +37,11 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <summary>A run was stored (not raised for runs found in the store).</summary>
         public event Action<StoredBacktestRun>? RunCompleted;
 
+        /// <summary>Exclusive end of the data a backtest of this pair can use: the end of the archive's newest daily file
+        /// (D1, ARCHITEKTUR §12.1a), or null for exchanges without archive (their REST data reaches up to now).</summary>
+        public async Task<DateTime?> GetDataEndAsync(string exchange, string symbol, CancellationToken ct = default)
+            => _data.HasArchive(exchange) ? await _data.GetArchiveEndAsync(exchange, symbol, ct) : null;
+
         /// <param name="configId">The saved configuration this run belongs to, if any.</param>
         /// <param name="name">Display name of the run (the configuration's name or "BTCUSDT Long").</param>
         /// <exception cref="InvalidOperationException">Another run is still in progress.</exception>
@@ -68,7 +73,13 @@ namespace CoinMonsterMaui.Net.Services.Bots
 
             var dataProgress = progress == null ? null : new Progress<DataLoadProgress>(p =>
                 progress.Report(new BacktestProgress($"Lade {p.Stage} … {p.Done}/{p.Total}", p.Total > 0 ? (double)p.Done / p.Total : null)));
-            var range = await _data.EnsureRangeAsync(config.Exchange, config.Symbol, from, to, dataProgress, ct);
+
+            // Binance: candles and funding only from the zip archive, under its own store key (decided 2026-10-26).
+            var archive = _data.HasArchive(config.Exchange);
+            var dataExchange = archive ? BacktestDataStore.ArchiveKey(config.Exchange) : config.Exchange;
+            var range = archive
+                ? await _data.EnsureArchiveRangeAsync(config.Exchange, config.Symbol, from, to, dataProgress, ct)
+                : await _data.EnsureRangeAsync(config.Exchange, config.Symbol, from, to, dataProgress, ct);
 
             IReadOnlyList<FundingPoint>? funding = null;
             var notices = new List<string>();
@@ -81,13 +92,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
             {
                 try
                 {
-                    var fundingRange = await _data.EnsureFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct);
+                    var fundingRange = archive
+                        ? await _data.EnsureArchiveFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct)
+                        : await _data.EnsureFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct);
                     if (fundingRange.Notice != null)
                     {
                         notices.Add(fundingRange.Notice);
                     }
 
-                    funding = await _data.LoadFundingAsync(config.Exchange, config.Symbol, range.From, range.To, ct);
+                    funding = await _data.LoadFundingAsync(dataExchange, config.Symbol, range.From, range.To, ct);
                 }
                 catch (MarketDataException ex)
                 {
@@ -97,7 +110,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             progress?.Report(new BacktestProgress("Lese Kursdaten …", null));
-            var candles = await _data.LoadSeriesAsync(config.Exchange, config.Symbol, range.From, range.To, ct: ct);
+            var candles = await _data.LoadSeriesAsync(dataExchange, config.Symbol, range.From, range.To, ct: ct);
 
             // Nothing to simulate - and a stored run without data has no period (seen live: "01.01.0001", which then
             // crashed the page when the chart tried to show it).
@@ -125,6 +138,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var stopwatch = Stopwatch.StartNew();
             var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct), ct);
             stopwatch.Stop();
+            result = result with { Info = result.Info with { DataExchange = dataExchange, DataSymbol = config.Symbol } };
 
             progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
             result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };
@@ -153,14 +167,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             var config = run.Config;
-            var candles = await _data.LoadSeriesAsync(config.Exchange, config.Symbol, run.From, run.To, ct: ct);
+            var (dataExchange, dataSymbol) = DataSourceOf(run, result);
+            var candles = await _data.LoadSeriesAsync(dataExchange, dataSymbol, run.From, run.To, ct: ct);
             if (candles.Count != result.Info.Candles)
             {
                 return result;
             }
 
             var funding = run.Settings.FundingMode == FundingMode.Historical
-                ? await _data.LoadFundingAsync(config.Exchange, config.Symbol, run.From, run.To, ct)
+                ? await _data.LoadFundingAsync(dataExchange, dataSymbol, run.From, run.To, ct)
                 : null;
             var completed = result with
             {
@@ -169,5 +184,10 @@ namespace CoinMonsterMaui.Net.Services.Bots
             await _store.UpdateRunResultAsync(run.Id, completed);
             return completed;
         }
+
+        /// <summary>Store key and symbol a run's candles were read from - runs from before D1 read the configuration's
+        /// exchange.</summary>
+        public static (string Exchange, string Symbol) DataSourceOf(StoredBacktestRun run, BacktestResult result)
+            => (result.Info.DataExchange ?? run.Config.Exchange, result.Info.DataSymbol ?? run.Config.Symbol);
     }
 }

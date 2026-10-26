@@ -68,6 +68,7 @@
 												  MarketError="@(_resolution?.Error ?? _priceError)"
 												  Period="_period"
 												  PeriodChanged="@(p => _period = p)"
+												  DataEnd="_dataEnd"
 												  EditorChanged="OnEditorChanged"
 												  ExchangeSelected="OnExchangeSelectedAsync"
 												  SymbolSelected="SelectPerpAsync"

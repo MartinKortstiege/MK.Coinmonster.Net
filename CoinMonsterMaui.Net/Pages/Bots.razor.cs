@@ -41,6 +41,10 @@ namespace CoinMonsterMaui.Net.Pages
         private string? _symbolsExchange;
         private int _marketLoadVersion;
         private BacktestPeriod _period = BacktestPeriod.Default;
+
+        /// <summary>End of the archive's data for the panel's pair (D1) - "now" for the backtest period; null without
+        /// archive.</summary>
+        private DateTime? _dataEnd;
         private BacktestSettings _assumptions = new();
         private bool _panelOpen = true;
         private bool _mobileShowPanel;
@@ -82,9 +86,9 @@ namespace CoinMonsterMaui.Net.Pages
             _candleMenu =
             [
                 new ChartContextMenuItem("Bot Startzeitpunkt festlegen", Icons.Material.Filled.FirstPage,
-                    candle => SetPeriodFromChartAsync(_period.WithStart(candle.OpenTime, DateTime.UtcNow))),
+                    candle => SetPeriodFromChartAsync(_period.WithStart(candle.OpenTime, _dataEnd ?? DateTime.UtcNow))),
                 new ChartContextMenuItem("Bot Endzeitpunkt festlegen", Icons.Material.Filled.LastPage,
-                    candle => SetPeriodFromChartAsync(_period.WithEnd(candle.CloseTime, DateTime.UtcNow)))
+                    candle => SetPeriodFromChartAsync(_period.WithEnd(candle.CloseTime, _dataEnd ?? DateTime.UtcNow)))
             ];
 
             try
@@ -205,12 +209,14 @@ namespace CoinMonsterMaui.Net.Pages
                 }
 
                 _editor.SetMarket(perp.Exchange, perp.Symbol, price is { } p ? new DcaEditorMarket(p, perp.Rules) : null);
+                _dataEnd = await TryGetDataEndAsync(perp.Exchange, perp.Symbol);
                 await LoadSymbolsAsync(perp.Exchange);
             }
             else
             {
                 var (exchange, baseAsset, quoteAsset) = TryParse(watchlistId);
                 _editor.SetMarket(exchange, baseAsset + quoteAsset, null);
+                _dataEnd = null;
                 await LoadSymbolsAsync(exchange);
             }
 
@@ -351,7 +357,8 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             var settings = BacktestAssumptions.ForRun(_assumptions, config);
-            var (from, to) = _period.Resolve(DateTime.UtcNow);
+            _dataEnd = await TryGetDataEndAsync(config.Exchange, config.Symbol);
+            var (from, to) = _period.Resolve(_dataEnd ?? DateTime.UtcNow);
             var linkedConfig = _loadedConfig?.ConfigHash == DcaConfigSchema.ComputeHash(config) ? _loadedConfig : null;
             var name = linkedConfig?.Name ?? $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
 
@@ -446,9 +453,12 @@ namespace CoinMonsterMaui.Net.Pages
             {
                 await ShowSymbolOfAsync(run.Config);
                 RedrawOverlay();
-                if (_chart != null)
+                if (_chart != null && !await _chart.RevealRangeAsync(run.From, run.To))
                 {
-                    await _chart.RevealRangeAsync(run.From, run.To);
+                    // Long runs (D1: up to 5 years) lie beyond the chart's history limit on short intervals, or have
+                    // more bars than the chart is wide - then only their end is shown.
+                    Snackbar.Add("Der Zeitraum passt bei diesem Intervall nicht ganz in den Chart - für lange Zeiträume ein gröberes Intervall wählen (z. B. 1D).",
+                        Severity.Info);
                 }
             }
             catch (Exception ex)
@@ -462,7 +472,7 @@ namespace CoinMonsterMaui.Net.Pages
         {
             if (_chart != null && !await _chart.RevealRangeAsync(cycle.StartedAt, cycle.ClosedAt))
             {
-                Snackbar.Add("Der Zyklus liegt zu weit zurück für dieses Intervall - ein gröberes Intervall wählen.", Severity.Info);
+                Snackbar.Add("Der Zyklus liegt zu weit zurück oder ist zu lang für dieses Intervall - ein gröberes Intervall wählen.", Severity.Info);
             }
         }
 
@@ -547,6 +557,21 @@ namespace CoinMonsterMaui.Net.Pages
         }
 
         // ================================================================== helpers
+
+        /// <summary>End of the archive's data, or null (no archive, or the archive is unreachable - the run then reports
+        /// that itself).</summary>
+        private async Task<DateTime?> TryGetDataEndAsync(string exchange, string symbol)
+        {
+            try
+            {
+                return await Backtests.GetDataEndAsync(exchange, symbol);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Bots] data end of {exchange} {symbol} failed: {ex.Message}");
+                return null;
+            }
+        }
 
         private static string ChartId(PerpSymbolInfo symbol) => $"{symbol.Exchange}-{symbol.BaseAsset}-{symbol.QuoteAsset}";
 
