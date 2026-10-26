@@ -39,18 +39,19 @@ public sealed class BinanceArchiveSource : IPerpArchiveSource
         return BinanceArchiveFormat.ArchiveStart;
     }
 
-    public async Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, CancellationToken ct = default)
+    public async Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last, CancellationToken ct = default)
     {
         EnsureSupported(exchange);
-        var path = BinanceArchiveFormat.KlinePath(symbol, file);
+        var path = BinanceArchiveFormat.KlinePath(symbol, file, price);
         using var response = await SendAsync(() => new HttpRequestMessage(HttpMethod.Head, path), ct);
         return response.StatusCode != HttpStatusCode.NotFound;
     }
 
-    public async Task<IReadOnlyList<Candle>?> GetCandlesAsync(string exchange, string symbol, ArchiveFile file, CancellationToken ct = default)
+    public async Task<IReadOnlyList<Candle>?> GetCandlesAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last,
+        CancellationToken ct = default)
     {
         EnsureSupported(exchange);
-        var csv = await DownloadCsvAsync(BinanceArchiveFormat.KlinePath(symbol, file), ct);
+        var csv = await DownloadCsvAsync(BinanceArchiveFormat.KlinePath(symbol, file, price), ct);
         return csv == null ? null : Parse(() => BinanceArchiveFormat.ParseKlines(csv), symbol, file.Start);
     }
 

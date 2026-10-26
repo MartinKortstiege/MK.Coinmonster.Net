@@ -74,10 +74,11 @@ public static class BacktestAssumptions
     /// The assumptions as a run uses them: the account equity only matters for cross margin (isolated positions
     /// are backed by their own margin) and equal to the initial margin it is the default - in both cases it is
     /// dropped, so equivalent assumptions give the same <see cref="BacktestRunKey"/> and the stored run is found.
+    /// Every new run liquidates on the mark price (decided 2026-10-26, D3) - not a choice in the panel.
     /// </summary>
     public static BacktestSettings ForRun(BacktestSettings settings, DcaBotConfig config)
     {
-        var normalized = Normalize(settings);
+        var normalized = Normalize(settings) with { LiquidationTrigger = LiquidationTrigger.MarkPrice };
         return config.MarginMode == MarginMode.Isolated || normalized.AccountEquity == config.InitialMargin
             ? normalized with { AccountEquity = null }
             : normalized;

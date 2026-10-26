@@ -463,13 +463,15 @@ für jede 1m-Kerze c:
 - Markt-Orders und Closes füllen zum Pfadpreis mit nachteiliger Slippage als Taker.
 - Native Stops (SL, Markt-TP) lösen bei ihrem Preis aus und füllen dort mit Slippage als Taker; bei einem **Gap** zum ersten Preis nach dem Sprung (Ende des Gap-Segments).
 - Liquidation löst am geschätzten Liquidationspreis (§5.5) aus und schließt zum **Bankrottpreis**: Bei Isolated ist die ganze Positionsmarge verloren, bei Cross das ganze Kontoguthaben.
+- **Seit D3 (2026-10-26) am Mark-Preis** (`BacktestSettings.LiquidationTrigger = MarkPrice`, jeder neue Lauf; ältere Läufe ohne Feld = Last-Preis): Die 1m-Mark-Kerzen aus dem Binance-Archiv laufen zeitgleich mit dem Last-Pfad – drei Segmente je Kerze, gleiche Reihenfolge der Extreme wie die Kerze selbst (`IntrabarPath.HighFirst`), Kurssprünge zwischen Kerzen auch für den Mark-Preis allein. Je Segment wird der Anteil (0..1) bestimmt, an dem der Mark-Preis den aktuellen Liquidationspreis erreicht (`SimulatedVenue.MarkLiquidationFraction`), und mit den Auslösungen auf dem Last-Pfad nach Zeit verglichen: Liquidation vor jeder Auslösung am gleichen oder späteren Anteil (Gleichstand: Liquidation zuerst, wie bisher); nach jeder Füllung neu (der Liquidationspreis wandert). Ist Mark = Last, ergibt das bitgenau das Last-Preis-Ergebnis (Test). Stop Loss, TP und Limit-Orders bleiben am Last-Preis. Fehlt für eine Kerze der Mark-Preis, wird dort am Last-Preis geprüft (Hinweis mit Anzahl).
+- Im Mark-Modus wird die offene Position wie auf der Börse **zum Mark-Preis bewertet** (Equity, Drawdown, offene Position am Ende) und der minimale Liquidationsabstand vom Mark-Preis gemessen – sonst zeigte ein Last-Docht, der nicht liquidiert, einen Drawdown über 100 %.
 - Füllungen sind immer vollständig (dokumentierte Vereinfachung). Reduce-only-Orders werden auf die Position begrenzt und bei flacher Position storniert (wie bei Bybit).
 - Gleicher Preis: Liquidation vor SL vor TP-Stop vor Limit-Orders.
 
 **Ablaufdetails:**
 - Ein Kurssprung zwischen dem Close einer Kerze und dem Open der nächsten wird als eigenes Gap-Segment simuliert.
 - Die drei Pfadsegmente einer 1m-Kerze enden nach 20 s, 40 s und 60 s; das sind die Ereigniszeiten für Engine und Timer.
-- Funding wird zur Kerze abgerechnet, deren Open-Zeit den Termin erreicht, mit deren Open als Mark-Preis. Der Modus `Constant` rechnet um 00/08/16 UTC ab; ohne historische Daten wird ohne Funding simuliert, mit Hinweis.
+- Funding wird zur Kerze abgerechnet, deren Open-Zeit den Termin erreicht, mit deren Open als Mark-Preis (seit D3 mit dem Open der Mark-Kerze, wenn vorhanden). Der Modus `Constant` rechnet um 00/08/16 UTC ab; ohne historische Daten wird ohne Funding simuliert, mit Hinweis.
 - Hält der Bot an (Stopped, oder Error ohne Position), endet der Lauf vorzeitig.
 
 **Mehrdeutige Kerze:** In derselben Kerze gibt es Fills sowohl oberhalb als auch unterhalb des Opens. Solche Kerzen werden gezählt und ausgewiesen.
@@ -477,7 +479,7 @@ für jede 1m-Kerze c:
 **Reproduzierbarkeit:** `BacktestRun` speichert:
 - Config-JSON + Hash, `SchemaVersion`, `DcaEngine.Version`
 - Exchange/Symbol/Zeitraum
-- `DataFingerprint` (SHA-256 über Anzahl, Zeitstempel und OHLC aller Kerzen)
+- `DataFingerprint` (SHA-256 über Anzahl, Zeitstempel und OHLC aller Kerzen; Funding und – seit D3 – Mark-Kerzen nur, wenn sie benutzt werden)
 - `BacktestSettings` (Gebühren, Slippage, Funding-Modus, AccountEquity, Intrabar-Modell)
 - Kennzahlen (`BacktestMetrics`, §5.6 + Story DCA-4), Score + Scorer-Version
 - Details als gzip-JSON (Zyklen, Fills, Equity-Kurve)
@@ -656,6 +658,18 @@ Data/              BacktestDataStore (backtest.db, §7.1) · BotStore (bots.db: 
 | Chart | Ein Ergebnis wird auf den Kerzen gezeigt, mit denen gerechnet wurde: `PerpChartDataProvider.SetCandleSource(watchlistId, Binance-Perpetual)` liefert für das Symbol (z. B. `Bybit-BTC-USDT`) Binance-REST-Kerzen und -Ticks (gleich den Zip-Daten, D1-Stichprobe); `TradingChartPage.ReloadAsync()` lädt neu, ohne Symbolwechsel und ohne `SymbolChanged` – das Panel bleibt bei Bybit. Ein Streifen über dem Chart sagt „Chart: Kerzen von Binance BTCUSDT – wie im Backtest“. Zurück auf die gewählte Börse, sobald das Overlay wieder die Vorschau zeigt (Konfiguration geändert) oder das Paar wechselt. |
 | Bitget (Chart-Vorschau) | Beide Kerzen-Endpunkte lehnen Abfragen über 90 Tage ab (40017) – die 999-Kerzen-Fenster des Charts auf 4h/1D waren länger. `ExchangePerpMarketDataSource` teilt Bitget-Abfragen in ≤ 89 Tage, `history-candles`-Seiten ebenso; liegt ein Fenster hinter dem Horizont von `candles` (≤15m 30 Tage, 1h 50, 4h 180), wird der immer leere `candles`-Aufruf übersprungen. |
 | Live geprüft | Bybit BTCUSDT 3 Jahre: 1 576 800 Binance-Kerzen, Bybit-Gebühren (Taker 0,055 %) und -Regeln (keine Annahmen-Hinweise mehr), Chart zeigt Binance-Kerzen bei Symbol `Bybit-BTC-USDT` (4h-Abdeckung von Binance aktualisiert), nach einer Änderung der Marge wieder 401 Bybit-Kerzen. Bitget NEARUSDT → Binance NEARUSDT (Preisprüfung bestanden). Bitget PEPEUSDT → „gibt es auf Binance nur als 1000PEPEUSDT (anderer Preis-Faktor) – Backtest nicht möglich“, Knopf gesperrt. Alter Bitget-Lauf öffnet unverändert („Kurse und Regeln: Bitget“). Bitget-4h-Chart lädt jetzt 1 201 Kerzen zurück bis April. |
+
+**Nachtrag D3 (2026-10-26): Liquidation auf dem Mark-Preis** (Entscheidung §12.1a; Regeln in §7.2)
+
+| Thema | Umsetzung |
+|---|---|
+| Daten | Binance-Mark-Kerzen (`markPriceKlines`, 1m, Volumen 0) über denselben Archiv-Weg wie D1 (`ArchivePrice.Mark`), Speicherschlüssel `"Binance-Archiv-Mark"` – kein Schema-Wechsel nötig, eigene Coverage, eigene Zeile in „Daten verwalten“. Gleiche Zeitgrenzen wie die Kerzen. |
+| Unvollständige Monatsdateien | Beim Prüfen gefunden: Binance' Mark-Monatsdatei Juni 2026 enthält den 29. nicht (41 760 statt 43 200 Zeilen), die Tagesdatei schon. Fehlt in einer Monatsdatei nach ihrer ersten Kerze ein ganzer Tag, lädt der Store dessen Tagesdatei nach (`ArchivePlanner.MissingDays`, gilt auch für Last-Kerzen). SOLUSDT 3 Jahre: 1 442 → 2 fehlende Mark-Minuten (12.08.2024 10:02–10:03, auch in der Tagesdatei nicht vorhanden). |
+| Lauf | `BacktestAssumptions.ForRun` setzt `LiquidationTrigger = MarkPrice` für jeden neuen Lauf (keine Auswahl im Panel). `BacktestRunner.Run(…, markPrices)` und `HoldBenchmark.Run(…, markPrices)` (gleiche Regel); Funding zum Mark-Open. `RunKey`: Settings mit `liquidationTrigger` (alte Läufe ohne – `WhenWritingNull`), Fingerprint mit den Mark-Kerzen. |
+| Anzeige | Annahmen-Zeile „Liquidation am Mark-Preis“ (alte Läufe „… am Last-Preis“), ⓘ von „Min. Abstand Liquidation“ nennt den Mark-Preis, Vergleich mit Zeile „Liquidation geprüft“; Hinweis „Mark-Preis fehlte für n Kerzen – dort wurde die Liquidation am Last-Preis geprüft.“ |
+| Gemessen: Docht nur im Last-Preis | DOGEUSDT 07.06.2024 18:05 UTC: Last-Hoch 0,14951 (+7,5 %), Mark-Hoch 0,14211 (+2,2 %). Standard-Konfiguration als **Short 20x**, Start 07.06.2024 17:55, Ende 10.06.2024, Binance-Archiv, ohne Funding – gerechnet mit der Bots-Bibliothek (dasselbe `BinanceArchiveSource`/`BacktestRunner` wie die App; die App bietet keinen Last-Preis-Modus mehr): **Isolated** Last: liquidiert, −53,16 %, 3 Zyklen, Bot gestoppt – Mark: nicht liquidiert, +45,32 %, 6 Zyklen bis Datenende. **Cross** Last: +45,29 %, Drawdown 68,56 %, min. Abstand 0,77 % – Mark: +45,32 %, Drawdown 28,57 %, min. Abstand 5,81 %. Startet derselbe Bot 3 Minuten später oder früher, trifft ihn der Docht nicht mit voller Leiter – beide Modi gleich. |
+| Gemessen: ohne Docht | SOLUSDT 3 Jahre Long 10x: +806,52 % (Mark) gegenüber +806,48 % (Last, alter Lauf), gleicher Drawdown 50,55 %, min. Abstand 8,66 % gegenüber 8,05 %. Mark-Download 61 Dateien ~22 s, Simulation 9,8 s. Breite Crashs (12.04.2024 AVAX/LINK, 05.03.2024 DOGE, 10.10.2025) liquidieren 20x-Long in beiden Modi – dort fiel auch der Mark-Preis stark. |
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 

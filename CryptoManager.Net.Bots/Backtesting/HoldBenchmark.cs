@@ -23,14 +23,15 @@ public sealed record HoldBenchmark(
     BacktestMetrics Metrics,
     IReadOnlyList<EquityPoint> EquityCurve)
 {
-    /// <summary>Runs the benchmark over the same candles, funding, rules and assumptions as the bot's backtest.</summary>
+    /// <summary>Runs the benchmark over the same candles, funding, mark prices, rules and assumptions as the bot's
+    /// backtest - the same liquidation rule (D3: on the mark price) included.</summary>
     public static HoldBenchmark Run(DcaBotConfig config, CandleSeries candles, IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules,
-        BacktestSettings settings, CancellationToken ct = default)
+        BacktestSettings settings, CancellationToken ct = default, CandleSeries? markPrices = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         var effectiveRules = BacktestRunner.EffectiveRules(rules, settings);
         var result = BacktestRunner.Run(new HoldEngine(), new HoldState(config, effectiveRules), config.InitialMargin, candles, funding,
-            effectiveRules, settings, ct: ct);
+            effectiveRules, settings, ct: ct, markPrices: markPrices);
 
         var entry = result.Fills.FirstOrDefault(f => f.Kind == BacktestFillKind.Order);
         var liquidation = result.Fills.FirstOrDefault(f => f.Kind == BacktestFillKind.Liquidation);

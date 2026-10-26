@@ -129,6 +129,10 @@ namespace CoinMonsterMaui.Net.Data
         /// <see cref="LoadFundingAsync"/>; also how it appears in "Daten verwalten".</summary>
         public static string ArchiveKey(string exchange) => $"{exchange}-Archiv";
 
+        /// <summary>Store key of the archive's mark price candles ("Binance-Archiv-Mark", D3) - own coverage, never mixed
+        /// with the last price candles; "Daten verwalten" shows it as its own row.</summary>
+        public static string ArchiveMarkKey(string exchange) => $"{exchange}-Archiv-Mark";
+
         /// <summary>The exchange behind an <see cref="ArchiveKey"/> ("Binance-Archiv" → "Binance"), null for any other key.</summary>
         public static string? ArchiveExchangeOf(string storeKey)
             => storeKey.EndsWith("-Archiv", StringComparison.Ordinal) ? storeKey[..^"-Archiv".Length] : null;
@@ -150,10 +154,12 @@ namespace CoinMonsterMaui.Net.Data
         /// running month from daily files; the end is cut to <see cref="GetArchiveEndAsync"/>. Before the symbol's first
         /// file the range is marked as covered without data ("Daten erst ab …").
         /// </summary>
+        /// <param name="price">Last price candles under <see cref="ArchiveKey"/>, or mark price candles (D3) under
+        /// <see cref="ArchiveMarkKey"/> - same files layout, same time bounds.</param>
         /// <exception cref="MarketDataException">The symbol has no archive, or a file is damaged.</exception>
         public Task<DataRangeResult> EnsureArchiveRangeAsync(string exchange, string symbol, DateTime from, DateTime to,
-            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default)
-            => Task.Run(() => EnsureArchiveCandlesCoreAsync(exchange, symbol, from, to, progress, ct), ct);
+            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default, ArchivePrice price = ArchivePrice.Last)
+            => Task.Run(() => EnsureArchiveCandlesCoreAsync(exchange, symbol, from, to, price, progress, ct), ct);
 
         /// <summary>Funding for archive backtests: whole past months from the archive's monthly files, the rest (there
         /// are no daily funding files) from the exchange's REST history until the month's file appears.</summary>
@@ -435,18 +441,19 @@ namespace CoinMonsterMaui.Net.Data
                 return cached.End;
             }
 
-            var end = await ArchivePlanner.FindEndAsync(file => archive.ExistsAsync(exchange, symbol, file, ct), DateTime.UtcNow);
+            var end = await ArchivePlanner.FindEndAsync(file => archive.ExistsAsync(exchange, symbol, file, ct: ct), DateTime.UtcNow);
             _archiveEnds[key] = (DateTime.UtcNow, end);
             return end;
         }
 
-        private async Task<DataRangeResult> EnsureArchiveCandlesCoreAsync(string exchange, string symbol, DateTime from, DateTime to,
+        private async Task<DataRangeResult> EnsureArchiveCandlesCoreAsync(string exchange, string symbol, DateTime from, DateTime to, ArchivePrice price,
             IProgress<DataLoadProgress>? progress, CancellationToken ct)
         {
             var archive = RequireArchive(exchange);
             var end = await GetArchiveEndCoreAsync(exchange, symbol, ct)
                       ?? throw new MarketDataException($"Für {symbol} gibt es keine Dateien im {exchange}-Archiv – kein Backtest möglich.");
-            var key = ArchiveKey(exchange);
+            var key = price == ArchivePrice.Mark ? ArchiveMarkKey(exchange) : ArchiveKey(exchange);
+            var stage = price == ArchivePrice.Mark ? $"{exchange}-Mark-Preis" : $"{exchange}-Archiv";
             const long intervalSec = 60;
             var requested = AlignedRange(from, to < end ? to : end, DefaultInterval, clampToNow: false);
             if (!requested.IsEmpty)
@@ -461,10 +468,10 @@ namespace CoinMonsterMaui.Net.Data
                     if (missing.Count > 0 && missing[0].From == requested.From)
                     {
                         progress?.Report(new DataLoadProgress("Listing-Suche", 0, 1));
-                        var startKey = $"{exchange}|{symbol}";
+                        var startKey = $"{exchange}|{symbol}|{price}";
                         if (!_archiveStarts.TryGetValue(startKey, out var firstFile))
                         {
-                            firstFile = await ArchivePlanner.FindFirstAsync(file => archive.ExistsAsync(exchange, symbol, file, ct),
+                            firstFile = await ArchivePlanner.FindFirstAsync(file => archive.ExistsAsync(exchange, symbol, file, price, ct),
                                 archive.GetArchiveStart(exchange), end);
                             _archiveStarts[startKey] = firstFile;
                         }
@@ -479,11 +486,11 @@ namespace CoinMonsterMaui.Net.Data
                     }
 
                     var files = ArchivePlanner.PlanFiles(missing, ArchiveFile.Month(DateTime.UtcNow).Start).ToList();
-                    using var downloads = new ArchivePrefetch<IReadOnlyList<Candle>?>(file => archive.GetCandlesAsync(exchange, symbol, file, ct));
+                    using var downloads = new ArchivePrefetch<IReadOnlyList<Candle>?>(file => archive.GetCandlesAsync(exchange, symbol, file, price, ct));
                     for (var i = 0; i < files.Count; i++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        progress?.Report(new DataLoadProgress($"{exchange}-Archiv", i, files.Count));
+                        progress?.Report(new DataLoadProgress(stage, i, files.Count));
                         var file = files[i];
                         var candles = await downloads.TakeAsync(files, i);
                         if (candles == null)
@@ -501,9 +508,14 @@ namespace CoinMonsterMaui.Net.Data
                         }
 
                         await StoreCandlesAsync(key, symbol, intervalSec, file.Range, candles);
+                        if (file.Kind == ArchiveFileKind.Month)
+                        {
+                            // An incomplete monthly file: its missing days come from their daily files.
+                            files.InsertRange(i + 1, ArchivePlanner.MissingDays(file, candles, end).Where(day => !files.Contains(day)));
+                        }
                     }
 
-                    progress?.Report(new DataLoadProgress($"{exchange}-Archiv", files.Count, files.Count));
+                    progress?.Report(new DataLoadProgress(stage, files.Count, files.Count));
                 }
                 finally
                 {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using CoinMonsterMaui.Net.Data;
 using CryptoManager.Net.Bots.Backtesting;
+using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
 using CryptoManager.Net.Bots.Market;
 
@@ -165,6 +166,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
                 }
             }
 
+            // D3: liquidation on the mark price - its candles from the same archive files (mark price variant). Missing
+            // minutes fall back to the last price; the run reports them.
+            CandleSeries? markPrices = null;
+            if (settings.LiquidationTrigger == LiquidationTrigger.MarkPrice)
+            {
+                await _data.EnsureArchiveRangeAsync(source.Exchange, source.Symbol, range.From, range.To, dataProgress, ct, ArchivePrice.Mark);
+                markPrices = await _data.LoadSeriesAsync(BacktestDataStore.ArchiveMarkKey(source.Exchange), source.Symbol, range.From, range.To, ct: ct);
+            }
+
             progress?.Report(new BacktestProgress("Lese Kursdaten …", null));
             var candles = await _data.LoadSeriesAsync(dataExchange, source.Symbol, range.From, range.To, ct: ct);
 
@@ -177,12 +187,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
-                BacktestRunner.Fingerprint(candles, funding, settings), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
+                BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
             if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)
             {
                 if (storedResult.Benchmark == null)
                 {
-                    storedResult = storedResult with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };
+                    storedResult = storedResult with
+                    {
+                        Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct)
+                    };
                     await _store.UpdateRunResultAsync(stored.Id, storedResult);
                 }
 
@@ -192,12 +205,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var simulationProgress = progress == null ? null : new Progress<double>(f =>
                 progress.Report(new BacktestProgress($"Simuliere … {f:P0}", f)));
             var stopwatch = Stopwatch.StartNew();
-            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct), ct);
+            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct, markPrices), ct);
             stopwatch.Stop();
             result = result with { Info = result.Info with { DataExchange = dataExchange, DataSymbol = source.Symbol } };
 
             progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
-            result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };
+            result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct) };
 
             if (notices.Count > 0 || symbol.Assumptions.Count > 0)
             {
@@ -233,9 +246,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var funding = run.Settings.FundingMode == FundingMode.Historical
                 ? await _data.LoadFundingAsync(dataExchange, dataSymbol, run.From, run.To, ct)
                 : null;
+            var markPrices = run.Settings.LiquidationTrigger == LiquidationTrigger.MarkPrice && BacktestDataStore.ArchiveExchangeOf(dataExchange) is { } archive
+                ? await _data.LoadSeriesAsync(BacktestDataStore.ArchiveMarkKey(archive), dataSymbol, run.From, run.To, ct: ct)
+                : null;
             var completed = result with
             {
-                Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, result.Info.Rules, run.Settings, ct), ct)
+                Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, result.Info.Rules, run.Settings, ct, markPrices), ct)
             };
             await _store.UpdateRunResultAsync(run.Id, completed);
             return completed;

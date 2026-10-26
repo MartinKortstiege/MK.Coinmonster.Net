@@ -54,6 +54,12 @@ namespace CoinMonsterMaui.Net.Components.Bots
             return $"Kurse: {prices} · Regeln/Gebühren: {run.Config.Exchange}";
         }
 
+        /// <summary>"Liquidation am Mark-Preis" (D3, every new run) or "Liquidation am Last-Preis" (runs from before).</summary>
+        public static string LiquidationTrigger(CryptoManager.Net.Bots.Backtesting.BacktestSettings settings)
+            => settings.LiquidationTrigger == CryptoManager.Net.Bots.Backtesting.LiquidationTrigger.MarkPrice
+                ? "Liquidation am Mark-Preis"
+                : "Liquidation am Last-Preis";
+
         /// <summary>A price with as many decimals as the symbol's tick size has.</summary>
         public static string Price(decimal value, decimal tickSize) => value.ToString("N" + Decimals(tickSize), Culture);
 

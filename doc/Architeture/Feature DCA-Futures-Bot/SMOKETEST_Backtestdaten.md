@@ -78,3 +78,13 @@ eigene Zeilen „Binance-Archiv“ („Daten verwalten“ → löschen, um den D
 | 6 | Alten Bitget-Lauf (NEARUSDT, vor D2) öffnen | ✅ „Kurse und Regeln: Bitget“, kein Streifen, Chart auf Bitget |
 | 7 | Vergleich neuer Bybit-Lauf / alter Bitget-Lauf | ✅ Zeile „Kurse / Regeln“ mit beiden Angaben |
 | 8 | Bitget 4h-Chart in die Vergangenheit ziehen | ✅ 1 201 Kerzen ab 09.04.2026 (vorher scheiterte jedes Fenster > 90 Tage mit 40017) |
+
+## Nachtrag D3 (26.10.2026): Mark-Preis-Kerzen, live in der App
+
+| # | Schritt | Ergebnis |
+|---|---|---|
+| 1 | Binance SOLUSDT „3J“ (Last-Kerzen schon vorhanden) | ✅ „Lade Binance-Mark-Preis … 0/61“, 61 Dateien ~22 s, Simulation 9,8 s; Annahmen „Liquidation am Mark-Preis“; Hinweis „Mark-Preis fehlte für 1442 Kerzen“ |
+| 2 | Ursache der 1 442 Minuten | Binance' Monatsdatei `markPriceKlines` Juni 2026 enthält den 29.06. nicht, die Tagesdatei schon; 12.08.2024 10:02–10:03 fehlt auch in der Tagesdatei → Nachladen fehlender Tage eingebaut |
+| 3 | „Daten verwalten“: Zeile „Binance-Archiv-Mark SOLUSDT“ löschen, Lauf wiederholen | ✅ neu geladen, nur noch „Mark-Preis fehlte für 2 Kerzen“ |
+| 4 | Vergleich alter SOL-Lauf (Last) mit neuem (Mark) | ✅ Zeile „Liquidation geprüft: Liquidation am Mark-Preis / … am Last-Preis“; min. Abstand 8,66 % / 8,05 % |
+| 5 | Docht-Vergleich Last gegen Mark (DOGEUSDT Short 20x, Start 07.06.2024 17:55) | mit der Bots-Bibliothek gerechnet (Probe-Programm, gleiche Archivquelle): Isolated Last liquidiert −53,16 %, Mark +45,32 % (siehe ARCHITEKTUR §7.4 „Nachtrag D3“) |

@@ -1,4 +1,17 @@
+using System.Text.Json.Serialization;
+
 namespace CryptoManager.Net.Bots.Backtesting;
+
+/// <summary>The price a position's liquidation is checked against (D3).</summary>
+public enum LiquidationTrigger
+{
+    /// <summary>The traded (last) price of the candles - runs from before D3.</summary>
+    LastPrice,
+
+    /// <summary>The exchange's mark price candles, as exchanges liquidate: a wick of the last price alone does not
+    /// liquidate. Funding is then settled at the mark price as well.</summary>
+    MarkPrice
+}
 
 public enum FundingMode
 {
@@ -45,6 +58,11 @@ public sealed record BacktestSettings
     public decimal? AccountEquity { get; init; }
 
     public IntrabarModel IntrabarModel { get; init; } = IntrabarModel.TradingView;
+
+    /// <summary>Null = <see cref="Backtesting.LiquidationTrigger.LastPrice"/>. Left out of the JSON when null, so the
+    /// <see cref="BacktestRunKey"/> of every run from before D3 stays the same (the config schema writes nulls).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LiquidationTrigger? LiquidationTrigger { get; init; }
 
     /// <summary>Bucket size of the condensed equity curve (close/min/max per bucket).</summary>
     public TimeSpan EquitySampling { get; init; } = TimeSpan.FromHours(1);

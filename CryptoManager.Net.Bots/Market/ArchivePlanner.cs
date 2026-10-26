@@ -1,3 +1,5 @@
+using CryptoManager.Net.Bots.Core;
+
 namespace CryptoManager.Net.Bots.Market;
 
 /// <summary>
@@ -39,6 +41,23 @@ public static class ArchivePlanner
         }
 
         return files;
+    }
+
+    /// <summary>
+    /// Days of a month file without a single candle, from its first candle's day up to the month's end (or
+    /// <paramref name="end"/>) - to be fetched as daily files. Seen live: Binance's monthly mark price file of June 2026
+    /// lacks the 29th, the daily file has it. Days before the first candle are the listing, not a hole.
+    /// </summary>
+    public static IReadOnlyList<ArchiveFile> MissingDays(ArchiveFile month, IReadOnlyList<Candle> candles, DateTime end)
+    {
+        if (candles.Count == 0)
+        {
+            return [];
+        }
+
+        var present = candles.Select(c => ArchiveFile.Day(c.OpenTime).Start).ToHashSet();
+        var to = month.End < end ? month.End : end;
+        return DaysOf(new TimeRange(ArchiveFile.Day(candles[0].OpenTime).Start, to)).Where(day => !present.Contains(day.Start)).ToList();
     }
 
     /// <summary>The month files touching <paramref name="range"/>.</summary>

@@ -17,12 +17,15 @@ namespace CryptoManager.Net.Bots.Backtesting;
 public static class BacktestRunner
 {
     /// <summary>Backtest of a DCA configuration - fee overrides of the settings applied to the symbol rules.</summary>
+    /// <param name="markPrices">Mark price candles of the same interval (D3) - used when
+    /// <see cref="BacktestSettings.LiquidationTrigger"/> is <see cref="LiquidationTrigger.MarkPrice"/>.</param>
     public static BacktestResult Run(DcaBotConfig config, CandleSeries candles, IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules,
-        BacktestSettings settings, IMarketContextProvider? marketContext = null, IProgress<double>? progress = null, CancellationToken ct = default)
+        BacktestSettings settings, IMarketContextProvider? marketContext = null, IProgress<double>? progress = null, CancellationToken ct = default,
+        CandleSeries? markPrices = null)
     {
         var effectiveRules = EffectiveRules(rules, settings);
         var result = Run(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin, candles, funding,
-            effectiveRules, settings, marketContext, progress, ct);
+            effectiveRules, settings, marketContext, progress, ct, markPrices);
         return result with { Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion } };
     }
 
@@ -35,18 +38,23 @@ public static class BacktestRunner
     };
 
     /// <summary>The data fingerprint a run over these inputs reports in <see cref="BacktestRunInfo.DataFingerprint"/> -
-    /// so a caller can look for a stored identical run BEFORE simulating. Funding only counts when it is actually used
-    /// (historical mode with data; without data the run falls back to no funding).</summary>
-    public static string Fingerprint(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, BacktestSettings settings)
-        => DataFingerprint.Compute(candles, settings.FundingMode == FundingMode.Historical && funding is { Count: > 0 } ? funding : null);
+    /// so a caller can look for a stored identical run BEFORE simulating. Funding and mark prices only count when they
+    /// are actually used (historical mode with data; mark price liquidation with candles) - otherwise the run falls back
+    /// and the fingerprint stays the one of a run without them.</summary>
+    public static string Fingerprint(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, BacktestSettings settings, CandleSeries? markPrices = null)
+        => DataFingerprint.Compute(candles, settings.FundingMode == FundingMode.Historical && funding is { Count: > 0 } ? funding : null,
+            UsesMarkPrices(settings, markPrices) ? markPrices : null);
+
+    internal static bool UsesMarkPrices(BacktestSettings settings, CandleSeries? markPrices)
+        => settings.LiquidationTrigger == LiquidationTrigger.MarkPrice && markPrices is { Count: > 0 };
 
     /// <summary>Generic over the engine - DCA is the only implementation so far.</summary>
     /// <param name="capital">The bot's own capital (initial margin) - base of equity, ROI and drawdown.</param>
     public static BacktestResult Run<TState>(IBotEngine<TState> engine, TState initialState, decimal capital, CandleSeries candles,
         IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules, BacktestSettings settings, IMarketContextProvider? marketContext = null,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, CancellationToken ct = default, CandleSeries? markPrices = null)
         => new BacktestSimulation<TState>(engine, initialState, capital, rules, settings)
-            .Run(candles, funding, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
+            .Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
 }
 
 internal sealed class BacktestSimulation<TState>
@@ -85,6 +93,14 @@ internal sealed class BacktestSimulation<TState>
     private DateTime _nextConstantFunding;
     private DateTime _start;
 
+    /// <summary>Mark price candles when the liquidation is checked on them (D3), else null.</summary>
+    private CandleSeries? _marks;
+    private int _markIndex;
+    private int _candlesWithoutMark;
+
+    /// <summary>The price the position was last valued at (<see cref="Track"/>) - the open position at the end too.</summary>
+    private decimal _valuationPrice;
+
     public BacktestSimulation(IBotEngine<TState> engine, TState initialState, decimal capital, SymbolTradingRules rules, BacktestSettings settings)
     {
         _engine = engine;
@@ -98,10 +114,11 @@ internal sealed class BacktestSimulation<TState>
 
     private bool Finished => _status == BotStatus.Stopped || (_status == BotStatus.Error && _venue.Position == 0);
 
-    public BacktestResult Run(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, IMarketContextProvider marketContext,
+    public BacktestResult Run(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, CandleSeries? markPrices, IMarketContextProvider marketContext,
         IProgress<double>? progress, CancellationToken ct)
     {
         PrepareFunding(candles, funding);
+        PrepareMarkPrices(candles, markPrices);
         if (candles.Gaps.Count > 0)
         {
             _notices.Add(string.Create(German,
@@ -109,7 +126,7 @@ internal sealed class BacktestSimulation<TState>
         }
 
         var info = new BacktestRunInfo(_engine.Version,
-            BacktestRunner.Fingerprint(candles, funding, _settings),
+            BacktestRunner.Fingerprint(candles, funding, _settings, markPrices),
             candles.FirstOpenTime ?? default, candles.Count > 0 ? candles.LastOpenTime!.Value + candles.Interval : default,
             candles.Count, _settings, _rules);
 
@@ -124,9 +141,10 @@ internal sealed class BacktestSimulation<TState>
         var third = interval / 3;
         var open0 = candles.Open(0);
         Dispatch(new BotStarted(_start, open0), open0);
-        Track(_start, open0);
+        Track(_start, MarkCandleAt(candles.OpenTimeUnix(0)) is >= 0 and var firstMark ? _marks!.Open(firstMark) : open0);
 
         var previousClose = open0;
+        decimal? previousMarkClose = null;
         var processed = 0;
         var end = _start;
         for (var i = 0; i < candles.Count && !Finished; i++)
@@ -139,22 +157,38 @@ internal sealed class BacktestSimulation<TState>
 
             var openTime = candles.OpenTime(i);
             var open = candles.Open(i);
+            var high = candles.High(i);
+            var low = candles.Low(i);
             var close = candles.Close(i);
+            var mark = MarkCandleAt(candles.OpenTimeUnix(i));
+            if (_marks != null && mark < 0)
+            {
+                _candlesWithoutMark++;
+            }
+
             _venue.BeginCandle(open);
             _positionDuringCandle = _venue.Position != 0;
 
-            if (i > 0 && open != previousClose)
+            // A jump between two candles - of the last price, or (D3) of the mark price alone.
+            var markGap = mark >= 0 && previousMarkClose is { } markClose ? (markClose, _marks!.Open(mark)) : ((decimal, decimal)?)null;
+            if (i > 0 && (open != previousClose || markGap is { } g && g.Item1 != g.Item2))
             {
-                RunSegment(previousClose, open, openTime, gap: true);
+                RunSegment(previousClose, open, openTime, gap: true, markGap);
             }
 
-            ApplyDueFunding(openTime, open);
+            ApplyDueFunding(openTime, mark >= 0 ? _marks!.Open(mark) : open);
 
-            var path = IntrabarPath.Create(open, candles.High(i), candles.Low(i), close, _settings.IntrabarModel, _venue.PositionSign);
+            // The mark price path follows the candle's own order of the extremes, so both move up and down together.
+            var highFirst = IntrabarPath.HighFirst(open, high, low, _settings.IntrabarModel, _venue.PositionSign);
+            var path = IntrabarPath.Ordered(open, high, low, close, highFirst);
+            var markPath = mark >= 0
+                ? IntrabarPath.Ordered(_marks!.Open(mark), _marks.High(mark), _marks.Low(mark), _marks.Close(mark), highFirst)
+                : (IntrabarPath?)null;
             var closeTime = openTime + interval;
-            RunSegment(open, path.First, openTime + third, gap: false);
-            RunSegment(path.First, path.Second, openTime + third + third, gap: false);
-            RunSegment(path.Second, close, closeTime, gap: false);
+            RunSegment(open, path.First, openTime + third, gap: false, markPath is { } m1 ? (m1.Open, m1.First) : null);
+            RunSegment(path.First, path.Second, openTime + third + third, gap: false, markPath is { } m2 ? (m2.First, m2.Second) : null);
+            RunSegment(path.Second, close, closeTime, gap: false, markPath is { } m3 ? (m3.Second, m3.Close) : null);
+            previousMarkClose = markPath?.Close;
 
             if (_venue.CandleWasAmbiguous)
             {
@@ -173,7 +207,8 @@ internal sealed class BacktestSimulation<TState>
         }
 
         progress?.Report(1);
-        return BuildResult(info, candles, processed, end, previousClose);
+        // The last valuation is the last close - or its mark price when the liquidation is checked on it (D3).
+        return BuildResult(info, candles, processed, end, _valuationPrice);
     }
 
     private int AmbiguousCandles { get; set; }
@@ -227,12 +262,31 @@ internal sealed class BacktestSimulation<TState>
 
     /// <summary>Walks one straight price move: executes every trigger reached, in path order (new orders become
     /// reachable from the fill price on), then reports the segment end to the engine.</summary>
-    private void RunSegment(decimal from, decimal to, DateTime time, bool gap)
+    /// <param name="mark">The mark price's straight move in the same time (D3), or null. The liquidation is then checked
+    /// on it instead of on the last price: both moves run in parallel, the liquidation happens at the fraction of the
+    /// segment where the mark price reaches it - before every last-price trigger at the same or a later fraction (ties:
+    /// liquidation first, as on the last price). Mark = last gives exactly the last-price result.</param>
+    private void RunSegment(decimal from, decimal to, DateTime time, bool gap, (decimal From, decimal To)? mark = null)
     {
         var current = from;
         var triggers = 0;
-        while (_venue.TryFindTrigger(current, to, out var trigger))
+        while (true)
         {
+            var found = _venue.TryFindTrigger(current, to, out var trigger, includeLiquidation: mark == null);
+            if (mark is { } m && _venue.MarkLiquidationFraction(m.From, m.To, Fraction(from, to, current)) is { } at
+                && (!found || at <= Fraction(from, to, trigger.Price)))
+            {
+                // The last price at that moment - exactly the liquidation price when both prices move alike.
+                var price = m.From == from && m.To == to ? _venue.LiquidationPrice!.Value : from + (to - from) * at;
+                trigger = new VenueTrigger(VenueTriggerKind.Liquidation, price, null);
+                found = true;
+            }
+
+            if (!found)
+            {
+                break;
+            }
+
             if (++triggers > MaxCascade)
             {
                 throw new InvalidOperationException($"Backtest aborted: more than {MaxCascade} triggers in one price segment at {time:o}.");
@@ -246,15 +300,22 @@ internal sealed class BacktestSimulation<TState>
                 Dispatch(evt, current);
             }
 
-            Track(time, current);
+            Track(time, mark is { } mm ? mm.From + (mm.To - mm.From) * Fraction(from, to, current) : current);
         }
 
         Dispatch(new PriceObserved(time, to), to);
-        Track(time, to);
+        Track(time, mark?.To ?? to);
     }
 
+    /// <summary>Position of <paramref name="price"/> on the move from <paramref name="from"/> to <paramref name="to"/>, 0..1.</summary>
+    private static decimal Fraction(decimal from, decimal to, decimal price) => from == to ? 0m : (price - from) / (to - from);
+
+    /// <param name="price">The price the open position is valued at - the mark price when the liquidation is checked
+    /// on it (D3: like the exchanges' position view, so a last-price wick that doesn't liquidate doesn't push the
+    /// equity below the bankruptcy level either), else the last price. The liquidation distance is measured from it.</param>
     private void Track(DateTime time, decimal price)
     {
+        _valuationPrice = price;
         _equity.Add(time, _capital + _venue.RealizedGross - _venue.Fees + _venue.Funding + _venue.Unrealized(price));
         if (_venue.Position == 0)
         {
@@ -275,6 +336,46 @@ internal sealed class BacktestSimulation<TState>
                 _minLiquidationDistancePct = distance;
             }
         }
+    }
+
+    // ================================================================================== mark prices (D3)
+
+    private void PrepareMarkPrices(CandleSeries candles, CandleSeries? markPrices)
+    {
+        if (_settings.LiquidationTrigger != LiquidationTrigger.MarkPrice)
+        {
+            return;
+        }
+
+        if (markPrices is not { Count: > 0 })
+        {
+            _notices.Add("Mark-Preis-Kerzen nicht verfügbar – die Liquidation wurde am Last-Preis geprüft.");
+            return;
+        }
+
+        if (markPrices.Interval != candles.Interval)
+        {
+            throw new ArgumentException($"Mark price candles of {markPrices.Interval} for {candles.Interval} candles.", nameof(markPrices));
+        }
+
+        _marks = markPrices;
+    }
+
+    /// <summary>Index of the mark candle opening at <paramref name="openTime"/> (Unix seconds), −1 when there is none -
+    /// candles are visited in order, so the search only moves forward.</summary>
+    private int MarkCandleAt(long openTime)
+    {
+        if (_marks == null)
+        {
+            return -1;
+        }
+
+        while (_markIndex < _marks.Count && _marks.OpenTimeUnix(_markIndex) < openTime)
+        {
+            _markIndex++;
+        }
+
+        return _markIndex < _marks.Count && _marks.OpenTimeUnix(_markIndex) == openTime ? _markIndex : -1;
     }
 
     // ================================================================================== funding
@@ -398,6 +499,12 @@ internal sealed class BacktestSimulation<TState>
             OpenPositionAveragePrice = _venue.EntryPrice,
             OpenPositionUnrealized = unrealized
         };
+
+        if (_candlesWithoutMark > 0)
+        {
+            _notices.Add(string.Create(German,
+                $"Mark-Preis fehlte für {_candlesWithoutMark} Kerzen – dort wurde die Liquidation am Last-Preis geprüft."));
+        }
 
         if (metrics.AmbiguousCandles > 0)
         {

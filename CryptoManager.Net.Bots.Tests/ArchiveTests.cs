@@ -1,3 +1,4 @@
+using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Market;
 
 namespace CryptoManager.Net.Bots.Tests;
@@ -42,6 +43,20 @@ public class ArchivePlannerTests
         var files = ArchivePlanner.PlanFiles([new TimeRange(D(2026, 10, 24, 12), D(2026, 10, 25, 1))], D(2026, 10, 1));
 
         Assert.That(files, Is.EqualTo(new[] { Day(2026, 10, 24), Day(2026, 10, 25) }));
+    }
+
+    [Test]
+    public void MissingDays_OfAnIncompleteMonthFile_AreFetchedAsDays_ButNotTheDaysBeforeTheListing()
+    {
+        // June 2026 mark prices (seen live): every day but the 29th; a symbol listed on the 10th.
+        static List<Candle> Days(params int[] days) => days.Select(d => new Candle(D(2026, 6, d, 12), 1m, 1m, 1m, 1m, 0m)).ToList();
+        var june = M(2026, 6);
+
+        Assert.That(ArchivePlanner.MissingDays(june, Days(Enumerable.Range(1, 30).Where(d => d != 29).ToArray()), D(2026, 10, 26)),
+            Is.EqualTo(new[] { Day(2026, 6, 29) }));
+        Assert.That(ArchivePlanner.MissingDays(june, Days(Enumerable.Range(10, 21).ToArray()), D(2026, 10, 26)), Is.Empty, "listed on the 10th");
+        Assert.That(ArchivePlanner.MissingDays(june, Days(1, 2), D(2026, 6, 4)), Is.EqualTo(new[] { Day(2026, 6, 3) }), "only up to the archive's end");
+        Assert.That(ArchivePlanner.MissingDays(june, [], D(2026, 10, 26)), Is.Empty);
     }
 
     [Test]
@@ -105,6 +120,8 @@ public class BinanceArchiveFormatTests
 
         Assert.That(BinanceArchiveFormat.KlinePath("BTCUSDT", month), Is.EqualTo("data/futures/um/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2026-09.zip"));
         Assert.That(BinanceArchiveFormat.KlinePath("BTCUSDT", day), Is.EqualTo("data/futures/um/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2026-10-24.zip"));
+        Assert.That(BinanceArchiveFormat.KlinePath("BTCUSDT", day, ArchivePrice.Mark),
+            Is.EqualTo("data/futures/um/daily/markPriceKlines/BTCUSDT/1m/BTCUSDT-1m-2026-10-24.zip"));
         Assert.That(BinanceArchiveFormat.FundingPath("NEARUSDT", month.Start.AddDays(3)),
             Is.EqualTo("data/futures/um/monthly/fundingRate/NEARUSDT/NEARUSDT-fundingRate-2026-09.zip"));
     }

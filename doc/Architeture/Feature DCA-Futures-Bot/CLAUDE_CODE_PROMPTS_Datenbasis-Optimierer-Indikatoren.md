@@ -226,6 +226,8 @@ Lauf von vor D2 öffnet sich wie bisher.
 
 ## Prompt D3 — Liquidation auf dem Mark-Preis
 
+Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.2 und §7.4 „Nachtrag D3“ und SMOKETEST_Backtestdaten.md.
+
 ```
 Kontext: Repository CryptoManager.Net, D1 und D2 sind umgesetzt. Entschieden am
 26.10.2026: Im Backtest wird auf dem Mark-Preis liquidiert. Lies ARCHITEKTUR §5.5 und

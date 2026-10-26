@@ -8,6 +8,13 @@ public enum ArchiveFileKind
     Day
 }
 
+/// <summary>Which candles of the archive: the traded (last) price, or the mark price exchanges liquidate on (D3).</summary>
+public enum ArchivePrice
+{
+    Last,
+    Mark
+}
+
 /// <summary>The period one archive file covers: a whole UTC month or a whole UTC day.</summary>
 public readonly record struct ArchiveFile(ArchiveFileKind Kind, DateTime Start)
 {
@@ -36,11 +43,13 @@ public interface IPerpArchiveSource
     DateTime GetArchiveStart(string exchange);
 
     /// <summary>Whether the 1m candle file exists (a cheap HEAD request).</summary>
-    Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, CancellationToken ct = default);
+    Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last, CancellationToken ct = default);
 
-    /// <summary>The 1m candles of one file, ascending; null when the file is not (yet) published.</summary>
+    /// <summary>The 1m candles of one file, ascending; null when the file is not (yet) published. Mark price
+    /// candles have no volume (0).</summary>
     /// <exception cref="MarketDataException">The file is damaged (checksum) or the archive is unreachable.</exception>
-    Task<IReadOnlyList<Candle>?> GetCandlesAsync(string exchange, string symbol, ArchiveFile file, CancellationToken ct = default);
+    Task<IReadOnlyList<Candle>?> GetCandlesAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last,
+        CancellationToken ct = default);
 
     /// <summary>Funding settlements of one UTC month, ascending; null when the month's file is not (yet) published.</summary>
     Task<IReadOnlyList<FundingPoint>?> GetFundingAsync(string exchange, string symbol, DateTime month, CancellationToken ct = default);

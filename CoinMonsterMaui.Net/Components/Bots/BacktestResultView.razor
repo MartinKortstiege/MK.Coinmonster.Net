@@ -207,7 +207,7 @@
 			yield return new Tile("Zeit im Markt", $"{BotFormat.Percent(M.TimeInMarketPct)} %");
 			yield return new Tile("Max. gebundene Marge", $"{BotFormat.Money(M.MaxBoundMargin)} USDT");
 			yield return new Tile("Min. Abstand Liquidation", M.MinLiquidationDistancePct is { } distance ? $"{BotFormat.Percent(distance)} %" : "–",
-				M.Liquidated ? "result-loss" : "", "Wie nahe der Kurs dem geschätzten Liquidationspreis kam.");
+				M.Liquidated ? "result-loss" : "", $"Wie nahe der {LiquidationPriceName} dem geschätzten Liquidationspreis kam.");
 			yield return new Tile("Gebühren", $"{BotFormat.Money(M.Fees)} USDT");
 			yield return new Tile("Funding", $"{BotFormat.SignedMoney(M.Funding)} USDT", "", "Negativ = bezahlt.");
 			yield return new Tile("Profit-Faktor", M.ProfitFactor is { } factor ? factor.ToString("0.##", BotFormat.Culture) : "–", "",
@@ -256,7 +256,7 @@
 				? $" · Kontokapital {(s.AccountEquity is { } e ? $"{BotFormat.Money(e)} USDT" : "= anfängliche Marge")}"
 				: string.Empty;
 			var intrabar = s.IntrabarModel == IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
-			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · {BotFormat.LiquidationTrigger(s)} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
 		}
 	}
 
@@ -289,8 +289,11 @@
 		yield return hold.LiquidatedAt is { } liquidatedAt
 			? new Tile("Liquidiert", $"Ja · {BotFormat.TimeUtc(liquidatedAt)}", "result-loss", "Die gehaltene Position wurde liquidiert, der Verlust ist realisiert.")
 			: new Tile("Liquidiert", h.MinLiquidationDistancePct is { } distance ? $"Nein · min. Abstand {BotFormat.Percent(distance)} %" : "Nein", "",
-				"Wie nahe der Kurs dem geschätzten Liquidationspreis der gehaltenen Position kam.");
+				$"Wie nahe der {LiquidationPriceName} dem geschätzten Liquidationspreis der gehaltenen Position kam.");
 	}
+
+	/// <summary>D3: new runs measure the liquidation distance on the mark price, older ones on the last price.</summary>
+	private string LiquidationPriceName => Run.Settings.LiquidationTrigger == LiquidationTrigger.MarkPrice ? "Mark-Preis" : "Kurs";
 
 	private string BenchmarkEntry(HoldBenchmark hold) => hold.EntryTime is { } entry
 		? $"Einstieg {BotFormat.TimeUtc(entry)} · {BotFormat.Quantity(hold.Quantity)} zu {BotFormat.Price(hold.EntryPrice, Result.Info.Rules.TickSize)}" +

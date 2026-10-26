@@ -491,6 +491,11 @@ perpetual candles via `PerpChartDataProvider`.
    files, 6 downloads in parallel, SHA-256 checked; stored under the key `"Binance-Archiv"` (never mixed with the
    chart's REST candles); the period ends with the newest daily file (`GetArchiveEndAsync`). Funding: monthly zip
    files, the running month via REST. `BacktestRunInfo.DataExchange/DataSymbol` record where a run's data came from.
+   **D3:** every new run liquidates on the mark price (`BacktestSettings.LiquidationTrigger = MarkPrice`, set by
+   `BacktestAssumptions.ForRun`): Binance mark price candles via `EnsureArchiveRangeAsync(…, ArchivePrice.Mark)` under
+   `"Binance-Archiv-Mark"`, passed as `markPrices` to `BacktestRunner.Run`/`HoldBenchmark.Run`; the runner walks the
+   mark path in parallel to the last path (same order of extremes) and liquidates at the fraction of the segment where
+   the mark price reaches the liquidation price; positions are then valued at the mark price, funding settled at it.
 3. `LoadSeriesAsync` → immutable `CandleSeries`.
 4. `BacktestRunKey` = SHA-256 over engine version, config hash, data fingerprint, assumptions and effective rules.
    An identical stored run is returned "aus Speicher" instead of recomputed.

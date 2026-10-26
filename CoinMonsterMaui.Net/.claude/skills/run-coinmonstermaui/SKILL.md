@@ -137,7 +137,7 @@ dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
 ```
 
-245 and 36 tests pass (2026-10-26, after D2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+252 and 36 tests pass (2026-10-26, after D3). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -203,7 +203,10 @@ order calculator).
   "Kerzen: Binance BTCUSDT (Archiv) bis <yesterday>" or why not (e.g. Bitget PEPEUSDT → only 1000PEPEUSDT on Binance,
   "Backtest" disabled). After a run of a non-Binance pair the chart shows Binance candles (strip "Chart: Kerzen von
   Binance … – wie im Backtest" above it) while the chart symbol stays e.g. `Bybit-BTC-USDT`; `state` and the
-  `Coverage` rows of backtest.db (exchange "Binance" vs. "Bybit") tell which candles are loaded. Every
+  `Coverage` rows of backtest.db (exchange "Binance" vs. "Bybit") tell which candles are loaded. Since D3 a run also
+  loads the mark price files ("Lade Binance-Mark-Preis … n/61", stored as "Binance-Archiv-Mark"); the result notice
+  "Mark-Preis fehlte für n Kerzen" names minutes Binance's files don't have. The app has no last-price mode any more -
+  to compare last vs. mark, run `BacktestRunner` from a scratch console app on the same archive data. Every
   request to data.binance.vision waits ~0.7 s for its first byte; a fresh 3-year symbol takes ~40 s (6 files in
   parallel), a repeat comes "aus Speicher". Archive rows are stored as exchange "Binance-Archiv" in backtest.db.
 - **Is the UI blocked during a run?** Don't judge by a slow `eval` - measure in the page: a `PerformanceObserver`

@@ -203,7 +203,9 @@ public sealed class SimulatedVenue
     /// inclusive): moving down - buy limits, a long's stop loss and liquidation, a short's market TP; moving up - the
     /// mirror image. Ties: liquidation before stop loss before take profit before limit orders.
     /// </summary>
-    public bool TryFindTrigger(decimal from, decimal to, out VenueTrigger trigger)
+    /// <param name="includeLiquidation">False when the liquidation is checked against the mark price instead
+    /// (<see cref="MarkLiquidationFraction"/>, D3).</param>
+    public bool TryFindTrigger(decimal from, decimal to, out VenueTrigger trigger, bool includeLiquidation = true)
     {
         trigger = default;
         if (from == to)
@@ -235,7 +237,7 @@ public sealed class SimulatedVenue
         if (Position != 0)
         {
             var isLong = Position > 0;
-            if (LiquidationPrice is { } liquidation && isLong == down)
+            if (includeLiquidation && LiquidationPrice is { } liquidation && isLong == down)
             {
                 Consider(VenueTriggerKind.Liquidation, liquidation, null, ref trigger);
             }
@@ -260,6 +262,31 @@ public sealed class SimulatedVenue
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// Where on a straight move of the MARK price from <paramref name="markFrom"/> to <paramref name="markTo"/> - as
+    /// a fraction 0..1 of the segment, not before <paramref name="fromFraction"/> - the open position's liquidation
+    /// price is reached; null when it isn't (or flat). D3: exchanges liquidate on the mark price.
+    /// </summary>
+    public decimal? MarkLiquidationFraction(decimal markFrom, decimal markTo, decimal fromFraction)
+    {
+        if (LiquidationPrice is not { } liquidation)
+        {
+            return null;
+        }
+
+        var isLong = Position > 0;
+        var markNow = markFrom + (markTo - markFrom) * fromFraction;
+        if (isLong ? markNow <= liquidation : markNow >= liquidation)
+        {
+            return fromFraction;
+        }
+
+        // Not reached yet at fromFraction, so a reaching segment moves towards it and markTo != markFrom.
+        return (isLong ? markTo <= liquidation : markTo >= liquidation)
+            ? (liquidation - markFrom) / (markTo - markFrom)
+            : null;
     }
 
     /// <param name="gap">The segment is a price jump (previous close → open): stops fill at <paramref name="segmentEnd"/>.</param>
