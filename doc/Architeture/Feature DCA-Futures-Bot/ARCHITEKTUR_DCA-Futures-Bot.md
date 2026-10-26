@@ -814,6 +814,10 @@ IMarketRegimeAdvisor (KI, anbieterneutral)
    Rhythmus: höchstens alle 15–60 min je Symbol, nie im Order-Hot-Path
 ```
 
+Konkretisiert (25.10.2026, nur Planung): [PLAN_Bot-Optimierer.md](PLAN_Bot-Optimierer.md),
+[RECHERCHE_TradingView-Indikatordaten.md](RECHERCHE_TradingView-Indikatordaten.md),
+[RECHERCHE_Historische-Kursdaten.md](RECHERCHE_Historische-Kursdaten.md).
+
 ### 9.3 Voraussetzungen, die vor Stufe 3 erledigt sein müssen
 
 1. **Spezifikation der Volumen-Strategie:** Welche Signale definieren Phasen, Einstiegs-Freigaben und Sperren? Im Repo gibt es dazu nur das Wellenanker-Handbuch und die TradingView-Anbindung (Wellenanker, Anker Indikator, Liquidation Levels).
@@ -824,7 +828,7 @@ IMarketRegimeAdvisor (KI, anbieterneutral)
    - Server: keine Datumsbereichs-Abfrage, `InputOverrides` nicht exponiert, TV-Kerzen nicht gemappt.
    - Dazu eine Repaint-Prüfung: historische Werte gegen später erneut geladene vergleichen.
 3. **Look-ahead-Quellen ausschließen** oder um die Bestätigungsverzögerung verschieben. Beispiele: `SwingAnchoredVwap` (Pivot erst nachträglich bestätigt), Divergenzlinien.
-4. **`CryptoManager.Net.Indicators` von `CryptoManager.Net.Charts` entkoppeln** (`ChartCandle` in eine neutrale Assembly verschieben, Type-Forward). Dann können Server bzw. CLI Features ohne Razor-Bibliothek berechnen.
+4. **`CryptoManager.Net.Indicators` von `CryptoManager.Net.Charts` entkoppeln** (`ChartCandle` in eine neutrale Assembly verschieben, Type-Forward). Dann können Server bzw. CLI Features ohne Razor-Bibliothek berechnen. *Entschieden 26.10.2026, Umsetzung in Prompt I1.*
 5. **Spot-Symbol vs. Perpetual:** TradingView-Daten basieren heute auf Spot (`BINANCE:BTCUSDT`) mit Binance-Fallback. Für Futures-Features `.P`-Symbole bzw. die Börse des Bots verwenden.
 
 **Bewusst nicht in Stufe 1/2:**
@@ -861,8 +865,26 @@ Es entstehen nur die oben genannten Schnittstellen.
 |---|---|
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
+| **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
 
-Die Umsetzungs-Prompts stehen in `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md`.
+Abhängigkeiten in Stufe 3 (Teil):
+
+```
+D0 ─► D1 ─► D2 ─► D3 ─► O1 ─► O2 ─► O3 ─► O4 ─┐
+       │                                      ├─► I4
+       └──────────► I1 ─► I2 ─► I3 ───────────┘
+                          (I4 braucht I2; I3 nur bei Bedarf)
+```
+
+- **D3 vor O1:** Die Mark-Preis-Liquidation (entschieden 26.10.) ändert, welche Kandidaten der Optimierer als
+  „liquidiert“ aussortiert. Käme sie später, passten frühere Optimierungsergebnisse nicht mehr zu neuen.
+- **I1 braucht nur D1.** Sind Einstiegsbedingungen wichtiger als die Optimierung, geht auch: D0 → D1 → D2 → I1 → I2 →
+  I3 → O1 → O2 → O3 → O4 → I4. I4 kommt immer zuletzt.
+- **Unabhängig von Stufe 2:** Server wird nicht berührt; Engine-Änderungen aus I2/I3 übernimmt Stufe 2 automatisch (E1).
+  Die Prompts lassen sich vor, nach oder zwischen P9–P15 umsetzen.
+
+Die Umsetzungs-Prompts stehen in `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md` (Stufe 1 und 2) und
+`CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md` (Stufe 3, Teil).
 
 ## 12. Entscheidungen
 
@@ -874,7 +896,20 @@ Die Umsetzungs-Prompts stehen in `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md`.
 | Standardwerte | Marge 100 USDT, Hebel 10, Cross, Basisorder 25 % der Marge, Pump/Dump 15 min / 3 % / 30 min Cooldown, Basis-Limit nach 120 s neu bepreisen (höchstens 3-mal, dann Markt), nach Stop Loss den Bot stoppen. |
 | MMR-Fallback | 1.0 %, wenn die Börse keine Maintenance-Margin-Rate liefert. |
 | Mengenrundung | Immer abrunden auf den Mengen-Schritt; der nicht genutzte Margenrest wird angezeigt. |
-| Börsen in Stufe 1 | Alle Börsen, die CryptoClients.Net mit USDT-Perpetuals anbietet, nicht nur Bybit (§7.1). |
+| Börsen in Stufe 1 | Alle Börsen, die CryptoClients.Net mit USDT-Perpetuals anbietet, nicht nur Bybit (§7.1). Für Backtest-Kerzen ersetzt durch die Entscheidung vom 26.10.2026 (§12.1a). |
+
+### 12.1a Entschieden (2026-10-26, nach D0)
+
+| Thema | Entscheidung |
+|---|---|
+| Kerzen für Backtest und Optimierer | Immer Binance (USDⓈ-M-Perpetual), nur aus den Zip-Dateien von data.binance.vision – für jede gewählte Börse. Keine REST-Kerzen im Backtest, keine Gegenprobe mit Kursen anderer Börsen. Der Zeitraum endet mit der letzten veröffentlichten Tagesdatei; Symbole ohne Binance-Perpetual sind nicht backtestbar. |
+| Regeln und Gebühren | Von der gewählten Börse (Tick, Mengenschritt, Mindestmengen, Max-Hebel, Wartungsmarge, Gebühren). |
+| Funding | Binance; vergangene Monate aus den Zip-Dateien, der laufende Monat über REST (es gibt keine Funding-Tagesdateien). |
+| Chart beim Ergebnis | Zeigt die Binance-Kerzen, mit denen gerechnet wurde; Symbol und Panel bleiben bei der gewählten Börse. Die Vorschau zeigt die gewählte Börse. |
+| Liquidation im Backtest | Auf dem Mark-Preis (Binance-Mark-Kerzen aus den Zip-Dateien). |
+| Indikatoren | `CryptoManager.Net.Indicators` wird von `CryptoManager.Net.Charts` getrennt (§9.3 Punkt 4) und über ein Brückenprojekt vom Bot genutzt; keine zweite Implementierung. |
+
+Umsetzung: `CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md` (D1–D3, I1).
 
 ### 12.2 Noch offen
 

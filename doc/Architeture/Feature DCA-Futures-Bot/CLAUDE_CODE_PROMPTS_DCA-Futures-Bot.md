@@ -10,6 +10,8 @@
 - Stufe 1: **P0 → P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8** (P3 kann parallel zu P2 laufen).
 - Stufe 2: **P9 → P10 → P11 → P12 → P13 → P14 → P15**. Stufe 2 setzt die Abnahme von Stufe 1 (P8) voraus.
 - Für Ausbaustufe 3 gibt es bewusst **keine** Prompts. Ihre Vorkehrungen sind in P1–P4 und P9–P11 enthalten (Architektur §9).
+  Nachtrag 25.10.2026: Binance-Datenbasis, Optimierer und eigene Indikatoren haben eigene Prompts in
+  `CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md` (D0–D3, O1–O4, I1–I4), unabhängig von Stufe 2.
 
 **Regeln für jede Session:**
 - Nach jedem Prompt bauen, alle Tests ausführen, committen. Ein Prompt = ein (oder wenige) Commit(s).
