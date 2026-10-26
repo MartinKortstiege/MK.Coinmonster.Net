@@ -867,6 +867,12 @@ Konkretisiert (25.10.2026, nur Planung): [PLAN_Bot-Optimierer.md](PLAN_Bot-Optim
 [RECHERCHE_TradingView-Indikatordaten.md](RECHERCHE_TradingView-Indikatordaten.md),
 [RECHERCHE_Historische-Kursdaten.md](RECHERCHE_Historische-Kursdaten.md).
 
+**Nachtrag O2 (26.10.2026):** Der Kern ist umgesetzt, rein in `CryptoManager.Net.Bots/Optimization`
+(PLAN_Bot-Optimierer.md §3–§5 und §8). Abweichungen von der Skizze oben:
+- `OptimizationRunner` übernimmt die Rolle des `BacktestBatchRunner`.
+- Der Cache-Schlüssel ist der vollständige `BacktestRunKey`, also auch mit den effektiven Regeln.
+- Ein Job rechnet auf genau einem Datenfenster. Mehrere Fenster (Walk-Forward, versetzte Starts) kommen mit O4.
+
 ### 9.3 Voraussetzungen, die vor Stufe 3 erledigt sein müssen
 
 1. **Spezifikation der Volumen-Strategie:** Welche Signale definieren Phasen, Einstiegs-Freigaben und Sperren? Im Repo gibt es dazu nur das Wellenanker-Handbuch und die TradingView-Anbindung (Wellenanker, Anker Indikator, Liquidation Levels).

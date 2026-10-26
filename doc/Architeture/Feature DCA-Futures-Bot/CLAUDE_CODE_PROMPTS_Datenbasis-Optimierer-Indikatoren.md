@@ -297,6 +297,8 @@ Lauf-Schlüssel, gleiche Ergebnisse).
 
 ## Prompt O2 — Optimierer-Kern
 
+Umgesetzt 26.10.2026 (nicht committet); Ergebnis in PLAN_Bot-Optimierer.md §3–§5, §7 (Laufzeit) und §8.
+
 ```
 Kontext: Repository CryptoManager.Net, O1 ist umgesetzt. Lies PLAN_Bot-Optimierer.md §3–§6
 und §8 (Bots-Bibliothek).
