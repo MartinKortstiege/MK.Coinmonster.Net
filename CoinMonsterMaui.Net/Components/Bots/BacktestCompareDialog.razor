@@ -81,6 +81,7 @@
 	private IEnumerable<(string Label, Func<StoredBacktestRun, string> Value)> Rows =>
 	[
 		("Score", r => r.Score.ToString("0.##", BotFormat.Culture)),
+		("Kurse / Regeln", r => _results != null && _results.TryGetValue(r.Id, out var result) ? BotFormat.DataSource(r, result) : "–"),
 		("Netto-Gewinn", r => $"{BotFormat.SignedPercent(r.Metrics.NetProfitPct)} · {BotFormat.SignedMoney(r.Metrics.NetProfit)} USDT"),
 		("Annualisiert", r => r.Metrics.AnnualizedPct is { } a ? BotFormat.SignedPercent(a) : "–"),
 		("Max. Drawdown", r => $"{BotFormat.Percent(r.Metrics.MaxDrawdownPct)} %"),

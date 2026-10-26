@@ -178,6 +178,8 @@ Akzeptanzkriterien:
 
 Nachtrag (nach der Abnahme von Stufe 1): Jedes Ergebnis vergleicht den Bot mit „alles zum Start kaufen bzw. verkaufen und halten“ – eine Order über die gesamte anfängliche Marge mit Hebel und Margin-Modus des Bots: Netto-Gewinn, maximaler Drawdown, Liquidation ja/nein, Equity-Kurve daneben.
 
+Nachtrag D1/D2 (26.10.2026, ARCHITEKTUR §12.1a): Backtests rechnen immer mit 1m-Kerzen und Funding aus dem Binance-Archiv (Zip-Dateien, bis 5 Jahre), Handelsregeln und Gebühren kommen von der gewählten Börse. Ergebnis und Vergleich nennen beides („Kurse: Binance BTCUSDT (Archiv) · Regeln/Gebühren: Bybit“). Ohne Binance-Gegenstück mit gleicher Preis-Einheit ist kein Backtest möglich; die Fußzeile sagt warum.
+
 ### DCA-5 — Bot-Konfigurationspanel (Bitsgap-Stil)
 **Als** Benutzer **möchte ich** einen DCA-Futures-Bot in einem Seitenpanel neben dem Chart so konfigurieren wie bei Bitsgap, **damit** ich schnell und ohne Rechenfehler eine plausible Konfiguration erhalte.
 

@@ -175,8 +175,8 @@
 		</div>
 	</div>
 
-	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" DataEnd="DataEnd" Status="Status"
-					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running)"
+	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" DataSource="DataSource" DataSourceError="@DataSourceError" Status="Status"
+					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running && DataSourceError == null)"
 					CanSave="@(Editor.Market != null && !Running)" SavedName="@SavedName"
 					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested"
 					AssumptionsCustom="@(Assumptions != DefaultAssumptions)">

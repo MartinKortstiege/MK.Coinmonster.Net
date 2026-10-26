@@ -563,6 +563,13 @@ public partial class TradingChartPage : IAsyncDisposable
         return ChangeSymbolAsync(symbol, notifyHost: false);
     });
 
+    /// <summary>
+    /// Host → chart: the data provider now answers differently for the shown symbol (the DCA-bot page shows a
+    /// backtest's Binance candles for a Bybit pair, D2) - reloads like an interval switch; symbol, interval and
+    /// <see cref="SymbolChanged"/> stay untouched.
+    /// </summary>
+    public Task ReloadAsync() => InvokeAsync(() => _initialSymbolChosen ? ReloadDataAsync() : Task.CompletedTask);
+
     private string? _pendingHostSymbol;
     private bool _initialSymbolChosen;
 

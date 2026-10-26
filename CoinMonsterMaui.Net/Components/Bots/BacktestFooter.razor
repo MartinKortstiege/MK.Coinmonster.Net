@@ -32,9 +32,13 @@
 			else
 			{
 				<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
-				@if (DataEnd is { } dataEnd)
+				@if (DataSourceError != null)
 				{
-					<div class="dca-muted">Kerzen: Binance-Archiv bis @BotFormat.Date(dataEnd.AddDays(-1))</div>
+					<div class="dca-loss">@DataSourceError</div>
+				}
+				else if (DataSource is { } source)
+				{
+					<div class="dca-muted">Kerzen: @source.Exchange @source.Symbol (Archiv) bis @BotFormat.Date(source.End.AddDays(-1)) <InfoTip Text="@DcaInfoTexts.BacktestDataSource" /></div>
 				}
 				<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
 					<span class="@StatusClass">@StatusText</span>
@@ -74,10 +78,14 @@
 	[Parameter]
 	public EventCallback<BacktestPeriod> PeriodChanged { get; set; }
 
-	/// <summary>Exclusive end of the archive's data (end of its newest daily file), null without archive - the calendar
-	/// and "last N days" end there.</summary>
+	/// <summary>The archive a backtest reads (D2: Binance) - the calendar and "last N days" end with its newest daily
+	/// file; null while loading.</summary>
 	[Parameter]
-	public DateTime? DataEnd { get; set; }
+	public BacktestDataSource? DataSource { get; set; }
+
+	/// <summary>German reason why the pair can't be backtested.</summary>
+	[Parameter]
+	public string? DataSourceError { get; set; }
 
 	[Parameter]
 	public PanelStatus Status { get; set; }
@@ -120,7 +128,7 @@
 	private DateRange? _range;
 
 	/// <summary>Newest day the calendar offers (UTC).</summary>
-	private DateTime LastDay => DataEnd is { } end ? end.AddDays(-1).Date : DateTime.UtcNow.Date;
+	private DateTime LastDay => DataSource is { } source ? source.End.AddDays(-1).Date : DateTime.UtcNow.Date;
 
 	private string StatusText => Status switch
 	{

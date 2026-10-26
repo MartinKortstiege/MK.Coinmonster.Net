@@ -129,6 +129,13 @@ namespace CoinMonsterMaui.Net.Data
         /// <see cref="LoadFundingAsync"/>; also how it appears in "Daten verwalten".</summary>
         public static string ArchiveKey(string exchange) => $"{exchange}-Archiv";
 
+        /// <summary>The exchange behind an <see cref="ArchiveKey"/> ("Binance-Archiv" → "Binance"), null for any other key.</summary>
+        public static string? ArchiveExchangeOf(string storeKey)
+            => storeKey.EndsWith("-Archiv", StringComparison.Ordinal) ? storeKey[..^"-Archiv".Length] : null;
+
+        /// <summary>The exchange whose archive supplies ALL backtest candles (D2: Binance), null without archive.</summary>
+        public string? ArchiveExchange => _archive?.SupportedExchanges.FirstOrDefault();
+
         /// <summary>Whether backtest candles of this exchange can come from its zip archive.</summary>
         public bool HasArchive(string exchange)
             => _archive != null && _archive.SupportedExchanges.Contains(exchange, StringComparer.OrdinalIgnoreCase);

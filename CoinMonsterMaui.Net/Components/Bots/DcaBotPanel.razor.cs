@@ -55,9 +55,14 @@ namespace CoinMonsterMaui.Net.Components.Bots
         [Parameter]
         public EventCallback<BacktestPeriod> PeriodChanged { get; set; }
 
-        /// <summary>Exclusive end of the backtest data (archive's newest daily file), null without archive.</summary>
+        /// <summary>Where a backtest of the pair reads its candles (D2: Binance's archive), null while loading or when
+        /// there is none.</summary>
         [Parameter]
-        public DateTime? DataEnd { get; set; }
+        public BacktestDataSource? DataSource { get; set; }
+
+        /// <summary>German reason why the pair can't be backtested (no Binance counterpart, …) - disables "Backtest".</summary>
+        [Parameter]
+        public string? DataSourceError { get; set; }
 
         /// <summary>After every editor change - deliberately a plain Action, not an EventCallback: the host only
         /// redraws the chart overlay and must not re-render the whole chart page on every keystroke.</summary>

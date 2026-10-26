@@ -170,6 +170,8 @@ alle Tests grün.
 
 ## Prompt D2 — Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse
 
+Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag D2“ und SMOKETEST_Backtestdaten.md.
+
 ```
 Kontext: Repository CryptoManager.Net, D1 ist umgesetzt. Lies die Tabelle
 „Entscheidungen und Vorgaben“ im Kopf dieser Prompt-Datei, RECHERCHE_Historische-

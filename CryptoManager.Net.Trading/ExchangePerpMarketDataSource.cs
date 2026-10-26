@@ -57,6 +57,11 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
     /// <summary>Limit of Bitget's "history-candles" endpoint (it rejects more).</summary>
     private const int BitgetHistoryPageSize = 200;
 
+    /// <summary>Both Bitget kline endpoints reject a request spanning more than 90 days ("startTime and endTime interval
+    /// cannot be greater than 90 days", error 40017, probed 2026-10-25) - hit by the bot chart's 4h/1D history, whose
+    /// windows of 999 bars span months.</summary>
+    private static readonly TimeSpan BitgetMaxSpan = TimeSpan.FromDays(89);
+
     /// <summary>Safety stop for paging funding history back (Bitget: 100 settlements a page ≈ 33 days at 8 h, so a
     /// year back needs ~12 pages).</summary>
     private const int MaxFundingPages = 20;
@@ -146,7 +151,25 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
             throw new MarketDataException($"Kerzen-Intervall {interval} wird nicht unterstützt.");
         }
 
+        var bitget = string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase);
+        if (bitget && to - from > BitgetMaxSpan)
+        {
+            var parts = new List<Candle>();
+            for (var start = from; start < to; start += BitgetMaxSpan)
+            {
+                parts.AddRange(await GetKlinesAsync(exchange, symbol, interval, start, start + BitgetMaxSpan < to ? start + BitgetMaxSpan : to, ct));
+            }
+
+            return parts;
+        }
+
         var shared = await FindSharedSymbolAsync(exchange, symbol, ct);
+        if (bitget && BitgetCandlesHorizon(interval) is { } horizon && to <= DateTime.UtcNow - horizon)
+        {
+            // Beyond what "candles" keeps it always answers empty - one request saved per window.
+            return await GetBitgetHistoryAsync(shared.Name, interval, from, to, ct);
+        }
+
         var request = new GetKlinesRequest(shared.SharedSymbol, sharedInterval, from, to, GetKlinePageSize(exchange), exchangeParameters: Parameters(exchange));
         var result = await KlineClient(exchange).GetKlinesAsync(request, null, ct);
         if (!result.Success)
@@ -163,13 +186,21 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
             .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
             .ToList();
 
-        if (string.Equals(exchange, "Bitget", StringComparison.OrdinalIgnoreCase) && (candles.Count == 0 || candles[0].OpenTime > from))
+        if (bitget && (candles.Count == 0 || candles[0].OpenTime > from))
         {
             candles.InsertRange(0, await GetBitgetHistoryAsync(shared.Name, interval, from, candles.Count == 0 ? to : candles[0].OpenTime, ct));
         }
 
         return candles;
     }
+
+    /// <summary>How far back Bitget's "candles" endpoint reaches, a little below what was measured 2026-10-25 (1m-15m
+    /// ~30-45 days, 1h ~52-59 days, 4h ~180-240 days); null = not measured, always ask it.</summary>
+    private static TimeSpan? BitgetCandlesHorizon(TimeSpan interval)
+        => interval <= TimeSpan.FromMinutes(15) ? TimeSpan.FromDays(30)
+            : interval <= TimeSpan.FromHours(1) ? TimeSpan.FromDays(50)
+            : interval <= TimeSpan.FromHours(4) ? TimeSpan.FromDays(180)
+            : null;
 
     /// <summary>
     /// The part of [<paramref name="from"/>, <paramref name="to"/>) Bitget's "candles" endpoint left out, from its
@@ -181,7 +212,7 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
     private async Task<List<Candle>> GetBitgetHistoryAsync(string symbol, TimeSpan interval, DateTime from, DateTime to, CancellationToken ct)
     {
         var bitgetInterval = (BitgetFuturesKlineInterval)(int)interval.TotalSeconds;
-        var page = interval * BitgetHistoryPageSize;
+        var page = interval * BitgetHistoryPageSize < BitgetMaxSpan ? interval * BitgetHistoryPageSize : BitgetMaxSpan;
         var candles = new List<Candle>();
         for (var start = from; start < to; start += page)
         {

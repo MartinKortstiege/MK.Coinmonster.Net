@@ -256,7 +256,7 @@
 				? $" · Kontokapital {(s.AccountEquity is { } e ? $"{BotFormat.Money(e)} USDT" : "= anfängliche Marge")}"
 				: string.Empty;
 			var intrabar = s.IntrabarModel == IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
-			return $"Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
 		}
 	}
 

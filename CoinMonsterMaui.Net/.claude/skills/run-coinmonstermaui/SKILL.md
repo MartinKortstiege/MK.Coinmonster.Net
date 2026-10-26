@@ -137,7 +137,7 @@ dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
 ```
 
-239 and 36 tests pass (2026-10-26, after D1). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+245 and 36 tests pass (2026-10-26, after D2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -199,7 +199,11 @@ order calculator).
 - **Panel exchange select** ("Exchange", entries "Binance Futures", …) opens reliably only with a mousedown on its
   slot plus a click: `eval "(() => { const c = [...document.querySelectorAll('.dca-panel .mud-input-control')].find(x => x.querySelector('label')?.innerText.trim() === 'Exchange'); c.querySelector('.mud-input-slot, input, .mud-select-input')?.dispatchEvent(new MouseEvent('mousedown', {bubbles:true})); c.querySelector('.mud-input')?.click(); return 'opened'; })()"`,
   then pick from `.mud-popover-open .mud-list-item`. The bot page itself restores the chart's last pair (often Bitget).
-- **Binance backtests read the zip archive** (D1): the footer shows "Kerzen: Binance-Archiv bis <yesterday>". Every
+- **Every backtest reads Binance's zip archive** (D1/D2), whatever exchange the panel shows: the footer says
+  "Kerzen: Binance BTCUSDT (Archiv) bis <yesterday>" or why not (e.g. Bitget PEPEUSDT → only 1000PEPEUSDT on Binance,
+  "Backtest" disabled). After a run of a non-Binance pair the chart shows Binance candles (strip "Chart: Kerzen von
+  Binance … – wie im Backtest" above it) while the chart symbol stays e.g. `Bybit-BTC-USDT`; `state` and the
+  `Coverage` rows of backtest.db (exchange "Binance" vs. "Bybit") tell which candles are loaded. Every
   request to data.binance.vision waits ~0.7 s for its first byte; a fresh 3-year symbol takes ~40 s (6 files in
   parallel), a repeat comes "aus Speicher". Archive rows are stored as exchange "Binance-Archiv" in backtest.db.
 - **Is the UI blocked during a run?** Don't judge by a slow `eval` - measure in the page: a `PerformanceObserver`

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using CoinMonsterMaui.Net.Data;
 using CryptoManager.Net.Bots.Backtesting;
@@ -14,22 +15,37 @@ namespace CoinMonsterMaui.Net.Services.Bots
     /// is returned instead of simulating again.</param>
     public sealed record BacktestRunOutcome(StoredBacktestRun Run, BacktestResult Result, bool FromStore);
 
+    /// <summary>Where a backtest of a pair reads its candles and funding: the archive's exchange and perpetual, and the
+    /// exclusive end of its published data.</summary>
+    public sealed record BacktestDataSource(string Exchange, string Symbol, DateTime End);
+
     /// <summary>
     /// Runs a backtest end to end (story DCA-4 AK 5-7, ARCHITEKTUR §7.4): make the perpetual 1m data (and funding)
     /// available, look for a stored identical run, otherwise simulate on a background thread, store the result.
     /// One run at a time; cancellable at every step - the data store keeps only complete download windows.
     /// </summary>
+    /// <remarks>Candles and funding ALWAYS come from Binance's zip archive, trading rules and fees from the
+    /// configuration's exchange (decided 2026-10-26, ARCHITEKTUR §12.1a) - a Bybit configuration is tested on Binance
+    /// prices with Bybit's tick size, quantity step, leverage, maintenance margin and fees.</remarks>
     public sealed class BacktestService
     {
+        /// <summary>Hourly candles compared for the price unit check - a day, so the two exchanges surely share one.</summary>
+        private static readonly TimeSpan UnitCheckWindow = TimeSpan.FromHours(24);
+
         private readonly BacktestDataStore _data;
         private readonly BotStore _store;
+        private readonly IPerpMarketDataSource _source;
         private readonly IBacktestScorer _scorer = DefaultBacktestScorer.Instance;
+
+        /// <summary>"Bybit|BTCUSDT" → its checked archive counterpart ("BTCUSDT"); only successes are kept.</summary>
+        private readonly ConcurrentDictionary<string, string> _archiveSymbols = new(StringComparer.OrdinalIgnoreCase);
         private int _running;
 
-        public BacktestService(BacktestDataStore data, BotStore store)
+        public BacktestService(BacktestDataStore data, BotStore store, IPerpMarketDataSource source)
         {
             _data = data;
             _store = store;
+            _source = source;
         }
 
         public bool IsRunning => Volatile.Read(ref _running) == 1;
@@ -37,10 +53,54 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <summary>A run was stored (not raised for runs found in the store).</summary>
         public event Action<StoredBacktestRun>? RunCompleted;
 
-        /// <summary>Exclusive end of the data a backtest of this pair can use: the end of the archive's newest daily file
-        /// (D1, ARCHITEKTUR §12.1a), or null for exchanges without archive (their REST data reaches up to now).</summary>
-        public async Task<DateTime?> GetDataEndAsync(string exchange, string symbol, CancellationToken ct = default)
-            => _data.HasArchive(exchange) ? await _data.GetArchiveEndAsync(exchange, symbol, ct) : null;
+        /// <summary>
+        /// The archive perpetual a backtest of this pair runs on (D2) and how far its data reaches. For another exchange
+        /// than the archive's: the counterpart with the same base/quote, checked once per app run against the price of
+        /// the newest common hour (prefix contracts like 1000PEPE, or the same ticker for another coin, are refused).
+        /// </summary>
+        /// <exception cref="MarketDataException">No usable counterpart, no archive files, or an exchange is unreachable
+        /// (German message).</exception>
+        public async Task<BacktestDataSource> GetDataSourceAsync(string exchange, string symbol, CancellationToken ct = default)
+        {
+            var archiveExchange = _data.ArchiveExchange ?? throw new MarketDataException("Kein Kursarchiv eingerichtet – kein Backtest möglich.");
+            var archiveSymbol = string.Equals(exchange, archiveExchange, StringComparison.OrdinalIgnoreCase)
+                ? symbol
+                : await GetArchiveSymbolAsync(exchange, symbol, archiveExchange, ct);
+            var end = await _data.GetArchiveEndAsync(archiveExchange, archiveSymbol, ct)
+                      ?? throw new MarketDataException($"Für {archiveSymbol} gibt es keine Dateien im {archiveExchange}-Archiv – kein Backtest möglich.");
+            return new BacktestDataSource(archiveExchange, archiveSymbol, end);
+        }
+
+        private async Task<string> GetArchiveSymbolAsync(string exchange, string symbol, string archiveExchange, CancellationToken ct)
+        {
+            var key = $"{exchange}|{symbol}";
+            if (_archiveSymbols.TryGetValue(key, out var known))
+            {
+                return known;
+            }
+
+            var info = await _data.GetSymbolInfoAsync(exchange, symbol, ct);
+            var archiveSymbols = await _data.GetSymbolsAsync(archiveExchange, ct);
+            var counterpart = BacktestDataSourceMapping.FindCounterpart(info, archiveSymbols)
+                              ?? throw new MarketDataException(BacktestDataSourceMapping.NoCounterpartMessage(info, archiveExchange,
+                                  BacktestDataSourceMapping.FindPrefixedVariant(info, archiveSymbols)));
+
+            // Price unit check on REST hours of both - only a plausibility check, the backtest data itself is the archive's.
+            var hour = TimeSpan.FromHours(1);
+            var to = CoverageCalculator.Floor(DateTime.UtcNow, hour);
+            var candidate = await _source.GetKlinesAsync(exchange, symbol, hour, to - UnitCheckWindow, to, ct);
+            var reference = await _source.GetKlinesAsync(archiveExchange, counterpart.Symbol, hour, to - UnitCheckWindow, to, ct);
+            var comparison = BacktestDataSourceMapping.Compare(candidate, reference)
+                             ?? throw new MarketDataException($"Preis-Einheit von {symbol} gegenüber {archiveExchange} {counterpart.Symbol} konnte nicht geprüft " +
+                                                              "werden (keine gemeinsame Stunde) – Backtest nicht möglich.");
+            if (!BacktestDataSourceMapping.IsSameUnit(comparison))
+            {
+                throw new MarketDataException(BacktestDataSourceMapping.UnitMismatchMessage(info, counterpart, comparison));
+            }
+
+            _archiveSymbols[key] = counterpart.Symbol;
+            return counterpart.Symbol;
+        }
 
         /// <param name="configId">The saved configuration this run belongs to, if any.</param>
         /// <param name="name">Display name of the run (the configuration's name or "BTCUSDT Long").</param>
@@ -68,18 +128,16 @@ namespace CoinMonsterMaui.Net.Services.Bots
         private async Task<BacktestRunOutcome> RunCoreAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
             string name, IProgress<BacktestProgress>? progress, CancellationToken ct)
         {
+            // Rules and fees of the configuration's exchange, candles and funding of the archive (D2).
             progress?.Report(new BacktestProgress("Lade Handelsregeln …", null));
             var symbol = await _data.GetSymbolInfoAsync(config.Exchange, config.Symbol, ct);
+            var source = await GetDataSourceAsync(config.Exchange, config.Symbol, ct);
 
             var dataProgress = progress == null ? null : new Progress<DataLoadProgress>(p =>
                 progress.Report(new BacktestProgress($"Lade {p.Stage} … {p.Done}/{p.Total}", p.Total > 0 ? (double)p.Done / p.Total : null)));
 
-            // Binance: candles and funding only from the zip archive, under its own store key (decided 2026-10-26).
-            var archive = _data.HasArchive(config.Exchange);
-            var dataExchange = archive ? BacktestDataStore.ArchiveKey(config.Exchange) : config.Exchange;
-            var range = archive
-                ? await _data.EnsureArchiveRangeAsync(config.Exchange, config.Symbol, from, to, dataProgress, ct)
-                : await _data.EnsureRangeAsync(config.Exchange, config.Symbol, from, to, dataProgress, ct);
+            var dataExchange = BacktestDataStore.ArchiveKey(source.Exchange);
+            var range = await _data.EnsureArchiveRangeAsync(source.Exchange, source.Symbol, from, to, dataProgress, ct);
 
             IReadOnlyList<FundingPoint>? funding = null;
             var notices = new List<string>();
@@ -92,15 +150,13 @@ namespace CoinMonsterMaui.Net.Services.Bots
             {
                 try
                 {
-                    var fundingRange = archive
-                        ? await _data.EnsureArchiveFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct)
-                        : await _data.EnsureFundingRangeAsync(config.Exchange, config.Symbol, range.From, range.To, dataProgress, ct);
+                    var fundingRange = await _data.EnsureArchiveFundingRangeAsync(source.Exchange, source.Symbol, range.From, range.To, dataProgress, ct);
                     if (fundingRange.Notice != null)
                     {
                         notices.Add(fundingRange.Notice);
                     }
 
-                    funding = await _data.LoadFundingAsync(dataExchange, config.Symbol, range.From, range.To, ct);
+                    funding = await _data.LoadFundingAsync(dataExchange, source.Symbol, range.From, range.To, ct);
                 }
                 catch (MarketDataException ex)
                 {
@@ -110,14 +166,14 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             progress?.Report(new BacktestProgress("Lese Kursdaten …", null));
-            var candles = await _data.LoadSeriesAsync(dataExchange, config.Symbol, range.From, range.To, ct: ct);
+            var candles = await _data.LoadSeriesAsync(dataExchange, source.Symbol, range.From, range.To, ct: ct);
 
             // Nothing to simulate - and a stored run without data has no period (seen live: "01.01.0001", which then
             // crashed the page when the chart tried to show it).
             if (candles.Count == 0)
             {
-                throw new MarketDataException($"Für den gewählten Zeitraum liefert {config.Exchange} keine 1m-Kursdaten – kein Backtest möglich. " +
-                                              "Die 1m-Historie der Börse reicht vermutlich nicht so weit zurück.");
+                throw new MarketDataException($"Für den gewählten Zeitraum hat das {source.Exchange}-Archiv keine 1m-Kerzen von {source.Symbol} – kein Backtest " +
+                                              "möglich. Das Symbol wurde vermutlich erst später gelistet.");
             }
 
             var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
@@ -138,7 +194,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var stopwatch = Stopwatch.StartNew();
             var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct), ct);
             stopwatch.Stop();
-            result = result with { Info = result.Info with { DataExchange = dataExchange, DataSymbol = config.Symbol } };
+            result = result with { Info = result.Info with { DataExchange = dataExchange, DataSymbol = source.Symbol } };
 
             progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
             result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct), ct) };

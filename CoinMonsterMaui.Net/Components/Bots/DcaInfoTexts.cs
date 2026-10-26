@@ -21,8 +21,15 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string StopLoss = "Begrenzt den Verlust eines Zyklus. Muss vor dem Liquidationspreis liegen.";
         public const string Available = "Kapital, auf das sich der Regler der anfänglichen Marge bezieht. In Ausbaustufe 1 ein frei einstellbares Backtest-Kapital, ab Ausbaustufe 2 das verfügbare Futures-Guthaben des Kontos.";
         public const string BacktestPeriod = "Zeitraum, über den die Konfiguration auf echten 1-Minuten-Perpetual-Kerzen getestet wird (bis 5 Jahre). " +
-                                             "Bei Binance kommen die Kerzen aus dem Binance-Archiv (Monats- und Tagesdateien); der Zeitraum endet " +
-                                             "mit der letzten veröffentlichten Tagesdatei, meist gestern.";
+                                             "Der Zeitraum endet mit der letzten veröffentlichten Tagesdatei des Binance-Archivs, meist gestern.";
+
+        public const string BacktestDataSource = "Backtests rechnen immer mit 1-Minuten-Kerzen und Funding aus dem Binance-Archiv (Monats- und " +
+                                                 "Tagesdateien: lückenlos, unveränderlich, Jahre zurück) - auch für Bybit, Bitget usw. Handelsregeln " +
+                                                 "(Tick, Mengenschritt, Hebel, Wartungsmarge) und Gebühren kommen von der gewählten Börse. Die Kurse der " +
+                                                 "Börsen weichen nur gering ab (BTC im Mittel ~0,005 %, Altcoins etwa ein Tick, einzelne Dochte bis ~0,85 %).";
+
+        public const string ChartCandleSource = "Das Ergebnis wurde mit Binance-Kerzen gerechnet; der Chart zeigt dieselben, damit Füllungen und Dochte " +
+                                                "zusammenpassen. Sobald die Konfiguration geändert wird, zeigt er wieder die Kerzen der gewählten Börse.";
         public const string Feasible = "Durchführbar: Die Konfiguration hat keine Fehler. Ob die Kursdaten für den Zeitraum vollständig geladen werden können, prüft der Backtest.";
         public const string RoundingRemainder = "Mengen werden immer auf den Mengenschritt der Börse abgerundet. Dieser Teil der Marge bleibt deshalb ungenutzt.";
 

@@ -42,9 +42,14 @@ namespace CoinMonsterMaui.Net.Pages
         private int _marketLoadVersion;
         private BacktestPeriod _period = BacktestPeriod.Default;
 
-        /// <summary>End of the archive's data for the panel's pair (D1) - "now" for the backtest period; null without
-        /// archive.</summary>
-        private DateTime? _dataEnd;
+        /// <summary>Where a backtest of the panel's pair reads its candles (D2: Binance's archive) and how far they reach -
+        /// its end is "now" for the backtest period. Null while loading or when there is none (<see cref="_dataSourceError"/>).</summary>
+        private BacktestDataSource? _dataSource;
+        private string? _dataSourceError;
+
+        /// <summary>The perpetual whose candles the chart shows while a result computed on them is shown (D2: Binance for
+        /// a Bybit pair); null = the pair's own exchange.</summary>
+        private PerpSymbolInfo? _chartCandleSource;
         private BacktestSettings _assumptions = new();
         private bool _panelOpen = true;
         private bool _mobileShowPanel;
@@ -86,9 +91,9 @@ namespace CoinMonsterMaui.Net.Pages
             _candleMenu =
             [
                 new ChartContextMenuItem("Bot Startzeitpunkt festlegen", Icons.Material.Filled.FirstPage,
-                    candle => SetPeriodFromChartAsync(_period.WithStart(candle.OpenTime, _dataEnd ?? DateTime.UtcNow))),
+                    candle => SetPeriodFromChartAsync(_period.WithStart(candle.OpenTime, _dataSource?.End ?? DateTime.UtcNow))),
                 new ChartContextMenuItem("Bot Endzeitpunkt festlegen", Icons.Material.Filled.LastPage,
-                    candle => SetPeriodFromChartAsync(_period.WithEnd(candle.CloseTime, _dataEnd ?? DateTime.UtcNow)))
+                    candle => SetPeriodFromChartAsync(_period.WithEnd(candle.CloseTime, _dataSource?.End ?? DateTime.UtcNow)))
             ];
 
             try
@@ -180,6 +185,12 @@ namespace CoinMonsterMaui.Net.Pages
             _chartSymbol = watchlistId;
             _loadingMarket = true;
             _priceError = null;
+            _dataSource = null;
+            _dataSourceError = null;
+
+            // A new pair loads its own exchange's candles (the chart reloads for the symbol switch anyway).
+            _chartCandleSource = null;
+            ChartData.SetCandleSource(watchlistId, null);
             Overlay.Clear();
             StateHasChanged();
 
@@ -209,14 +220,12 @@ namespace CoinMonsterMaui.Net.Pages
                 }
 
                 _editor.SetMarket(perp.Exchange, perp.Symbol, price is { } p ? new DcaEditorMarket(p, perp.Rules) : null);
-                _dataEnd = await TryGetDataEndAsync(perp.Exchange, perp.Symbol);
                 await LoadSymbolsAsync(perp.Exchange);
             }
             else
             {
                 var (exchange, baseAsset, quoteAsset) = TryParse(watchlistId);
                 _editor.SetMarket(exchange, baseAsset + quoteAsset, null);
-                _dataEnd = null;
                 await LoadSymbolsAsync(exchange);
             }
 
@@ -228,6 +237,28 @@ namespace CoinMonsterMaui.Net.Pages
             _loadingMarket = false;
             RedrawOverlay();
             StateHasChanged();
+
+            // In the background: the first check of a pair asks both exchanges for a day of hourly candles.
+            if (resolution.Symbol is { } loaded)
+            {
+                _ = LoadDataSourceAsync(version, loaded.Exchange, loaded.Symbol);
+            }
+        }
+
+        private async Task LoadDataSourceAsync(int version, string exchange, string symbol)
+        {
+            var (source, error) = await TryGetDataSourceAsync(exchange, symbol);
+            await InvokeAsync(() =>
+            {
+                if (version != _marketLoadVersion)
+                {
+                    return;
+                }
+
+                _dataSource = source;
+                _dataSourceError = error;
+                StateHasChanged();
+            });
         }
 
         private async Task LoadSymbolsAsync(string exchange)
@@ -344,6 +375,44 @@ namespace CoinMonsterMaui.Net.Pages
 
             _resultOverlayRun = null;
             Overlay.ShowPreview(_chartSymbol, _editor.Plan);
+
+            // The preview belongs to the pair's own exchange - back from a result's Binance candles.
+            if (_chartCandleSource != null)
+            {
+                _ = InvokeAsync(() => UseChartCandlesAsync(null));
+            }
+        }
+
+        /// <summary>Switches the chart's candles for the shown pair (D2) and reloads it; no-op when unchanged.</summary>
+        private async Task UseChartCandlesAsync(PerpSymbolInfo? perpetual)
+        {
+            if (_chartSymbol == null || (perpetual?.Exchange == _chartCandleSource?.Exchange && perpetual?.Symbol == _chartCandleSource?.Symbol))
+            {
+                return;
+            }
+
+            _chartCandleSource = perpetual;
+            ChartData.SetCandleSource(_chartSymbol, perpetual);
+            StateHasChanged();
+            if (_chart != null)
+            {
+                await _chart.ReloadAsync();
+            }
+        }
+
+        /// <summary>A result is shown on the candles it was computed with: a run on Binance's archive for a Bybit pair
+        /// shows Binance's candles (same prices as the zip files, checked in D1), older runs their own exchange's.</summary>
+        private async Task ShowRunCandlesAsync(StoredBacktestRun run, BacktestResult result)
+        {
+            var (dataKey, dataSymbol) = BacktestService.DataSourceOf(run, result);
+            var dataExchange = BacktestDataStore.ArchiveExchangeOf(dataKey) ?? dataKey;
+            PerpSymbolInfo? perpetual = null;
+            if (!string.Equals(dataExchange, run.Config.Exchange, StringComparison.OrdinalIgnoreCase) || dataSymbol != run.Config.Symbol)
+            {
+                perpetual = (await DataStore.GetSymbolsAsync(dataExchange)).FirstOrDefault(s => s.Symbol == dataSymbol);
+            }
+
+            await UseChartCandlesAsync(perpetual);
         }
 
         // ================================================================== backtests
@@ -357,8 +426,14 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             var settings = BacktestAssumptions.ForRun(_assumptions, config);
-            _dataEnd = await TryGetDataEndAsync(config.Exchange, config.Symbol);
-            var (from, to) = _period.Resolve(_dataEnd ?? DateTime.UtcNow);
+            (_dataSource, _dataSourceError) = await TryGetDataSourceAsync(config.Exchange, config.Symbol);
+            if (_dataSourceError != null)
+            {
+                Snackbar.Add(_dataSourceError, Severity.Warning);
+                return;
+            }
+
+            var (from, to) = _period.Resolve(_dataSource?.End ?? DateTime.UtcNow);
             var linkedConfig = _loadedConfig?.ConfigHash == DcaConfigSchema.ComputeHash(config) ? _loadedConfig : null;
             var name = linkedConfig?.Name ?? $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
 
@@ -452,6 +527,7 @@ namespace CoinMonsterMaui.Net.Pages
             try
             {
                 await ShowSymbolOfAsync(run.Config);
+                await ShowRunCandlesAsync(run, result);
                 RedrawOverlay();
                 if (_chart != null && !await _chart.RevealRangeAsync(run.From, run.To))
                 {
@@ -558,18 +634,21 @@ namespace CoinMonsterMaui.Net.Pages
 
         // ================================================================== helpers
 
-        /// <summary>End of the archive's data, or null (no archive, or the archive is unreachable - the run then reports
-        /// that itself).</summary>
-        private async Task<DateTime?> TryGetDataEndAsync(string exchange, string symbol)
+        /// <summary>The pair's backtest data source, or the German reason why there is none.</summary>
+        private async Task<(BacktestDataSource? Source, string? Error)> TryGetDataSourceAsync(string exchange, string symbol)
         {
             try
             {
-                return await Backtests.GetDataEndAsync(exchange, symbol);
+                return (await Backtests.GetDataSourceAsync(exchange, symbol), null);
+            }
+            catch (MarketDataException ex)
+            {
+                return (null, ex.Message);
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[Bots] data end of {exchange} {symbol} failed: {ex.Message}");
-                return null;
+                System.Diagnostics.Debug.WriteLine($"[Bots] data source of {exchange} {symbol} failed: {ex}");
+                return (null, $"Kursarchiv nicht erreichbar: {ex.Message}");
             }
         }
 

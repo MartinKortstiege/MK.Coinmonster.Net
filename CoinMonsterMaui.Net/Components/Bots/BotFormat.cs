@@ -39,6 +39,21 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public static string Period(DateTime fromUtc, DateTime toUtc)
             => fromUtc == default || toUtc <= fromUtc ? "–" : Services.Bots.BacktestPeriod.Between(fromUtc, toUtc).Label;
 
+        /// <summary>Where a run's prices and its rules came from: "Kurse: Binance BTCUSDT (Archiv) · Regeln/Gebühren: Bybit"
+        /// (D2), "Kurse und Regeln: Bitget" for runs from before (their data was the configuration's exchange).</summary>
+        public static string DataSource(Data.StoredBacktestRun run, CryptoManager.Net.Bots.Backtesting.BacktestResult result)
+        {
+            var (dataKey, dataSymbol) = Services.Bots.BacktestService.DataSourceOf(run, result);
+            var archiveExchange = Data.BacktestDataStore.ArchiveExchangeOf(dataKey);
+            if (archiveExchange == null && string.Equals(dataKey, run.Config.Exchange, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Kurse und Regeln: {run.Config.Exchange}";
+            }
+
+            var prices = archiveExchange == null ? $"{dataKey} {dataSymbol}" : $"{archiveExchange} {dataSymbol} (Archiv)";
+            return $"Kurse: {prices} · Regeln/Gebühren: {run.Config.Exchange}";
+        }
+
         /// <summary>A price with as many decimals as the symbol's tick size has.</summary>
         public static string Price(decimal value, decimal tickSize) => value.ToString("N" + Decimals(tickSize), Culture);
 

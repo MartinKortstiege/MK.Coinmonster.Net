@@ -27,6 +27,16 @@
 			</div>
 		}
 
+		@if (_chartCandleSource is { } candleSource && !(IsMobile && _mobileShowPanel))
+		{
+			@* D2: the chart shows the candles the shown result was computed with, not the pair's own exchange. *@
+			<div style="flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:2px 10px;background:#13263a;color:#9fd3ff;font-size:12px;border-bottom:1px solid #1e3a55;">
+				<MudIcon Icon="@Icons.Material.Outlined.CandlestickChart" Style="font-size:16px;" />
+				<span>Chart: Kerzen von @candleSource.Exchange @candleSource.Symbol – wie im Backtest (das Panel bleibt bei @_editor.Config.Exchange)</span>
+				<InfoTip Text="@DcaInfoTexts.ChartCandleSource" />
+			</div>
+		}
+
 		<div style="flex:1 1 auto;min-height:0;@(IsMobile && _mobileShowPanel ? "display:none;" : "")">
 			<TradingChartPage @ref="_chart"
 							   DataProvider="ChartData" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
@@ -68,7 +78,8 @@
 												  MarketError="@(_resolution?.Error ?? _priceError)"
 												  Period="_period"
 												  PeriodChanged="@(p => _period = p)"
-												  DataEnd="_dataEnd"
+												  DataSource="_dataSource"
+												  DataSourceError="@_dataSourceError"
 												  EditorChanged="OnEditorChanged"
 												  ExchangeSelected="OnExchangeSelectedAsync"
 												  SymbolSelected="SelectPerpAsync"

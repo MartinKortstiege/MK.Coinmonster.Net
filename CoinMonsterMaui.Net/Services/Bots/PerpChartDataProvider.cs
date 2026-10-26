@@ -22,6 +22,9 @@ namespace CoinMonsterMaui.Net.Services.Bots
     /// <para>Never throws into the chart: TradingChartPage has no error handling around its loads (a symbol switch
     /// would end in Blazor's unhandled-error bar). A symbol that isn't a perpetual or an exchange error yields no
     /// candles; the panel shows the reason via <see cref="ResolveAsync"/>.</para>
+    /// <para>While a backtest result is shown, its candles may come from another exchange than the pair's (D2: Binance
+    /// for every backtest) - <see cref="SetCandleSource"/> switches the candles of one watchlist id without switching
+    /// the chart's symbol, so the panel stays on the pair it configures.</para>
     /// </remarks>
     public sealed class PerpChartDataProvider : IChartDataProvider
     {
@@ -31,12 +34,26 @@ namespace CoinMonsterMaui.Net.Services.Bots
         private readonly BacktestDataStore _store;
         private readonly IPerpMarketDataSource _source;
         private readonly ConcurrentDictionary<string, Task<PerpResolution>> _resolutions = new(StringComparer.OrdinalIgnoreCase);
+        private volatile CandleSourceOverride? _candleSource;
+
+        private sealed record CandleSourceOverride(string WatchlistId, PerpSymbolInfo Perpetual);
 
         public PerpChartDataProvider(BacktestDataStore store, IPerpMarketDataSource source)
         {
             _store = store;
             _source = source;
         }
+
+        /// <summary>Candles (and live ticks) of <paramref name="watchlistId"/> from <paramref name="perpetual"/>
+        /// instead of the pair's own exchange; null ends that. The chart has to reload afterwards.</summary>
+        public void SetCandleSource(string watchlistId, PerpSymbolInfo? perpetual)
+            => _candleSource = perpetual == null ? null : new CandleSourceOverride(watchlistId, perpetual);
+
+        /// <summary>The perpetual whose candles the chart shows for <paramref name="watchlistId"/>.</summary>
+        private async Task<PerpSymbolInfo?> CandlePerpetualAsync(string watchlistId)
+            => _candleSource is { } candleSource && string.Equals(candleSource.WatchlistId, watchlistId, StringComparison.OrdinalIgnoreCase)
+                ? candleSource.Perpetual
+                : (await ResolveAsync(watchlistId)).Symbol;
 
         /// <summary>Watchlist id → perpetual incl. trading rules; cached for the lifetime of this instance (the store
         /// itself caches symbol data for 24 h).</summary>
@@ -54,8 +71,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
 
         public async Task<IReadOnlyList<ChartCandle>> GetCandlesAsync(string symbol, TimeSpan interval, DateTime start, CancellationToken ct = default)
         {
-            var resolution = await ResolveAsync(symbol);
-            if (resolution.Symbol is not { } perp)
+            if (await CandlePerpetualAsync(symbol) is not { } perp)
             {
                 return [];
             }
@@ -98,7 +114,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             {
                 try
                 {
-                    if ((await ResolveAsync(watchlistId)).Symbol is { } perp && await GetLastPriceAsync(perp) is { } price)
+                    if (await CandlePerpetualAsync(watchlistId) is { } perp && await GetLastPriceAsync(perp) is { } price)
                     {
                         onLastPrice(price);
                     }

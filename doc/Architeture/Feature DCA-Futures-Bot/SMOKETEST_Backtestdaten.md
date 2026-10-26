@@ -65,3 +65,16 @@ Durchgeführt von Claude Code in der laufenden App (`/bots`, Börse Binance, Lon
 
 Zum Nachtesten: Die Testläufe (BTCUSDT/ETHUSDT/SOLUSDT Long 10x, Binance) liegen in bots.db; das Archiv belegt in backtest.db
 eigene Zeilen „Binance-Archiv“ („Daten verwalten“ → löschen, um den Download erneut zu messen).
+
+## Nachtrag D2 (26.10.2026): Binance-Kerzen für jede Börse, live in der App
+
+| # | Schritt | Ergebnis |
+|---|---|---|
+| 1 | Bitget NEARUSDT wählen | ✅ Fußzeile „Kerzen: Binance NEARUSDT (Archiv) bis 25.10.2026“ (Preisprüfung bestanden) |
+| 2 | Bybit BTCUSDT „3J“ | ✅ 1 576 800 Kerzen aus dem Archiv (kein Download nötig), „Kurse: Binance BTCUSDT (Archiv) · Regeln/Gebühren: Bybit“, Taker 0,055 %, keine Hinweise auf unbekannten Hebel/MMR |
+| 3 | Chart nach dem Lauf | ✅ Streifen „Chart: Kerzen von Binance BTCUSDT – wie im Backtest“, Chart-Symbol bleibt `Bybit-BTC-USDT`, Panel bei Bybit; 4h-Abdeckung von Binance wurde aktualisiert |
+| 4 | Marge ändern | ✅ Streifen weg, Chart wieder 401 Bybit-Kerzen |
+| 5 | Bitget PEPEUSDT | ✅ „PEPEUSDT gibt es auf Binance nur als 1000PEPEUSDT (anderer Preis-Faktor) – Backtest nicht möglich.“, Knopf „Backtest“ gesperrt |
+| 6 | Alten Bitget-Lauf (NEARUSDT, vor D2) öffnen | ✅ „Kurse und Regeln: Bitget“, kein Streifen, Chart auf Bitget |
+| 7 | Vergleich neuer Bybit-Lauf / alter Bitget-Lauf | ✅ Zeile „Kurse / Regeln“ mit beiden Angaben |
+| 8 | Bitget 4h-Chart in die Vergangenheit ziehen | ✅ 1 201 Kerzen ab 09.04.2026 (vorher scheiterte jedes Fenster > 90 Tage mit 40017) |

@@ -483,7 +483,9 @@ perpetual candles via `PerpChartDataProvider`.
 2. `EnsureRangeAsync` - downloads only the missing 1m pages (`CoverageCalculator.Missing`), one transaction per
    page, so a cancelled download leaves complete pages only; reports "Daten erst ab …" when the exchange's
    history starts later. `EnsureFundingRangeAsync` likewise for funding.
-   **Binance (D1, 2026-10-26):** candles come only from Binance's zip archive instead -
+   **Since D1/D2 (2026-10-26) not used for backtests:** candles of EVERY exchange come only from Binance's zip
+   archive (`BacktestService.GetDataSourceAsync`: same base/quote on Binance, prefix contracts refused, newest common
+   hourly close within 2 %), trading rules and fees from the configuration's exchange -
    `EnsureArchiveRangeAsync` (`IPerpArchiveSource` = `BinanceArchiveSource` in Trading, planning in the pure
    `ArchivePlanner`, format in `BinanceArchiveFormat`): past months as monthly files, the running month as daily
    files, 6 downloads in parallel, SHA-256 checked; stored under the key `"Binance-Archiv"` (never mixed with the
