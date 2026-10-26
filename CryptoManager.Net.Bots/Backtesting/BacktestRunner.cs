@@ -19,13 +19,14 @@ public static class BacktestRunner
     /// <summary>Backtest of a DCA configuration - fee overrides of the settings applied to the symbol rules.</summary>
     /// <param name="markPrices">Mark price candles of the same interval (D3) - used when
     /// <see cref="BacktestSettings.LiquidationTrigger"/> is <see cref="LiquidationTrigger.MarkPrice"/>.</param>
+    /// <param name="options">Metrics only / early abort (optimizer); null = a full run.</param>
     public static BacktestResult Run(DcaBotConfig config, CandleSeries candles, IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules,
         BacktestSettings settings, IMarketContextProvider? marketContext = null, IProgress<double>? progress = null, CancellationToken ct = default,
-        CandleSeries? markPrices = null)
+        CandleSeries? markPrices = null, BacktestRunOptions? options = null)
     {
         var effectiveRules = EffectiveRules(rules, settings);
         var result = Run(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin, candles, funding,
-            effectiveRules, settings, marketContext, progress, ct, markPrices);
+            effectiveRules, settings, marketContext, progress, ct, markPrices, options);
         return result with { Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion } };
     }
 
@@ -52,9 +53,79 @@ public static class BacktestRunner
     /// <param name="capital">The bot's own capital (initial margin) - base of equity, ROI and drawdown.</param>
     public static BacktestResult Run<TState>(IBotEngine<TState> engine, TState initialState, decimal capital, CandleSeries candles,
         IReadOnlyList<FundingPoint>? funding, SymbolTradingRules rules, BacktestSettings settings, IMarketContextProvider? marketContext = null,
-        IProgress<double>? progress = null, CancellationToken ct = default, CandleSeries? markPrices = null)
-        => new BacktestSimulation<TState>(engine, initialState, capital, rules, settings)
+        IProgress<double>? progress = null, CancellationToken ct = default, CandleSeries? markPrices = null, BacktestRunOptions? options = null)
+        => new BacktestSimulation<TState>(engine, initialState, capital, rules, settings, options ?? BacktestRunOptions.Full)
             .Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
+}
+
+/// <summary>
+/// Cycle figures of the metrics, summed up as the cycles close - in the same order and arithmetic as over a list, so a
+/// metrics-only run (no cycle list) reports bit-identical values.
+/// </summary>
+internal sealed class CycleStatistics
+{
+    private readonly List<int> _depthHistogram = [];
+    private long _durationTicks;
+
+    public int Count { get; private set; }
+
+    public int Won { get; private set; }
+
+    public decimal Gains { get; private set; }
+
+    public decimal Losses { get; private set; }
+
+    public TimeSpan MaxDuration { get; private set; }
+
+    public int MaxDepth { get; private set; }
+
+    public void Add(CycleSummary cycle)
+    {
+        Count++;
+        if (cycle.NetPnl > 0)
+        {
+            Won++;
+            Gains += cycle.NetPnl;
+        }
+        else if (cycle.NetPnl < 0)
+        {
+            Losses += cycle.NetPnl;
+        }
+
+        var duration = cycle.ClosedAt - cycle.StartedAt;
+        _durationTicks += duration.Ticks;
+        if (Count == 1 || duration > MaxDuration)
+        {
+            MaxDuration = duration;
+        }
+
+        if (cycle.AveragingOrdersFilled > MaxDepth)
+        {
+            MaxDepth = cycle.AveragingOrdersFilled;
+        }
+
+        while (_depthHistogram.Count <= cycle.AveragingOrdersFilled)
+        {
+            _depthHistogram.Add(0);
+        }
+
+        _depthHistogram[cycle.AveragingOrdersFilled]++;
+    }
+
+    /// <summary>Like Enumerable.Average over the tick counts: long sum, then double division.</summary>
+    public TimeSpan AverageDuration => Count > 0 ? TimeSpan.FromTicks((long)((double)_durationTicks / Count)) : TimeSpan.Zero;
+
+    /// <summary>Cycles per number of filled averaging orders, 0..<see cref="MaxDepth"/> (one entry, 0, without cycles).</summary>
+    public int[] DepthHistogram()
+    {
+        var histogram = new int[MaxDepth + 1];
+        for (var depth = 0; depth < _depthHistogram.Count; depth++)
+        {
+            histogram[depth] = _depthHistogram[depth];
+        }
+
+        return histogram;
+    }
 }
 
 internal sealed class BacktestSimulation<TState>
@@ -76,8 +147,11 @@ internal sealed class BacktestSimulation<TState>
     private readonly Queue<BotEvent> _queue = new();
     private readonly List<BotEvent> _venueEvents = [];
     private readonly List<BotEvent> _executionEvents = [];
+    private readonly BacktestRunOptions _options;
     private readonly List<CycleSummary> _cycles = [];
+    private readonly CycleStatistics _cycleStatistics = new();
     private readonly List<string> _notices = [];
+    private BacktestEndReason? _abortReason;
 
     private TState _state;
     private BotStatus _status = BotStatus.Draft;
@@ -101,18 +175,34 @@ internal sealed class BacktestSimulation<TState>
     /// <summary>The price the position was last valued at (<see cref="Track"/>) - the open position at the end too.</summary>
     private decimal _valuationPrice;
 
-    public BacktestSimulation(IBotEngine<TState> engine, TState initialState, decimal capital, SymbolTradingRules rules, BacktestSettings settings)
+    public BacktestSimulation(IBotEngine<TState> engine, TState initialState, decimal capital, SymbolTradingRules rules, BacktestSettings settings,
+        BacktestRunOptions options)
     {
         _engine = engine;
         _state = initialState;
         _capital = capital;
         _rules = rules;
         _settings = settings;
-        _venue = new SimulatedVenue(rules, settings.SlippageBps, settings.AccountEquity ?? capital);
-        _equity = new EquityTracker(capital, settings.EquitySampling);
+        _options = options;
+        _venue = new SimulatedVenue(rules, settings.SlippageBps, settings.AccountEquity ?? capital, recordFills: !options.MetricsOnly);
+        _equity = new EquityTracker(capital, settings.EquitySampling, recordCurve: !options.MetricsOnly);
     }
 
-    private bool Finished => _status == BotStatus.Stopped || (_status == BotStatus.Error && _venue.Position == 0);
+    private bool Finished => _abortReason != null || _status == BotStatus.Stopped || (_status == BotStatus.Error && _venue.Position == 0);
+
+    /// <summary>The early aborts of <see cref="BacktestRunOptions"/> - checked after every candle.</summary>
+    private void CheckAbort()
+    {
+        if (_options.StopAtLiquidation && _venue.Liquidated && _status != BotStatus.Stopped)
+        {
+            _abortReason = BacktestEndReason.Liquidated;
+        }
+        else if (_options.MaxDrawdownPct is { } limit && _equity.MaxDrawdownPct > limit)
+        {
+            _abortReason = BacktestEndReason.DrawdownLimit;
+            _notices.Add(string.Create(German, $"Drawdown-Grenze {limit} % erreicht ({_equity.MaxDrawdownPct:0.##} %) – Lauf abgebrochen."));
+        }
+    }
 
     public BacktestResult Run(CandleSeries candles, IReadOnlyList<FundingPoint>? funding, CandleSeries? markPrices, IMarketContextProvider marketContext,
         IProgress<double>? progress, CancellationToken ct)
@@ -204,6 +294,7 @@ internal sealed class BacktestSimulation<TState>
             previousClose = close;
             end = closeTime;
             processed++;
+            CheckAbort();
         }
 
         progress?.Report(1);
@@ -242,7 +333,12 @@ internal sealed class BacktestSimulation<TState>
                         _statusMessage = status.Message;
                         break;
                     case CycleClosed cycle:
-                        _cycles.Add(cycle.Summary);
+                        _cycleStatistics.Add(cycle.Summary);
+                        if (!_options.MetricsOnly)
+                        {
+                            _cycles.Add(cycle.Summary);
+                        }
+
                         break;
                     case Journal or ScheduleTimer:
                         break;
@@ -444,16 +540,8 @@ internal sealed class BacktestSimulation<TState>
         var netProfitPct = _capital > 0 ? netProfit / _capital * 100 : 0;
         var days = processed > 0 ? (end - _start).TotalDays : 0;
 
-        var won = _cycles.Count(c => c.NetPnl > 0);
-        var gains = _cycles.Where(c => c.NetPnl > 0).Sum(c => c.NetPnl);
-        var losses = _cycles.Where(c => c.NetPnl < 0).Sum(c => c.NetPnl);
-        var durations = _cycles.Select(c => c.ClosedAt - c.StartedAt).ToList();
-        var maxDepth = _cycles.Count == 0 ? 0 : _cycles.Max(c => c.AveragingOrdersFilled);
-        var histogram = new int[maxDepth + 1];
-        foreach (var cycle in _cycles)
-        {
-            histogram[cycle.AveragingOrdersFilled]++;
-        }
+        // From the running sums, not the list - metrics-only runs keep no cycle list (O1).
+        var cycles = _cycleStatistics;
 
         if (_status == BotStatus.Error && _statusMessage != null)
         {
@@ -476,24 +564,25 @@ internal sealed class BacktestSimulation<TState>
             RealizedGross = _venue.RealizedGross,
             Fees = _venue.Fees,
             Funding = _venue.Funding,
-            Cycles = _cycles.Count,
-            CyclesWon = won,
-            WinRatePct = _cycles.Count > 0 ? (decimal)won / _cycles.Count * 100 : 0,
-            AverageCycleDuration = durations.Count > 0 ? TimeSpan.FromTicks((long)durations.Average(d => d.Ticks)) : TimeSpan.Zero,
-            MaxCycleDuration = durations.Count > 0 ? durations.Max() : TimeSpan.Zero,
-            ProfitFactor = losses < 0 ? gains / -losses : null,
+            Cycles = cycles.Count,
+            CyclesWon = cycles.Won,
+            WinRatePct = cycles.Count > 0 ? (decimal)cycles.Won / cycles.Count * 100 : 0,
+            AverageCycleDuration = cycles.AverageDuration,
+            MaxCycleDuration = cycles.Count > 0 ? cycles.MaxDuration : TimeSpan.Zero,
+            ProfitFactor = cycles.Losses < 0 ? cycles.Gains / -cycles.Losses : null,
             MaxDrawdownPct = _equity.MaxDrawdownPct,
             MaxDrawdownUsdt = _equity.MaxDrawdownUsdt,
-            MaxAveragingDepth = maxDepth,
-            AveragingDepthHistogram = histogram,
+            MaxAveragingDepth = cycles.MaxDepth,
+            AveragingDepthHistogram = cycles.DepthHistogram(),
             TimeInMarketPct = processed > 0 ? (decimal)CandlesInMarket / processed * 100 : 0,
             MaxBoundMargin = _maxBoundMargin,
             MinLiquidationDistancePct = _minLiquidationDistancePct,
             Liquidated = _venue.Liquidated,
             AmbiguousCandles = AmbiguousCandles,
-            EndReason = _status == BotStatus.Stopped ? BacktestEndReason.BotStopped
-                : _status == BotStatus.Error ? BacktestEndReason.Error
-                : BacktestEndReason.EndOfData,
+            EndReason = _abortReason
+                        ?? (_status == BotStatus.Stopped ? BacktestEndReason.BotStopped
+                            : _status == BotStatus.Error ? BacktestEndReason.Error
+                            : BacktestEndReason.EndOfData),
             StopReason = _status is BotStatus.Stopped or BotStatus.Error ? _stopReason : null,
             OpenPositionQuantity = _venue.Position,
             OpenPositionAveragePrice = _venue.EntryPrice,

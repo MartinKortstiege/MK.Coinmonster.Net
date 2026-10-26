@@ -265,6 +265,8 @@ notiert; alle Tests grün.
 
 ## Prompt O1 — Schnellerer Runner und Suchbereiche
 
+Umgesetzt 26.10.2026 (nicht committet); Messwerte in PLAN_Bot-Optimierer.md §7, Suchbereiche in §3.
+
 ```
 Kontext: Repository CryptoManager.Net, D1–D3 sind umgesetzt. Lies PLAN_Bot-
 Optimierer.md vollständig (vor allem §3 und §7) und ARCHITEKTUR §7.2.

@@ -489,6 +489,7 @@ für jede 1m-Kerze c:
 - Keine Allokation je Pfadpunkt außer bei Fills.
 - Ziel: 30 Tage < 0.5 s, 365 Tage < 5 s. Ein Benchmark-Test misst das (als `[Explicit]` markiert). **Gemessen 2026-10-23 (Release, synthetische Daten): 30 Tage 221 ms, 365 Tage 1 352 ms.**
 - `CandleSeries` ist unveränderlich und thread-safe lesbar. Stufe 3 lässt viele Läufe parallel auf **einer** geladenen Serie laufen.
+- **Seit O1:** `BacktestRunOptions` (nicht Teil des `RunKey`, ändern keine Kennzahl): `MetricsOnly` (keine Listen, Kennzahlen bitgleich – die Zyklus-Kennzahlen kommen in beiden Modi aus demselben laufenden Summierer), `MaxDrawdownPct` und `StopAtLiquidation` (früher Abbruch nach der Kerze, Endgründe `DrawdownLimit`/`Liquidated`). Messwerte: PLAN_Bot-Optimierer.md §7 – ein Jahr ≈ 1 s je Lauf, 8 parallel ≈ 200 ms je Lauf; die Listen kosten kaum etwas.
 
 ### 7.3 Chart-Erweiterung (`CryptoManager.Net.Charts`)
 

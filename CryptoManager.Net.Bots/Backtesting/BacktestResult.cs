@@ -11,7 +11,14 @@ public enum BacktestEndReason
     BotStopped,
 
     /// <summary>The bot went to Error without an open position.</summary>
-    Error
+    Error,
+
+    /// <summary>Ended early: the drawdown exceeded <see cref="BacktestRunOptions.MaxDrawdownPct"/> (optimizer).</summary>
+    DrawdownLimit,
+
+    /// <summary>Ended early at a liquidation (<see cref="BacktestRunOptions.StopAtLiquidation"/>) of an engine that
+    /// would have gone on.</summary>
+    Liquidated
 }
 
 public enum BacktestFillKind

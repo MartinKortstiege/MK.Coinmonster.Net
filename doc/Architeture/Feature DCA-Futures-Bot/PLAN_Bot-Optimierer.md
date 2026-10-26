@@ -25,24 +25,28 @@ der eine Konfiguration ins Panel übernommen wird.
 ## 3. Suchraum
 
 Grundlage ist `DcaParameterCatalog` (Grenzen, Schritte, `Optimizable`). Seine Grenzen sind **Prüfgrenzen**; für die Suche
-braucht jedes optimierbare Feld zusätzlich einen **sinnvollen Suchbereich** (neu im Katalog, z. B. `SearchMin/SearchMax`).
+hat jedes direkt gesuchte Feld zusätzlich einen **Suchbereich** (`ParameterDescriptor.Search` = `SearchRange(Min, Max, Step)`,
+seit O1). Basis-Anteil und Abdeckung sind abgeleitete Dimensionen (`DcaParameterCatalog.DerivedSearch`); die Felder, die
+daraus berechnet werden, tragen `SearchVia`. Die Tabelle ist im Test `DcaSearchSpaceTests` hinterlegt – Katalog und
+Tabelle müssen übereinstimmen.
 
-| Parameter | Vorschlag Suchbereich | Bemerkung |
+| Parameter | Suchbereich (Schritt) | Bemerkung |
 |---|---|---|
-| Basis-Anteil an der Marge | 10–60 %, Schritt 5 % | Basis + Nachkauf = anfängliche Marge (fest) |
-| Anzahl MOs | 0–15 | |
-| **Abdeckung** (Abstand letzte MO) | 2–30 % | statt Schritt-% suchen; Schritt nach §5.2: `s = C / Σ m_s^j` – entkoppelt Anzahl und Weite |
-| Schritt-Multiplikator | 1,0–2,0, Schritt 0,05 | |
-| Betrags-Multiplikator | 1,0–2,5, Schritt 0,05 | > 2 = Martingale-Warnung (V08) |
-| Limit aktiver Orders | 1 … Anzahl, oder „alle“ | |
-| Take Profit | 0,3–5 %, Schritt 0,05 | Modus regulär/Trailing als Kategorie |
-| Trailing-Auslöser / -Abweichung | 0,5–5 % / 0,1–2 % | nur bei Trailing; Abweichung < Auslöser |
-| Stop Loss | aus, oder 2–30 % | muss hinter der letzten MO und vor der Liquidation liegen |
-| Wartezeit zwischen Zyklen | 0–3 600 s | |
-| Pump/Dump-Schutz | an/aus; Fenster 5–60 min, Schwelle 1–8 %, Sperre 0–240 min | |
+| Basis-Anteil an der Marge | 10–60 % (5) | abgeleitet → `baseOrder.margin`, `averaging.margin`; Basis + Nachkauf = anfängliche Marge (fest) |
+| Anzahl MOs | 0–15 (1) | |
+| **Abdeckung** (Abstand letzte MO) | 2–30 % (0,5) | abgeleitet → `averaging.stepPct` nach §5.2: `s = C / Σ m_s^j` – entkoppelt Anzahl und Weite |
+| Schritt-Multiplikator | 1,0–2,0 (0,05) | |
+| Betrags-Multiplikator | 1,0–2,5 (0,05) | > 2 = Martingale-Warnung (V08) |
+| Limit aktiver Orders | 1–15 (1) | höchstens Anzahl MOs (O2 begrenzt) |
+| Take Profit | 0,3–5 % (0,05) | Modus regulär/Trailing als Kategorie (`takeProfit.mode` optimierbar) |
+| Trailing-Auslöser / -Abweichung | 0,5–5 % (0,05) / 0,1–2 % (0,05) | nur bei Trailing; Abweichung < Auslöser |
+| Stop Loss | an/aus (`stopLoss.enabled`); 2–30 % (0,5) | muss hinter der letzten MO und vor der Liquidation liegen |
+| Wartezeit zwischen Zyklen | 0–3 600 s (60) | |
+| Pump/Dump-Schutz | an/aus; Fenster 5–60 min (5), Schwelle 1–8 % (0,5), Sperre 0–240 min (15) | |
 
-Fest bleiben: Richtung, Hebel, Margin-Modus, Marge, Paar, Ordertypen (Limit), Bezugspunkte von TP/SL, Start „Sofort“,
-Ziel Gesamtgewinn/max. Verlust, Min./Max. Preis, Reinvest.
+Fest bleiben: Richtung, Hebel, Margin-Modus, Marge, Paar, Ordertypen (Limit), Bezugspunkte von TP/SL, Modus des Stop
+Loss, Start „Sofort“, Ziel Gesamtgewinn/max. Verlust, Min./Max. Preis, Reinvest. Der Hebel bleibt im Katalog optimierbar,
+hat aber keinen Suchbereich (Vorgabe: fest, siehe §10).
 
 ## 4. Nebenbedingungen und Bewertung
 
@@ -92,10 +96,27 @@ einmal geladen und von allen Läufen geteilt (parallel getestet, `EightParallelR
 | 1 Jahr, Gründlich + Walk-Forward + Startzeitpunkte | ~1 500 | 5–6 min |
 | 3 Jahre, Gründlich | 1 000 | ~10 min |
 
-Beschleunigung (vor dem Optimierer umsetzen):
-- **Nur-Kennzahlen-Modus** im Runner: keine Füllungs-, Zyklus- und Equity-Listen sammeln (weniger Allokationen).
-- **Früher Abbruch:** Lauf endet bei Liquidation oder sobald der Drawdown die Grenze überschreitet.
+Beschleunigung (umgesetzt in O1, `BacktestRunOptions`):
+- **Nur-Kennzahlen-Modus** (`MetricsOnly`): keine Füllungs-, Zyklus- und Equity-Listen; die Kennzahlen sind bitgleich zum
+  vollen Lauf (Test über fünf Konfigurationen, zwei Verläufe, Last- und Mark-Preis).
+- **Früher Abbruch:** `MaxDrawdownPct` (Endgrund `DrawdownLimit`, Hinweis „Drawdown-Grenze … erreicht“) und
+  `StopAtLiquidation` (Endgrund `Liquidated`; die DCA-Engine stoppt ohnehin selbst) – geprüft nach jeder Kerze.
 - Successive Halving (Abschnitt 5) spart den Großteil der Volläufe.
+
+**Gemessen (O1, 26.10.2026, Release, synthetisch 1 Jahr 1m, Standard-Konfiguration, Rechner mit 32 Kernen,
+Benchmark-Test `Benchmark_FullVsMetricsOnly_OneYear_SerialAndParallel`):**
+
+| | ein Lauf | 8 parallel auf einer Serie |
+|---|---|---|
+| voll | 1 028–1 206 ms | 1 622–1 758 ms (≈ 200–220 ms je Lauf) |
+| nur Kennzahlen | 999–1 037 ms | 1 605–1 611 ms (≈ 200 ms je Lauf) |
+| Halten-Engine (Runner + Venue ohne DCA-Logik) | 581 ms | – |
+
+Folgerung: Der Nur-Kennzahlen-Modus bringt kaum etwas (0–10 %, Schwankung der Messung ±15 %) – die Zeit steckt im
+Simulieren selbst: Runner und Venue (Pfad, Auslösungen, Equity und Liquidationspreis je Segment in `decimal`) etwa
+0,6 s je Jahr, die DCA-Engine (4 Ereignisse je Kerze) den Rest. Hebel für den Optimierer sind deshalb Parallelität
+(8 Läufe ≈ 5× schneller als nacheinander), früher Abbruch und Successive Halving. 1 000 Läufe über 1 Jahr auf 8
+Threads ≈ 3,5 min, über 3 Jahre ≈ 10 min – wie in der Tabelle oben geschätzt.
 
 Nur Desktop; auf Mobilgeräten nicht anbieten.
 

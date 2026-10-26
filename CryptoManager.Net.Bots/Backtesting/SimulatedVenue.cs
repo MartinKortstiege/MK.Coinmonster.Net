@@ -44,6 +44,7 @@ public sealed class SimulatedVenue
     private readonly decimal _slippage;
     private readonly decimal _maintenanceMarginRate;
     private readonly decimal _accountEquity;
+    private readonly bool _recordFills;
 
     private decimal _leverage = 1m;
     private MarginMode _marginMode = MarginMode.Cross;
@@ -55,13 +56,15 @@ public sealed class SimulatedVenue
     private bool _fillBelowOpen;
 
     /// <param name="accountEquity">Equity backing a cross position (wallet before this bot's results).</param>
-    public SimulatedVenue(SymbolTradingRules rules, decimal slippageBps, decimal accountEquity)
+    /// <param name="recordFills">False: <see cref="Fills"/> stays empty (metrics-only runs; fees and PnL are kept).</param>
+    public SimulatedVenue(SymbolTradingRules rules, decimal slippageBps, decimal accountEquity, bool recordFills = true)
     {
         _makerFeeRate = rules.MakerFeeRate;
         _takerFeeRate = rules.TakerFeeRate;
         _slippage = slippageBps / 10_000m;
         _maintenanceMarginRate = rules.EffectiveMaintenanceMarginRate;
         _accountEquity = accountEquity;
+        _recordFills = recordFills;
     }
 
     /// <summary>Signed position quantity: positive long, negative short, 0 flat.</summary>
@@ -368,7 +371,10 @@ public sealed class SimulatedVenue
         afterEvents = [];
         var fee = quantity * price * (feeRate ?? (isMaker ? _makerFeeRate : _takerFeeRate));
         Fees += fee;
-        _fills.Add(new BacktestFill(time, orderRef, kind, side, quantity, price, fee, isMaker));
+        if (_recordFills)
+        {
+            _fills.Add(new BacktestFill(time, orderRef, kind, side, quantity, price, fee, isMaker));
+        }
         _fillAboveOpen |= price > _candleOpen;
         _fillBelowOpen |= price < _candleOpen;
 

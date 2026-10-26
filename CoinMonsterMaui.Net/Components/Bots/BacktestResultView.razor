@@ -232,6 +232,8 @@
 	{
 		BacktestEndReason.BotStopped => $"Bot gestoppt{(M.StopReason is { } reason ? $" ({StopLabel(reason)})" : string.Empty)}",
 		BacktestEndReason.Error => "Fehler",
+		BacktestEndReason.DrawdownLimit => "Abgebrochen (Drawdown-Grenze)",
+		BacktestEndReason.Liquidated => "Abgebrochen (Liquidation)",
 		_ => "Ende der Daten"
 	};
 

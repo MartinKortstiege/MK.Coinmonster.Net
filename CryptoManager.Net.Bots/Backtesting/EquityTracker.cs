@@ -7,7 +7,8 @@ namespace CryptoManager.Net.Bots.Backtesting;
 /// Peak_t) and the condensed curve - close/min/max per sampling bucket, so a 365-day run of 1m candles still renders
 /// as ~9 000 points without hiding the drawdowns inside a bucket.
 /// </summary>
-public sealed class EquityTracker(decimal initialEquity, TimeSpan sampling)
+/// <param name="recordCurve">False: only peak and drawdown, no curve (metrics-only runs of the optimizer).</param>
+public sealed class EquityTracker(decimal initialEquity, TimeSpan sampling, bool recordCurve = true)
 {
     private readonly List<EquityPoint> _curve = [];
     private DateTime? _bucket;
@@ -42,6 +43,11 @@ public sealed class EquityTracker(decimal initialEquity, TimeSpan sampling)
         if (Peak > 0 && drawdown / Peak * 100 > MaxDrawdownPct)
         {
             MaxDrawdownPct = drawdown / Peak * 100;
+        }
+
+        if (!recordCurve)
+        {
+            return;
         }
 
         var bucket = CoverageCalculator.Floor(time, sampling);

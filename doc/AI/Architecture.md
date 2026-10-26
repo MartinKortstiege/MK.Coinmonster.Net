@@ -534,7 +534,8 @@ synchronous and would block the BlazorWebView's UI thread.
 | `IEntryGate` + `DcaBotConfig.EntryGates` (`EntryGateDefinition`: `Kind` + raw JSON settings) | `PumpDumpGate`, `PriceRangeGate` (from `config.Risk`); any `EntryGates` entry is rejected by V01 and `GateFactory` | stage 3 market-phase / volume / AI gates |
 | `IMarketContextProvider` → `MarketContext` in every `CandleClosed` → `GateContext.MarketContext` | `NullMarketContextProvider` (null context) | features/phases computed per closed candle, replayed identically in backtests |
 | `IBacktestScorer` | `DefaultBacktestScorer` (score + version stored per run) | multi-objective ranking for the optimizer |
-| `DcaParameterCatalog` (`ParameterDescriptor`: min/max/step/unit/optimizable/field class/info text) | UI bounds, V01, ⓘ texts | optimizer search space |
+| `DcaParameterCatalog` (`ParameterDescriptor`: min/max/step/unit/optimizable/field class/info text; since O1 `Search` ranges, `SearchVia` + `DerivedSearch` for base share and coverage, PLAN §3) | UI bounds, V01, ⓘ texts | optimizer search space |
+| `BacktestRunOptions` (O1: `MetricsOnly`, `MaxDrawdownPct`, `StopAtLiquidation`) | normal backtests use `Full` | optimizer runs: no lists, early abort; never changes a metric, not part of the `RunKey` |
 | Field classes + `DcaBotState.PendingConfig` | `ConfigChangeRequested` applies risk fields at once, ladder fields at the next cycle | switching config variants per market phase |
 | `IPerpMarketDataSource` | `ExchangePerpMarketDataSource` | another data source (e.g. a server-side cache) |
 | `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |

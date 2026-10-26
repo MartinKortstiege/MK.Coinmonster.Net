@@ -11,6 +11,22 @@ public enum ParameterKind
 }
 
 /// <summary>
+/// Where the stage-3 optimizer searches a numeric field (PLAN_Bot-Optimierer.md §3) - a sensible range inside the
+/// field's check bounds, on a grid of <paramref name="Step"/> from <paramref name="Min"/>.
+/// </summary>
+public sealed record SearchRange(decimal Min, decimal Max, decimal Step)
+{
+    /// <summary>The values of the grid, ascending.</summary>
+    public IEnumerable<decimal> Values()
+    {
+        for (var value = Min; value <= Max; value += Step)
+        {
+            yield return value;
+        }
+    }
+}
+
+/// <summary>
 /// Metadata of one configurable field - the ONE source of input limits (ARCHITEKTUR §4.3). The UI takes bounds, step
 /// and ⓘ text from here, validation rule V01 checks ranges against it, and the stage-3 optimizer takes its search
 /// space from it.
@@ -44,6 +60,15 @@ public sealed record ParameterDescriptor(
 
     /// <summary>The enum type for <see cref="ParameterKind.Enum"/>.</summary>
     public Type? EnumType { get; init; }
+
+    /// <summary>The optimizer's range for an <see cref="Optimizable"/> numeric field it varies directly; null for
+    /// fields it doesn't vary or derives (<see cref="SearchVia"/>). Enum and boolean fields that are optimizable are
+    /// searched over all their values.</summary>
+    public SearchRange? Search { get; init; }
+
+    /// <summary>The derived search dimension (<see cref="DcaParameterCatalog.DerivedSearch"/>) this optimizable field is
+    /// computed from instead of being searched itself - e.g. the step from the coverage (ARCHITEKTUR §5.2).</summary>
+    public string? SearchVia { get; init; }
 
     public IReadOnlyList<string> EnumValues => EnumType == null ? [] : Enum.GetNames(EnumType);
 
