@@ -341,6 +341,8 @@ Test-Output.
 
 ## Prompt O3 — App: Optimieren-Dialog, Fortschritt, Rangliste
 
+Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag O3“, PLAN_Bot-Optimierer.md §5, §7 und §8.
+
 ```
 Kontext: Repository CryptoManager.Net, O2 ist umgesetzt. Lies PLAN_Bot-Optimierer.md §2 und
 §8 (App, Datenhaltung).

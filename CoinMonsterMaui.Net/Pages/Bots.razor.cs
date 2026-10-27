@@ -77,6 +77,8 @@ namespace CoinMonsterMaui.Net.Pages
         /// every render would be a changed chart parameter each time).</summary>
         private IReadOnlyList<ChartContextMenuItem> _candleMenu = [];
 
+        private bool _optimizerWasRunning;
+
         /// <summary>Below Breakpoint.Sm panel and chart are switched instead of shown side by side (house convention,
         /// ARCHITEKTUR §7.4).</summary>
         private bool IsMobile => _breakpoint == Breakpoint.Xs;
@@ -107,6 +109,14 @@ namespace CoinMonsterMaui.Net.Pages
 
             _priceTimer = new PeriodicTimer(PricePollInterval);
             _ = PollPriceAsync(_priceTimer);
+
+            // A job started before the page was (re)opened goes on - show it.
+            _optimizerWasRunning = Optimizer.IsRunning;
+            Optimizer.Changed += OnOptimizerChanged;
+            if (_optimizerWasRunning)
+            {
+                _listTab = BotListTab.Optimization;
+            }
         }
 
         protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -437,6 +447,18 @@ namespace CoinMonsterMaui.Net.Pages
             var linkedConfig = _loadedConfig?.ConfigHash == DcaConfigSchema.ComputeHash(config) ? _loadedConfig : null;
             var name = linkedConfig?.Name ?? $"{config.Symbol} {(config.Direction == TradeDirection.Long ? "Long" : "Short")} {config.Leverage:0.##}x";
 
+            // After the footer is back to normal - revealing the period can load chart history for a while.
+            if (await RunWithProgressAsync(config, settings, from, to, linkedConfig?.Id, name) is { } outcome)
+            {
+                await ShowRunAsync(outcome.Run, outcome.Result, outcome.FromStore);
+            }
+        }
+
+        /// <summary>A backtest with the footer's progress and "Abbrechen"; null when cancelled or failed (a snackbar
+        /// says so). Also for the optimizer's candidates (O3).</summary>
+        private async Task<BacktestRunOutcome?> RunWithProgressAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
+            string name)
+        {
             _runCts = new CancellationTokenSource();
             _running = true;
             _progress = null;
@@ -449,23 +471,26 @@ namespace CoinMonsterMaui.Net.Pages
                 StateHasChanged();
             });
 
-            BacktestRunOutcome? outcome = null;
             try
             {
-                outcome = await Backtests.RunAsync(config, settings, from, to, linkedConfig?.Id, name, progress, _runCts.Token);
+                var outcome = await Backtests.RunAsync(config, settings, from, to, configId, name, progress, _runCts.Token);
                 if (outcome.FromStore)
                 {
                     Snackbar.Add("Identischer Backtest war schon gespeichert - Ergebnis aus dem Speicher.", Severity.Info);
                 }
+
+                return outcome;
             }
             catch (Exception ex) when (ex is OperationCanceledException || _runCts.IsCancellationRequested)
             {
                 // Also an exchange error while cancelling: whatever the cancelled request reported, the user cancelled.
                 Snackbar.Add("Backtest abgebrochen.", Severity.Normal);
+                return null;
             }
             catch (Exception ex)
             {
                 Snackbar.Add($"Backtest fehlgeschlagen: {ex.Message}", Severity.Error);
+                return null;
             }
             finally
             {
@@ -475,11 +500,161 @@ namespace CoinMonsterMaui.Net.Pages
                 _runCts = null;
                 StateHasChanged();
             }
+        }
 
-            // After the footer is back to normal - revealing the period can load chart history for a while.
-            if (outcome != null)
+        // ================================================================== optimizer (O3)
+
+        /// <summary>"Optimieren" in the footer: the dialog, then the job in the background - or, while one runs, its
+        /// progress in the bot list.</summary>
+        private async Task OpenOptimizeAsync()
+        {
+            if (Optimizer.IsRunning)
+            {
+                _listTab = BotListTab.Optimization;
+                StateHasChanged();
+                return;
+            }
+
+            var config = _editor.Config;
+            if (_running || !_editor.IsFeasible || BacktestAssumptions.Validate(_assumptions, config).Count > 0)
+            {
+                return;
+            }
+
+            (_dataSource, _dataSourceError) = await TryGetDataSourceAsync(config.Exchange, config.Symbol);
+            if (_dataSourceError != null || _dataSource is not { } source)
+            {
+                Snackbar.Add(_dataSourceError ?? "Keine Kursdaten für dieses Paar.", Severity.Warning);
+                return;
+            }
+
+            var rules = _editor.Market?.Rules;
+            var settingsPreview = BacktestAssumptions.ForRun(_assumptions, config);
+            var last = Optimizer.Current?.Request is { } previous
+                ? new OptimizeDialog.Choice(previous.Template.Direction, previous.Template.Leverage, _period, previous.Goal, previous.Limits, previous.Effort)
+                : null;
+            var parameters = new DialogParameters<OptimizeDialog>
+            {
+                { d => d.Template, config },
+                { d => d.MaxLeverage, rules?.MaxLeverage ?? 125m },
+                { d => d.Period, _period },
+                { d => d.DataEnd, source.End },
+                { d => d.DataSourceLabel, $"{source.Exchange} {source.Symbol} (Archiv) bis {BotFormat.Date(source.End.AddDays(-1))} · Regeln/Gebühren: {config.Exchange}" },
+                { d => d.AssumptionsLabel, rules == null ? "–" : BotFormat.Assumptions(settingsPreview, BacktestRunner.EffectiveRules(rules, settingsPreview), config) },
+                { d => d.Last, last },
+                { d => d.Threads, OptimizationService.Threads }
+            };
+            var dialog = await DialogService.ShowAsync<OptimizeDialog>("Optimieren", parameters,
+                new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true, CloseOnEscapeKey = true });
+            if (await dialog.Result is not { Canceled: false, Data: OptimizeDialog.Choice choice })
+            {
+                return;
+            }
+
+            var template = config with { Direction = choice.Direction, Leverage = choice.Leverage };
+            var (from, to) = choice.Period.Resolve(source.End);
+            try
+            {
+                Optimizer.Start(new OptimizationRequest(template, BacktestAssumptions.ForRun(_assumptions, template), from, to, choice.Period.Label,
+                    choice.Goal, choice.Limits, choice.Effort));
+            }
+            catch (InvalidOperationException ex)
+            {
+                Snackbar.Add(ex.Message, Severity.Warning);
+                return;
+            }
+
+            _listTab = BotListTab.Optimization;
+            StateHasChanged();
+        }
+
+        /// <summary>"Ins Panel übernehmen": the candidate's configuration into the editor (not a saved one).</summary>
+        private async Task ApplyCandidateAsync(DcaBotConfig config)
+        {
+            _loadedConfig = null;
+            await LoadIntoPanelAsync(config);
+            Snackbar.Add("Konfiguration des Kandidaten ins Panel übernommen.", Severity.Success);
+        }
+
+        /// <summary>"Als Backtest speichern": a full run on exactly the job's data and assumptions, linked to the
+        /// candidate, then shown in chart and result tab. Its figures must equal the ranking's (same run key) - a
+        /// difference is reported, it would be a bug.</summary>
+        private async Task SaveCandidateAsync(CandidateSelection selection)
+        {
+            if (selection.Candidates.FirstOrDefault() is not { } candidate)
+            {
+                return;
+            }
+
+            if (await RunCandidateAsync(selection.Job, candidate) is { } outcome)
             {
                 await ShowRunAsync(outcome.Run, outcome.Result, outcome.FromStore);
+            }
+        }
+
+        /// <summary>"Vergleichen": the candidates' full runs (computed where missing) in the comparison dialog.</summary>
+        private async Task CompareCandidatesAsync(CandidateSelection selection)
+        {
+            var runs = new List<StoredBacktestRun>();
+            foreach (var candidate in selection.Candidates)
+            {
+                var run = candidate.BacktestRunId is { } id ? await Store.GetRunAsync(id) : null;
+                if (run == null)
+                {
+                    if (await RunCandidateAsync(selection.Job, candidate) is not { } outcome)
+                    {
+                        return;
+                    }
+
+                    run = outcome.Run;
+                }
+
+                runs.Add(run);
+            }
+
+            if (_botList != null)
+            {
+                await _botList.RefreshAsync();
+            }
+
+            var parameters = new DialogParameters<BacktestCompareDialog> { { d => d.Runs, runs } };
+            await DialogService.ShowAsync<BacktestCompareDialog>("Backtests vergleichen", parameters,
+                new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseButton = true, CloseOnEscapeKey = true });
+        }
+
+        private async Task<BacktestRunOutcome?> RunCandidateAsync(StoredOptimizationJob job, StoredOptimizationCandidate candidate)
+        {
+            _panelOpen = true; // the footer shows the progress
+            var name = $"Optimierung #{job.Id} Rang {candidate.Rank?.ToString(BotFormat.Culture) ?? "–"}";
+            var outcome = await RunWithProgressAsync(candidate.Config, job.Settings, job.From, job.To, null, name);
+            if (outcome == null)
+            {
+                return null;
+            }
+
+            await Store.SetOptimizationCandidateRunAsync(candidate.Id, outcome.Run.Id);
+            if (candidate.Metrics is { } expected
+                && BacktestResultSerializer.SerializeMetrics(expected) != BacktestResultSerializer.SerializeMetrics(outcome.Result.Metrics))
+            {
+                Snackbar.Add($"Achtung: Die Kennzahlen des Backtests weichen von der Rangliste ab (Netto {BotFormat.SignedPercent(outcome.Result.Metrics.NetProfitPct)} statt " +
+                             $"{BotFormat.SignedPercent(expected.NetProfitPct)}). Bitte melden - Optimierer und Backtest müssen gleich rechnen.", Severity.Warning);
+            }
+
+            return outcome;
+        }
+
+        /// <summary>Desktop only (O3): not below the tablet breakpoint and not on phones/tablets.</summary>
+        private bool ShowOptimization => !IsMobile && (DeviceInfo.Current.Platform == DevicePlatform.WinUI || DeviceInfo.Current.Platform == DevicePlatform.MacCatalyst);
+
+        /// <summary>Only the start and end of a job change the page (footer button); the bot list follows the
+        /// progress itself.</summary>
+        private void OnOptimizerChanged()
+        {
+            var running = Optimizer.IsRunning;
+            if (running != _optimizerWasRunning)
+            {
+                _optimizerWasRunning = running;
+                _ = InvokeAsync(StateHasChanged);
             }
         }
 
@@ -670,6 +845,7 @@ namespace CoinMonsterMaui.Net.Pages
         {
             _priceTimer?.Dispose();
             _runCts?.Cancel();
+            Optimizer.Changed -= OnOptimizerChanged; // the job itself goes on
             Overlay.Clear();
 
             if (_interop != null)

@@ -83,6 +83,9 @@ public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
         _results = new CandidateEvaluation?[_candidates.Count];
     }
 
+    /// <summary>The parts of the period it evaluates on: ⅓, ⅔, whole.</summary>
+    public static IReadOnlyList<PeriodPart> Parts { get; } = Steps.Select(s => s.Part).ToList();
+
     public bool IsFinished => _step >= Steps.Length || _candidates.Count == 0;
 
     /// <summary>The whole-period evaluations of the survivors.</summary>

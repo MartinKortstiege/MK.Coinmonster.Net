@@ -20,6 +20,20 @@ namespace CoinMonsterMaui.Net.Services.Bots
     /// exclusive end of its published data.</summary>
     public sealed record BacktestDataSource(string Exchange, string Symbol, DateTime End);
 
+    /// <summary>The loaded inputs of a backtest (<see cref="BacktestService.LoadRunDataAsync"/>).</summary>
+    /// <param name="DataExchange">Store key of the candles (e.g. "Binance-Archiv").</param>
+    /// <param name="Range">What the archive had of the requested period - Range.From/To read the same candles again.</param>
+    /// <param name="Notices">German notices of the loading (data starts later, funding unavailable, …).</param>
+    public sealed record BacktestRunData(
+        PerpSymbolInfo Symbol,
+        BacktestDataSource Source,
+        string DataExchange,
+        DataRangeResult Range,
+        CandleSeries Candles,
+        IReadOnlyList<FundingPoint>? Funding,
+        CandleSeries? MarkPrices,
+        IReadOnlyList<string> Notices);
+
     /// <summary>
     /// Runs a backtest end to end (story DCA-4 AK 5-7, ARCHITEKTUR §7.4): make the perpetual 1m data (and funding)
     /// available, look for a stored identical run, otherwise simulate on a background thread, store the result.
@@ -129,6 +143,54 @@ namespace CoinMonsterMaui.Net.Services.Bots
         private async Task<BacktestRunOutcome> RunCoreAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
             string name, IProgress<BacktestProgress>? progress, CancellationToken ct)
         {
+            var data = await LoadRunDataAsync(config, settings, from, to, progress, ct);
+            var (symbol, candles, funding, markPrices) = (data.Symbol, data.Candles, data.Funding, data.MarkPrices);
+            var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
+                BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
+            if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)
+            {
+                if (storedResult.Benchmark == null)
+                {
+                    storedResult = storedResult with
+                    {
+                        Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct)
+                    };
+                    await _store.UpdateRunResultAsync(stored.Id, storedResult);
+                }
+
+                return new BacktestRunOutcome(stored, storedResult, FromStore: true);
+            }
+
+            var simulationProgress = progress == null ? null : new Progress<double>(f =>
+                progress.Report(new BacktestProgress($"Simuliere … {f:P0}", f)));
+            var stopwatch = Stopwatch.StartNew();
+            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct, markPrices), ct);
+            stopwatch.Stop();
+            result = result with { Info = result.Info with { DataExchange = data.DataExchange, DataSymbol = data.Source.Symbol } };
+
+            progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
+            result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct) };
+
+            if (data.Notices.Count > 0 || symbol.Assumptions.Count > 0)
+            {
+                result = result with { Notices = [.. data.Notices, .. symbol.Assumptions, .. result.Notices] };
+            }
+
+            progress?.Report(new BacktestProgress("Speichere …", null));
+            var run = await _store.InsertRunAsync(configId, name, config, result, _scorer.Score(result.Metrics), _scorer.Version, stopwatch.ElapsedMilliseconds);
+            RunCompleted?.Invoke(run);
+            return new BacktestRunOutcome(run, result, FromStore: false);
+        }
+
+        /// <summary>
+        /// Everything a backtest of the configuration runs on: rules and fees of its exchange, candles, funding and
+        /// mark prices of the archive (D2/D3) for [from, to) - loaded the same way for a backtest and an optimization
+        /// job (O3), so a candidate's whole-period evaluation and its backtest share the <see cref="BacktestRunKey"/>.
+        /// </summary>
+        /// <exception cref="MarketDataException">Rules or market data could not be loaded, or there are no candles.</exception>
+        public async Task<BacktestRunData> LoadRunDataAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to,
+            IProgress<BacktestProgress>? progress, CancellationToken ct)
+        {
             // Rules and fees of the configuration's exchange, candles and funding of the archive (D2).
             progress?.Report(new BacktestProgress("Lade Handelsregeln …", null));
             var symbol = await _data.GetSymbolInfoAsync(config.Exchange, config.Symbol, ct);
@@ -186,41 +248,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
                                               "möglich. Das Symbol wurde vermutlich erst später gelistet.");
             }
 
-            var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
-                BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
-            if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)
-            {
-                if (storedResult.Benchmark == null)
-                {
-                    storedResult = storedResult with
-                    {
-                        Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct)
-                    };
-                    await _store.UpdateRunResultAsync(stored.Id, storedResult);
-                }
-
-                return new BacktestRunOutcome(stored, storedResult, FromStore: true);
-            }
-
-            var simulationProgress = progress == null ? null : new Progress<double>(f =>
-                progress.Report(new BacktestProgress($"Simuliere … {f:P0}", f)));
-            var stopwatch = Stopwatch.StartNew();
-            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct, markPrices), ct);
-            stopwatch.Stop();
-            result = result with { Info = result.Info with { DataExchange = dataExchange, DataSymbol = source.Symbol } };
-
-            progress?.Report(new BacktestProgress("Vergleich „halten“ …", null));
-            result = result with { Benchmark = await Task.Run(() => HoldBenchmark.Run(config, candles, funding, symbol.Rules, settings, ct, markPrices), ct) };
-
-            if (notices.Count > 0 || symbol.Assumptions.Count > 0)
-            {
-                result = result with { Notices = [.. notices, .. symbol.Assumptions, .. result.Notices] };
-            }
-
-            progress?.Report(new BacktestProgress("Speichere …", null));
-            var run = await _store.InsertRunAsync(configId, name, config, result, _scorer.Score(result.Metrics), _scorer.Version, stopwatch.ElapsedMilliseconds);
-            RunCompleted?.Invoke(run);
-            return new BacktestRunOutcome(run, result, FromStore: false);
+            return new BacktestRunData(symbol, source, dataExchange, range, candles, funding, markPrices, notices);
         }
 
         /// <summary>

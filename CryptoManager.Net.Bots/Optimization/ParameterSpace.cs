@@ -14,6 +14,13 @@ public sealed record SearchDimension(ParameterDescriptor Descriptor, IReadOnlyLi
     public int Count => Values.Count;
 }
 
+/// <summary>What a configuration has for a search dimension: a decimal (also for whole numbers), the enum value or the
+/// bool - null when the field has no effect there (no averaging orders, regular take profit, stop loss off, …).</summary>
+public sealed record ParameterValue(SearchDimension Dimension, object? Value);
+
+/// <summary>A search dimension in which two configurations differ (e.g. a candidate and its template).</summary>
+public sealed record ParameterChange(SearchDimension Dimension, object? From, object? To);
+
 /// <summary>A candidate as one grid index per dimension of its <see cref="ParameterSpace"/> - value equality, so the
 /// strategies can compare and the space can cache.</summary>
 public sealed class ParameterVector : IEquatable<ParameterVector>
@@ -66,7 +73,8 @@ public sealed class ParameterVector : IEquatable<ParameterVector>
 /// <para><see cref="ToConfig"/> turns grid indices into a configuration and keeps it valid: base + averaging margin =
 /// the template's initial margin, the step follows from the coverage (§5.2, rounded to the 0.01 % input step), active
 /// orders ≤ averaging orders, trailing deviation &lt; activation. Fields without effect in the chosen mode are set to
-/// their defaults (no averaging orders, regular take profit, stop loss or pump/dump protection off), so two vectors
+/// their defaults (no averaging orders, multipliers with fewer than two, regular take profit, stop loss or pump/dump
+/// protection off), so two vectors
 /// that only differ there give the SAME configuration - and the runner computes it once.</para>
 /// <para>Then the validator decides, and what it rejects is repaired on the grid: orders below the exchange minimum
 /// (V02) or a ladder whose last order lies beyond the coverage limit → fewer averaging orders; isolated liquidation in
@@ -106,6 +114,17 @@ public sealed class ParameterSpace
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(referencePrice, 0m);
 
+        var context = DcaValidationContext.Default with { CrossAccountEquity = template.MarginMode == MarginMode.Cross ? crossAccountEquity : null };
+        return new ParameterSpace(template, referencePrice, rules, context, SearchDimensions);
+    }
+
+    /// <summary>The dimensions of every space - they only depend on the catalog, in its order.</summary>
+    public static IReadOnlyList<SearchDimension> SearchDimensions { get; } = CreateDimensions();
+
+    public IReadOnlyList<SearchDimension> Dimensions { get; }
+
+    private static IReadOnlyList<SearchDimension> CreateDimensions()
+    {
         var dimensions = new List<SearchDimension>();
         foreach (var descriptor in DcaParameterCatalog.All)
         {
@@ -132,11 +151,8 @@ public sealed class ParameterSpace
             // Optimizable numbers without a range (the leverage): fixed by the user (PLAN §2).
         }
 
-        var context = DcaValidationContext.Default with { CrossAccountEquity = template.MarginMode == MarginMode.Cross ? crossAccountEquity : null };
-        return new ParameterSpace(template, referencePrice, rules, context, dimensions);
+        return dimensions;
     }
-
-    public IReadOnlyList<SearchDimension> Dimensions { get; }
 
     public DcaBotConfig Template => _template;
 
@@ -180,8 +196,8 @@ public sealed class ParameterSpace
                     : DefaultOf(dimension)),
                 DcaParameterCatalog.CoveragePath => count > 0 ? CoverageIndex(dimension, averaging) : Nearest(dimension, DefaultOf(dimension)),
                 "averaging.count" => Nearest(dimension, count),
-                "averaging.stepMultiplier" => Nearest(dimension, count > 0 ? averaging.StepMultiplier : 1m),
-                "averaging.amountMultiplier" => Nearest(dimension, count > 0 ? averaging.AmountMultiplier : 1m),
+                "averaging.stepMultiplier" => Nearest(dimension, count > 1 ? averaging.StepMultiplier : 1m),
+                "averaging.amountMultiplier" => Nearest(dimension, count > 1 ? averaging.AmountMultiplier : 1m),
                 "averaging.maxActive" => Nearest(dimension, averaging.MaxActive),
                 "takeProfit.mode" => ValueIndex(dimension, config.TakeProfit.Mode),
                 "takeProfit.pct" => Nearest(dimension, config.TakeProfit.Mode == TakeProfitMode.Regular ? config.TakeProfit.Pct : DefaultOf(dimension)),
@@ -200,6 +216,52 @@ public sealed class ParameterSpace
 
         return new ParameterVector(indices);
     }
+
+    /// <summary>
+    /// The configuration's actual value in every dimension - the derived ones computed back (base share = base order
+    /// / initial margin, coverage of the ladder, both rounded to 0.01), null where the field has no effect. Unlike the
+    /// vector this shows what a repair changed, and it works for any configuration (e.g. the template).
+    /// </summary>
+    public static IReadOnlyList<ParameterValue> EffectiveValues(DcaBotConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var averaging = config.Averaging;
+        var orders = averaging.Count > 0;
+        var takeProfit = config.TakeProfit;
+        var trailing = takeProfit.Mode == TakeProfitMode.Trailing;
+        var pumpDump = config.Risk.PumpDump;
+        return SearchDimensions.Select(d => new ParameterValue(d, d.Path switch
+        {
+            DcaParameterCatalog.BaseSharePath => orders && config.InitialMargin > 0 ? Round2(config.BaseOrder.Margin / config.InitialMargin * 100) : null,
+            DcaParameterCatalog.CoveragePath => orders ? Round2(DcaLadder.CoveragePct(averaging.StepPct, averaging.StepMultiplier, averaging.Count)) : null,
+            "averaging.count" => (decimal)averaging.Count,
+            "averaging.stepMultiplier" => averaging.Count > 1 ? averaging.StepMultiplier : null,
+            "averaging.amountMultiplier" => averaging.Count > 1 ? averaging.AmountMultiplier : null,
+            "averaging.maxActive" => orders ? (decimal)averaging.MaxActive : null,
+            "takeProfit.mode" => takeProfit.Mode,
+            "takeProfit.pct" => trailing ? null : takeProfit.Pct,
+            "takeProfit.trailingActivationPct" => trailing ? takeProfit.TrailingActivationPct : null,
+            "takeProfit.trailingDeviationPct" => trailing ? takeProfit.TrailingDeviationPct : null,
+            "stopLoss.enabled" => config.StopLoss.Enabled,
+            "stopLoss.pct" => config.StopLoss.Enabled ? config.StopLoss.Pct : null,
+            "risk.pumpDump.enabled" => pumpDump.Enabled,
+            "risk.pumpDump.windowMinutes" => pumpDump.Enabled ? (decimal)pumpDump.WindowMinutes : null,
+            "risk.pumpDump.thresholdPct" => pumpDump.Enabled ? pumpDump.ThresholdPct : null,
+            "risk.pumpDump.cooldownMinutes" => pumpDump.Enabled ? (decimal)pumpDump.CooldownMinutes : null,
+            "cycleCooldownSeconds" => (decimal)config.CycleCooldownSeconds,
+            _ => throw new InvalidOperationException($"No mapping for search dimension '{d.Path}'.")
+        })).ToList();
+
+        static object Round2(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>The dimensions in which <paramref name="to"/> differs from <paramref name="from"/>, in dimension order
+    /// - "Abweichung zur Vorlage" of the ranking.</summary>
+    public static IReadOnlyList<ParameterChange> Changes(DcaBotConfig from, DcaBotConfig to)
+        => EffectiveValues(from).Zip(EffectiveValues(to))
+            .Where(pair => !Equals(pair.First.Value, pair.Second.Value))
+            .Select(pair => new ParameterChange(pair.First.Dimension, pair.First.Value, pair.Second.Value))
+            .ToList();
 
     // ================================================================================== repair
 
@@ -389,14 +451,17 @@ public sealed class ParameterSpace
             var total = template.InitialMargin;
             var hasOrders = Count > 0;
             var baseMargin = hasOrders ? Math.Round(total * BaseSharePct / 100, 2, MidpointRounding.AwayFromZero) : total;
-            var stepMultiplier = hasOrders ? StepMultiplier : 1m;
+            // The multipliers only act from the second averaging order on (seen live in O3: with one MO, 50 variants
+            // differing only there filled the ranking, and an amount multiplier > 2 drew a martingale penalty).
+            var hasMultipliers = Count > 1;
+            var stepMultiplier = hasMultipliers ? StepMultiplier : 1m;
             var averaging = template.Averaging with
             {
                 Margin = total - baseMargin,
                 Count = Count,
                 StepPct = hasOrders ? StepFor(space.NumberAt(DcaParameterCatalog.CoveragePath, CoverageIndex), stepMultiplier, Count) : DefaultValue("averaging.stepPct"),
                 StepMultiplier = stepMultiplier,
-                AmountMultiplier = hasOrders ? AmountMultiplier : 1m,
+                AmountMultiplier = hasMultipliers ? AmountMultiplier : 1m,
                 MaxActive = hasOrders ? Math.Min(MaxActive, Count) : 1
             };
 

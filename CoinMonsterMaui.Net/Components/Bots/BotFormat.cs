@@ -60,6 +60,56 @@ namespace CoinMonsterMaui.Net.Components.Bots
                 ? "Liquidation am Mark-Preis"
                 : "Liquidation am Last-Preis";
 
+        /// <summary>"Gebühren der Börse (Maker 0.02 %, Taker 0.055 %) · Slippage 2 bps · Funding historisch · Kontokapital … ·
+        /// Intrabar TradingView-Heuristik · Liquidation am Mark-Preis" - the assumptions of a run.</summary>
+        /// <param name="effectiveRules">The rules after the settings' fee overrides (<c>BacktestRunner.EffectiveRules</c>).</param>
+        public static string Assumptions(CryptoManager.Net.Bots.Backtesting.BacktestSettings s, CryptoManager.Net.Bots.Core.SymbolTradingRules effectiveRules,
+            CryptoManager.Net.Bots.Dca.DcaBotConfig config)
+        {
+            var feeSource = s.MakerFeeRate == null && s.TakerFeeRate == null ? "der Börse" : "angepasst";
+            var fees = $"Gebühren {feeSource} (Maker {FeePercent(effectiveRules.MakerFeeRate)} %, Taker {FeePercent(effectiveRules.TakerFeeRate)} %)";
+            var funding = s.FundingMode switch
+            {
+                CryptoManager.Net.Bots.Backtesting.FundingMode.Historical => "Funding historisch",
+                CryptoManager.Net.Bots.Backtesting.FundingMode.Constant => $"Funding konstant {FeePercent(s.ConstantFundingRate)} % je 8 h",
+                _ => "ohne Funding"
+            };
+            var equity = config.MarginMode == CryptoManager.Net.Bots.Core.MarginMode.Cross
+                ? $" · Kontokapital {(s.AccountEquity is { } e ? $"{Money(e)} USDT" : "= anfängliche Marge")}"
+                : string.Empty;
+            var intrabar = s.IntrabarModel == CryptoManager.Net.Bots.Backtesting.IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
+            return $"{fees} · Slippage {Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · {LiquidationTrigger(s)}";
+        }
+
+        private static string FeePercent(decimal fraction) => (fraction * 100).ToString("0.####", Culture);
+
+        /// <summary>"ca. 40 s", "ca. 4 min", "1 h 20 min" - remaining or estimated durations.</summary>
+        public static string Approximate(TimeSpan value) => value.TotalSeconds < 60
+            ? $"ca. {Math.Max(1, (int)Math.Ceiling(value.TotalSeconds))} s"
+            : value.TotalMinutes < 60 ? $"ca. {Math.Max(1, (int)Math.Round(value.TotalMinutes))} min" : $"ca. {(int)value.TotalHours} h {value.Minutes} min";
+
+        /// <summary>"ca. 3–10 min", "ca. 20 s–1 min" - an estimate between two durations.</summary>
+        public static string ApproximateRange(TimeSpan min, TimeSpan max)
+        {
+            var low = Approximate(min)[4..];
+            var high = Approximate(max)[4..];
+            if (low == high)
+            {
+                return "ca. " + high;
+            }
+
+            // Same unit: "3–10 min" instead of "3 min–10 min".
+            var lowUnit = low.LastIndexOf(' ');
+            return lowUnit > 0 && !low.Contains('h') && high.EndsWith(low[lowUnit..], StringComparison.Ordinal)
+                ? $"ca. {low[..lowUnit]}–{high}"
+                : $"ca. {low}–{high}";
+        }
+
+        /// <summary>"1 min 05 s", "42 s" - elapsed durations.</summary>
+        public static string Elapsed(TimeSpan value) => value.TotalHours >= 1
+            ? $"{(int)value.TotalHours} h {value.Minutes:00} min"
+            : value.TotalMinutes >= 1 ? $"{(int)value.TotalMinutes} min {value.Seconds:00} s" : $"{(int)value.TotalSeconds} s";
+
         /// <summary>A price with as many decimals as the symbol's tick size has.</summary>
         public static string Price(decimal value, decimal tickSize) => value.ToString("N" + Decimals(tickSize), Culture);
 

@@ -40,6 +40,22 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string AccountEquity = "Nur bei Cross: Kontoguthaben, das die Position stützt. Mehr Guthaben schiebt die Liquidation weiter weg. Leer = nur die anfängliche Marge (vorsichtig). Gilt auch für Vorschau und Prüfung im Panel.";
         public const string Intrabar = "Reihenfolge der Preise innerhalb einer 1-Minuten-Kerze. TradingView-Heuristik: zuerst das Extrem näher am Open. Pessimistisch: zuerst das für die Position ungünstige Extrem.";
 
+        public const string Optimize = "Sucht in vielen Backtests automatisch Einstellungen, mit denen der Bot im Zeitraum gut abschneidet. Fest bleiben Paar, " +
+                                       "Börse, Marge, Margin-Modus, Richtung und Hebel; alles andere (Basis-Anteil, Nachkäufe, Abdeckung, Multiplikatoren, " +
+                                       "Take Profit, Stop Loss, Pump/Dump-Schutz, Wartezeit) variiert der Optimierer in seinen Suchbereichen.";
+
+        public const string OptimizeEffort = "Zahl der Backtests. Die meisten Kandidaten rechnen erst nur auf einem oder zwei Dritteln des Zeitraums " +
+                                             "(Successive Halving); nur die besten laufen über den ganzen. Die Dauer ist eine Schätzung für diesen Rechner.";
+
+        public const string OptimizeGoal = "Ausgewogen: Score wie in der Backtest-Liste (Rendite × (1 − Drawdown)). Max. Gewinn: höchste Rendite, der Drawdown " +
+                                           "nur als Grenze. Min. Drawdown: kleinster Drawdown unter den Kandidaten mit der Mindestrendite.";
+
+        public const string OptimizeLimits = "Harte Grenzen: Wer sie verletzt, scheidet aus, statt nur schlechter bewertet zu werden. Liquidierte Kandidaten " +
+                                             "scheiden immer aus. Wenige Zyklen sind Zufall - die Mindestzahl gilt anteilig auch für die gekürzten Stufen.";
+
+        public const string OptimizeDisclaimer = "Die Vergangenheit garantiert nichts: Das Ergebnis gilt nur für diese Datenquelle, dieses Paar und diesen " +
+                                                 "Zeitraum. Ein Optimum, das nur hier funktioniert, kann anderswo verlieren.";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

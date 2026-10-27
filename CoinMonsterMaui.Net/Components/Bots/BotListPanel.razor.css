@@ -40,6 +40,11 @@
     margin-left: 2px;
 }
 
+.botlist-running {
+    background: rgba(79, 195, 247, 0.25);
+    color: #4fc3f7;
+}
+
 .botlist-body {
     flex: 1 1 auto;
     min-height: 0;

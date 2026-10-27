@@ -1,0 +1,597 @@
+using System.Globalization;
+using System.Text.Json;
+using CryptoManager.Net.Bots.Backtesting;
+using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Optimization;
+using Microsoft.Data.Sqlite;
+
+namespace CoinMonsterMaui.Net.Data
+{
+    public enum OptimizationJobStatus
+    {
+        Running,
+        Completed,
+        Cancelled,
+
+        /// <summary>The app ended while it ran.</summary>
+        Interrupted,
+        Failed
+    }
+
+    /// <summary>A stored optimization job (PLAN_Bot-Optimierer.md §8 "OptimizationJobs") - everything needed to
+    /// reproduce it: template, data source and range, assumptions, rules, objective, budget, strategy and seed.</summary>
+    /// <param name="From">Start of the data range the job ran on (the archive's candles), inclusive.</param>
+    /// <param name="To">End, exclusive - passing From/To to a backtest reads the same candles again.</param>
+    public sealed record StoredOptimizationJob(
+        long Id,
+        string Name,
+        DcaBotConfig Template,
+        string DataExchange,
+        string DataSymbol,
+        DateTime From,
+        DateTime To,
+        int Candles,
+        BacktestSettings Settings,
+        SymbolTradingRules Rules,
+        OptimizationGoal Goal,
+        OptimizationLimits Limits,
+        string ObjectiveVersion,
+        OptimizationEffort Effort,
+        int Budget,
+        string Strategy,
+        ulong Seed,
+        int Threads,
+        string EngineVersion,
+        string DataFingerprint,
+        OptimizationJobStatus Status,
+        int Runs,
+        int Evaluations,
+        decimal? BestScore,
+        string? Error,
+        IReadOnlyList<string> Notices,
+        long DurationMs,
+        DateTime CreatedAt,
+        DateTime? FinishedAt);
+
+    /// <summary>A candidate of a job with its whole-period evaluation (the ranking).</summary>
+    /// <param name="Metrics">Of the whole period; null if it never got there.</param>
+    /// <param name="BacktestRunId">The full backtest stored for it ("Als Backtest speichern", "Vergleichen").</param>
+    public sealed record StoredOptimizationCandidate(
+        long Id,
+        long JobId,
+        int? Rank,
+        decimal? Score,
+        bool IsPareto,
+        DcaBotConfig Config,
+        string ConfigHash,
+        BacktestMetrics? Metrics,
+        CandidateStatus Status,
+        string? Reason,
+        IReadOnlyList<string> IssueCodes,
+        long? BacktestRunId)
+    {
+        /// <summary>Candidates of the ranking with exactly these figures, this one included - they differ only in settings
+        /// that never acted in the period (e.g. a pump/dump protection that never triggered).</summary>
+        public int Equivalents { get; init; } = 1;
+    }
+
+    public sealed partial class BotStore
+    {
+        /// <summary>
+        /// Schema 2 (O3, PLAN §8): every evaluation of a job is kept, also excluded, invalid and early aborted ones -
+        /// they show which regions of the search space are bad. A candidate is one configuration of a job; its
+        /// evaluations are the parts of the period it ran on. The market features of a part (incl. "hold") are the
+        /// same for all candidates of a job and live in OptimizationSegments.
+        /// </summary>
+        private const string OptimizationSchemaSql =
+            "CREATE TABLE IF NOT EXISTS OptimizationJobs (Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Exchange TEXT NOT NULL, " +
+            "  Symbol TEXT NOT NULL, Direction TEXT NOT NULL, TemplateJson TEXT NOT NULL, TemplateHash TEXT NOT NULL, SchemaVersion INTEGER NOT NULL, " +
+            "  DataExchange TEXT NOT NULL, DataSymbol TEXT NOT NULL, FromTime INTEGER NOT NULL, ToTime INTEGER NOT NULL, Candles INTEGER NOT NULL, " +
+            "  SettingsJson TEXT NOT NULL, RulesJson TEXT NOT NULL, SearchSpaceJson TEXT NOT NULL, Goal TEXT NOT NULL, LimitsJson TEXT NOT NULL, " +
+            "  ObjectiveVersion TEXT NOT NULL, Effort TEXT NOT NULL, Budget INTEGER NOT NULL, Strategy TEXT NOT NULL, Seed TEXT NOT NULL, " +
+            "  BatchSize INTEGER NOT NULL, Threads INTEGER NOT NULL, EngineVersion TEXT NOT NULL, ScorerVersion TEXT NOT NULL, DataFingerprint TEXT NOT NULL, " +
+            "  Status TEXT NOT NULL, Runs INTEGER NOT NULL DEFAULT 0, Evaluations INTEGER NOT NULL DEFAULT 0, BestScore TEXT NULL, Error TEXT NULL, " +
+            "  NoticesJson TEXT NOT NULL, DurationMs INTEGER NOT NULL DEFAULT 0, CreatedAt INTEGER NOT NULL, FinishedAt INTEGER NULL);" +
+            "CREATE TABLE IF NOT EXISTS OptimizationCandidates (Id INTEGER PRIMARY KEY AUTOINCREMENT, JobId INTEGER NOT NULL, ConfigHash TEXT NOT NULL, " +
+            "  ConfigJson TEXT NOT NULL, VectorJson TEXT NOT NULL, ParametersJson TEXT NOT NULL, Status TEXT NOT NULL, Reason TEXT NULL, " +
+            "  IssueCodes TEXT NOT NULL, LastPart TEXT NOT NULL, WholeScore TEXT NULL, WholeEvaluationId INTEGER NULL, Rank INTEGER NULL, " +
+            "  IsPareto INTEGER NOT NULL DEFAULT 0, BacktestRunId INTEGER NULL, UNIQUE (JobId, ConfigHash));" +
+            "CREATE TABLE IF NOT EXISTS OptimizationEvaluations (Id INTEGER PRIMARY KEY AUTOINCREMENT, JobId INTEGER NOT NULL, CandidateId INTEGER NOT NULL, " +
+            "  EvaluationId INTEGER NOT NULL, Stage TEXT NOT NULL, Part TEXT NOT NULL, FromTime INTEGER NOT NULL, ToTime INTEGER NOT NULL, " +
+            "  RunKey TEXT NOT NULL, Status TEXT NOT NULL, Score TEXT NULL, Reason TEXT NULL, EndReason TEXT NULL, MetricsJson TEXT NULL, " +
+            "  DurationMs INTEGER NOT NULL, UNIQUE (JobId, EvaluationId));" +
+            "CREATE INDEX IF NOT EXISTS IX_OptimizationEvaluations_Candidate ON OptimizationEvaluations (CandidateId);" +
+            "CREATE TABLE IF NOT EXISTS OptimizationSegments (Id INTEGER PRIMARY KEY AUTOINCREMENT, JobId INTEGER NOT NULL, Part TEXT NOT NULL, " +
+            "  FromTime INTEGER NOT NULL, ToTime INTEGER NOT NULL, Candles INTEGER NOT NULL, TrendPct TEXT NOT NULL, VolatilityPct TEXT NOT NULL, " +
+            "  RangePct TEXT NOT NULL, FundingSumPct TEXT NULL, HoldMetricsJson TEXT NULL, UNIQUE (JobId, Part));";
+
+        private static JsonSerializerOptions Json => DcaConfigSchema.SerializerOptions;
+
+        /// <summary>Creates the job row (status Running) with everything needed to reproduce it.</summary>
+        public Task<long> InsertOptimizationJobAsync(string name, OptimizationJob job, OptimizationEffort effort, string strategy, string dataExchange,
+            string dataSymbol, DateTime from, DateTime to, string dataFingerprint, IReadOnlyList<string> notices) => Task.Run(async () =>
+        {
+            var template = job.Template;
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                "INSERT INTO OptimizationJobs (Name, Exchange, Symbol, Direction, TemplateJson, TemplateHash, SchemaVersion, DataExchange, DataSymbol, " +
+                "  FromTime, ToTime, Candles, SettingsJson, RulesJson, SearchSpaceJson, Goal, LimitsJson, ObjectiveVersion, Effort, Budget, Strategy, Seed, " +
+                "  BatchSize, Threads, EngineVersion, ScorerVersion, DataFingerprint, Status, NoticesJson, CreatedAt) " +
+                "VALUES ($name, $exchange, $symbol, $direction, $template, $hash, $schema, $dataExchange, $dataSymbol, $from, $to, $candles, $settings, " +
+                "  $rules, $space, $goal, $limits, $objective, $effort, $budget, $strategy, $seed, $batch, $threads, $engine, $scorer, $fingerprint, " +
+                "  $status, $notices, $now); SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$name", name);
+            cmd.Parameters.AddWithValue("$exchange", template.Exchange);
+            cmd.Parameters.AddWithValue("$symbol", template.Symbol);
+            cmd.Parameters.AddWithValue("$direction", template.Direction.ToString());
+            cmd.Parameters.AddWithValue("$template", DcaConfigSchema.ToCanonicalJson(template));
+            cmd.Parameters.AddWithValue("$hash", DcaConfigSchema.ComputeHash(template));
+            cmd.Parameters.AddWithValue("$schema", template.SchemaVersion);
+            cmd.Parameters.AddWithValue("$dataExchange", dataExchange);
+            cmd.Parameters.AddWithValue("$dataSymbol", dataSymbol);
+            cmd.Parameters.AddWithValue("$from", ToUnix(from));
+            cmd.Parameters.AddWithValue("$to", ToUnix(to));
+            cmd.Parameters.AddWithValue("$candles", job.Candles.Count);
+            cmd.Parameters.AddWithValue("$settings", BacktestResultSerializer.SerializeSettings(job.Settings));
+            cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(job.Rules, Json));
+            cmd.Parameters.AddWithValue("$space", JsonSerializer.Serialize(ParameterSpace.SearchDimensions.Select(d => new { d.Path, d.Values }), Json));
+            cmd.Parameters.AddWithValue("$goal", job.Objective.Goal.ToString());
+            cmd.Parameters.AddWithValue("$limits", JsonSerializer.Serialize(job.Objective.Limits, Json));
+            cmd.Parameters.AddWithValue("$objective", job.Objective.Version);
+            cmd.Parameters.AddWithValue("$effort", effort.ToString());
+            cmd.Parameters.AddWithValue("$budget", job.Budget);
+            cmd.Parameters.AddWithValue("$strategy", strategy);
+            cmd.Parameters.AddWithValue("$seed", job.Seed.ToString(CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$batch", job.BatchSize);
+            cmd.Parameters.AddWithValue("$threads", job.MaxDegreeOfParallelism);
+            cmd.Parameters.AddWithValue("$engine", DcaEngine.EngineVersion);
+            cmd.Parameters.AddWithValue("$scorer", DefaultBacktestScorer.Instance.Version);
+            cmd.Parameters.AddWithValue("$fingerprint", dataFingerprint);
+            cmd.Parameters.AddWithValue("$status", nameof(OptimizationJobStatus.Running));
+            cmd.Parameters.AddWithValue("$notices", JsonSerializer.Serialize(notices, Json));
+            cmd.Parameters.AddWithValue("$now", ToUnix(DateTime.UtcNow));
+            return (long)(await cmd.ExecuteScalarAsync())!;
+        });
+
+        public Task InsertOptimizationSegmentsAsync(long jobId, IReadOnlyList<MarketSegment> segments) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            using var transaction = connection.BeginTransaction();
+            var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText =
+                "INSERT OR REPLACE INTO OptimizationSegments (JobId, Part, FromTime, ToTime, Candles, TrendPct, VolatilityPct, RangePct, FundingSumPct, HoldMetricsJson) " +
+                "VALUES ($job, $part, $from, $to, $candles, $trend, $volatility, $range, $funding, $hold)";
+            foreach (var segment in segments)
+            {
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("$job", jobId);
+                cmd.Parameters.AddWithValue("$part", segment.Part.ToString());
+                cmd.Parameters.AddWithValue("$from", ToUnix(segment.From));
+                cmd.Parameters.AddWithValue("$to", ToUnix(segment.To));
+                cmd.Parameters.AddWithValue("$candles", segment.Candles);
+                cmd.Parameters.AddWithValue("$trend", Text(segment.TrendPct));
+                cmd.Parameters.AddWithValue("$volatility", Text(segment.VolatilityPct));
+                cmd.Parameters.AddWithValue("$range", Text(segment.RangePct));
+                cmd.Parameters.AddWithValue("$funding", NullableText(segment.FundingSumPct));
+                cmd.Parameters.AddWithValue("$hold", segment.Hold == null ? DBNull.Value : BacktestResultSerializer.SerializeMetrics(segment.Hold));
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            transaction.Commit();
+        });
+
+        /// <summary>
+        /// One batch of the optimizer in ONE transaction (O3: storing must not slow the job down): its candidates
+        /// (created on their first evaluation, their latest status and whole-period score kept current) and every
+        /// evaluation with all metrics.
+        /// </summary>
+        /// <param name="ranges">[From, To) of each part of the period the batch evaluated on.</param>
+        public Task InsertOptimizationBatchAsync(long jobId, IReadOnlyList<CandidateEvaluation> evaluations, IReadOnlyDictionary<PeriodPart, (DateTime From, DateTime To)> ranges)
+            => Task.Run(async () =>
+            {
+                if (evaluations.Count == 0)
+                {
+                    return;
+                }
+
+                using var connection = await OpenConnectionAsync();
+                using var transaction = connection.BeginTransaction();
+                var candidate = connection.CreateCommand();
+                candidate.Transaction = transaction;
+                candidate.CommandText =
+                    "INSERT INTO OptimizationCandidates (JobId, ConfigHash, ConfigJson, VectorJson, ParametersJson, Status, Reason, IssueCodes, LastPart, " +
+                    "  WholeScore, WholeEvaluationId) VALUES ($job, $hash, $config, $vector, $parameters, $status, $reason, $issues, $part, $wholeScore, $wholeId) " +
+                    "ON CONFLICT (JobId, ConfigHash) DO UPDATE SET Status = excluded.Status, Reason = excluded.Reason, LastPart = excluded.LastPart, " +
+                    "  WholeScore = COALESCE(excluded.WholeScore, WholeScore), WholeEvaluationId = COALESCE(excluded.WholeEvaluationId, WholeEvaluationId) " +
+                    "RETURNING Id";
+                var evaluation = connection.CreateCommand();
+                evaluation.Transaction = transaction;
+                evaluation.CommandText =
+                    "INSERT OR IGNORE INTO OptimizationEvaluations (JobId, CandidateId, EvaluationId, Stage, Part, FromTime, ToTime, RunKey, Status, Score, " +
+                    "  Reason, EndReason, MetricsJson, DurationMs) VALUES ($job, $candidate, $id, $stage, $part, $from, $to, $key, $status, $score, $reason, " +
+                    "  $end, $metrics, $duration)";
+
+                foreach (var e in evaluations)
+                {
+                    var whole = e.Part.IsWhole && e.Status == CandidateStatus.Evaluated;
+                    candidate.Parameters.Clear();
+                    candidate.Parameters.AddWithValue("$job", jobId);
+                    candidate.Parameters.AddWithValue("$hash", e.ConfigHash);
+                    candidate.Parameters.AddWithValue("$config", DcaConfigSchema.ToCanonicalJson(e.Config));
+                    candidate.Parameters.AddWithValue("$vector", JsonSerializer.Serialize(e.Vector.Indices, Json));
+                    candidate.Parameters.AddWithValue("$parameters", JsonSerializer.Serialize(
+                        ParameterSpace.EffectiveValues(e.Config).ToDictionary(v => v.Dimension.Path, v => v.Value), Json));
+                    candidate.Parameters.AddWithValue("$status", e.Status.ToString());
+                    candidate.Parameters.AddWithValue("$reason", (object?)e.ExclusionReason ?? DBNull.Value);
+                    candidate.Parameters.AddWithValue("$issues", string.Join(' ', e.IssueCodes));
+                    candidate.Parameters.AddWithValue("$part", e.Part.ToString());
+                    candidate.Parameters.AddWithValue("$wholeScore", whole ? NullableText(e.Score) : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$wholeId", whole ? e.Id : DBNull.Value);
+                    var candidateId = (long)(await candidate.ExecuteScalarAsync())!;
+
+                    var (from, to) = ranges[e.Part];
+                    evaluation.Parameters.Clear();
+                    evaluation.Parameters.AddWithValue("$job", jobId);
+                    evaluation.Parameters.AddWithValue("$candidate", candidateId);
+                    evaluation.Parameters.AddWithValue("$id", e.Id);
+                    evaluation.Parameters.AddWithValue("$stage", e.Stage.ToString());
+                    evaluation.Parameters.AddWithValue("$part", e.Part.ToString());
+                    evaluation.Parameters.AddWithValue("$from", ToUnix(from));
+                    evaluation.Parameters.AddWithValue("$to", ToUnix(to));
+                    evaluation.Parameters.AddWithValue("$key", e.RunKey);
+                    evaluation.Parameters.AddWithValue("$status", e.Status.ToString());
+                    evaluation.Parameters.AddWithValue("$score", NullableText(e.Score));
+                    evaluation.Parameters.AddWithValue("$reason", (object?)e.ExclusionReason ?? DBNull.Value);
+                    evaluation.Parameters.AddWithValue("$end", e.Metrics == null ? DBNull.Value : e.Metrics.EndReason.ToString());
+                    evaluation.Parameters.AddWithValue("$metrics", e.Metrics == null ? DBNull.Value : BacktestResultSerializer.SerializeMetrics(e.Metrics));
+                    evaluation.Parameters.AddWithValue("$duration", (long)e.Duration.TotalMilliseconds);
+                    await evaluation.ExecuteNonQueryAsync();
+                }
+
+                transaction.Commit();
+            });
+
+        /// <summary>Progress of a running job (after each stored batch) - the list shows it, and a job interrupted by
+        /// the end of the app keeps its last state.</summary>
+        public Task UpdateOptimizationProgressAsync(long jobId, int runs, int evaluations, decimal? bestScore, long durationMs) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = "UPDATE OptimizationJobs SET Runs = $runs, Evaluations = $evaluations, BestScore = $best, DurationMs = $duration WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$runs", runs);
+            cmd.Parameters.AddWithValue("$evaluations", evaluations);
+            cmd.Parameters.AddWithValue("$best", NullableText(bestScore));
+            cmd.Parameters.AddWithValue("$duration", durationMs);
+            cmd.Parameters.AddWithValue("$id", jobId);
+            await cmd.ExecuteNonQueryAsync();
+        });
+
+        /// <summary>The job's end: ranks and Pareto membership of the ranking, final figures and status.</summary>
+        public Task FinishOptimizationJobAsync(long jobId, OptimizationJobStatus status, OptimizationResult? result, string? error, long durationMs)
+            => Task.Run(async () =>
+            {
+                using var connection = await OpenConnectionAsync();
+                using var transaction = connection.BeginTransaction();
+                if (result != null)
+                {
+                    var front = result.ParetoFront.Select(e => e.ConfigHash).ToHashSet(StringComparer.Ordinal);
+                    var rank = connection.CreateCommand();
+                    rank.Transaction = transaction;
+                    rank.CommandText = "UPDATE OptimizationCandidates SET Rank = $rank, IsPareto = $pareto WHERE JobId = $job AND ConfigHash = $hash";
+                    for (var i = 0; i < result.Ranking.Count; i++)
+                    {
+                        rank.Parameters.Clear();
+                        rank.Parameters.AddWithValue("$rank", i + 1);
+                        rank.Parameters.AddWithValue("$pareto", front.Contains(result.Ranking[i].ConfigHash) ? 1 : 0);
+                        rank.Parameters.AddWithValue("$job", jobId);
+                        rank.Parameters.AddWithValue("$hash", result.Ranking[i].ConfigHash);
+                        await rank.ExecuteNonQueryAsync();
+                    }
+                }
+
+                var job = connection.CreateCommand();
+                job.Transaction = transaction;
+                job.CommandText =
+                    "UPDATE OptimizationJobs SET Status = $status, Error = $error, DurationMs = $duration, FinishedAt = $now, " +
+                    "  Runs = COALESCE($runs, Runs), Evaluations = COALESCE($evaluations, Evaluations), BestScore = COALESCE($best, BestScore) WHERE Id = $id";
+                job.Parameters.AddWithValue("$status", status.ToString());
+                job.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+                job.Parameters.AddWithValue("$duration", durationMs);
+                job.Parameters.AddWithValue("$now", ToUnix(DateTime.UtcNow));
+                job.Parameters.AddWithValue("$runs", result == null ? DBNull.Value : result.Runs);
+                job.Parameters.AddWithValue("$evaluations", result == null ? DBNull.Value : result.Evaluations.Count);
+                job.Parameters.AddWithValue("$best", NullableText(result?.Best?.Score));
+                job.Parameters.AddWithValue("$id", jobId);
+                await job.ExecuteNonQueryAsync();
+                transaction.Commit();
+            });
+
+        public Task<IReadOnlyList<StoredOptimizationJob>> GetOptimizationJobsAsync() => Task.Run<IReadOnlyList<StoredOptimizationJob>>(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT {JobColumns} FROM OptimizationJobs ORDER BY CreatedAt DESC, Id DESC";
+            var list = new List<StoredOptimizationJob>();
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                list.Add(ReadJob(reader));
+            }
+
+            return list;
+        });
+
+        public Task<StoredOptimizationJob?> GetOptimizationJobAsync(long id) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT {JobColumns} FROM OptimizationJobs WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadJob(reader) : null;
+        });
+
+        /// <summary>
+        /// The best candidates of a job on the whole period - by rank once the job is done, by score while it runs (same
+        /// order: ties go to the earlier evaluation). Candidates with exactly the same figures as a better one are
+        /// counted there (<see cref="StoredOptimizationCandidate.Equivalents"/>) instead of filling the list - seen live:
+        /// 20 times the same result, differing only in a pump/dump protection that never triggered.
+        /// </summary>
+        /// <param name="limit">Distinct results returned.</param>
+        public Task<IReadOnlyList<StoredOptimizationCandidate>> GetOptimizationRankingAsync(long jobId, int limit) => Task.Run<IReadOnlyList<StoredOptimizationCandidate>>(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                "SELECT c.Id, c.JobId, c.Rank, c.WholeScore, c.IsPareto, c.ConfigJson, c.ConfigHash, e.MetricsJson, c.Status, c.Reason, c.IssueCodes, " +
+                "  c.BacktestRunId FROM OptimizationCandidates c " +
+                "LEFT JOIN OptimizationEvaluations e ON e.JobId = c.JobId AND e.EvaluationId = c.WholeEvaluationId " +
+                "WHERE c.JobId = $job AND c.WholeScore IS NOT NULL " +
+                "ORDER BY c.Rank IS NULL, c.Rank, CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId";
+            cmd.Parameters.AddWithValue("$job", jobId);
+            var list = new List<StoredOptimizationCandidate>();
+            var byResult = new Dictionary<string, int>(StringComparer.Ordinal);
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var metricsJson = reader.IsDBNull(7) ? string.Empty : reader.GetString(7);
+                if (byResult.TryGetValue(metricsJson, out var index))
+                {
+                    list[index] = list[index] with { Equivalents = list[index].Equivalents + 1 };
+                    continue;
+                }
+
+                if (list.Count >= limit)
+                {
+                    continue; // only counting the equivalents of those listed
+                }
+
+                byResult[metricsJson] = list.Count;
+                list.Add(new StoredOptimizationCandidate(
+                    Id: reader.GetInt64(0),
+                    JobId: reader.GetInt64(1),
+                    Rank: reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                    Score: ReadNullableDecimal(reader, 3),
+                    IsPareto: reader.GetInt64(4) != 0,
+                    Config: DcaConfigSchema.Deserialize(reader.GetString(5)),
+                    ConfigHash: reader.GetString(6),
+                    Metrics: metricsJson.Length == 0 ? null : BacktestResultSerializer.DeserializeMetrics(metricsJson),
+                    Status: Enum.Parse<CandidateStatus>(reader.GetString(8)),
+                    Reason: reader.IsDBNull(9) ? null : reader.GetString(9),
+                    IssueCodes: SplitCodes(reader.GetString(10)),
+                    BacktestRunId: reader.IsDBNull(11) ? null : reader.GetInt64(11)));
+            }
+
+            return list;
+        });
+
+        public Task SetOptimizationCandidateRunAsync(long candidateId, long backtestRunId) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = "UPDATE OptimizationCandidates SET BacktestRunId = $run WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$run", backtestRunId);
+            cmd.Parameters.AddWithValue("$id", candidateId);
+            await cmd.ExecuteNonQueryAsync();
+        });
+
+        /// <summary>Deletes the job with its candidates, evaluations and segments; backtests saved from it stay.</summary>
+        public Task DeleteOptimizationJobAsync(long id) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            using var transaction = connection.BeginTransaction();
+            var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText =
+                "DELETE FROM OptimizationEvaluations WHERE JobId = $id; DELETE FROM OptimizationCandidates WHERE JobId = $id; " +
+                "DELETE FROM OptimizationSegments WHERE JobId = $id; DELETE FROM OptimizationJobs WHERE Id = $id;";
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync();
+            transaction.Commit();
+        });
+
+        /// <summary>Number of stored evaluations of a job that ran a backtest (O3 acceptance: equals the job's runs).</summary>
+        public Task<int> CountOptimizationRunsAsync(long jobId) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM OptimizationEvaluations WHERE JobId = $job AND MetricsJson IS NOT NULL";
+            cmd.Parameters.AddWithValue("$job", jobId);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+        });
+
+        /// <summary>Every stored evaluation of one job (or of all jobs) as export rows, in job and evaluation order.</summary>
+        public Task<IReadOnlyList<OptimizationExportRow>> GetOptimizationExportRowsAsync(long? jobId) => Task.Run<IReadOnlyList<OptimizationExportRow>>(async () =>
+        {
+            IReadOnlyList<StoredOptimizationJob?> selected = jobId is { } id ? [await GetOptimizationJobAsync(id)] : await GetOptimizationJobsAsync();
+            var jobs = selected.OfType<StoredOptimizationJob>().ToDictionary(j => j.Id);
+            using var connection = await OpenConnectionAsync();
+
+            var segments = new Dictionary<(long Job, string Part), MarketSegment>();
+            var segmentCmd = connection.CreateCommand();
+            segmentCmd.CommandText = "SELECT JobId, Part, FromTime, ToTime, Candles, TrendPct, VolatilityPct, RangePct, FundingSumPct, HoldMetricsJson " +
+                                     "FROM OptimizationSegments" + (jobId != null ? " WHERE JobId = $job" : string.Empty);
+            if (jobId != null)
+            {
+                segmentCmd.Parameters.AddWithValue("$job", jobId.Value);
+            }
+
+            using (var reader = await segmentCmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var part = reader.GetString(1);
+                    segments[(reader.GetInt64(0), part)] = new MarketSegment(ParsePart(part), FromUnix(reader.GetInt64(2)), FromUnix(reader.GetInt64(3)),
+                        reader.GetInt32(4), ReadDecimal(reader, 5), ReadDecimal(reader, 6), ReadDecimal(reader, 7), ReadNullableDecimal(reader, 8),
+                        reader.IsDBNull(9) ? null : BacktestResultSerializer.DeserializeMetrics(reader.GetString(9)));
+                }
+            }
+
+            var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                "SELECT e.JobId, e.EvaluationId, e.Stage, e.Part, e.FromTime, e.ToTime, e.Status, e.Score, e.Reason, e.RunKey, e.MetricsJson, e.DurationMs, " +
+                "  c.ConfigHash, c.ConfigJson, c.VectorJson, c.IssueCodes, c.Rank, c.IsPareto, c.WholeEvaluationId " +
+                "FROM OptimizationEvaluations e JOIN OptimizationCandidates c ON c.Id = e.CandidateId" +
+                (jobId != null ? " WHERE e.JobId = $job" : string.Empty) + " ORDER BY e.JobId, e.EvaluationId";
+            if (jobId != null)
+            {
+                cmd.Parameters.AddWithValue("$job", jobId.Value);
+            }
+
+            var rows = new List<OptimizationExportRow>();
+            var exportJobs = new Dictionary<long, OptimizationExportJob>();
+            using (var reader = await cmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    if (!jobs.TryGetValue(reader.GetInt64(0), out var job))
+                    {
+                        continue;
+                    }
+
+                    if (!exportJobs.TryGetValue(job.Id, out var exportJob))
+                    {
+                        exportJob = ToExportJob(job);
+                        exportJobs[job.Id] = exportJob;
+                    }
+
+                    var part = reader.GetString(3);
+                    var evaluationId = reader.GetInt32(1);
+                    // Rank and Pareto belong to the candidate's whole-period evaluation, not to its shortened ones.
+                    var isRanked = !reader.IsDBNull(18) && reader.GetInt32(18) == evaluationId;
+                    rows.Add(new OptimizationExportRow
+                    {
+                        Job = exportJob,
+                        EvaluationId = evaluationId,
+                        Stage = Enum.Parse<OptimizationStage>(reader.GetString(2)),
+                        Part = ParsePart(part),
+                        From = FromUnix(reader.GetInt64(4)),
+                        To = FromUnix(reader.GetInt64(5)),
+                        Status = Enum.Parse<CandidateStatus>(reader.GetString(6)),
+                        Score = ReadNullableDecimal(reader, 7),
+                        Reason = reader.IsDBNull(8) ? null : reader.GetString(8),
+                        RunKey = reader.GetString(9),
+                        Metrics = reader.IsDBNull(10) ? null : BacktestResultSerializer.DeserializeMetrics(reader.GetString(10)),
+                        Duration = TimeSpan.FromMilliseconds(reader.GetInt64(11)),
+                        ConfigHash = reader.GetString(12),
+                        Config = DcaConfigSchema.Deserialize(reader.GetString(13)),
+                        Vector = JsonSerializer.Deserialize<int[]>(reader.GetString(14), Json) ?? [],
+                        IssueCodes = SplitCodes(reader.GetString(15)),
+                        Rank = isRanked && !reader.IsDBNull(16) ? reader.GetInt32(16) : null,
+                        OnParetoFront = isRanked && reader.GetInt64(17) != 0,
+                        Segment = segments.GetValueOrDefault((job.Id, part))
+                    });
+                }
+            }
+
+            return rows;
+        });
+
+        // ============================================================================ mapping
+
+        private const string JobColumns =
+            "Id, Name, TemplateJson, DataExchange, DataSymbol, FromTime, ToTime, Candles, SettingsJson, RulesJson, Goal, LimitsJson, ObjectiveVersion, " +
+            "Effort, Budget, Strategy, Seed, Threads, EngineVersion, DataFingerprint, Status, Runs, Evaluations, BestScore, Error, NoticesJson, DurationMs, " +
+            "CreatedAt, FinishedAt";
+
+        private static StoredOptimizationJob ReadJob(SqliteDataReader reader)
+            => new(
+                Id: reader.GetInt64(0),
+                Name: reader.GetString(1),
+                Template: DcaConfigSchema.Deserialize(reader.GetString(2)),
+                DataExchange: reader.GetString(3),
+                DataSymbol: reader.GetString(4),
+                From: FromUnix(reader.GetInt64(5)),
+                To: FromUnix(reader.GetInt64(6)),
+                Candles: reader.GetInt32(7),
+                Settings: BacktestResultSerializer.DeserializeSettings(reader.GetString(8)),
+                Rules: JsonSerializer.Deserialize<SymbolTradingRules>(reader.GetString(9), Json)!,
+                Goal: Enum.Parse<OptimizationGoal>(reader.GetString(10)),
+                Limits: JsonSerializer.Deserialize<OptimizationLimits>(reader.GetString(11), Json) ?? new OptimizationLimits(),
+                ObjectiveVersion: reader.GetString(12),
+                Effort: Enum.Parse<OptimizationEffort>(reader.GetString(13)),
+                Budget: reader.GetInt32(14),
+                Strategy: reader.GetString(15),
+                Seed: ulong.Parse(reader.GetString(16), CultureInfo.InvariantCulture),
+                Threads: reader.GetInt32(17),
+                EngineVersion: reader.GetString(18),
+                DataFingerprint: reader.GetString(19),
+                Status: Enum.Parse<OptimizationJobStatus>(reader.GetString(20)),
+                Runs: reader.GetInt32(21),
+                Evaluations: reader.GetInt32(22),
+                BestScore: ReadNullableDecimal(reader, 23),
+                Error: reader.IsDBNull(24) ? null : reader.GetString(24),
+                Notices: JsonSerializer.Deserialize<string[]>(reader.GetString(25), Json) ?? [],
+                DurationMs: reader.GetInt64(26),
+                CreatedAt: FromUnix(reader.GetInt64(27)),
+                FinishedAt: reader.IsDBNull(28) ? null : FromUnix(reader.GetInt64(28)));
+
+        private static OptimizationExportJob ToExportJob(StoredOptimizationJob job) => new()
+        {
+            Id = job.Id,
+            Name = job.Name,
+            Status = job.Status.ToString(),
+            CreatedAt = job.CreatedAt,
+            Exchange = job.Template.Exchange,
+            Symbol = job.Template.Symbol,
+            DataSource = $"{ArchiveExchangeOf(job.DataExchange) ?? job.DataExchange} {job.DataSymbol}{(ArchiveExchangeOf(job.DataExchange) != null ? " (Archiv)" : string.Empty)}",
+            From = job.From,
+            To = job.To,
+            Direction = job.Template.Direction,
+            Leverage = job.Template.Leverage,
+            MarginMode = job.Template.MarginMode,
+            InitialMargin = job.Template.InitialMargin,
+            Goal = job.Goal,
+            Limits = job.Limits,
+            ObjectiveVersion = job.ObjectiveVersion,
+            EngineVersion = job.EngineVersion,
+            Budget = job.Budget,
+            Seed = job.Seed,
+            Strategy = job.Strategy,
+            Settings = job.Settings
+        };
+
+        private static string? ArchiveExchangeOf(string dataExchange) => BacktestDataStore.ArchiveExchangeOf(dataExchange);
+
+        private static PeriodPart ParsePart(string text)
+        {
+            var slash = text.IndexOf('/');
+            return slash < 0
+                ? PeriodPart.Whole
+                : new PeriodPart(int.Parse(text[..slash], CultureInfo.InvariantCulture), int.Parse(text[(slash + 1)..], CultureInfo.InvariantCulture));
+        }
+
+        private static IReadOnlyList<string> SplitCodes(string codes) => codes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        private static string Text(decimal value) => value.ToString(CultureInfo.InvariantCulture);
+
+        private static object NullableText(decimal? value) => value is { } v ? Text(v) : DBNull.Value;
+
+        private static decimal ReadDecimal(SqliteDataReader reader, int ordinal) => decimal.Parse(reader.GetString(ordinal), CultureInfo.InvariantCulture);
+
+        private static decimal? ReadNullableDecimal(SqliteDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : ReadDecimal(reader, ordinal);
+    }
+}

@@ -1,5 +1,7 @@
 using CryptoManager.Net.Bots.Backtesting;
+using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Market;
 
 namespace CryptoManager.Net.Bots.Optimization;
 
@@ -126,6 +128,25 @@ public readonly record struct PeriodPart(int Numerator, int Denominator)
 
     /// <summary>The part of <paramref name="total"/>, rounded up (at least 1 of a positive total).</summary>
     public int Scale(int total) => (total * Numerator + Denominator - 1) / Denominator;
+
+    /// <summary>This part of a period's candles - the first <see cref="Scale"/> of them, no copy.</summary>
+    public CandleSeries Of(CandleSeries candles) => IsWhole ? candles : candles.Slice(0, Scale(candles.Count));
+
+    /// <summary>[From, To) of this part of the candles; null without candles.</summary>
+    public (DateTime From, DateTime To)? RangeOf(CandleSeries candles)
+    {
+        var part = Of(candles);
+        return part.Count == 0 ? null : (part.FirstOpenTime!.Value, part.LastOpenTime!.Value + part.Interval);
+    }
+
+    /// <summary>The candles opening before <paramref name="end"/> - mark prices cut at a part's end.</summary>
+    public static CandleSeries Until(CandleSeries candles, DateTime end)
+    {
+        var index = candles.IndexOf(end);
+        return candles.Slice(0, index >= 0 ? index : ~index);
+    }
+
+    public static IReadOnlyList<FundingPoint>? FundingUntil(IReadOnlyList<FundingPoint>? funding, DateTime end) => funding?.Where(f => f.Time < end).ToList();
 
     public override string ToString() => IsWhole ? "1" : $"{Numerator}/{Denominator}";
 }

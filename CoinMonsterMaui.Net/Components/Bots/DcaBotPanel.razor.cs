@@ -112,6 +112,16 @@ namespace CoinMonsterMaui.Net.Components.Bots
         [Parameter]
         public bool FullWidth { get; set; }
 
+        /// <summary>The footer's "Optimieren" (O3, desktop only).</summary>
+        [Parameter]
+        public bool ShowOptimize { get; set; }
+
+        [Parameter]
+        public bool Optimizing { get; set; }
+
+        [Parameter]
+        public EventCallback OptimizeRequested { get; set; }
+
         private PerpSymbolInfo? SelectedSymbol => Symbols.FirstOrDefault(s => s.Symbol == Editor.Config.Symbol);
 
         private decimal MaxLeverage => Editor.Market?.Rules.MaxLeverage ?? FallbackMaxLeverage;

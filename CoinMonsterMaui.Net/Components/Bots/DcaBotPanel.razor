@@ -179,7 +179,8 @@
 					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running && DataSourceError == null)"
 					CanSave="@(Editor.Market != null && !Running)" SavedName="@SavedName"
 					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested"
-					AssumptionsCustom="@(Assumptions != DefaultAssumptions)">
+					AssumptionsCustom="@(Assumptions != DefaultAssumptions)"
+					ShowOptimize="ShowOptimize" Optimizing="Optimizing" OptimizeRequested="OptimizeRequested">
 		<AssumptionsContent>
 			<BacktestAssumptionsCard Settings="Assumptions" SettingsChanged="AssumptionsChanged" Rules="Editor.Market?.Rules" Config="Editor.Config"
 									 Issues="AssumptionIssues" />

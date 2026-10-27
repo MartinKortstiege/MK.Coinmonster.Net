@@ -1,7 +1,7 @@
 # Plan: Automatischer Bot-Optimierer
 
-Stand 26.10.2026. O1 und O2 umgesetzt (Runner-Optionen, Suchbereiche, Optimierer-Kern in der Bots-Bibliothek,
-Abschnitt 8); App (O3) und Robustheit (O4) offen. Konkretisiert ARCHITEKTUR §9.2 (Zielbild Stufe 3, „Automatische
+Stand 27.10.2026. O1–O3 umgesetzt (Runner-Optionen, Suchbereiche, Optimierer-Kern in der Bots-Bibliothek, App mit
+Dialog, Reiter, Datenhaltung und Export, Abschnitt 8); Robustheit (O4) offen. Konkretisiert ARCHITEKTUR §9.2 (Zielbild Stufe 3, „Automatische
 Parameter-Optimierung“, Story DCA-13) für die App.
 
 ## 1. Ziel
@@ -56,8 +56,9 @@ Konfiguration so:
 - Der Schritt kommt aus der Abdeckung (§5.2, mindestens 0,01 %). Aktive Orders sind höchstens so viele wie MOs.
 - Bei Trailing liegt die Abweichung unter dem Auslöser, sonst gilt der größte Gitterwert darunter.
 - Felder ohne Wirkung stehen auf dem Standardwert: SL-Abstand bei SL aus, Trailing-Werte bei regulärem TP, Pump/Dump-Werte
-  bei Schutz aus, Multiplikatoren ohne MOs. Solche Vektoren ergeben dieselbe Konfiguration und werden nur einmal
-  gerechnet.
+  bei Schutz aus, Multiplikatoren bei weniger als zwei MOs (seit O3; live gefunden: Mit einer MO füllten 50 Varianten,
+  die sich nur dort unterschieden, die Rangliste, und ein Betrags-Multiplikator über 2 kostete die Martingale-Strafe V08).
+  Solche Vektoren ergeben dieselbe Konfiguration und werden nur einmal gerechnet.
 
 Was der Validator ablehnt, wird auf dem Gitter repariert:
 - Order unter dem Börsenminimum (V02) oder Abdeckung ≥ 100 % → eine MO weniger.
@@ -127,7 +128,16 @@ Später austauschbar über `IOptimizationStrategy` (z. B. Bayes/TPE).
 - **Abbruch:** Ein abgebrochener Batch wird verworfen; das Ergebnis enthält alle vollständigen Batches mit dem bis
   dahin besten Kandidaten.
 - **Fortschritt:** Läufe, Budget, Kandidaten, Bester, verstrichene Zeit und Restzeit (Zeit je Lauf × verbleibende
-  Läufe) nach jedem Batch.
+  Läufe) nach jedem Batch, dazu die neuen Auswertungen des Batches (die App speichert sie).
+
+**Beobachtet in O3 (BTCUSDT Long 10x, 1 Jahr, „Gründlich“, fallender Markt):**
+- **Wenige Überlebende:** Successive Halving ließ von 401 Kandidaten nur 9 auf ⅔ und 1 auf den ganzen Zeitraum. Die
+  übrigen waren liquidiert oder hatten zu wenige Zyklen. Die Verfeinerung trug fast alles: 589 Läufe, Bester ab etwa
+  Lauf 700.
+- **Batchgröße:** Probeweise 32 statt 16 dauerte 41 s statt 173 s, der Beste fiel aber von +308 % auf −5 %. Mit halb so
+  vielen Batches hat die Verfeinerung nur halb so viele Generationen. Die Batchgröße bleibt deshalb 16.
+- **Für O4:** Das Ergebnis hängt stark vom Suchweg ab. Robustheit über mehrere Seeds ist eine Aufgabe für O4 (oder ein
+  Grund für „Intensiv“).
 
 ## 6. Robustheit gegen Überanpassung
 
@@ -178,6 +188,21 @@ Threads ≈ 3,5 min, über 3 Jahre ≈ 10 min – wie in der Tabelle oben gesch�
 Test `TheOptimizer_FindsAClearlyBetterConfiguration_ThanTheDefault` (Debug, 32 Kerne). Das liegt unter den
 geschätzten < 10 s. Successive Halving spart knapp ein Drittel der Rechenzeit: 137 Voll-Lauf-Äquivalente statt 200.
 
+**Gemessen (O3, 27.10.2026, App, Debug, 16 Kerne mit SMT, 31 Threads):** BTCUSDT Long 10x über 1 Jahr, „Gründlich“
+(1 000 Läufe), auf echten Daten mit Mark-Preis und Funding:
+- **Dauer:** Die Suche brauchte 2 min 53 s.
+- **Gerechnet:** Nur 196 Jahre wurden wirklich simuliert, von höchstens 688 Voll-Lauf-Äquivalenten. 856 Läufe endeten
+  vorzeitig, weil der Bot liquidiert und gestoppt wurde.
+- **Kosten je Lauf:** Ein Lauf brauchte unter Parallel-Last ~7 s Thread-Zeit je simuliertem Jahr. Insgesamt ergab das
+  0,9 s Wanduhr je simuliertem Jahr, Warten auf den langsamsten Lauf jedes Batches eingeschlossen.
+- **Parallelität:** Höchstens 16 Läufe gleichzeitig, die Batchgröße begrenzt das.
+
+Die Dauer hängt also stark vom Markt ab. Der Dialog zeigt deshalb eine Spanne
+(`OptimizationEfforts.EstimateDuration`):
+- **Oberes Ende:** Alle Läufe rechnen ihren ganzen Teil.
+- **Unteres Ende:** 25 % davon, wie hier.
+- **Beispiele:** Für 1 Jahr „Gründlich“ „ca. 3–10 min“, für 30 Tage „Schnell“ „ca. 3–11 s“.
+
 Nur Desktop; auf Mobilgeräten nicht anbieten.
 
 ## 8. Architektur
@@ -200,7 +225,7 @@ Stufe (`Screening`, `Narrowing`, `Final`, `Refinement`), vollständige Konfigura
 Status (gerechnet / ausgeschlossen / ungültig), alle Kennzahlen, Score, Grund und Validator-Codes. Auch ausgeschlossene
 und ungültige Auswertungen sind im Ergebnis.
 
-**App:**
+**App (umgesetzt in O3, Details ARCHITEKTUR §7.4 „Nachtrag O3“):**
 
 | Baustein | Aufgabe |
 |---|---|
@@ -223,6 +248,15 @@ und ungültige Auswertungen sind im Ergebnis.
   funktionieren.
 - Vollständige Läufe (`BacktestRuns` mit Füllungen und Equity) nur für die Top-Kandidaten.
 
+**Umgesetzt (O3):**
+- **Schema:** Schema 2 mit genau diesen vier Tabellen.
+- **„Halten“:** Der „Halten“-Vergleich steht je Zeitabschnitt in `OptimizationSegments`, nicht je Auswertung.
+  Richtung, Hebel, Margin-Modus und Marge sind fest, also ist er für alle Kandidaten eines Jobs gleich.
+- **Vollständige Läufe:** Sie entstehen erst, wenn ein Kandidat der Rangliste gespeichert oder verglichen wird.
+- **Rangliste:** Sie zeigt 20 verschiedene Ergebnisse (gleiche Kennzahlen = „×n“).
+
+Größe gemessen: 1 000 Auswertungen ergeben einen Export von 2,2 MB CSV bzw. 4,9 MB JSONL.
+
 Größe: ~2 KB je Auswertung → ein Job mit 3 000 Läufen ≈ 6 MB.
 
 ### 8.1 Auswertung mit einer KI
@@ -231,6 +265,13 @@ Alle Auswertungen bleiben gespeichert, auch die verworfenen – gerade sie zeige
 - **Export** je Job oder über alle Jobs: JSONL (eine Zeile je Auswertung, Konfiguration und Kennzahlen ausgeschrieben)
   und CSV (flach, eine Spalte je Parameter und Kennzahl), dazu eine Schema-Beschreibung (Spalten, Einheiten, Bedeutung)
   in derselben Datei bzw. daneben. Damit lassen sich die Daten ohne App-Wissen auswerten.
+  **Umgesetzt (O3):** `OptimizationExport` schreibt drei Dateien nach Downloads.
+  - **Spalten:** `job.*`, `eval.*`, `p.*` (tatsächlicher Parameterwert, leer ohne Wirkung), `m.*` (Kennzahlen), `seg.*`
+    (Marktmerkmale und „Halten“ des Abschnitts).
+  - **JSONL:** zusätzlich `config` und `metrics` als Objekte.
+  - **CSV:** zusätzlich `config_json`. RFC 4180 mit dem Listentrennzeichen des Systems, Dezimalpunkt „.“, UTF-8 mit BOM.
+  - **Schema:** `.schema.json` beschreibt Name, Typ, Einheit und Bedeutung je Spalte.
+  - **Test:** Import der Konfiguration einer Zeile ergibt ihren Config-Hash (CSV mit „,“ und „;“, JSONL).
 - Die Ergebnisse sind reproduzierbar: Job-Daten + Config-Hash ergeben den `BacktestRunKey`.
 - Vorschläge einer KI kommen später als **Kandidaten** zurück und werden wie alle anderen per Backtest geprüft
   (E10: KI berät, entscheidet nie selbst).
@@ -244,7 +285,7 @@ Später kann derselbe Kern auf dem Server oder in einem CLI-Worker laufen (Bots-
 | O0 | Datenbasis: immer Binance-Kerzen aus den Zip-Dateien, Zeitraum bis 5 Jahre, Regeln und Gebühren der gewählten Börse, Liquidation auf dem Mark-Preis ([RECHERCHE_Historische-Kursdaten.md](RECHERCHE_Historische-Kursdaten.md) §5; Prompts D1–D3) |
 | O1 | Runner: Nur-Kennzahlen-Modus, früher Abbruch; Suchbereiche im Parameterkatalog – **umgesetzt 26.10.2026** |
 | O2 | Optimierer-Kern in Bots (Abschnitt 8) mit Tests: Vektor ↔ Konfiguration, Strategien deterministisch, Cache, Abbruch – **umgesetzt 26.10.2026** |
-| O3 | App: `OptimizationService`, Dialog, Reiter mit Rangliste und „Ins Panel übernehmen“ |
+| O3 | App: `OptimizationService`, Dialog, Reiter mit Rangliste und „Ins Panel übernehmen“ – **umgesetzt 27.10.2026** |
 | O4 | Robustheit: Walk-Forward, versetzte Starts, Stabilität, Pareto-Ansicht |
 | O5 | Später: Indikator-Bedingungen als Parameter ([RECHERCHE_TradingView-Indikatordaten.md](RECHERCHE_TradingView-Indikatordaten.md)) |
 

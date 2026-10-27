@@ -67,8 +67,19 @@
 		}
 	</div>
 
-	<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save"
-			   Disabled="@(!CanSave)" OnClick="SaveRequested">@(SavedName == null ? "Speichern" : $"Speichern · {SavedName}")</MudButton>
+	@* O3: "Optimieren" right under "Backtest" - the row above has no room left in the 380 px panel (seen live: a third
+	   icon there clipped "Backtest"). While a job runs it leads to its progress in the bot list. *@
+	<div class="dca-footer-actions">
+		<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save"
+				   Disabled="@(!CanSave)" OnClick="SaveRequested" Class="dca-footer-save">@(SavedName == null ? "Speichern" : $"Speichern · {SavedName}")</MudButton>
+		@if (ShowOptimize)
+		{
+			<MudTooltip Text="@(Optimizing ? "Optimierung läuft – Fortschritt im Reiter „Optimierung“" : DcaInfoTexts.Optimize)" Arrow="true">
+				<MudButton Variant="Variant.Filled" Color="@(Optimizing ? Color.Info : Color.Dark)" DropShadow="false" StartIcon="@Icons.Material.Outlined.AutoFixHigh"
+						   Disabled="@(!Optimizing && (!CanRun || Running))" OnClick="OptimizeRequested" Class="dca-optimize">@(Optimizing ? "Optimiert …" : "Optimieren")</MudButton>
+			</MudTooltip>
+		}
+	</div>
 </div>
 
 @code {
@@ -122,6 +133,17 @@
 	/// <summary>The assumptions differ from the defaults (dot on their button).</summary>
 	[Parameter]
 	public bool AssumptionsCustom { get; set; }
+
+	/// <summary>"Optimieren" next to "Backtest" - desktop only (O3).</summary>
+	[Parameter]
+	public bool ShowOptimize { get; set; }
+
+	/// <summary>An optimization job is running (the button then leads to its progress).</summary>
+	[Parameter]
+	public bool Optimizing { get; set; }
+
+	[Parameter]
+	public EventCallback OptimizeRequested { get; set; }
 
 	private bool _calendarOpen;
 	private bool _assumptionsOpen;

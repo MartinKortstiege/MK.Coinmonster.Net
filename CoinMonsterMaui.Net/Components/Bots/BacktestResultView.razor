@@ -237,28 +237,13 @@
 		_ => "Ende der Daten"
 	};
 
-	private static string FeePercent(decimal fraction) => (fraction * 100).ToString("0.####", BotFormat.Culture);
-
 	private string Assumptions
 	{
 		get
 		{
 			// The values the run actually used: Info.Rules carries the fees after the settings' overrides.
-			var s = Run.Settings;
-			var rules = Result.Info.Rules;
-			var feeSource = s.MakerFeeRate == null && s.TakerFeeRate == null ? "der Börse" : "angepasst";
-			var fees = $"Gebühren {feeSource} (Maker {FeePercent(rules.MakerFeeRate)} %, Taker {FeePercent(rules.TakerFeeRate)} %)";
-			var funding = s.FundingMode switch
-			{
-				FundingMode.Historical => "Funding historisch",
-				FundingMode.Constant => $"Funding konstant {FeePercent(s.ConstantFundingRate)} % je 8 h",
-				_ => "ohne Funding"
-			};
-			var equity = Run.Config.MarginMode == MarginMode.Cross
-				? $" · Kontokapital {(s.AccountEquity is { } e ? $"{BotFormat.Money(e)} USDT" : "= anfängliche Marge")}"
-				: string.Empty;
-			var intrabar = s.IntrabarModel == IntrabarModel.Pessimistic ? "Intrabar pessimistisch" : "Intrabar TradingView-Heuristik";
-			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {fees} · Slippage {BotFormat.Percent(s.SlippageBps)} bps · {funding}{equity} · {intrabar} · {BotFormat.LiquidationTrigger(s)} · Engine {Run.EngineVersion} · {Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {BotFormat.Assumptions(Run.Settings, Result.Info.Rules, Run.Config)} · Engine {Run.EngineVersion} · " +
+				   $"{Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
 		}
 	}
 

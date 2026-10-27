@@ -12,7 +12,8 @@ namespace CoinMonsterMaui.Net.Components.Bots
     {
         Result,
         Configs,
-        Runs
+        Runs,
+        Optimization
     }
 
     /// <summary>
@@ -77,11 +78,35 @@ namespace CoinMonsterMaui.Net.Components.Bots
         [Parameter]
         public EventCallback<CycleSummary> CycleSelected { get; set; }
 
+        /// <summary>The "Optimierung" tab (O3) - desktop only.</summary>
+        [Parameter]
+        public bool ShowOptimization { get; set; }
+
+        /// <summary>A backtest is running (the optimization tab can't start another one).</summary>
+        [Parameter]
+        public bool BacktestRunning { get; set; }
+
+        [Parameter]
+        public EventCallback<DcaBotConfig> CandidateApplyRequested { get; set; }
+
+        [Parameter]
+        public EventCallback<CandidateSelection> CandidateSaveRequested { get; set; }
+
+        [Parameter]
+        public EventCallback<CandidateSelection> CandidateCompareRequested { get; set; }
+
+        [Inject]
+        private OptimizationService Optimizer { get; set; } = null!;
+
         protected override async Task OnInitializedAsync()
         {
             Backtests.RunCompleted += OnRunCompleted;
+            Optimizer.Changed += OnOptimizerChanged;
             await RefreshAsync();
         }
+
+        /// <summary>Only the tab header's percentage - throttled to whole percents by the render diff anyway.</summary>
+        private void OnOptimizerChanged() => _ = InvokeAsync(StateHasChanged);
 
         /// <summary>Reloads both lists (after saving in the panel, a finished run, ...).</summary>
         public async Task RefreshAsync()
@@ -265,6 +290,10 @@ namespace CoinMonsterMaui.Net.Components.Bots
             return result is { Canceled: false, Data: NameDialog.NameResult named } ? named.Name : null;
         }
 
-        public void Dispose() => Backtests.RunCompleted -= OnRunCompleted;
+        public void Dispose()
+        {
+            Backtests.RunCompleted -= OnRunCompleted;
+            Optimizer.Changed -= OnOptimizerChanged;
+        }
     }
 }

@@ -8,6 +8,16 @@
 		}
 		<button class="@TabClass(BotListTab.Configs)" @onclick="@(() => SelectTabAsync(BotListTab.Configs))">Konfigurationen <span class="botlist-count">@_configs.Count</span></button>
 		<button class="@TabClass(BotListTab.Runs)" @onclick="@(() => SelectTabAsync(BotListTab.Runs))">Backtests <span class="botlist-count">@_runs.Count</span></button>
+		@if (ShowOptimization)
+		{
+			<button class="@TabClass(BotListTab.Optimization)" @onclick="@(() => SelectTabAsync(BotListTab.Optimization))">
+				Optimierung
+				@if (Optimizer.IsRunning)
+				{
+					<span class="botlist-count botlist-running">@(Optimizer.Current?.Progress is { } p ? $"{p.Runs * 100 / Math.Max(1, p.Budget)} %" : "…")</span>
+				}
+			</button>
+		}
 
 		<MudSpacer />
 
@@ -34,6 +44,11 @@
 		{
 			case BotListTab.Result when ShownRun != null && ShownResult != null:
 				<BacktestResultView Run="ShownRun" Result="ShownResult" FromStore="ShownFromStore" CycleSelected="CycleSelected" />
+				break;
+
+			case BotListTab.Optimization when ShowOptimization:
+				<OptimizationTab Busy="BacktestRunning" ApplyRequested="CandidateApplyRequested" SaveRequested="CandidateSaveRequested"
+								 CompareRequested="CandidateCompareRequested" RunShowRequested="RunShowRequested" />
 				break;
 
 			case BotListTab.Runs:

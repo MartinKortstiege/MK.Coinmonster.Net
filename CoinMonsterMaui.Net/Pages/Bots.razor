@@ -10,6 +10,7 @@
 @inject IPerpMarketDataSource PerpSource
 @inject AppConfiguration AppConfig
 @inject BacktestService Backtests
+@inject OptimizationService Optimizer
 @inject BotStore Store
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
@@ -65,7 +66,12 @@
 						  ConfigLoadRequested="LoadConfigAsync"
 						  RunShowRequested="ShowStoredRunAsync"
 						  RunConfigLoadRequested="LoadRunConfigAsync"
-						  CycleSelected="RevealCycleAsync" />
+						  CycleSelected="RevealCycleAsync"
+						  ShowOptimization="ShowOptimization"
+						  BacktestRunning="_running"
+						  CandidateApplyRequested="ApplyCandidateAsync"
+						  CandidateSaveRequested="SaveCandidateAsync"
+						  CandidateCompareRequested="CompareCandidatesAsync" />
 		</div>
 	</div>
 </MudBreakpointProvider>
@@ -93,5 +99,8 @@
 												  Assumptions="_assumptions"
 												  AssumptionsChanged="OnAssumptionsChanged"
 												  Close="@(() => { _panelOpen = false; _mobileShowPanel = false; })"
-												  FullWidth="IsMobile" />;
+												  FullWidth="IsMobile"
+												  ShowOptimize="ShowOptimization"
+												  Optimizing="Optimizer.IsRunning"
+												  OptimizeRequested="OpenOptimizeAsync" />;
 }

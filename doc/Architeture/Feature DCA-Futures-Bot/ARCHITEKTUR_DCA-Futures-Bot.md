@@ -671,6 +671,21 @@ Data/              BacktestDataStore (backtest.db, §7.1) · BotStore (bots.db: 
 | Gemessen: Docht nur im Last-Preis | DOGEUSDT 07.06.2024 18:05 UTC: Last-Hoch 0,14951 (+7,5 %), Mark-Hoch 0,14211 (+2,2 %). Standard-Konfiguration als **Short 20x**, Start 07.06.2024 17:55, Ende 10.06.2024, Binance-Archiv, ohne Funding – gerechnet mit der Bots-Bibliothek (dasselbe `BinanceArchiveSource`/`BacktestRunner` wie die App; die App bietet keinen Last-Preis-Modus mehr): **Isolated** Last: liquidiert, −53,16 %, 3 Zyklen, Bot gestoppt – Mark: nicht liquidiert, +45,32 %, 6 Zyklen bis Datenende. **Cross** Last: +45,29 %, Drawdown 68,56 %, min. Abstand 0,77 % – Mark: +45,32 %, Drawdown 28,57 %, min. Abstand 5,81 %. Startet derselbe Bot 3 Minuten später oder früher, trifft ihn der Docht nicht mit voller Leiter – beide Modi gleich. |
 | Gemessen: ohne Docht | SOLUSDT 3 Jahre Long 10x: +806,52 % (Mark) gegenüber +806,48 % (Last, alter Lauf), gleicher Drawdown 50,55 %, min. Abstand 8,66 % gegenüber 8,05 %. Mark-Download 61 Dateien ~22 s, Simulation 9,8 s. Breite Crashs (12.04.2024 AVAX/LINK, 05.03.2024 DOGE, 10.10.2025) liquidieren 20x-Long in beiden Modi – dort fiel auch der Mark-Preis stark. |
 
+**Nachtrag O3 (2026-10-27): Optimierer in der App** (PLAN_Bot-Optimierer.md §2 und §8)
+
+| Thema | Umsetzung |
+|---|---|
+| Daten | `BacktestService.LoadRunDataAsync` lädt Regeln, Kerzen, Funding und Mark-Preise für Backtest und Optimierung gleich (aus `RunCoreAsync` herausgelöst). Deshalb hat die Auswertung eines Kandidaten über den ganzen Zeitraum denselben `RunKey` wie sein Backtest. |
+| Dienst | `OptimizationService` (Singleton): ein Job zur Zeit, im Hintergrund (Suche auf eigenem Thread, `ProcessorCount − 1` Threads), abbrechbar. `Current` und `Changed` erlauben es, die Seite zu verlassen und wieder zu öffnen; der Job läuft weiter. Ablauf: Daten laden → Job-Zeile anlegen → Marktmerkmale und „Halten“ der Teile ⅓, ⅔, ganz → Suche. Jeder Batch geht über einen Channel an einen Schreiber (eine Transaktion je Batch), am Ende werden Rang und Pareto gespeichert. Läuft beim App-Start noch ein Job, gilt er als „unterbrochen“. |
+| `bots.db` Schema 2 | `OptimizationJobs` (Vorlage, Datenquelle und -bereich, Annahmen, Regeln, Suchraum, Ziel, Grenzen, Bewertungs-Version, Aufwand, Budget, Strategie, Seed, Batch, Threads, Engine, Fingerprint, Status, Dauer, Hinweise), `OptimizationCandidates` (je Job und Config-Hash: kanonisches JSON, Vektor, tatsächliche Parameterwerte, letzter Status mit Grund und Codes, Score über den ganzen Zeitraum, Rang, Pareto, verknüpfter Backtest), `OptimizationEvaluations` (jede Auswertung mit Stufe, Teil, von/bis, `RunKey`, Status, Score, Grund, Endgrund, allen Kennzahlen, Rechenzeit), `OptimizationSegments` (je Teil: Trend, Volatilität, Spanne, Funding-Summe, Kennzahlen von „Halten“). |
+| Vollständige Läufe | Nur auf Anforderung für Kandidaten der Rangliste: „Als Backtest speichern“ bzw. „Vergleichen“. Das ist ein normaler `BacktestService`-Lauf mit den Daten, dem Zeitraum und den Annahmen des Jobs. Er wird als „Optimierung #n Rang r“ gespeichert und mit dem Kandidaten verknüpft. Weichen seine Kennzahlen von denen der Rangliste ab, warnt eine Meldung. |
+| Dialog „Optimieren“ | Knopf „Optimieren“ in der Fußzeile, rechts neben „Speichern“ unter „Backtest“. Daneben im ersten Zeilenpaar war kein Platz: Ein dritter Knopf schnitt „Backtest“ ab. Eingaben nach PLAN §2: Zeitraum (Chips, Vorgabe Fußzeile), Long/Short und Hebel (Vorgabe Panel), Aufwand mit geschätzter Dauerspanne, Ziel, Grenzen. Fest angezeigt werden Paar, Börse, Marge, Margin-Modus, Kerzenquelle und Annahmen. |
+| Reiter „Optimierung“ | Auswahl der Jobs, Status, Fortschritt (Läufe, Restzeit, bester Kandidat), Zusammenfassung mit Hinweisen, Rangliste mit 20 verschiedenen Ergebnissen. Kandidaten mit genau gleichen Kennzahlen zählen als „×n“ beim bestplatzierten. Ihre Unterschiede wirkten im Zeitraum nie (z. B. ein Pump/Dump-Schutz ohne Auslösung). Je Zeile: Kennzahlen, Score, Konfiguration, „Abweichung zur Vorlage“ (`ParameterSpace.Changes`), „Ins Panel übernehmen“, „Als Backtest speichern“ bzw. „Ergebnis anzeigen“, Auswahl für „Vergleichen“. Dazu Export (Job oder alle) und Löschen. |
+| Export | `OptimizationExport` (Bots, rein): JSONL (flache Spalten plus `config` und `metrics` als Objekte), CSV (RFC 4180, Konfiguration in `config_json`) und `.schema.json` (Name, Typ, Einheit und Bedeutung je Spalte) nach Downloads. Die Meldung hat „CSV öffnen“. Das CSV-Trennzeichen ist das Listentrennzeichen des Systems, der Dezimalpunkt immer „.“. |
+| Nur Desktop | Knopf und Reiter nur auf WinUI und MacCatalyst und nicht unter dem Handy-Breakpoint. |
+| Fußzeile (beim Prüfen gefunden) | Die lange Zeile „Kerzen: …“ schrumpfte die Knöpfe, bis „Backtest“ abgeschnitten war. Jetzt gibt nur der Status nach. In niedrigen Fenstern (631 px) lief die Fußzeile über die Bot-Liste und scrollt jetzt in sich. |
+| Live geprüft | Bitget BTCUSDT Long 10x, 1 Jahr, „Gründlich“ (Binance-Archiv, Bitget-Regeln). 1 000 Läufe, 1 000 gespeicherte Auswertungen mit Lauf, Suche 2 min 53 s auf 31 Threads. Die App blieb bedienbar: keine Long Tasks, keine Lücke über 1 s in 730 Proben bei sichtbarem Fenster. Seite verlassen und wieder geöffnet: Der Job lief weiter. Abbruch („Schnell“) bei 82/200, alle 82 gespeichert, danach Neustart. Rang 1: +308,46 %, Drawdown 50,67 %, 136 Zyklen. Ins Panel übernommen und als Backtest gespeichert, die Kennzahlen sind identisch. „Vergleichen“ von zwei Kandidaten rechnete den fehlenden Lauf. Der Export öffnet in Excel spaltenrichtig, nachdem die erste Version mit „;“ in einem en-US-Excel alles in eine Spalte schrieb. |
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -872,6 +887,12 @@ Konkretisiert (25.10.2026, nur Planung): [PLAN_Bot-Optimierer.md](PLAN_Bot-Optim
 - `OptimizationRunner` übernimmt die Rolle des `BacktestBatchRunner`.
 - Der Cache-Schlüssel ist der vollständige `BacktestRunKey`, also auch mit den effektiven Regeln.
 - Ein Job rechnet auf genau einem Datenfenster. Mehrere Fenster (Walk-Forward, versetzte Starts) kommen mit O4.
+
+**Nachtrag O3 (27.10.2026):** Die App-Seite ist umgesetzt (§7.4 „Nachtrag O3“): `OptimizationService`, `bots.db` Schema 2,
+Dialog, Reiter und Export. Abweichungen von der Skizze:
+- Vollständige Läufe entstehen nicht automatisch für die Besten. Sie werden erst gerechnet, wenn ein Kandidat gespeichert
+  oder verglichen wird.
+- Die Pareto-Front ist gespeichert (`IsPareto`), aber noch nicht gezeichnet. Das Streudiagramm kommt mit O4.
 
 ### 9.3 Voraussetzungen, die vor Stufe 3 erledigt sein müssen
 

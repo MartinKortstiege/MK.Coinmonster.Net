@@ -123,6 +123,16 @@ public class ParameterSpaceTests
         var regular = space.Default;
         Assert.That(space.ConfigHash(regular.With(space.IndexOf("takeProfit.trailingActivationPct"), 0)),
             Is.EqualTo(space.ConfigHash(regular.With(space.IndexOf("takeProfit.trailingActivationPct"), 50))));
+
+        // Nor the multipliers with a single averaging order (they act from the second on) - seen live in O3: 50
+        // variants with identical results, and an amount multiplier > 2 drew the martingale penalty (V08).
+        var oneOrder = space.Default.With(space.IndexOf("averaging.count"), 1);
+        var steep = oneOrder.With(space.IndexOf("averaging.stepMultiplier"), 15).With(space.IndexOf("averaging.amountMultiplier"), 28);
+        Assert.That(space.ConfigHash(steep), Is.EqualTo(space.ConfigHash(oneOrder.With(space.IndexOf("averaging.stepMultiplier"), 0).With(space.IndexOf("averaging.amountMultiplier"), 0))));
+        Assert.That(space.ToConfig(steep).Averaging.AmountMultiplier, Is.EqualTo(1m));
+        Assert.That(space.Validate(steep).Issues.Select(i => i.Code), Does.Not.Contain("V08"));
+        Assert.That(space.ToConfig(space.Default.With(space.IndexOf("averaging.count"), 2).With(space.IndexOf("averaging.amountMultiplier"), 28)).Averaging.AmountMultiplier,
+            Is.EqualTo(2.4m), "two orders: the multiplier counts");
     }
 }
 

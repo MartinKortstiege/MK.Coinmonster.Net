@@ -85,6 +85,8 @@ namespace CoinMonsterMaui.Net
             // cached per instance), the overlay preview and the page's own chart state.
             builder.Services.AddSingleton(_ => new BotStore(appConfig.DataPath));
             builder.Services.AddSingleton<BacktestService>();
+            // O3: one optimization job at a time for the whole app - it goes on while the page is closed.
+            builder.Services.AddSingleton<OptimizationService>();
             builder.Services.AddTransient<PerpChartDataProvider>();
             builder.Services.AddTransient<DcaOverlaySource>();
             builder.Services.AddTransient<AppBotsChartSettingsStore>();

@@ -259,9 +259,12 @@
     margin: 0;
 }
 
+/* In a low window (seen live: 631 px) even the footer doesn't fit - it then scrolls itself instead of spilling over
+   the bot list below the panel. */
 .dca-panel ::deep .dca-footer {
     flex: 0 1 auto;
     min-height: 0;
+    overflow-y: auto;
     padding: 10px 16px 14px 16px;
     border-top: 1px solid #2c3238;
     display: flex;
@@ -287,8 +290,32 @@
     align-items: center;
 }
 
+/* Only the status gives way (it wraps) - the long "Kerzen: …" line otherwise shrank the buttons until "Backtest" was
+   cut off (seen live). */
+.dca-panel ::deep .dca-footer-card > :not(.dca-footer-status) {
+    flex-shrink: 0;
+}
+
+.dca-panel ::deep .dca-footer-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-footer-save {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.dca-panel ::deep .dca-optimize {
+    flex: 0 0 auto;
+}
+
 .dca-panel ::deep .dca-footer-status {
     flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;

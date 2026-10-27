@@ -137,7 +137,7 @@ dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
 ```
 
-275 and 36 tests pass (2026-10-26, after O2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+283 and 36 tests pass (2026-10-27, after O3). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -215,6 +215,23 @@ order calculator).
 - **Backtest list rows**: the row's first button (`tbody tr button`) is "Ergebnis anzeigen"; the selection checkbox
   for "VERGLEICHEN (n)" is `td input` in the first cell. Switch list tabs via `.botlist-tab` buttons (`click
   "Backtests"` can hit another element).
+- **Optimizer (O3)**:
+  - Open the dialog with `eval "document.querySelector('.dca-optimize').click()"`. It is the button next to "Speichern"
+    in the footer.
+  - Inside `.mud-dialog`, buttons are matched by text: period chips "1J", effort "Gründlich" (`.opt-effort`), then
+    "OPTIMIERUNG STARTEN".
+  - Progress text is in `.opt-progress`: "Optimiere … | 412 / 1’000 Läufe …", then "Fertig". Cancel with the toolbar
+    button "OPTIMIERUNG ABBRECHEN".
+  - Ranking rows are `.opt-body tbody tr`. Last cell buttons: [0] "Ins Panel übernehmen", [1] "Als Backtest speichern",
+    or "Ergebnis anzeigen" once saved. The checkbox for "VERGLEICHEN" is `td input`.
+  - Export: the toolbar's `.mud-menu` → "Diesen Job exportieren". The snackbar action "CSV ÖFFNEN" opens Excel.
+  - 1 year "Gründlich" took ~3 min on 31 threads. Jobs stay in `bots.db`; delete test jobs via the bin icon only if
+    the user agrees.
+  - Delete test exports from Downloads afterwards.
+- **Hidden/locked window**: timers throttle to 1/s and then 1/min, and `ss` hangs (CDP waits for a frame). Seen when
+  the screen locked during a long job. Measure responsiveness only while `document.visibilityState` is "visible".
+- **Excel and CSV**: Excel splits a double-clicked CSV by the system list separator (en-US here: ","). Close a test
+  workbook with `CloseMainWindow()`; Excel's "convert large numbers" prompt blocks that until it gets an Escape.
 
 ## Troubleshooting
 

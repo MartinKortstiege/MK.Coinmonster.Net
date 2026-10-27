@@ -37,10 +37,11 @@ namespace CoinMonsterMaui.Net.Data
     /// </summary>
     /// <remarks>Same access pattern as <see cref="BacktestDataStore"/>: a connection per call, all work in Task.Run
     /// (Microsoft.Data.Sqlite's async API is synchronous and would block the BlazorWebView's UI thread), schema
-    /// migrations by PRAGMA user_version. Times are unix seconds, decimals invariant TEXT.</remarks>
-    public sealed class BotStore
+    /// migrations by PRAGMA user_version. Times are unix seconds, decimals invariant TEXT. Schema 2 (O3) adds the
+    /// optimizer's tables (<c>BotStore.Optimization.cs</c>).</remarks>
+    public sealed partial class BotStore
     {
-        public const int CurrentSchemaVersion = 1;
+        public const int CurrentSchemaVersion = 2;
 
         private readonly string _connectionString;
         private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -142,6 +143,16 @@ namespace CoinMonsterMaui.Net.Data
             var cmd = connection.CreateCommand();
             cmd.CommandText = $"SELECT {RunColumns} FROM BacktestRuns WHERE RunKey = $key";
             cmd.Parameters.AddWithValue("$key", runKey);
+            using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadRun(reader) : null;
+        });
+
+        public Task<StoredBacktestRun?> GetRunAsync(long id) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT {RunColumns} FROM BacktestRuns WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
             using var reader = await cmd.ExecuteReaderAsync();
             return await reader.ReadAsync() ? ReadRun(reader) : null;
         });
@@ -355,6 +366,23 @@ namespace CoinMonsterMaui.Net.Data
                     await create.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }
+
+                if (version < 2)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var create = connection.CreateCommand();
+                    create.Transaction = transaction;
+                    create.CommandText = OptimizationSchemaSql + "PRAGMA user_version = 2;";
+                    await create.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                // A job that was running when the app ended can't go on - its stored evaluations stay.
+                var interrupted = connection.CreateCommand();
+                interrupted.CommandText = "UPDATE OptimizationJobs SET Status = $interrupted WHERE Status = $running";
+                interrupted.Parameters.AddWithValue("$interrupted", nameof(OptimizationJobStatus.Interrupted));
+                interrupted.Parameters.AddWithValue("$running", nameof(OptimizationJobStatus.Running));
+                await interrupted.ExecuteNonQueryAsync();
 
                 _initialized = true;
             }

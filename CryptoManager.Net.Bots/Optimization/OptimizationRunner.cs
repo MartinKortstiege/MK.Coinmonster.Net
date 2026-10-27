@@ -38,7 +38,11 @@ public sealed record CandidateEvaluation(
     BacktestMetrics? Metrics,
     decimal? Score,
     string? ExclusionReason,
-    IReadOnlyList<string> IssueCodes);
+    IReadOnlyList<string> IssueCodes)
+{
+    /// <summary>Compute time of its backtest (zero when invalid) - for the analysis only, never an input.</summary>
+    public TimeSpan Duration { get; init; }
+}
 
 /// <summary>An optimization job (PLAN §2): the template fixes pair, direction, leverage, margin mode and margin; the
 /// series, funding, mark prices, rules and assumptions are the backtest's.</summary>
@@ -65,7 +69,12 @@ public sealed record OptimizationJob
 
     /// <summary>Candidates per round of propose → evaluate → report. Fixed, NOT derived from the thread count - that
     /// is what keeps the result the same with 1 or 32 threads.</summary>
-    public int BatchSize { get; init; } = 16;
+    /// <remarks>Tried 32 in O3 (BTCUSDT 1 year, "Gründlich"): 41 s instead of 173 s, but the best candidate fell from
+    /// +308 % to −5 % - half the batches means half the generations of the evolutionary refinement, and the good region
+    /// was only found after ~700 runs. Adaptivity beats parallelism here; at most 16 runs are in flight.</remarks>
+    public int BatchSize { get; init; } = DefaultBatchSize;
+
+    public const int DefaultBatchSize = 16;
 
     public int MaxDegreeOfParallelism { get; init; } = Environment.ProcessorCount;
 
@@ -77,7 +86,10 @@ public sealed record OptimizationJob
 /// <param name="Candidates">Evaluations so far, also invalid ones.</param>
 /// <param name="Best">Best whole-period candidate so far.</param>
 /// <param name="Remaining">Estimate from the time per run so far; null before the first run.</param>
-public sealed record OptimizationProgress(int Runs, int Budget, int Candidates, CandidateEvaluation? Best, TimeSpan Elapsed, TimeSpan? Remaining);
+/// <param name="NewEvaluations">The evaluations the last batch added, in id order - a host stores them batch by batch
+/// (reported synchronously on the optimizer's thread, so a slow consumer slows the search).</param>
+public sealed record OptimizationProgress(int Runs, int Budget, int Candidates, CandidateEvaluation? Best, TimeSpan Elapsed, TimeSpan? Remaining,
+    IReadOnlyList<CandidateEvaluation> NewEvaluations);
 
 /// <param name="Evaluations">Every distinct evaluation in <see cref="CandidateEvaluation.Id"/> order - also the
 /// excluded and invalid ones (PLAN §8.1: they show which regions are bad).</param>
@@ -196,10 +208,12 @@ public static class OptimizationRunner
             }
 
             runs += toRun.Count;
+            var added = new List<CandidateEvaluation>(fresh.Count);
             foreach (var pending in fresh)
             {
                 var evaluation = pending.Result ?? Invalid(pending);
                 evaluations.Add(evaluation);
+                added.Add(evaluation);
                 cache[pending.Key] = evaluation;
                 batch[pending.Position] = evaluation;
                 if (evaluation.Status == CandidateStatus.Evaluated && evaluation.Part.IsWhole && (best == null || evaluation.Score > best.Score))
@@ -216,7 +230,7 @@ public static class OptimizationRunner
             strategy.Report(batch.Select(e => e!).ToList());
             var elapsed = stopwatch.Elapsed;
             progress?.Report(new OptimizationProgress(runs, job.Budget, evaluations.Count, best, elapsed,
-                runs > 0 ? elapsed / runs * Math.Max(0, job.Budget - runs) : null));
+                runs > 0 ? elapsed / runs * Math.Max(0, job.Budget - runs) : null, added));
         }
 
         var ranking = evaluations
@@ -242,9 +256,11 @@ public static class OptimizationRunner
     private static CandidateEvaluation Evaluate(Pending pending, OptimizationJob job, BacktestRunOptions options, CancellationToken ct)
     {
         var period = pending.Period;
+        var stopwatch = Stopwatch.StartNew();
         var result = BacktestRunner.Run(pending.Config, period.Candles, period.Funding, job.Rules, job.Settings, null, null, ct, period.MarkPrices, options);
         var score = job.Objective.Score(result.Metrics, pending.Issues, pending.Request.Part);
-        return Create(pending, score.Score != null ? CandidateStatus.Evaluated : CandidateStatus.Excluded, result.Metrics, score.Score, score.ExclusionReason);
+        return Create(pending, score.Score != null ? CandidateStatus.Evaluated : CandidateStatus.Excluded, result.Metrics, score.Score, score.ExclusionReason)
+            with { Duration = stopwatch.Elapsed };
     }
 
     private static CandidateEvaluation Invalid(Pending pending)
@@ -290,16 +306,10 @@ public static class OptimizationRunner
                 return new Period(job.Candles, job.Funding, job.MarkPrices, BacktestRunner.Fingerprint(job.Candles, job.Funding, job.Settings, job.MarkPrices));
             }
 
-            var candles = job.Candles.Slice(0, part.Scale(job.Candles.Count));
+            var candles = part.Of(job.Candles);
             var end = candles.LastOpenTime!.Value + candles.Interval;
-            var funding = job.Funding?.Where(f => f.Time < end).ToList();
-            CandleSeries? marks = null;
-            if (job.MarkPrices is { } allMarks)
-            {
-                var index = allMarks.IndexOf(end);
-                marks = allMarks.Slice(0, index >= 0 ? index : ~index);
-            }
-
+            var funding = PeriodPart.FundingUntil(job.Funding, end);
+            var marks = job.MarkPrices is { } allMarks ? PeriodPart.Until(allMarks, end) : null;
             return new Period(candles, funding, marks, BacktestRunner.Fingerprint(candles, funding, job.Settings, marks));
         }
     }

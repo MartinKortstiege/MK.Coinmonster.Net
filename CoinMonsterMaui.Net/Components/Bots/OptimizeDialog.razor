@@ -1,0 +1,181 @@
+@using CryptoManager.Net.Bots.Optimization
+@* "Optimieren" (O3, PLAN_Bot-Optimierer.md §2): period, direction and leverage from panel and footer (changeable
+   here), pair, exchange, margin, margin mode and assumptions fixed; effort with the estimated duration, goal and hard
+   limits. Returns a Choice - the page builds the request. *@
+<MudDialog>
+	<TitleContent>
+		<div style="display:flex;align-items:center;gap:6px;">
+			<MudIcon Icon="@Icons.Material.Outlined.AutoFixHigh" /> Optimieren <InfoTip Text="@DcaInfoTexts.Optimize" />
+		</div>
+	</TitleContent>
+	<DialogContent>
+		<div class="opt-dialog">
+			<MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Text" Class="mb-3">@DcaInfoTexts.OptimizeDisclaimer</MudAlert>
+
+			<div class="opt-fixed">
+				<div><span class="opt-muted">Fest:</span> @Template.Exchange @Template.Symbol · Marge @BotFormat.Money(Template.InitialMargin) USDT · @Template.MarginMode</div>
+				<div><span class="opt-muted">Kerzen:</span> @DataSourceLabel</div>
+				<div><span class="opt-muted">Annahmen:</span> @AssumptionsLabel</div>
+			</div>
+
+			<div class="opt-label">Zeitraum</div>
+			<div class="opt-chips">
+				@foreach (var days in BacktestPeriod.Presets)
+				{
+					var selected = _period.Days == days;
+					<MudButton Size="Size.Small" Variant="@(selected ? Variant.Filled : Variant.Outlined)" Color="@(selected ? Color.Info : Color.Default)"
+							   DropShadow="false" OnClick="@(() => _period = BacktestPeriod.LastDays(days))">@BacktestPeriod.PresetLabel(days)</MudButton>
+				}
+				@if (Period.Days == null)
+				{
+					var selected = _period == Period;
+					<MudButton Size="Size.Small" Variant="@(selected ? Variant.Filled : Variant.Outlined)" Color="@(selected ? Color.Info : Color.Default)"
+							   DropShadow="false" OnClick="@(() => _period = Period)">@Period.Label</MudButton>
+				}
+			</div>
+			<div class="opt-muted">@BotFormat.Period(From, To) (UTC) · @Days.ToString("0.#", BotFormat.Culture) Tage</div>
+
+			<div class="opt-two">
+				<div>
+					<div class="opt-label">Richtung</div>
+					<ChoiceButtons T="TradeDirection" Options="Directions" Value="_direction" ValueChanged="@(d => _direction = d)" />
+				</div>
+				<div>
+					<div class="opt-label">Hebel (max. @MaxLeverage.ToString("0.##", BotFormat.Culture)x)</div>
+					<MudNumericField T="decimal" @bind-Value="_leverage" Min="1m" Max="MaxLeverage" Step="1m" Variant="Variant.Filled" Culture="BotFormat.Culture"
+									 Adornment="Adornment.End" AdornmentText="x" Margin="Margin.Dense" />
+				</div>
+			</div>
+
+			<div class="opt-label">Aufwand <InfoTip Text="@DcaInfoTexts.OptimizeEffort" /></div>
+			<div class="opt-three">
+				@foreach (var effort in OptimizationEfforts.All)
+				{
+					var selected = _effort == effort;
+					<MudButton Variant="@(selected ? Variant.Filled : Variant.Outlined)" Color="@(selected ? Color.Info : Color.Default)" DropShadow="false"
+							   OnClick="@(() => _effort = effort)" Class="opt-effort">
+						<div>
+							<div>@OptimizationEfforts.Label(effort)</div>
+							<div class="opt-effort-sub">@OptimizationEfforts.Budget(effort).ToString("N0", BotFormat.Culture) Läufe · @Estimate(effort)</div>
+						</div>
+					</MudButton>
+				}
+			</div>
+
+			<div class="opt-label">Ziel <InfoTip Text="@DcaInfoTexts.OptimizeGoal" /></div>
+			<ChoiceButtons T="OptimizationGoal" Options="Goals" Value="_goal" ValueChanged="@(g => _goal = g)" />
+			@if (_goal == OptimizationGoal.MinDrawdown)
+			{
+				<MudNumericField T="decimal" @bind-Value="_minNetProfitPct" Label="Mindestrendite" Variant="Variant.Filled" Culture="BotFormat.Culture"
+								 Adornment="Adornment.End" AdornmentText="%" Margin="Margin.Dense" Class="mt-2" />
+			}
+
+			<div class="opt-label">Grenzen (optional) <InfoTip Text="@DcaInfoTexts.OptimizeLimits" /></div>
+			<div class="opt-three">
+				<MudNumericField T="decimal?" @bind-Value="_maxDrawdownPct" Label="Max. Drawdown" Min="1m" Max="100m" Variant="Variant.Filled" Culture="BotFormat.Culture"
+								 Adornment="Adornment.End" AdornmentText="%" Margin="Margin.Dense" Clearable="true" />
+				<MudNumericField T="decimal?" @bind-Value="_minLiquidationDistancePct" Label="Mindestabstand Liquidation" Min="0m" Max="100m" Variant="Variant.Filled"
+								 Culture="BotFormat.Culture" Adornment="Adornment.End" AdornmentText="%" Margin="Margin.Dense" Clearable="true" />
+				<MudNumericField T="int" @bind-Value="_minCycles" Label="Mindestzahl Zyklen" Min="0" Max="10000" Variant="Variant.Filled" Culture="BotFormat.Culture"
+								 Margin="Margin.Dense" />
+			</div>
+		</div>
+	</DialogContent>
+	<DialogActions>
+		<MudButton OnClick="@(() => MudDialog.Cancel())">Abbrechen</MudButton>
+		<MudButton Variant="Variant.Filled" Color="Color.Info" StartIcon="@Icons.Material.Filled.PlayCircle" Disabled="@(Days <= 0)" OnClick="Submit">Optimierung starten</MudButton>
+	</DialogActions>
+</MudDialog>
+
+@code {
+	/// <summary>What the user chose - the page turns it into an <see cref="Services.Bots.OptimizationRequest"/>.</summary>
+	public sealed record Choice(TradeDirection Direction, decimal Leverage, BacktestPeriod Period, OptimizationGoal Goal, OptimizationLimits Limits,
+		OptimizationEffort Effort);
+
+	private static readonly IReadOnlyList<(TradeDirection Value, string Label)> Directions = [(TradeDirection.Long, "Long"), (TradeDirection.Short, "Short")];
+
+	private static readonly IReadOnlyList<(OptimizationGoal Value, string Label)> Goals =
+		[(OptimizationGoal.Balanced, "Ausgewogen"), (OptimizationGoal.MaxProfit, "Max. Gewinn"), (OptimizationGoal.MinDrawdown, "Min. Drawdown")];
+
+	[CascadingParameter]
+	private IMudDialogInstance MudDialog { get; set; } = null!;
+
+	/// <summary>The panel's configuration.</summary>
+	[Parameter, EditorRequired]
+	public DcaBotConfig Template { get; set; } = null!;
+
+	[Parameter]
+	public decimal MaxLeverage { get; set; } = 125m;
+
+	/// <summary>The footer's period.</summary>
+	[Parameter]
+	public BacktestPeriod Period { get; set; } = BacktestPeriod.Default;
+
+	/// <summary>"Now" of the archive (end of its newest daily file).</summary>
+	[Parameter]
+	public DateTime DataEnd { get; set; } = DateTime.UtcNow;
+
+	[Parameter]
+	public string DataSourceLabel { get; set; } = string.Empty;
+
+	[Parameter]
+	public string AssumptionsLabel { get; set; } = string.Empty;
+
+	/// <summary>Defaults from the last job of this session (goal, effort, limits).</summary>
+	[Parameter]
+	public Choice? Last { get; set; }
+
+	[Parameter]
+	public int Threads { get; set; } = 1;
+
+	private BacktestPeriod _period = BacktestPeriod.Default;
+	private TradeDirection _direction;
+	private decimal _leverage;
+	private OptimizationEffort _effort = OptimizationEffort.Thorough;
+	private OptimizationGoal _goal = OptimizationGoal.Balanced;
+	private decimal _minNetProfitPct;
+	private decimal? _maxDrawdownPct;
+	private decimal? _minLiquidationDistancePct;
+	private int _minCycles = 10;
+
+	private DateTime From => _period.Resolve(DataEnd).From;
+
+	private DateTime To => _period.Resolve(DataEnd).To;
+
+	private double Days => (To - From).TotalDays;
+
+	protected override void OnInitialized()
+	{
+		_period = Period;
+		_direction = Template.Direction;
+		_leverage = Template.Leverage;
+		if (Last is { } last)
+		{
+			_effort = last.Effort;
+			_goal = last.Goal;
+			_minNetProfitPct = last.Limits.MinNetProfitPct;
+			_maxDrawdownPct = last.Limits.MaxDrawdownPct;
+			_minLiquidationDistancePct = last.Limits.MinLiquidationDistancePct;
+			_minCycles = last.Limits.MinCycles;
+		}
+	}
+
+	/// <summary>A range: liquidated candidates end early, how many there are depends on the market.</summary>
+	private string Estimate(OptimizationEffort effort)
+	{
+		var (min, max) = OptimizationEfforts.EstimateDuration(OptimizationEfforts.Budget(effort), Days, Threads);
+		return BotFormat.ApproximateRange(min, max);
+	}
+
+	private void Submit()
+	{
+		var limits = new OptimizationLimits
+		{
+			MaxDrawdownPct = _maxDrawdownPct,
+			MinLiquidationDistancePct = _minLiquidationDistancePct,
+			MinCycles = Math.Max(0, _minCycles),
+			MinNetProfitPct = _goal == OptimizationGoal.MinDrawdown ? _minNetProfitPct : 0m
+		};
+		MudDialog.Close(DialogResult.Ok(new Choice(_direction, Math.Clamp(_leverage, 1m, MaxLeverage), _period, _goal, limits, _effort)));
+	}
+}

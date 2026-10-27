@@ -283,6 +283,15 @@ Akzeptanzkriterien:
 ### DCA-13 — Automatische Parameter-Optimierung
 **Als** Benutzer **möchte ich**, dass das System viele Konfigurationsvarianten automatisch backtestet und nach Gewinn **und** Risiko bewertet, **damit** ich robuste statt zufällig gute Einstellungen finde.
 
+**Stand 27.10.2026 – teilweise umgesetzt** ([PLAN_Bot-Optimierer.md](PLAN_Bot-Optimierer.md), Prompts O1–O3):
+- **AK 1:** Suchraum aus dem Katalog; Latin Hypercube, Successive Halving und evolutionär.
+- **AK 2:** Ziele „Ausgewogen“, „max. Gewinn“, „min. Drawdown“, harte Grenzen und Strafen.
+- **AK 3 teilweise:** Mindestzahl Zyklen. Walk-Forward, versetzte Starts und Stabilität folgen mit O4.
+- **AK 4:** Jede Auswertung steht in `bots.db` (Schema 2). Gespeicherte bzw. verglichene Kandidaten werden normale
+  Backtest-Läufe. Dedupliziert wird über den `BacktestRunKey`.
+- **AK 5:** Presets je Symbol nicht in diesem Umfang.
+- **App:** Dialog „Optimieren“, Reiter „Optimierung“, Export JSONL/CSV für eine KI-Auswertung.
+
 Ziel-Akzeptanzkriterien (vorläufig):
 1. Suchraum aus den `ParameterDescriptor`s (DCA-1); Suchverfahren Grid, Random und später evolutionär/Bayes.
 2. Bewertung über austauschbare `IBacktestScorer` mit mehreren Zielen (Netto-Gewinn, Drawdown, Liquidationsabstand, Kapitaleffizienz, Zyklusdauer).
