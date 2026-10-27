@@ -86,6 +86,13 @@
     font-size: 11px;
 }
 
+.result-gate-block {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+}
+
 .result-assumptions {
     margin-top: 6px;
     font-size: 11px;

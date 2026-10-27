@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Gates;
 using CryptoManager.Net.Bots.Parameters;
 
 namespace CryptoManager.Net.Bots.Dca;
@@ -63,6 +64,13 @@ public sealed record DcaValidationContext
 
     /// <summary>Stage 2 only (V09-V12) - not evaluated yet.</summary>
     public DcaAccountSnapshot? Account { get; init; }
+
+    /// <summary>
+    /// Host capability (I2): the host feeds the engine indicator features (an <c>IndicatorMarketContextProvider</c>).
+    /// Without it, entry conditions on indicators are a V01 error - they would block every start. The app sets it;
+    /// the server only once its runner feeds the provider (ARCHITEKTUR §8, P9/P11).
+    /// </summary>
+    public bool IndicatorsAvailable { get; init; }
 }
 
 /// <summary>Plan (null when the config cannot even be planned) plus all validation issues.</summary>
@@ -110,6 +118,7 @@ public static class DcaConfigValidator
 
         var issues = new List<ValidationIssue>();
         CheckRangesAndStructure(config, issues);                 // V01
+        CheckEntryGates(config, context, issues);                // V01 (I2)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -186,9 +195,42 @@ public static class DcaConfigValidator
             }
         }
 
-        foreach (var gate in config.EntryGates)
+    }
+
+    // ---- V01 (I2): entry conditions on indicators ----
+
+    private static void CheckEntryGates(DcaBotConfig config, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.EntryGates.Count == 0)
         {
-            issues.Add(Error("V01", $"Unbekannter Gate-Typ „{gate.Kind}“ – Entry-Gates werden erst in Ausbaustufe 3 unterstützt."));
+            return;
+        }
+
+        if (config.EntryGates.Count > IndicatorGates.MaxGates)
+        {
+            issues.Add(Error("V01", $"Höchstens {IndicatorGates.MaxGates} Einstiegsbedingungen ({config.EntryGates.Count} gesetzt)."));
+        }
+
+        var indicatorGates = 0;
+        for (var i = 0; i < config.EntryGates.Count; i++)
+        {
+            var gate = config.EntryGates[i];
+            if (!IndicatorGates.IsIndicatorGate(gate))
+            {
+                issues.Add(Error("V01", $"Unbekannter Gate-Typ „{gate.Kind}“."));
+                continue;
+            }
+
+            indicatorGates++;
+            if (IndicatorGates.TryParse(gate, out var errors) == null)
+            {
+                issues.Add(Error("V01", $"Einstiegsbedingung {i + 1}: {string.Join(" ", errors)}"));
+            }
+        }
+
+        if (indicatorGates > 0 && !context.IndicatorsAvailable)
+        {
+            issues.Add(Error("V01", "Einstiegsbedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten würde der Bot nie starten."));
         }
     }
 

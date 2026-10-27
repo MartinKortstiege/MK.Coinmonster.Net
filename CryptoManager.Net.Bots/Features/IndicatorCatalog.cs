@@ -1,0 +1,130 @@
+using System.Globalization;
+
+namespace CryptoManager.Net.Bots.Features;
+
+/// <summary>A period of an indicator, with the range a configuration may use (I2).</summary>
+public sealed record IndicatorParameter(string DisplayName, int Min, int Max, int Default);
+
+/// <summary>
+/// One indicator output a condition can use (I2) - like <see cref="Parameters.ParameterDescriptor"/> for the
+/// configuration's numbers: German label, ⓘ text, periods with ranges and defaults, range of a sensible threshold.
+/// </summary>
+/// <param name="Key">Stable key of the entry ("rsi", "macd.hist", "vwap.week", …).</param>
+/// <param name="ThresholdMin">Lowest threshold that makes sense (RSI 0), null = unbounded.</param>
+/// <param name="ThresholdMax">Highest (RSI 100), null = unbounded.</param>
+public sealed record IndicatorDescriptor(
+    string Key,
+    FeatureKind Kind,
+    string DisplayName,
+    IReadOnlyList<IndicatorParameter> Parameters,
+    decimal? ThresholdMin,
+    decimal? ThresholdMax,
+    decimal DefaultThreshold,
+    string InfoText)
+{
+    public MacdOutput? MacdOutput { get; init; }
+
+    public WaveTrendOutput? WaveTrendOutput { get; init; }
+
+    public VwapPeriod? VwapPeriod { get; init; }
+
+    /// <summary>Close, EMA, DEMA, VWAP - comparable with the price.</summary>
+    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap;
+
+    /// <exception cref="ArgumentException">Wrong number of periods or invalid ones (German message).</exception>
+    public FeatureDefinition Create(IReadOnlyList<int> periods, FeatureTimeframe timeframe)
+    {
+        if (periods.Count != Parameters.Count)
+        {
+            throw new ArgumentException($"{DisplayName} braucht {Parameters.Count} Perioden, nicht {periods.Count}.", nameof(periods));
+        }
+
+        return Kind switch
+        {
+            FeatureKind.Close => FeatureDefinition.Close(timeframe),
+            FeatureKind.Ema => FeatureDefinition.Ema(periods[0], timeframe),
+            FeatureKind.Dema => FeatureDefinition.Dema(periods[0], timeframe),
+            FeatureKind.Rsi => FeatureDefinition.Rsi(periods[0], timeframe),
+            FeatureKind.Macd => FeatureDefinition.Macd(periods[0], periods[1], periods[2], MacdOutput!.Value, timeframe),
+            FeatureKind.Vwap => FeatureDefinition.Vwap(VwapPeriod!.Value, timeframe),
+            _ => FeatureDefinition.WaveTrend(periods[0], periods[1], WaveTrendOutput!.Value, timeframe)
+        };
+    }
+
+    public FeatureDefinition CreateDefault(FeatureTimeframe timeframe) => Create(Parameters.Select(p => p.Default).ToList(), timeframe);
+}
+
+/// <summary>The indicators entry conditions can use (I2) - the one source of their ranges for the validator (V01) and
+/// the panel.</summary>
+public static class IndicatorCatalog
+{
+    private static readonly IndicatorParameter[] Macd =
+        [new("Schnell", 2, 50, 12), new("Langsam", 3, 100, 26), new("Signal", 2, 50, 9)];
+
+    private static readonly IndicatorParameter[] WaveTrend = [new("Kanal", 2, 50, 10), new("Durchschnitt", 2, 100, 21)];
+
+    public static IReadOnlyList<IndicatorDescriptor> All { get; } =
+    [
+        new("rsi", FeatureKind.Rsi, "RSI", [new("Periode", 2, 100, 14)], 0m, 100m, 35m,
+            "Relative Strength Index nach Wilder, 0–100: unter 30 gilt als überverkauft, über 70 als überkauft."),
+        new("ema", FeatureKind.Ema, "EMA", [new("Periode", 2, 500, 50)], null, null, 0m,
+            "Exponentieller gleitender Durchschnitt des Schlusskurses."),
+        new("dema", FeatureKind.Dema, "DEMA", [new("Periode", 2, 500, 20)], null, null, 0m,
+            "Doppelter EMA (2·EMA − EMA der EMA) - folgt dem Kurs mit weniger Verzögerung."),
+        new("macd.line", FeatureKind.Macd, "MACD-Linie", Macd, null, null, 0m,
+            "Schneller minus langsamer EMA des Schlusskurses (in USDT).") { MacdOutput = Features.MacdOutput.Line },
+        new("macd.signal", FeatureKind.Macd, "MACD-Signal", Macd, null, null, 0m,
+            "EMA der MACD-Linie.") { MacdOutput = Features.MacdOutput.Signal },
+        new("macd.hist", FeatureKind.Macd, "MACD-Histogramm", Macd, null, null, 0m,
+            "MACD-Linie minus Signal - über 0 steigt das Momentum.") { MacdOutput = Features.MacdOutput.Histogram },
+        new("vwap.day", FeatureKind.Vwap, "VWAP Tag", [], null, null, 0m,
+            "Volumengewichteter Durchschnittspreis seit 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Day },
+        new("vwap.week", FeatureKind.Vwap, "VWAP Woche", [], null, null, 0m,
+            "Volumengewichteter Durchschnittspreis seit Montag 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Week },
+        new("vwap.month", FeatureKind.Vwap, "VWAP Monat", [], null, null, 0m,
+            "Volumengewichteter Durchschnittspreis seit dem Monatsersten 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Month },
+        new("wavetrend.wt1", FeatureKind.WaveTrend, "WaveTrend WT1", WaveTrend, -200m, 200m, -60m,
+            "WaveTrend-Oszillator (offene Formel von LazyBear): unter −60 überverkauft, über 60 überkauft.")
+            { WaveTrendOutput = Features.WaveTrendOutput.Wt1 },
+        new("wavetrend.wt2", FeatureKind.WaveTrend, "WaveTrend WT2", WaveTrend, -200m, 200m, -60m,
+            "Signallinie des WaveTrend: Durchschnitt der letzten 4 WT1-Werte.") { WaveTrendOutput = Features.WaveTrendOutput.Wt2 },
+        new("close", FeatureKind.Close, "Schlusskurs", [], null, null, 0m,
+            "Schlusskurs der letzten abgeschlossenen Kerze des Intervalls (z. B. Tagesschluss).")
+    ];
+
+    public static IndicatorDescriptor Get(string key) => All.First(d => d.Key == key);
+
+    /// <summary>The catalog entry of a feature (its lag ignored).</summary>
+    public static IndicatorDescriptor Of(FeatureDefinition definition) => definition.Kind switch
+    {
+        FeatureKind.Macd => Get("macd." + definition.Output),
+        FeatureKind.WaveTrend => Get("wavetrend." + definition.Output),
+        FeatureKind.Vwap => Get("vwap." + definition.VwapPeriod!.Value.ToString().ToLowerInvariant()),
+        _ => Get(definition.Kind.ToString().ToLowerInvariant())
+    };
+
+    /// <summary>German errors of a feature a configuration uses: periods outside the catalog's ranges, a lag (only
+    /// the engine asks for earlier values).</summary>
+    public static IReadOnlyList<string> Check(FeatureDefinition definition)
+    {
+        var errors = new List<string>();
+        if (definition.Lag != 0)
+        {
+            errors.Add($"{definition.Name}: Ein Versatz [{definition.Lag}] ist in einer Bedingung nicht erlaubt.");
+        }
+
+        var descriptor = Of(definition);
+        for (var i = 0; i < descriptor.Parameters.Count; i++)
+        {
+            var parameter = descriptor.Parameters[i];
+            var value = definition.Periods[i];
+            if (value < parameter.Min || value > parameter.Max)
+            {
+                errors.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{definition.Name}: {descriptor.DisplayName} {parameter.DisplayName} {value} liegt außerhalb von {parameter.Min} – {parameter.Max}."));
+            }
+        }
+
+        return errors;
+    }
+}

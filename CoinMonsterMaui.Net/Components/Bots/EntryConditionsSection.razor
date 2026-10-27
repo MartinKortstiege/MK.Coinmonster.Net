@@ -1,0 +1,172 @@
+@using CryptoManager.Net.Bots.Features
+@using CryptoManager.Net.Bots.Gates
+@* "Einstiegsbedingungen" (I2): up to five indicator conditions, all of which must hold at a candle close before a
+   cycle starts (AND, like pump/dump protection and price range). One card per condition. *@
+@for (var i = 0; i < Conditions.Count; i++)
+{
+	var index = i;
+	var condition = Conditions[i];
+	<div class="dca-card">
+		<div class="dca-switch-row">
+			<span class="dca-condition-title">@(condition?.Text ?? $"Bedingung {index + 1}: ungültig")</span>
+			<MudTooltip Text="Bedingung entfernen">
+				<MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveAsync(index))" />
+			</MudTooltip>
+		</div>
+		@if (condition != null)
+		{
+			<ChoiceButtons T="string" Options="Kinds" Value="condition.Kind" ValueChanged="@(kind => ChangeKindAsync(index, condition, kind))"
+						   InfoText="@DcaInfoTexts.EntryConditionKinds" />
+			@switch (condition)
+			{
+				case IndicatorThresholdSpec threshold:
+					<IndicatorFeatureField Value="threshold.Feature" ValueChanged="@(f => SetAsync(index, threshold with { Feature = f, Value = Clamp(f, threshold.Value) }))" />
+					<div class="dca-two-columns">
+						<MudSelect T="ComparisonOperator" Value="threshold.Operator" ValueChanged="@(op => SetAsync(index, threshold with { Operator = op }))"
+								   Label="Vergleich" Variant="Variant.Filled" Class="dca-field" ToStringFunc="@(op => IndicatorGates.Symbol(op))">
+							@foreach (var op in Enum.GetValues<ComparisonOperator>())
+							{
+								<MudSelectItem Value="op">@IndicatorGates.Symbol(op)</MudSelectItem>
+							}
+						</MudSelect>
+						<MudNumericField T="decimal" Value="threshold.Value" ValueChanged="@(v => SetAsync(index, threshold with { Value = v }))" Label="Wert"
+										 Variant="Variant.Filled" HideSpinButtons="true" DebounceInterval="300" Culture="BotFormat.Culture" Class="dca-field" />
+					</div>
+					break;
+
+				case PriceVsIndicatorSpec price:
+					<ChoiceButtons T="Side" Options="PricePositions" Value="price.Position" ValueChanged="@(side => SetAsync(index, price with { Position = side }))" />
+					<IndicatorFeatureField Value="price.Feature" ValueChanged="@(f => SetAsync(index, price with { Feature = f }))" PriceLikeOnly="true" />
+					break;
+
+				case IndicatorCrossSpec cross:
+					<IndicatorFeatureField Value="cross.Feature" ValueChanged="@(f => SetAsync(index, WithFeature(cross, f)))" />
+					<ChoiceButtons T="Side" Options="CrossDirections" Value="cross.Direction" ValueChanged="@(side => SetAsync(index, cross with { Direction = side }))" />
+					<ChoiceButtons T="bool" Options="CrossTargets" Value="@(cross.Other != null)" ValueChanged="@(other => SetAsync(index, WithTarget(cross, other)))" />
+					@if (cross.Other is { } target)
+					{
+						<IndicatorFeatureField Value="target" ValueChanged="@(f => SetAsync(index, cross with { Other = f }))" Label="Zweiter Indikator" FixedTimeframe="true" />
+					}
+					else
+					{
+						<MudNumericField T="decimal" Value="@(cross.Value ?? 0m)" ValueChanged="@(v => SetAsync(index, cross with { Value = v }))" Label="Wert"
+										 Variant="Variant.Filled" HideSpinButtons="true" DebounceInterval="300" Culture="BotFormat.Culture" Class="dca-field" />
+					}
+					<div class="dca-info-field">
+						<MudNumericField T="int" Value="cross.ValidCandles" ValueChanged="@(n => SetAsync(index, cross with { ValidCandles = n }))"
+										 Label="@($"Gültig für Kerzen ({cross.Feature.Timeframe.Label()})")" Min="1" Max="IndicatorCrossSpec.MaxValidCandles"
+										 Variant="Variant.Filled" DebounceInterval="300" Class="dca-field" />
+						<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.EntryConditionCrossWindow" /></span>
+					</div>
+					break;
+			}
+		}
+
+		@foreach (var error in ErrorsOf(index))
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	</div>
+}
+
+<div class="dca-label-row">
+	<span class="dca-muted" style="font-size:12px;">@(Conditions.Count == 0 ? "Keine - der Bot startet sofort." : "Alle Bedingungen müssen bei Kerzenschluss erfüllt sein.")</span>
+	<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Add" Disabled="@(Conditions.Count >= IndicatorGates.MaxGates)"
+			   OnClick="AddAsync">Bedingung</MudButton>
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(string Value, string Label)> Kinds =
+		[(IndicatorThresholdSpec.KindName, "Schwelle"), (PriceVsIndicatorSpec.KindName, "Kurs"), (IndicatorCrossSpec.KindName, "Kreuzung")];
+
+	private static readonly IReadOnlyList<(Side Value, string Label)> PricePositions = [(Side.Below, "Kurs unter"), (Side.Above, "Kurs über")];
+
+	private static readonly IReadOnlyList<(Side Value, string Label)> CrossDirections = [(Side.Above, "kreuzt über"), (Side.Below, "kreuzt unter")];
+
+	private static readonly IReadOnlyList<(bool Value, string Label)> CrossTargets = [(false, "einen Wert"), (true, "einen Indikator")];
+
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private IReadOnlyList<IndicatorGateSpec?> Conditions => Editor.EntryConditions;
+
+	/// <summary>The validator's V01 messages for this condition ("Einstiegsbedingung 2: …").</summary>
+	private IEnumerable<string> ErrorsOf(int index)
+	{
+		var prefix = $"Einstiegsbedingung {index + 1}: ";
+		return Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith(prefix, StringComparison.Ordinal)).Select(i => i.Message[prefix.Length..]) ?? [];
+	}
+
+	private async Task AddAsync()
+	{
+		Editor.AddEntryCondition(new IndicatorThresholdSpec(FeatureDefinition.Rsi(14, FeatureTimeframe.H1), ComparisonOperator.LessThan, 35m));
+		await Changed.InvokeAsync();
+	}
+
+	private async Task RemoveAsync(int index)
+	{
+		Editor.RemoveEntryCondition(index);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetAsync(int index, IndicatorGateSpec condition)
+	{
+		Editor.SetEntryCondition(index, condition);
+		await Changed.InvokeAsync();
+	}
+
+	/// <summary>Another kind keeps the indicator where it fits (price vs. indicator needs a price-like one).</summary>
+	private Task ChangeKindAsync(int index, IndicatorGateSpec current, string kind)
+	{
+		var feature = current.RequiredFeatures[0].Current;
+		IndicatorGateSpec next = kind switch
+		{
+			PriceVsIndicatorSpec.KindName => new PriceVsIndicatorSpec(feature.IsPriceLike ? feature : FeatureDefinition.Ema(200, feature.Timeframe), Side.Below),
+			IndicatorCrossSpec.KindName => new IndicatorCrossSpec(feature, Side.Above, null, IndicatorCatalog.Of(feature).DefaultThreshold, 1),
+			_ => new IndicatorThresholdSpec(feature, ComparisonOperator.LessThan, IndicatorCatalog.Of(feature).DefaultThreshold)
+		};
+		return SetAsync(index, next);
+	}
+
+	/// <summary>A new first indicator; the second one follows its interval (and is replaced if it no longer fits).</summary>
+	private static IndicatorCrossSpec WithFeature(IndicatorCrossSpec cross, FeatureDefinition feature)
+	{
+		if (cross.Other is not { } other)
+		{
+			return cross with { Feature = feature };
+		}
+
+		var descriptor = IndicatorCatalog.Of(other);
+		var follows = descriptor.Create(other.Periods, feature.Timeframe);
+		return cross with { Feature = feature, Other = Fits(feature, follows) ? follows : DefaultOther(feature) };
+	}
+
+	private static IndicatorCrossSpec WithTarget(IndicatorCrossSpec cross, bool otherIndicator)
+		=> otherIndicator
+			? cross with { Other = cross.Other ?? DefaultOther(cross.Feature), Value = null }
+			: cross with { Other = null, Value = cross.Value ?? IndicatorCatalog.Of(cross.Feature).DefaultThreshold };
+
+	/// <summary>The natural partner: MACD line ↔ signal, WT1 ↔ WT2, a price-like one against a slower EMA.</summary>
+	private static FeatureDefinition DefaultOther(FeatureDefinition feature) => feature.Kind switch
+	{
+		FeatureKind.Macd => FeatureDefinition.Macd(feature.Periods[0], feature.Periods[1], feature.Periods[2],
+			feature.Output == "signal" ? MacdOutput.Line : MacdOutput.Signal, feature.Timeframe),
+		FeatureKind.WaveTrend => FeatureDefinition.WaveTrend(feature.Periods[0], feature.Periods[1],
+			feature.Output == "wt2" ? WaveTrendOutput.Wt1 : WaveTrendOutput.Wt2, feature.Timeframe),
+		FeatureKind.Rsi => FeatureDefinition.Rsi(Math.Min(100, feature.Periods[0] * 2), feature.Timeframe),
+		_ => FeatureDefinition.Ema(feature.Kind == FeatureKind.Ema && feature.Periods[0] >= 200 ? 50 : 200, feature.Timeframe)
+	};
+
+	private static bool Fits(FeatureDefinition a, FeatureDefinition b)
+		=> !a.Equals(b) && a.IsPriceLike == b.IsPriceLike && (a.IsPriceLike || a.Kind == b.Kind);
+
+	/// <summary>A threshold within the new indicator's range (RSI 0–100) - else its default.</summary>
+	private static decimal Clamp(FeatureDefinition feature, decimal value)
+	{
+		var descriptor = IndicatorCatalog.Of(feature);
+		return (descriptor.ThresholdMin is { } min && value < min) || (descriptor.ThresholdMax is { } max && value > max) ? descriptor.DefaultThreshold : value;
+	}
+}

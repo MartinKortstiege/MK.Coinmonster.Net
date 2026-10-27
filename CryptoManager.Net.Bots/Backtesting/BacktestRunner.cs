@@ -128,6 +128,63 @@ internal sealed class CycleStatistics
     }
 }
 
+/// <summary>
+/// "Start gesperrt durch …" per gate (I2), from the engine's journal: a GateBlocked entry names the gates blocking now
+/// (<see cref="DcaEngine.GateSeparator"/>), GateOpened ends them all. The engine journals only changes while it waits
+/// for a start - so this is exactly the time a gate kept a cycle from starting.
+/// </summary>
+internal sealed class GateBlockTracker
+{
+    private readonly Dictionary<string, DateTime> _since = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Episodes, TimeSpan Time)> _totals = new(StringComparer.Ordinal);
+
+    public void Track(Journal journal, DateTime time)
+    {
+        if (journal.EventType is not (BotJournalEventType.GateBlocked or BotJournalEventType.GateOpened))
+        {
+            return;
+        }
+
+        var blocking = journal.EventType == BotJournalEventType.GateBlocked && journal.Trace.Data.TryGetValue("gates", out var gates)
+            ? gates.Split(DcaEngine.GateSeparator, StringSplitOptions.RemoveEmptyEntries)
+            : [];
+        foreach (var gate in _since.Keys.Where(g => !blocking.Contains(g)).ToList())
+        {
+            End(gate, time);
+        }
+
+        foreach (var gate in blocking)
+        {
+            if (_since.TryAdd(gate, time))
+            {
+                var (episodes, total) = _totals.GetValueOrDefault(gate);
+                _totals[gate] = (episodes + 1, total);
+            }
+        }
+    }
+
+    /// <summary>Ends what still blocks at <paramref name="end"/>; null when no gate ever blocked.</summary>
+    public IReadOnlyList<GateBlockStatistic>? Complete(DateTime end)
+    {
+        foreach (var gate in _since.Keys.ToList())
+        {
+            End(gate, end);
+        }
+
+        return _totals.Count == 0
+            ? null
+            : _totals.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => new GateBlockStatistic(t.Key, t.Value.Episodes, t.Value.Time)).ToList();
+    }
+
+    private void End(string gate, DateTime time)
+    {
+        var since = _since[gate];
+        _since.Remove(gate);
+        var (episodes, total) = _totals[gate];
+        _totals[gate] = (episodes, total + (time > since ? time - since : TimeSpan.Zero));
+    }
+}
+
 internal sealed class BacktestSimulation<TState>
 {
     /// <summary>Events one price point may cause before something is clearly wrong (an engine re-placing an order that
@@ -150,6 +207,7 @@ internal sealed class BacktestSimulation<TState>
     private readonly BacktestRunOptions _options;
     private readonly List<CycleSummary> _cycles = [];
     private readonly CycleStatistics _cycleStatistics = new();
+    private readonly GateBlockTracker _gateBlocks = new();
     private readonly List<string> _notices = [];
     private BacktestEndReason? _abortReason;
 
@@ -340,7 +398,10 @@ internal sealed class BacktestSimulation<TState>
                         }
 
                         break;
-                    case Journal or ScheduleTimer:
+                    case Journal journal:
+                        _gateBlocks.Track(journal, current.Time);
+                        break;
+                    case ScheduleTimer:
                         break;
                     default:
                         _venueEvents.Clear();
@@ -586,7 +647,8 @@ internal sealed class BacktestSimulation<TState>
             StopReason = _status is BotStatus.Stopped or BotStatus.Error ? _stopReason : null,
             OpenPositionQuantity = _venue.Position,
             OpenPositionAveragePrice = _venue.EntryPrice,
-            OpenPositionUnrealized = unrealized
+            OpenPositionUnrealized = unrealized,
+            GateBlocks = _gateBlocks.Complete(processed > 0 ? end : _start)
         };
 
         if (_candlesWithoutMark > 0)

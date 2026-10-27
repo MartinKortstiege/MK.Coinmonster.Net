@@ -544,9 +544,11 @@ compare 2-5 runs, JSON export to Downloads / import via `DcaConfigExport`, data 
 Both SQLite stores do all work inside `Task.Run` with a connection per call - Microsoft.Data.Sqlite's async API is
 synchronous and would block the BlazorWebView's UI thread.
 
-### Indicator features (I1)
+### Indicator features (I1) and entry conditions (I2)
 
-`CryptoManager.Net.Bots.Indicators` turns `IndicatorMath` into features the engine sees in every `CandleClosed`
+Since I2 `FeatureDefinition` (name grammar incl. lag `[k]`, warm-up) and `IndicatorCatalog` (ranges) live in the Bots
+library (`Bots/Features`) so gates and V01 can check them; the conditions are in `Bots/Gates/IndicatorGates.cs` (see
+"How to add an entry gate"). `CryptoManager.Net.Bots.Indicators` turns `IndicatorMath` into features the engine sees in every `CandleClosed`
 (`MarketContext.Features`, keyed by the stable `FeatureDefinition.Name`, e.g. `rsi(14)@1h`,
 `macd(12,26,9).hist@4h`, `vwap(day)@1m`, `wavetrend(10,21).wt1@15m`, `close@1d`). ARCHITEKTUR §9.4 has the rules.
 - `TimeframeAggregator` builds 5m–1d from 1m, buckets aligned to UTC multiples.
@@ -563,7 +565,7 @@ synchronous and would block the BlazorWebView's UI thread.
 
 | Point | Today | Meant for |
 |---|---|---|
-| `IEntryGate` + `DcaBotConfig.EntryGates` (`EntryGateDefinition`: `Kind` + raw JSON settings) | `PumpDumpGate`, `PriceRangeGate` (from `config.Risk`); any `EntryGates` entry is rejected by V01 and `GateFactory` | stage 3 market-phase / volume / AI gates |
+| `IEntryGate` + `DcaBotConfig.EntryGates` (`EntryGateDefinition`: `Kind` + raw JSON settings) | `PumpDumpGate`, `PriceRangeGate` (from `config.Risk`); since I2 the indicator conditions `IndicatorThreshold`/`PriceVsIndicator`/`IndicatorCross` (other kinds: V01 error); `BacktestMetrics.GateBlocks` counts "Start gesperrt durch …" | stage 3 market-phase / volume / AI gates |
 | `IMarketContextProvider` → `MarketContext` in every `CandleClosed` → `GateContext.MarketContext` | `NullMarketContextProvider` (null context); since I1 `IndicatorMarketContextProvider` (indicator features, not used by any configuration yet) | features/phases computed per closed candle, replayed identically in backtests; entry conditions from I2 on |
 | `IBacktestScorer` | `DefaultBacktestScorer` (score + version stored per run) | multi-objective ranking for the optimizer |
 | `DcaParameterCatalog` (`ParameterDescriptor`: min/max/step/unit/optimizable/field class/info text; since O1 `Search` ranges, `SearchVia` + `DerivedSearch` for base share and coverage, PLAN §3) | UI bounds, V01, ⓘ texts | optimizer search space |
@@ -575,22 +577,30 @@ synchronous and would block the BlazorWebView's UI thread.
 
 ### How to add an entry gate (stage 3)
 
-1. Implement `IEntryGate` in `CryptoManager.Net.Bots/Gates/` - pure and deterministic: `Evaluate(GateContext)`
-   sees only the event time, the last price, the last `RequiredHistoryMinutes` 1m closes and the
-   `MarketContext`. Return a `GateDecision` with a **stable** German reason (no timestamps - the engine journals a
-   gate only when its decision changes) and optionally `BlockedUntil` for a cooldown. Use `PriceRangeGate` (no
-   history) and `PumpDumpGate` (history + cooldown) as templates.
-2. Give it a `Kind` and read its parameters from `EntryGateDefinition.Settings` (raw JSON, so unknown parameters
-   survive a round-trip).
-3. `GateFactory.Create`: build it for its `Kind` instead of throwing `NotSupportedException`.
-4. `DcaConfigValidator` (V01): stop rejecting that `Kind`, validate its settings instead.
-5. If it needs more than closes: add the data to `MarketContext` and fill it in an `IMarketContextProvider` - for
-   the backtest via `BacktestRunner.Run(..., marketContext)`, live via the runner. Never compute it inside the
-   gate from anything but the context (look-ahead and backtest/live drift).
-6. Tests: a gate unit test (open/blocked/cooldown) plus an engine scenario through `EngineHarness` - the harness
-   replays every scenario for determinism and snapshot round-trip automatically.
-7. UI: the panel has no gate section yet - add fields via `DcaParameterCatalog` entries so bounds and ⓘ texts come
-   for free.
+Since I2 three kinds exist - `IndicatorThreshold`, `PriceVsIndicator`, `IndicatorCross` (`Bots/Gates/IndicatorGates.cs`,
+ARCHITEKTUR §9.5) - follow them for a new one:
+
+1. A typed spec deriving from `IndicatorGateSpec` (or an own record for non-indicator gates): `Kind`,
+   `RequiredFeatures` (feature names the host must compute; earlier values via lag, `rsi(14)@1h[1]`), a stable
+   `Text` (the gate's name in journal and statistics), `Check()` (German errors against `IndicatorCatalog` ranges),
+   `SettingsOf()` (canonical key order - part of the config hash) and `CreateGate()`.
+2. The gate implements `IEntryGate` - pure and deterministic: `Evaluate(GateContext)` sees only the event time, the
+   last price, the last `RequiredHistoryMinutes` 1m closes and the `MarketContext`. Return a `GateDecision` with a
+   **stable** German reason (no values or timestamps - the engine journals only when the set of blocking gates
+   changes) and optionally `BlockedUntil` for a cooldown. A missing feature blocks ("nicht verfügbar").
+3. `IndicatorGates.TryParse`/`Kinds`: parse its `EntryGateDefinition.Settings` (strict: unknown keys are errors).
+   `GateFactory.Create` and V01 (`DcaConfigValidator.CheckEntryGates`) then know it; an unknown kind stays a V01 error,
+   and indicator kinds need the host capability `DcaValidationContext.IndicatorsAvailable` (app yes, server not before
+   P11).
+4. Data beyond closes comes ONLY through `MarketContext` from an `IMarketContextProvider` - for the backtest
+   `BacktestService` builds the `IndicatorMarketContextProvider` from `IndicatorGates.RequiredFeatures(config)`. Never
+   compute it inside the gate (look-ahead and backtest/live drift).
+5. Tests: gate open/blocked/not available on constructed `MarketContext`s, settings round trip (hash stable after
+   `DcaConfigSchema.Deserialize`, which normalizes known kinds), V01, an engine scenario through `EngineHarness`, and
+   an end-to-end backtest with the real provider (`CryptoManager.Net.Bots.Indicators.Tests`).
+6. UI: `EntryConditionsSection.razor` / `IndicatorFeatureField.razor` (panel section "Einstiegsbedingungen"); ranges
+   and ⓘ texts from `IndicatorCatalog`; the editor's `AddEntryCondition`/`SetEntryCondition`/`RemoveEntryCondition`.
+7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0).
 
 ### Gotchas
 

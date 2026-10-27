@@ -1,8 +1,59 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using CryptoManager.Net.Indicators;
 
-namespace CryptoManager.Net.Bots.Indicators;
+namespace CryptoManager.Net.Bots.Features;
+
+/// <summary>The interval a feature is computed on - built from the 1m candles by the host's calculation.</summary>
+public enum FeatureTimeframe
+{
+    M1,
+    M5,
+    M15,
+    H1,
+    H4,
+    D1
+}
+
+public static class FeatureTimeframes
+{
+    public static IReadOnlyList<FeatureTimeframe> All { get; } = Enum.GetValues<FeatureTimeframe>();
+
+    public static TimeSpan Duration(this FeatureTimeframe timeframe) => timeframe switch
+    {
+        FeatureTimeframe.M1 => TimeSpan.FromMinutes(1),
+        FeatureTimeframe.M5 => TimeSpan.FromMinutes(5),
+        FeatureTimeframe.M15 => TimeSpan.FromMinutes(15),
+        FeatureTimeframe.H1 => TimeSpan.FromHours(1),
+        FeatureTimeframe.H4 => TimeSpan.FromHours(4),
+        _ => TimeSpan.FromDays(1)
+    };
+
+    /// <summary>"1m", "5m", "15m", "1h", "4h", "1d" - the part after "@" of a feature name.</summary>
+    public static string Label(this FeatureTimeframe timeframe) => timeframe switch
+    {
+        FeatureTimeframe.M1 => "1m",
+        FeatureTimeframe.M5 => "5m",
+        FeatureTimeframe.M15 => "15m",
+        FeatureTimeframe.H1 => "1h",
+        FeatureTimeframe.H4 => "4h",
+        _ => "1d"
+    };
+
+    public static bool TryParse(string label, out FeatureTimeframe timeframe)
+    {
+        foreach (var candidate in All)
+        {
+            if (candidate.Label() == label)
+            {
+                timeframe = candidate;
+                return true;
+            }
+        }
+
+        timeframe = default;
+        return false;
+    }
+}
 
 public enum FeatureKind
 {
@@ -35,31 +86,45 @@ public enum WaveTrendOutput
     Wt2
 }
 
+/// <summary>When a session VWAP starts over (UTC).</summary>
+public enum VwapPeriod
+{
+    Day,
+    Week,
+    Month
+}
+
 /// <summary>
 /// One indicator value a bot can see (I1): indicator, parameters, interval and output, with a stable name like
 /// <c>rsi(14)@1h</c>, <c>macd(12,26,9).hist@4h</c>, <c>vwap(day)@1m</c>, <c>wavetrend(10,21).wt1@15m</c>,
-/// <c>close@1d</c> - the key in <see cref="Market.MarketContext.Features"/> and in a configuration. Equal by name.
+/// <c>close@1d</c> - the key in <see cref="Market.MarketContext.Features"/> and in a configuration's entry conditions.
+/// A <see cref="Lag"/> asks for the value <c>k</c> candles of the interval earlier (<c>rsi(14)@1h[1]</c>) - what a cross
+/// condition compares with. Equal by name. Only the definition lives here (pure, E2); the math is the host's
+/// (CryptoManager.Net.Bots.Indicators over CryptoManager.Net.Indicators).
 /// </summary>
 /// <remarks>
 /// <para><b>Warm-up (parity backtest ↔ live, ARCHITEKTUR §9.4):</b> EMA- and Wilder-based values depend on where the
 /// calculation started; the influence of the start decays geometrically. <see cref="WarmupCandles"/> candles of the
 /// interval make a value computed over just that window equal to the one over any longer history (relative deviation
 /// &lt; 1e-6, tested): EMA 12·p (factor (1 − 2/(p+1))^n ≈ e^(−24)), DEMA 15·p (EMA of an EMA decays as n·(1−α)^n), RSI 20·p
-/// (Wilder factor (1 − 1/p)^n ≈ e^(−19)), MACD 12·(slow + signal), WaveTrend 12·(2·n1 + n2) + 4. A VWAP resets: it is exact
-/// once the data reaches back to the start of its day/week/month. A value is "not available" until then - a live bot
-/// computes over exactly such a window, the backtest over the whole series, and both see the same numbers.</para>
+/// (Wilder factor (1 − 1/p)^n ≈ e^(−19)), MACD 12·(slow + signal), WaveTrend 12·(2·n1 + n2) + 4, plus the lag. A VWAP
+/// resets: it is exact once the data reaches back to the start of its day/week/month. A value is "not available" until
+/// then - a live bot computes over exactly such a window, the backtest over the whole series, and both see the same
+/// numbers.</para>
 /// </remarks>
 public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
 {
     public const int MaxPeriod = 500;
+    public const int MaxLag = 50;
 
-    private FeatureDefinition(FeatureKind kind, IReadOnlyList<int> periods, IndicatorMath.VwapResetPeriod? vwapPeriod, string? output, FeatureTimeframe timeframe)
+    private FeatureDefinition(FeatureKind kind, IReadOnlyList<int> periods, VwapPeriod? vwapPeriod, string? output, FeatureTimeframe timeframe, int lag)
     {
         Kind = kind;
         Periods = periods;
         VwapPeriod = vwapPeriod;
         Output = output;
         Timeframe = timeframe;
+        Lag = lag;
         Name = BuildName();
     }
 
@@ -68,19 +133,38 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
     /// <summary>EMA/DEMA/RSI: [period]; MACD: [fast, slow, signal]; WaveTrend: [channel, average]; else empty.</summary>
     public IReadOnlyList<int> Periods { get; }
 
-    public IndicatorMath.VwapResetPeriod? VwapPeriod { get; }
+    public VwapPeriod? VwapPeriod { get; }
 
     /// <summary>"line"/"signal"/"hist" (MACD), "wt1"/"wt2" (WaveTrend), else null.</summary>
     public string? Output { get; }
 
     public FeatureTimeframe Timeframe { get; }
 
-    /// <summary>The stable name, e.g. "rsi(14)@1h".</summary>
+    /// <summary>Candles of <see cref="Timeframe"/> back; 0 = the latest finished one.</summary>
+    public int Lag { get; }
+
+    /// <summary>The stable name, e.g. "rsi(14)@1h" or "rsi(14)@1h[2]".</summary>
     public string Name { get; }
 
+    /// <summary>Price-like values (in the quote currency, comparable with the close): close, EMA, DEMA, VWAP.</summary>
+    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap;
+
+    /// <summary>The same feature without lag.</summary>
+    public FeatureDefinition Current => Lag == 0 ? this : WithLag(0);
+
+    public FeatureDefinition WithLag(int lag)
+    {
+        if (lag < 0 || lag > MaxLag)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lag), lag, $"Versatz {lag} liegt nicht zwischen 0 und {MaxLag}.");
+        }
+
+        return lag == Lag ? this : new FeatureDefinition(Kind, Periods, VwapPeriod, Output, Timeframe, lag);
+    }
+
     /// <summary>Candles of <see cref="Timeframe"/> up to and including the evaluated one before a value counts (see
-    /// remarks); not used for <see cref="FeatureKind.Vwap"/>.</summary>
-    public int WarmupCandles => Kind switch
+    /// remarks), the lag included; not used for <see cref="FeatureKind.Vwap"/>.</summary>
+    public int WarmupCandles => Lag + Kind switch
     {
         FeatureKind.Close => 1,
         FeatureKind.Ema => 12 * Periods[0],
@@ -92,14 +176,14 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
     };
 
     /// <summary>History needed before the first value is wanted: the warm-up candles plus one interval (a first bucket
-    /// cut off by the start of the data); for a VWAP its whole reset period plus one interval.</summary>
+    /// cut off by the start of the data); for a VWAP its whole reset period plus the lag and one interval.</summary>
     public TimeSpan Warmup => Kind == FeatureKind.Vwap
         ? VwapPeriod switch
         {
-            IndicatorMath.VwapResetPeriod.Day => TimeSpan.FromDays(1),
-            IndicatorMath.VwapResetPeriod.Week => TimeSpan.FromDays(7),
+            Features.VwapPeriod.Day => TimeSpan.FromDays(1),
+            Features.VwapPeriod.Week => TimeSpan.FromDays(7),
             _ => TimeSpan.FromDays(31)
-        } + Timeframe.Duration()
+        } + Timeframe.Duration() * (Lag + 1)
         : Timeframe.Duration() * (WarmupCandles + 1);
 
     /// <summary>The longest <see cref="Warmup"/> of several features (zero for none).</summary>
@@ -115,13 +199,13 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
 
     // ================================================================================== factories
 
-    public static FeatureDefinition Close(FeatureTimeframe timeframe) => new(FeatureKind.Close, [], null, null, timeframe);
+    public static FeatureDefinition Close(FeatureTimeframe timeframe) => new(FeatureKind.Close, [], null, null, timeframe, 0);
 
-    public static FeatureDefinition Ema(int period, FeatureTimeframe timeframe) => new(FeatureKind.Ema, [CheckPeriod(period, 1)], null, null, timeframe);
+    public static FeatureDefinition Ema(int period, FeatureTimeframe timeframe) => new(FeatureKind.Ema, [CheckPeriod(period, 1)], null, null, timeframe, 0);
 
-    public static FeatureDefinition Dema(int period, FeatureTimeframe timeframe) => new(FeatureKind.Dema, [CheckPeriod(period, 1)], null, null, timeframe);
+    public static FeatureDefinition Dema(int period, FeatureTimeframe timeframe) => new(FeatureKind.Dema, [CheckPeriod(period, 1)], null, null, timeframe, 0);
 
-    public static FeatureDefinition Rsi(int period, FeatureTimeframe timeframe) => new(FeatureKind.Rsi, [CheckPeriod(period, 2)], null, null, timeframe);
+    public static FeatureDefinition Rsi(int period, FeatureTimeframe timeframe) => new(FeatureKind.Rsi, [CheckPeriod(period, 2)], null, null, timeframe, 0);
 
     public static FeatureDefinition Macd(int fast, int slow, int signal, MacdOutput output, FeatureTimeframe timeframe)
     {
@@ -130,7 +214,7 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
         CheckPeriod(signal, 1);
         if (fast >= slow)
         {
-            throw new ArgumentException($"MACD: fast ({fast}) must be shorter than slow ({slow}).", nameof(fast));
+            throw new ArgumentException($"MACD: Die schnelle Periode ({fast}) muss kürzer sein als die langsame ({slow}).", nameof(fast));
         }
 
         return new FeatureDefinition(FeatureKind.Macd, [fast, slow, signal], null, output switch
@@ -138,13 +222,14 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
             MacdOutput.Line => "line",
             MacdOutput.Signal => "signal",
             _ => "hist"
-        }, timeframe);
+        }, timeframe, 0);
     }
 
-    public static FeatureDefinition Vwap(IndicatorMath.VwapResetPeriod period, FeatureTimeframe timeframe) => new(FeatureKind.Vwap, [], period, null, timeframe);
+    public static FeatureDefinition Vwap(VwapPeriod period, FeatureTimeframe timeframe) => new(FeatureKind.Vwap, [], period, null, timeframe, 0);
 
     public static FeatureDefinition WaveTrend(int channelLength, int averageLength, WaveTrendOutput output, FeatureTimeframe timeframe)
-        => new(FeatureKind.WaveTrend, [CheckPeriod(channelLength, 1), CheckPeriod(averageLength, 1)], null, output == WaveTrendOutput.Wt1 ? "wt1" : "wt2", timeframe);
+        => new(FeatureKind.WaveTrend, [CheckPeriod(channelLength, 1), CheckPeriod(averageLength, 1)], null, output == WaveTrendOutput.Wt1 ? "wt1" : "wt2",
+            timeframe, 0);
 
     // ================================================================================== name
 
@@ -154,7 +239,8 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
 
     public static bool TryParse(string name, out FeatureDefinition definition) => TryParse(name, out definition, out _);
 
-    private static bool TryParse(string name, out FeatureDefinition definition, out string error)
+    /// <param name="error">German reason when it isn't one.</param>
+    public static bool TryParse(string name, out FeatureDefinition definition, out string error)
     {
         definition = null!;
         var match = NamePattern().Match(name?.Trim() ?? string.Empty);
@@ -189,9 +275,15 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
                 ("wavetrend", 2, "wt2") => WaveTrend(Int(args[0]), Int(args[1]), WaveTrendOutput.Wt2, timeframe),
                 _ => throw new FormatException($"„{name}“: unbekannter Indikator oder falsche Parameter/Ausgabe.")
             };
+
+            if (match.Groups["lag"].Success)
+            {
+                definition = definition.WithLag(Int(match.Groups["lag"].Value));
+            }
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or OverflowException)
         {
+            definition = null!;
             error = ex.Message;
             return false;
         }
@@ -202,11 +294,11 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
         static int Int(string text) => int.Parse(text, NumberStyles.None, CultureInfo.InvariantCulture);
     }
 
-    private static IndicatorMath.VwapResetPeriod? VwapPeriodOf(string text) => text switch
+    private static VwapPeriod? VwapPeriodOf(string text) => text switch
     {
-        "day" => IndicatorMath.VwapResetPeriod.Day,
-        "week" => IndicatorMath.VwapResetPeriod.Week,
-        "month" => IndicatorMath.VwapResetPeriod.Month,
+        "day" => Features.VwapPeriod.Day,
+        "week" => Features.VwapPeriod.Week,
+        "month" => Features.VwapPeriod.Month,
         _ => null
     };
 
@@ -219,7 +311,8 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
             FeatureKind.Vwap => $"({VwapPeriod!.Value.ToString().ToLowerInvariant()})",
             _ => $"({string.Join(',', Periods.Select(p => p.ToString(CultureInfo.InvariantCulture)))})"
         };
-        return $"{kind}{args}{(Output != null ? "." + Output : string.Empty)}@{Timeframe.Label()}";
+        var lag = Lag > 0 ? $"[{Lag.ToString(CultureInfo.InvariantCulture)}]" : string.Empty;
+        return $"{kind}{args}{(Output != null ? "." + Output : string.Empty)}@{Timeframe.Label()}{lag}";
     }
 
     private static int CheckPeriod(int period, int min)
@@ -232,7 +325,7 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
         return period;
     }
 
-    [GeneratedRegex(@"^(?<kind>[a-z]+)(\((?<args>[a-z0-9]+(,[0-9]+)*)\))?(\.(?<out>[a-z0-9]+))?@(?<tf>[0-9]+[mhd])$")]
+    [GeneratedRegex(@"^(?<kind>[a-z]+)(\((?<args>[a-z0-9]+(,[0-9]+)*)\))?(\.(?<out>[a-z0-9]+))?@(?<tf>[0-9]+[mhd])(\[(?<lag>[0-9]+)\])?$")]
     private static partial Regex NamePattern();
 
     // ================================================================================== equality

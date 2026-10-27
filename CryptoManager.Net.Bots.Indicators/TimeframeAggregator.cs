@@ -1,58 +1,7 @@
 using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Features;
 
 namespace CryptoManager.Net.Bots.Indicators;
-
-/// <summary>The interval a feature is computed on - built from the 1m candles (<see cref="TimeframeAggregator"/>).</summary>
-public enum FeatureTimeframe
-{
-    M1,
-    M5,
-    M15,
-    H1,
-    H4,
-    D1
-}
-
-public static class FeatureTimeframes
-{
-    public static IReadOnlyList<FeatureTimeframe> All { get; } = Enum.GetValues<FeatureTimeframe>();
-
-    public static TimeSpan Duration(this FeatureTimeframe timeframe) => timeframe switch
-    {
-        FeatureTimeframe.M1 => TimeSpan.FromMinutes(1),
-        FeatureTimeframe.M5 => TimeSpan.FromMinutes(5),
-        FeatureTimeframe.M15 => TimeSpan.FromMinutes(15),
-        FeatureTimeframe.H1 => TimeSpan.FromHours(1),
-        FeatureTimeframe.H4 => TimeSpan.FromHours(4),
-        _ => TimeSpan.FromDays(1)
-    };
-
-    /// <summary>"1m", "5m", "15m", "1h", "4h", "1d" - the part after "@" of a feature name.</summary>
-    public static string Label(this FeatureTimeframe timeframe) => timeframe switch
-    {
-        FeatureTimeframe.M1 => "1m",
-        FeatureTimeframe.M5 => "5m",
-        FeatureTimeframe.M15 => "15m",
-        FeatureTimeframe.H1 => "1h",
-        FeatureTimeframe.H4 => "4h",
-        _ => "1d"
-    };
-
-    public static bool TryParse(string label, out FeatureTimeframe timeframe)
-    {
-        foreach (var candidate in All)
-        {
-            if (candidate.Label() == label)
-            {
-                timeframe = candidate;
-                return true;
-            }
-        }
-
-        timeframe = default;
-        return false;
-    }
-}
 
 /// <summary>
 /// Higher intervals from 1m candles: a bucket starts at a multiple of its interval since 1970-01-01 UTC (days at 00:00

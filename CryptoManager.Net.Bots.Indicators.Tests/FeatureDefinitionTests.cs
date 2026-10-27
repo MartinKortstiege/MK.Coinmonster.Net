@@ -1,4 +1,5 @@
 using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Features;
 using CryptoManager.Net.Indicators;
 
 namespace CryptoManager.Net.Bots.Indicators.Tests;
@@ -50,7 +51,7 @@ public class FeatureDefinitionTests
     {
         Assert.That(FeatureDefinition.Rsi(14, FeatureTimeframe.H1).Name, Is.EqualTo("rsi(14)@1h"));
         Assert.That(FeatureDefinition.Macd(12, 26, 9, MacdOutput.Histogram, FeatureTimeframe.H4).Name, Is.EqualTo("macd(12,26,9).hist@4h"));
-        Assert.That(FeatureDefinition.Vwap(IndicatorMath.VwapResetPeriod.Week, FeatureTimeframe.M15).Name, Is.EqualTo("vwap(week)@15m"));
+        Assert.That(FeatureDefinition.Vwap(VwapPeriod.Week, FeatureTimeframe.M15).Name, Is.EqualTo("vwap(week)@15m"));
         Assert.That(FeatureDefinition.WaveTrend(10, 21, WaveTrendOutput.Wt2, FeatureTimeframe.M5).Name, Is.EqualTo("wavetrend(10,21).wt2@5m"));
         Assert.That(FeatureDefinition.Close(FeatureTimeframe.D1).Name, Is.EqualTo("close@1d"));
     }

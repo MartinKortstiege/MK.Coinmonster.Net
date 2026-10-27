@@ -138,7 +138,7 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 dotnet test ../CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj
 ```
 
-283, 36 and 53 tests pass (2026-10-27, after I1). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+292, 36 and 56 tests pass (2026-10-27, after I2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -229,6 +229,15 @@ order calculator).
   - 1 year "Gründlich" took ~3 min on 31 threads. Jobs stay in `bots.db`; delete test jobs via the bin icon only if
     the user agrees.
   - Delete test exports from Downloads afterwards.
+- **Entry conditions (I2)**:
+  - Open the section with
+    `eval "[...document.querySelectorAll('.dca-panel button')].find(b => b.innerText.includes('Manuelle Anpassung')).click()"`,
+    then click the `.dca-section` whose text *includes* "Einstiegsbedingungen". The header text starts with a space, so
+    `startsWith` misses.
+  - The add button's text is "BEDINGUNG"; it adds `rsi(14)@1h < 35`.
+  - A card is the `.dca-card` around `.dca-condition-title`. Read its fields via its `.mud-input-control`s
+    (Indikator, Intervall, Periode, Vergleich, Wert); its first icon button removes it.
+  - In a 506 px window the panel shows only a strip of a card - read the DOM instead of screenshotting.
 - **Hidden/locked window**: timers throttle to 1/s and then 1/min, and `ss` hangs (CDP waits for a frame). Seen when
   the screen locked during a long job. Measure responsiveness only while `document.visibilityState` is "visible".
 - **Excel and CSV**: Excel splits a double-clicked CSV by the system list separator (en-US here: ","). Close a test

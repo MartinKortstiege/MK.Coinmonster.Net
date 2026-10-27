@@ -92,7 +92,7 @@ API die Kerzen mitliefert (Abschnitt 1).
 
 | Baustein | Stand | Nötig |
 |---|---|---|
-| Einstiegsbedingung | vorbereitet: `IEntryGate`, `DcaBotConfig.EntryGates`, `MarketContext` in jedem `CandleClosed`, `IMarketContextProvider` | Gate je Indikator-Regel; `GateFactory`/V01 freischalten; Konfiguration im Panel |
+| Einstiegsbedingung | **umgesetzt 27.10.2026 (I2)** mit selbst gerechneten Indikatoren (ARCHITEKTUR §9.5) | - |
 | Nachkaufbedingung | fehlt: Nachkauf-Orders liegen heute als Limit im Orderbuch | „bedingte MO“: Limit erst platzieren bzw. beim Erreichen nur ausführen, wenn die Bedingung gilt. Engine-Änderung (Backtest und Live gleich), neue `EngineVersion`, Szenario-Tests |
 | Indikatordaten | `TradingViewIndicatorCache` (Werte je Bar) | als Feature-Zeitreihe je Symbol/Intervall/Indikator/Version mit Kerzenschluss-Zeit; `MarketContextProvider` liest sie für den Backtest |
 | Wiederholbarkeit | `BacktestRunKey` aus Kerzen, Funding, Annahmen | Fingerprint der Indikatordaten in den Lauf-Schlüssel |

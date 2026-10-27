@@ -1,5 +1,6 @@
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Features;
 using CryptoManager.Net.Bots.Market;
 
 namespace CryptoManager.Net.Bots.Indicators;
@@ -22,7 +23,11 @@ public sealed class IndicatorMarketContextProvider : IMarketContextProvider
     {
         ArgumentNullException.ThrowIfNull(minutes);
         ArgumentNullException.ThrowIfNull(definitions);
-        _series = definitions.Distinct().OrderBy(d => d.Name, StringComparer.Ordinal).Select(d => IndicatorFeatures.Compute(d, minutes)).ToArray();
+
+        // Each indicator once; its lagged values (cross conditions) are the same series shifted.
+        var wanted = definitions.Distinct().OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
+        var current = wanted.Select(d => d.Current).Distinct().ToDictionary(d => d, d => IndicatorFeatures.Compute(d, minutes));
+        _series = wanted.Select(d => d.Lag == 0 ? current[d] : IndicatorFeatures.Lagged(current[d.Current], d)).ToArray();
         Definitions = _series.Select(s => s.Definition).ToList();
         Identity = $"indicators-v{IndicatorFeatures.Version};{string.Join(',', Definitions.Select(d => d.Name))};{DataFingerprint.Compute(minutes)}";
     }

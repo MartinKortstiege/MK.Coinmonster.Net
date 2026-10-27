@@ -124,7 +124,17 @@ public sealed record BacktestMetrics
     public decimal OpenPositionAveragePrice { get; init; }
 
     public decimal OpenPositionUnrealized { get; init; }
+
+    /// <summary>"Start gesperrt durch …" (I2): per gate how often and how long it kept the bot from starting a cycle,
+    /// by gate name; null when no gate ever blocked (runs stored before keep their metrics JSON).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<GateBlockStatistic>? GateBlocks { get; init; }
 }
+
+/// <param name="Gate">The gate's name (e.g. "PumpDump", "rsi(14)@1h &lt; 35").</param>
+/// <param name="Episodes">Times it started blocking while the bot waited for a start.</param>
+/// <param name="BlockedTime">Total time it blocked (with others possibly blocking at the same time).</param>
+public sealed record GateBlockStatistic(string Gate, int Episodes, TimeSpan BlockedTime);
 
 /// <summary>Everything needed to reproduce a run (ARCHITEKTUR §7.2): same info → bit-identical result.</summary>
 public sealed record BacktestRunInfo(

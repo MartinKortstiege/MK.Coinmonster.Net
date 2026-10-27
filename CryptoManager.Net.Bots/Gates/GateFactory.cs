@@ -3,11 +3,12 @@ using CryptoManager.Net.Bots.Dca;
 namespace CryptoManager.Net.Bots.Gates;
 
 /// <summary>Builds the engine's gate list from a configuration: the stage-1 risk gates from <c>config.Risk</c>, plus
-/// one gate per <c>config.EntryGates</c> entry (none are known in stage 1).</summary>
+/// one gate per <c>config.EntryGates</c> entry - since I2 the indicator conditions (<see cref="IndicatorGates"/>). All of
+/// them must allow a start (AND).</summary>
 public static class GateFactory
 {
-    /// <exception cref="NotSupportedException">An entry gate kind this version does not know (validation rule V01
-    /// reports the same before a bot is ever started).</exception>
+    /// <exception cref="NotSupportedException">An entry gate kind this version does not know, or invalid settings
+    /// (validation rule V01 reports the same before a bot is ever started).</exception>
     public static IReadOnlyList<IEntryGate> Create(DcaBotConfig config)
     {
         var gates = new List<IEntryGate>(2 + config.EntryGates.Count);
@@ -23,7 +24,14 @@ public static class GateFactory
 
         foreach (var definition in config.EntryGates)
         {
-            throw new NotSupportedException($"Unknown entry gate kind '{definition.Kind}' - entry gates come with stage 3.");
+            if (!IndicatorGates.IsIndicatorGate(definition))
+            {
+                throw new NotSupportedException($"Unbekannter Gate-Typ „{definition.Kind}“.");
+            }
+
+            var spec = IndicatorGates.TryParse(definition, out var errors)
+                       ?? throw new NotSupportedException($"Einstiegsbedingung ungültig: {string.Join(" ", errors)}");
+            gates.Add(spec.CreateGate());
         }
 
         return gates;

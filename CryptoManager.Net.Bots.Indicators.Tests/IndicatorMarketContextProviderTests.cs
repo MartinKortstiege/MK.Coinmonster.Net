@@ -4,6 +4,7 @@ using System.Text.Json;
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Features;
 using CryptoManager.Net.Indicators;
 
 namespace CryptoManager.Net.Bots.Indicators.Tests;

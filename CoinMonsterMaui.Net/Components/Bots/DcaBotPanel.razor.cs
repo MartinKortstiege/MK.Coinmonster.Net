@@ -20,6 +20,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
         {
             None,
             BotSettings,
+            EntryConditions,
             TpSl,
             Risk
         }

@@ -66,12 +66,15 @@ CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences
                 BacktestRunKey.cs · BacktestResultSerializer.cs (gzip-JSON) · BacktestCycleLevels.cs (P7)
   Parameters/   ParameterDescriptor.cs · DcaParameterCatalog.cs
   Optimization/ ParameterSpace · Strategien · OptimizationObjective · OptimizationRunner · ParetoFront · Export (O2/O3)
+  Features/     FeatureDefinition.cs (+ FeatureTimeframe, FeatureKind, VwapPeriod) · IndicatorCatalog.cs (I1/I2)
+  Gates/        … · IndicatorGates.cs (Schwelle, Kurs vs. Indikator, Kreuzung; I2)
 CryptoManager.Net.Bots.Tests/                   NUnit 4 (wie CryptoManager.Net.Charts.Tests)
 
 CryptoManager.Net.Charts.Abstractions/          net10.0, keine Verweise (I1): ChartCandle - per Type-Forward aus Charts
 CryptoManager.Net.Bots.Indicators/              net10.0, Brücke Bots ↔ Indicators (I1), kein Blazor
-                FeatureTimeframe.cs (+ TimeframeAggregator: 5m/15m/1h/4h/1d aus 1m) · FeatureDefinition.cs ("rsi(14)@1h")
-                IndicatorFeatures.cs (+ FeatureSeries, Version) · IndicatorMarketContextProvider.cs
+                TimeframeAggregator.cs (5m/15m/1h/4h/1d aus 1m) · IndicatorFeatures.cs (+ FeatureSeries, Version)
+                IndicatorMarketContextProvider.cs
+                (FeatureDefinition, FeatureTimeframe und IndicatorCatalog seit I2 in Bots/Features)
 CryptoManager.Net.Bots.Indicators.Tests/        NUnit 4
 ```
 
@@ -683,6 +686,29 @@ Data/              BacktestDataStore (backtest.db, §7.1) · BotStore (bots.db: 
 | Gemessen: Docht nur im Last-Preis | DOGEUSDT 07.06.2024 18:05 UTC: Last-Hoch 0,14951 (+7,5 %), Mark-Hoch 0,14211 (+2,2 %). Standard-Konfiguration als **Short 20x**, Start 07.06.2024 17:55, Ende 10.06.2024, Binance-Archiv, ohne Funding – gerechnet mit der Bots-Bibliothek (dasselbe `BinanceArchiveSource`/`BacktestRunner` wie die App; die App bietet keinen Last-Preis-Modus mehr): **Isolated** Last: liquidiert, −53,16 %, 3 Zyklen, Bot gestoppt – Mark: nicht liquidiert, +45,32 %, 6 Zyklen bis Datenende. **Cross** Last: +45,29 %, Drawdown 68,56 %, min. Abstand 0,77 % – Mark: +45,32 %, Drawdown 28,57 %, min. Abstand 5,81 %. Startet derselbe Bot 3 Minuten später oder früher, trifft ihn der Docht nicht mit voller Leiter – beide Modi gleich. |
 | Gemessen: ohne Docht | SOLUSDT 3 Jahre Long 10x: +806,52 % (Mark) gegenüber +806,48 % (Last, alter Lauf), gleicher Drawdown 50,55 %, min. Abstand 8,66 % gegenüber 8,05 %. Mark-Download 61 Dateien ~22 s, Simulation 9,8 s. Breite Crashs (12.04.2024 AVAX/LINK, 05.03.2024 DOGE, 10.10.2025) liquidieren 20x-Long in beiden Modi – dort fiel auch der Mark-Preis stark. |
 
+**Nachtrag I2 (2026-10-27): Einstiegsbedingungen mit Indikatoren** (Regeln §9.5)
+
+| Thema | Umsetzung |
+|---|---|
+| Panel | Bereich „Einstiegsbedingungen (n)“: „+ Bedingung“ legt `rsi(14)@1h < 35` an. Die Karte zeigt Art (Schwelle, Kurs, Kreuzung), Indikator, Intervall, Periode, Vergleich und Wert. Entfernen über den Papierkorb. |
+| Ergebnis | Abschnitt „Start gesperrt durch“: je Bedingung Episoden, Dauer und Anteil am Zeitraum. Im Vergleich die Zeilen „Einstiegsbedingungen“ und „Start gesperrt“. |
+| Live geprüft (Bitget BTCUSDT Long, 1 Jahr 26.10.2025–25.10.2026, Binance-Archiv, Standard-Konfiguration Cross, Marge 100 USDT) | Siehe Tabelle unten. Mit Bedingung beginnen alle Zyklen zur vollen Stunde (01:00, 16:00, 13:00 …), wie es der 1h-RSI verlangt. Er ändert sich nur zur vollen Stunde. |
+
+| Lauf | Zyklen (gewonnen) | Netto | Max. Drawdown | Zeit im Markt | Liquidiert etwa | Start gesperrt |
+|---|---|---|---|---|---|---|
+| 10x ohne Bedingung | 6 (5) | −100 % | 100 % | 99,96 % | 04.11.2025 | – |
+| 10x mit `rsi(14)@1h < 35` | 7 (6) | −100 % | 100 % | 65,2 % | 20.11.2025 | 7×, 9 T 2 h |
+| 3x ohne Bedingung | 6 (5) | −100 % | 100 % | 100 % | 04.02.2026 | – |
+| 3x mit `rsi(14)@1h < 35` | 7 (6) | −100 % | 100 % | 95,9 % | 05.06.2026 | 7×, 9 T 2 h |
+
+Folgerung:
+- **Beide Varianten werden liquidiert.** Im fallenden Jahr (BTC −28 %, zwischendurch über −40 %) übersteht die
+  Long-Leiter ohne Stop Loss keine Variante.
+- **Die Bedingung verzögert.** Sie wartet auf Rücksetzer, startet einen Zyklus mehr und verschiebt die Liquidation
+  um gut zwei Wochen (10x) bzw. vier Monate (3x).
+- **Sie schützt nicht.** Gegen den Trend hilft nur eine Bedingung, die den Abwärtstrend erkennt, z. B. „Kurs über
+  ema(200)@4h“, oder ein Stop Loss.
+
 **Nachtrag O3 (2026-10-27): Optimierer in der App** (PLAN_Bot-Optimierer.md §2 und §8)
 
 | Thema | Umsetzung |
@@ -779,6 +805,15 @@ Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`,
   - Achtung: `MasterOrderClassifier` kennt nur `Filled`; Bots werten **auch `PartiallyFilled`** aus (eigene Klassifizierung, kumulative Mengen).
 - **`PriceFeed`:** `GetLastPricesAsync` als Batch für alle laufenden Symbole je Börse, alle 2 s, ergibt `PriceObserved`. Ein WebSocket-Ticker ist eine spätere Optimierung. Trailing-Funktionen haben damit ≤ 2 s Latenz (dokumentiert); TP/MO/SL liegen ohnehin an der Börse.
 - **`KlineFeed`:** 1m-Klines je Symbol einmal pro Minute, ergibt `CandleClosed`. Beim Start werden die letzten W Kerzen für das Pump/Dump-Gate vorgeladen.
+- **Einstiegsbedingungen mit Indikatoren (I2, §9.5) - Sperre für Stufe 2:** Der Validator aus Bots gilt auch auf dem
+  Server. Ohne die Host-Fähigkeit `DcaValidationContext.IndicatorsAvailable` sind Indikator-Bedingungen ein V01-Fehler.
+  Ein solcher Bot lässt sich dann nicht anlegen oder starten, statt nie einen Zyklus zu beginnen. Der Server setzt die
+  Fähigkeit erst, wenn sein Runner jeder `CandleClosed` einen `IndicatorMarketContextProvider` mitgibt. Das heißt:
+  - beim Start die Aufwärm-Historie laden (`FeatureDefinition.HistoryStart` für `IndicatorGates.RequiredFeatures`);
+  - danach über ein gleitendes Fenster rechnen, mit derselben Aufwärmlänge (§9.4 Parität);
+  - `CryptoManager.Net.Bots.Indicators` referenzieren (kein Blazor).
+
+  Bis dahin wird kein Server-Code geändert (vermerkt bei P9 und P11).
 - **Uhr:** Bybit-Requests nutzen den bestehenden AutoTimestamp-Fix gegen Clock-Drift. Bei neuen Börsen dasselbe prüfen.
 
 ### 8.6 Start, Neustart, Reconciliation
@@ -944,7 +979,32 @@ zweite Implementierung in Bots). Die Brücke ist `CryptoManager.Net.Bots.Indicat
 | Backtest | `BacktestService.LoadRunDataAsync(…, features)` lädt ab `FeatureDefinition.HistoryStart` (längste Aufwärmzeit vor dem Start, auf den UTC-Tag abgerundet) aus dem Binance-Archiv. Der `IndicatorMarketContextProvider` rechnet einmal über alles, simuliert wird ab dem Start (`CandleSeries.Slice`). Reicht die Historie nicht (z. B. Listing), entsteht ein Hinweis „erst ab … verfügbar“ bzw. „im ganzen Zeitraum nicht verfügbar“. |
 | Lauf-Schlüssel | `IMarketContextProvider.Identity` (Rechenversion `IndicatorFeatures.Version`, Feature-Namen, Fingerprint der ganzen Serie inklusive Historie) geht als `BacktestRunInfo.MarketContextIdentity` in den `BacktestRunKey`, **nur wenn gesetzt**. Läufe ohne Features behalten ihren Schlüssel (getestet gegen die alte Formel). |
 | Rechenversion | Jede Änderung, die einen Wert ändern kann (Formel, Aufwärmlänge, Aggregation), erhöht `IndicatorFeatures.Version`. |
-| Bewusst offen | Noch keine Bot-UI und keine Konfigurationsfelder: Einstiegsbedingungen kommen mit I2, bedingte Nachkäufe mit I3, Optimierer-Parameter mit I4. Datenlücken: EMA/RSI laufen über eine Lücke hinweg weiter (wie im Chart), der letzte Wert vor der Lücke gilt in ihr. |
+| Bewusst offen | Einstiegsbedingungen seit I2 (§9.5); bedingte Nachkäufe kommen mit I3, Optimierer-Parameter mit I4. Datenlücken: EMA/RSI laufen über eine Lücke hinweg weiter (wie im Chart), der letzte Wert vor der Lücke gilt in ihr. |
+| Ort (seit I2) | `FeatureDefinition` (Name, Parameter, Aufwärmlänge, Versatz `[k]`) und `IndicatorCatalog` liegen in **Bots** (`Bots/Features`, rein), damit Validator und Gates sie prüfen können. Die Rechnung (`TimeframeAggregator`, `IndicatorFeatures`, Provider) bleibt in `Bots.Indicators`. |
+
+### 9.5 Einstiegsbedingungen mit Indikatoren (I2, 27.10.2026)
+
+Bis zu fünf Bedingungen je Konfiguration in `DcaBotConfig.EntryGates`. Alle müssen bei Kerzenschluss erfüllt sein (UND,
+wie Pump/Dump-Schutz und Preisbereich), sonst startet kein neuer Zyklus. Ein laufender Zyklus ist nicht betroffen.
+
+| Art (`kind`) | Einstellungen | Bedeutung |
+|---|---|---|
+| `IndicatorThreshold` | `feature`, `operator` (`lessThan`/`lessOrEqual`/`greaterThan`/`greaterOrEqual`), `value` | z. B. `rsi(14)@1h < 35` |
+| `PriceVsIndicator` | `feature` (nur Schlusskurs, EMA, DEMA, VWAP), `position` (`above`/`below`) | letzter 1m-Schlusskurs unter/über dem Indikator, z. B. „Kurs unter ema(200)@4h“ |
+| `IndicatorCross` | `feature`, `direction` (`above`/`below`), `other` (zweiter Indikator, gleiches Intervall, gleiche Größenordnung) **oder** `value`, `validCandles` 1–50 | Kreuzung zwischen zwei Kerzen des Intervalls innerhalb der letzten N, und der Indikator steht noch auf der neuen Seite. „über“ heißt von ≤ nach >. |
+
+| Thema | Regel |
+|---|---|
+| Typen (Bots, rein) | `IndicatorGateSpec` + `IndicatorThresholdSpec`/`PriceVsIndicatorSpec`/`IndicatorCrossSpec` (Parsen, Prüfen, kanonisches `EntryGateDefinition`), Gates in `Gates/IndicatorGates.cs`. `GateFactory` baut sie, eine unbekannte Art oder ungültige Einstellungen ergeben eine `NotSupportedException` und den Bot-Fehler. |
+| Kreuzungen ohne Zustand | Ein Gate bleibt rein und sieht nur den `MarketContext`. Für eine Kreuzung fordert es versetzte Werte an (`macd(12,26,9).line@1h[1]` = eine 1h-Kerze früher, bis `[N]`). Der Provider liefert sie als dieselbe Reihe, verschoben (`IndicatorGates.RequiredFeatures`). |
+| Gründe | Stabil, ohne Werte: „rsi(14)@1h < 35: erfüllt / nicht erfüllt / Indikator nicht verfügbar“. Das Journal schreibt wie bisher nur, wenn sich die Menge der sperrenden Gates ändert. Mehrere werden mit „ \| “ verbunden, weil Feature-Namen Kommas enthalten. |
+| Nicht verfügbar | Fehlt ein Feature (Aufwärmphase, kein Provider), sperrt die Bedingung. Ohne Daten gibt es keinen Start. |
+| Validator (V01) | Katalog `IndicatorCatalog` (Bots/Features) mit Perioden-Bereichen (RSI 2–100, EMA/DEMA 2–500, MACD 2–50/3–100/2–50, WaveTrend 2–50/2–100) und Schwellen-Bereichen (RSI 0–100, WaveTrend ±200). Kein Versatz in der Konfiguration, höchstens 5 Bedingungen. Eine unbekannte Art ist weiter ein V01-Fehler. |
+| Host-Fähigkeit | `DcaValidationContext.IndicatorsAvailable`: ohne sie sind Indikator-Bedingungen ein V01-Fehler. Die App setzt sie (`BacktestService.ValidationContext`), der Server nicht vor P11 (§8.5). Auch der Optimierer nicht: Er lehnt Vorlagen mit Bedingungen bis I4 ab. |
+| Kanonische Form | `DcaConfigSchema.Deserialize` normalisiert bekannte Bedingungen (Reihenfolge der Schlüssel, Zahlenformat). Zwei Schreibweisen ergeben denselben Config-Hash, Konfigurationen ohne Bedingungen behalten ihren Hash. Export und Import enthalten die Bedingungen. |
+| Engine | `DcaEngine.EngineVersion` 1.1.0. Alle Lauf-Schlüssel ändern sich, gespeicherte Läufe werden für gleiche Eingaben neu gerechnet, nicht „aus Speicher“ gezeigt. |
+| Backtest | `BacktestService` leitet die Features aus der Konfiguration ab (`IndicatorGates.RequiredFeatures`), lädt die Aufwärm-Historie und übergibt den Provider (§9.4). `BacktestMetrics.GateBlocks` zählt je Gate „Start gesperrt durch …“ (Episoden, Dauer; aus GateBlocked/GateOpened des Journals), auch für Pump/Dump und Preisbereich. Ohne Sperre bleibt das Feld null, und alte Kennzahlen-JSON bleiben gleich. |
+| Panel | Bereich „Einstiegsbedingungen“ zwischen Bot-Einstellungen und TP/SL: Karten mit Art, Indikator (Katalog), Perioden, Intervall, Vergleich/Wert bzw. zweitem Indikator, Gültigkeit. Fehler des Validators stehen an der Karte. Bewusst offen: der aktuelle Zustand jeder Bedingung (offen/gesperrt) in der Vorschau. Dafür bräuchte die Vorschau Live-Features. |
 
 ## 10. Risiken & Festlegungen
 

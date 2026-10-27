@@ -99,6 +99,12 @@
 		("Hebel / Modus", r => $"{r.Config.Leverage.ToString("0.##", BotFormat.Culture)}x {r.Config.MarginMode} · {r.Config.Direction}"),
 		("MOs / Schritt / Mult.", r => $"{r.Config.Averaging.Count} / {BotFormat.Percent(r.Config.Averaging.StepPct)} % / {BotFormat.Percent(r.Config.Averaging.StepMultiplier)}×{BotFormat.Percent(r.Config.Averaging.AmountMultiplier)}"),
 		("Take Profit", r => $"{BotFormat.Percent(r.Config.TakeProfit.Pct)} %"),
+		("Einstiegsbedingungen", r => r.Config.EntryGates.Count == 0
+			? "–"
+			: string.Join(" · ", r.Config.EntryGates.Select(g => CryptoManager.Net.Bots.Gates.IndicatorGates.TryParse(g, out _)?.Text ?? g.Kind))),
+		("Start gesperrt", r => r.Metrics.GateBlocks is { Count: > 0 } blocks
+			? string.Join(" · ", blocks.Select(b => $"{b.Gate}: {BotFormat.Duration(b.BlockedTime)}"))
+			: "–"),
 		("Liquidiert", r => r.Metrics.Liquidated ? "ja" : "nein")
 	];
 

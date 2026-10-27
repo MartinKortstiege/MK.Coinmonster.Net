@@ -216,6 +216,40 @@ public sealed class DcaConfigEditor
         Commit(change(Config));
     }
 
+    // ------------------------------------------------------------------ entry conditions (I2)
+
+    /// <summary>The indicator entry conditions in order; null where a stored one can't be read (V01 says why).</summary>
+    public IReadOnlyList<Gates.IndicatorGateSpec?> EntryConditions
+        => Config.EntryGates.Select(g => Gates.IndicatorGates.TryParse(g, out _)).ToList();
+
+    /// <summary>Appends a condition (canonical form) - at most <see cref="Gates.IndicatorGates.MaxGates"/>; false if full.</summary>
+    public bool AddEntryCondition(Gates.IndicatorGateSpec condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        if (Config.EntryGates.Count >= Gates.IndicatorGates.MaxGates)
+        {
+            return false;
+        }
+
+        Commit(Config with { EntryGates = [.. Config.EntryGates, condition.ToDefinition()] });
+        return true;
+    }
+
+    public void SetEntryCondition(int index, Gates.IndicatorGateSpec condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        var gates = Config.EntryGates.ToList();
+        gates[index] = condition.ToDefinition();
+        Commit(Config with { EntryGates = gates });
+    }
+
+    public void RemoveEntryCondition(int index)
+    {
+        var gates = Config.EntryGates.ToList();
+        gates.RemoveAt(index);
+        Commit(Config with { EntryGates = gates });
+    }
+
     // ------------------------------------------------------------------ presets & fixes
 
     /// <summary>"Schnelle Einrichtung": takes ONLY what the preset defines - base/averaging split of the current

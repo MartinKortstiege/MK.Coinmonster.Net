@@ -140,6 +140,15 @@
 				<BotSettingsSection Editor="Editor" Changed="OnChangedAsync" />
 			}
 
+			<div class="@SectionClass(Section.EntryConditions)" @onclick="@(() => Toggle(Section.EntryConditions))">
+				<span>Einstiegsbedingungen@(Editor.Config.EntryGates.Count > 0 ? $" ({Editor.Config.EntryGates.Count})" : "") <InfoTip Text="@DcaInfoTexts.EntryConditions" /></span>
+				<MudIcon Icon="@Chevron(Section.EntryConditions)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.EntryConditions)
+			{
+				<EntryConditionsSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
 			<div class="@SectionClass(Section.TpSl)" @onclick="@(() => Toggle(Section.TpSl))">
 				<span>Position-TP &amp; -SL</span><MudIcon Icon="@Chevron(Section.TpSl)" Size="Size.Small" />
 			</div>

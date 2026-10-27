@@ -477,6 +477,8 @@ vorher. Noch keine Bot-UI – die kommt mit I2.
 
 ## Prompt I2 — Einstiegsbedingungen mit Indikatoren
 
+Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag I2“, §8.5 und §9.5.
+
 ```
 Kontext: Repository CryptoManager.Net, I1 ist umgesetzt. Lies ARCHITEKTUR §5.7 (E7) und §9,
 Gates/*, DcaBotConfig.EntryGates (EntryGateDefinition: Kind + freie Settings), GateFactory

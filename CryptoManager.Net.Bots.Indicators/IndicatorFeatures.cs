@@ -1,4 +1,5 @@
 using CryptoManager.Net.Bots.Core;
+using CryptoManager.Net.Bots.Features;
 using CryptoManager.Net.Indicators;
 
 namespace CryptoManager.Net.Bots.Indicators;
@@ -51,6 +52,30 @@ public static class IndicatorFeatures
     public static FeatureSeries Compute(FeatureDefinition definition, CandleSeries minutes)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        return definition.Lag == 0 ? ComputeCurrent(definition, minutes) : Lagged(ComputeCurrent(definition.Current, minutes), definition);
+    }
+
+    /// <summary>The value <c>Lag</c> candles earlier, known at the same candle ends as the current one.</summary>
+    public static FeatureSeries Lagged(FeatureSeries current, FeatureDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        if (!current.Definition.Equals(definition.Current))
+        {
+            throw new ArgumentException($"{current.Definition} is not the current value of {definition}.", nameof(current));
+        }
+
+        var count = current.Values.Length;
+        var values = new double?[count];
+        for (var i = definition.Lag; i < count; i++)
+        {
+            values[i] = current.Values[i - definition.Lag];
+        }
+
+        return new FeatureSeries(definition, current.KnownAtUnix, values);
+    }
+
+    private static FeatureSeries ComputeCurrent(FeatureDefinition definition, CandleSeries minutes)
+    {
         var candles = TimeframeAggregator.Aggregate(minutes, definition.Timeframe);
         var count = candles.Count;
         var seconds = (long)definition.Timeframe.Duration().TotalSeconds;
@@ -68,9 +93,10 @@ public static class IndicatorFeatures
         {
             // Exact once the data reaches back to the start of the value's day/week/month.
             var dataStart = minutes.Count > 0 ? minutes.FirstOpenTime!.Value : DateTime.MaxValue;
+            var period = ResetPeriod(definition.VwapPeriod!.Value);
             for (var i = 0; i < count; i++)
             {
-                if (IndicatorMath.GetPeriodStart(candles.OpenTime(i), definition.VwapPeriod!.Value) >= dataStart)
+                if (IndicatorMath.GetPeriodStart(candles.OpenTime(i), period) >= dataStart)
                 {
                     available[i] = values[i];
                 }
@@ -111,7 +137,7 @@ public static class IndicatorFeatures
             case FeatureKind.Vwap:
             {
                 var (times, high, low, volume) = Columns(candles);
-                return IndicatorMath.PeriodicVwap(times, high, low, close, volume, definition.VwapPeriod!.Value);
+                return IndicatorMath.PeriodicVwap(times, high, low, close, volume, ResetPeriod(definition.VwapPeriod!.Value));
             }
             case FeatureKind.WaveTrend:
             {
@@ -123,6 +149,13 @@ public static class IndicatorFeatures
                 throw new NotSupportedException($"Feature kind {definition.Kind}.");
         }
     }
+
+    private static IndicatorMath.VwapResetPeriod ResetPeriod(VwapPeriod period) => period switch
+    {
+        VwapPeriod.Day => IndicatorMath.VwapResetPeriod.Day,
+        VwapPeriod.Week => IndicatorMath.VwapResetPeriod.Week,
+        _ => IndicatorMath.VwapResetPeriod.Month
+    };
 
     private static (DateTime[] Times, double[] High, double[] Low, double[] Volume) Columns(CandleSeries candles)
     {

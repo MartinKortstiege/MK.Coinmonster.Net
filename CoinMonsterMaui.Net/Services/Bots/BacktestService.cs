@@ -4,6 +4,8 @@ using CoinMonsterMaui.Net.Data;
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Features;
+using CryptoManager.Net.Bots.Gates;
 using CryptoManager.Net.Bots.Indicators;
 using CryptoManager.Net.Bots.Market;
 
@@ -51,6 +53,10 @@ namespace CoinMonsterMaui.Net.Services.Bots
     {
         /// <summary>Hourly candles compared for the price unit check - a day, so the two exchanges surely share one.</summary>
         private static readonly TimeSpan UnitCheckWindow = TimeSpan.FromHours(24);
+
+        /// <summary>How the app validates configurations: its backtests feed indicator features (I2), so entry
+        /// conditions on them are allowed here - unlike on a host without them (the server until P9/P11).</summary>
+        public static DcaValidationContext ValidationContext { get; } = DcaValidationContext.Default with { IndicatorsAvailable = true };
 
         private readonly BacktestDataStore _data;
         private readonly BotStore _store;
@@ -198,11 +204,13 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// </summary>
         /// <param name="features">Indicator features (I1): the candles from <see cref="FeatureDefinition.MaxWarmup"/> before
         /// the period on are loaded as well and feed an <see cref="IndicatorMarketContextProvider"/>; the simulation still
-        /// starts at the period's start. A feature without enough history is "not available" until it has (notice).</param>
+        /// starts at the period's start. A feature without enough history is "not available" until it has (notice).
+        /// Null = what the configuration's entry conditions need (I2).</param>
         /// <exception cref="MarketDataException">Rules or market data could not be loaded, or there are no candles.</exception>
         public async Task<BacktestRunData> LoadRunDataAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to,
             IProgress<BacktestProgress>? progress, CancellationToken ct, IReadOnlyCollection<FeatureDefinition>? features = null)
         {
+            features ??= IndicatorGates.RequiredFeatures(config);
             // Rules and fees of the configuration's exchange, candles and funding of the archive (D2).
             progress?.Report(new BacktestProgress("Lade Handelsregeln …", null));
             var symbol = await _data.GetSymbolInfoAsync(config.Exchange, config.Symbol, ct);

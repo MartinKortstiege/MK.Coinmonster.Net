@@ -302,6 +302,13 @@ Ziel-Akzeptanzkriterien (vorläufig):
 ### DCA-14 — Marktphasen & Volumen-Strategie als Filter
 **Als** Benutzer **möchte ich**, dass Zyklusstarts und Nachkäufe die Marktphase und meine Volumen-Strategie berücksichtigen, **damit** der Bot nicht gegen den Markt nachkauft.
 
+**Stand 27.10.2026 – erster Teil umgesetzt** (Prompts I1/I2, ARCHITEKTUR §9.4/§9.5):
+- **Zyklusstart:** Er kann an Indikator-Bedingungen hängen, selbst gerechnet, ohne Look-ahead, Backtest = Live: Schwelle
+  (z. B. RSI(14)@1h < 35), Kurs vs. EMA/DEMA/VWAP, Kreuzung.
+- **Panel und Ergebnis:** Panel-Bereich „Einstiegsbedingungen“, im Ergebnis „Start gesperrt durch …“.
+- **Server:** Dort gesperrt bis P11 (Host-Fähigkeit).
+- **Offen:** bedingte Nachkäufe (I3), Marktphasen und Volumen-Strategie (AK 1–4 unten), Optimierer-Parameter (I4).
+
 Ziel-Akzeptanzkriterien (vorläufig):
 1. `IMarketContextProvider` liefert je Zeitpunkt einen `MarketContext` (Phase, Trend-/Volatilitäts-Regime, VWAP-Lage, Geldfluss/CVD, Wellenanker-Signale, Liquidation Levels). Ausschließlich Werte, die zum Kerzenschluss **bekannt** waren (kein Look-ahead, Repaint-Prüfung).
 2. Neue Gates (`MarketPhaseGate`, `VolumeStrategyGate`) über dieselbe `IEntryGate`-Schnittstelle wie in Stufe 1; Start-Bedingung „Nach Signal" nutzt sie.

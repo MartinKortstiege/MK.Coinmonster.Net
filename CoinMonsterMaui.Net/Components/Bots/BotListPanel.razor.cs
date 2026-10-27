@@ -142,7 +142,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
                     var price = await DataStore.GetLastCloseAsync(config.Config.Exchange, config.Config.Symbol);
                     var rules = (await DataStore.GetSymbolInfoAsync(config.Config.Exchange, config.Config.Symbol)).Rules;
                     status = price is { } p
-                        ? DcaConfigValidator.Evaluate(config.Config, p, rules).IsFeasible ? "Durchführbar" : "Fehler"
+                        ? DcaConfigValidator.Evaluate(config.Config, p, rules, BacktestService.ValidationContext).IsFeasible ? "Durchführbar" : "Fehler"
                         : "–";
                 }
                 catch (Exception ex)

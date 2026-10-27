@@ -45,6 +45,25 @@
 				<div class="result-muted result-benchmark-entry">@BenchmarkEntry(hold)</div>
 			</div>
 		}
+		@if (Result.Metrics.GateBlocks is { Count: > 0 } blocks)
+		{
+			@* I2: how long each start condition kept the bot waiting. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Start gesperrt durch</span>
+					<MudTooltip Text="Wie oft und wie lange jede Startbedingung den nächsten Zyklus aufgehalten hat (Einstiegsbedingungen, Pump/Dump-Schutz, Preisbereich). Gleichzeitige Sperren zählen bei jeder Bedingung." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var block in blocks)
+				{
+					<div class="result-gate-block">
+						<span>@GateLabel(block.Gate)</span>
+						<span class="result-muted">@block.Episodes× · @BotFormat.Duration(block.BlockedTime) (@BotFormat.Percent(BlockedShare(block)) % der Zeit)</span>
+					</div>
+				}
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">
@@ -248,6 +267,19 @@
 	}
 
 	private const string HoldColor = "#9AA4AD";
+
+	private static string GateLabel(string gate) => gate switch
+	{
+		CryptoManager.Net.Bots.Gates.PumpDumpGate.GateName => "Pump/Dump-Schutz",
+		CryptoManager.Net.Bots.Gates.PriceRangeGate.GateName => "Preisbereich",
+		_ => gate
+	};
+
+	private decimal BlockedShare(GateBlockStatistic block)
+	{
+		var period = Run.To - Run.From;
+		return period > TimeSpan.Zero ? Math.Round((decimal)(block.BlockedTime / period) * 100, 1) : 0m;
+	}
 
 	private bool IsLong => Run.Config.Direction == TradeDirection.Long;
 

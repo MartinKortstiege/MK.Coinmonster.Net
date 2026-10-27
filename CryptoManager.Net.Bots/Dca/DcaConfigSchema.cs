@@ -129,8 +129,9 @@ public static class DcaConfigSchema
 
         try
         {
-            return root.Deserialize<DcaBotConfig>(SerializerOptions)
-                   ?? throw new DcaConfigSchemaException(DcaConfigSchemaErrorKind.InvalidJson, "Die Konfiguration ist leer.");
+            // Indicator conditions in canonical form (I2): a hand-written key order gives the same hash.
+            return Gates.IndicatorGates.Normalize(root.Deserialize<DcaBotConfig>(SerializerOptions)
+                                                  ?? throw new DcaConfigSchemaException(DcaConfigSchemaErrorKind.InvalidJson, "Die Konfiguration ist leer."));
         }
         catch (JsonException ex)
         {

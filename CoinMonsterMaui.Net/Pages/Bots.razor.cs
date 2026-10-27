@@ -87,7 +87,8 @@ namespace CoinMonsterMaui.Net.Pages
         {
             // Exchange/symbol are filled in as soon as the chart reports its pair (SymbolChanged fires once after the
             // chart chose its initial symbol).
-            _editor = new DcaConfigEditor(DcaBotConfig.CreateDefault(string.Empty, string.Empty), market: null, AppConfig.BotBacktestCapital);
+            _editor = new DcaConfigEditor(DcaBotConfig.CreateDefault(string.Empty, string.Empty), market: null, AppConfig.BotBacktestCapital,
+                BacktestService.ValidationContext);
             _assumptions = BacktestAssumptions.Normalize(AppConfig.BotBacktestSettings ?? new BacktestSettings());
             SyncAccountEquity();
             _candleMenu =
@@ -518,6 +519,13 @@ namespace CoinMonsterMaui.Net.Pages
             var config = _editor.Config;
             if (_running || !_editor.IsFeasible || BacktestAssumptions.Validate(_assumptions, config).Count > 0)
             {
+                return;
+            }
+
+            // I4 brings indicator conditions into the search - until then its candidates would never see a feature.
+            if (config.EntryGates.Count > 0)
+            {
+                Snackbar.Add("Der Optimierer berücksichtigt Einstiegsbedingungen noch nicht – zum Optimieren die Bedingungen im Panel entfernen.", Severity.Warning);
                 return;
             }
 

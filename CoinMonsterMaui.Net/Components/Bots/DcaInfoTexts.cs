@@ -56,6 +56,17 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string OptimizeDisclaimer = "Die Vergangenheit garantiert nichts: Das Ergebnis gilt nur für diese Datenquelle, dieses Paar und diesen " +
                                                  "Zeitraum. Ein Optimum, das nur hier funktioniert, kann anderswo verlieren.";
 
+        public const string EntryConditions = "Ein neuer Zyklus startet erst, wenn alle Bedingungen bei Kerzenschluss erfüllt sind. Indikatoren werden selbst " +
+                                              "aus den 1-Minuten-Kerzen berechnet (wie im Chart); ein Wert eines höheren Intervalls gilt erst ab dem " +
+                                              "Schluss seiner Kerze. Ist ein Indikator noch nicht berechenbar (zu wenig Historie), startet der Bot nicht.";
+
+        public const string EntryConditionKinds = "Schwelle: Indikator unter/über einem Wert (z. B. RSI < 35). Kurs: Schlusskurs unter/über einem " +
+                                                  "Durchschnitt (EMA, DEMA, VWAP). Kreuzung: Indikator kreuzt einen Wert oder einen zweiten Indikator " +
+                                                  "(z. B. MACD-Linie über Signal).";
+
+        public const string EntryConditionCrossWindow = "Wie lange nach der Kreuzung ein Start noch erlaubt ist, in Kerzen des Intervalls - solange " +
+                                                        "der Indikator auf der neuen Seite bleibt.";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

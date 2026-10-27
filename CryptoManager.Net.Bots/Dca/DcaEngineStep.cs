@@ -589,7 +589,7 @@ internal sealed class DcaEngineStep
             blocking.Add(cooldownGate);
         }
 
-        var blockingText = blocking.Count == 0 ? null : string.Join(",", blocking.Distinct().Order(StringComparer.Ordinal));
+        var blockingText = blocking.Count == 0 ? null : string.Join(DcaEngine.GateSeparator, blocking.Distinct().Order(StringComparer.Ordinal));
         var waitingForStart = State.Status == BotStatus.Running && Cycle == null;
         if (waitingForStart && blockingText != gateState.BlockingGates)
         {

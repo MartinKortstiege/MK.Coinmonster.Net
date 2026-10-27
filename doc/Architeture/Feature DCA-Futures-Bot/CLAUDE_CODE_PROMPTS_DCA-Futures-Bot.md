@@ -478,6 +478,11 @@ Abnahme: ABNAHME_Stufe1.md vollständig, Architecture.md aktualisiert, alle Test
 
 ## Prompt P9 — Server: Datenmodell, Validierung & API (DCA-8)
 
+> **Nachtrag I2 (27.10.2026):** Der Validator kennt jetzt Einstiegsbedingungen mit Indikatoren. Der Server validiert
+> mit `DcaValidationContext.Default` (`IndicatorsAvailable = false`), dadurch sind solche Bedingungen dort ein V01-Fehler.
+> Das ist so gewollt, bis P11 den Indikator-Provider füttert (ARCHITEKTUR §8.5). Konfigurationen aus der App mit
+> Bedingungen werden beim Anlegen abgelehnt, mit dieser Meldung.
+
 ```
 Kontext: Repository CryptoManager.Net, Stufe 1 ist abgenommen. Lies doc/AI/Architecture.md
 (Controller-Konventionen ApiController/UserId, ApiResult, ApiErrors, DTO-Mirroring,
@@ -585,6 +590,15 @@ einmal manuell ausgeführt oder als "vom User auszuführen" markiert.
 ---
 
 ## Prompt P11 — Server-Bot-Runtime inkl. Paper-Modus (DCA-9)
+
+> **Nachtrag I2 (27.10.2026):** Soll der Server Einstiegsbedingungen mit Indikatoren ausführen, braucht der Runner
+> Folgendes (ARCHITEKTUR §8.5, §9.4, §9.5):
+> - je Bot einen `IndicatorMarketContextProvider` aus `CryptoManager.Net.Bots.Indicators`;
+> - beim Start die Historie ab `FeatureDefinition.HistoryStart` laden;
+> - ab dann über ein Fenster rechnen, mit derselben Aufwärmlänge wie der Backtest;
+> - jede `CandleClosed` mit ihrem `MarketContext` an die Engine geben.
+>
+> Erst danach validiert der Server mit `IndicatorsAvailable = true`. Ohne das bleiben die Bedingungen ein V01-Fehler.
 
 ```
 Kontext: Repository CryptoManager.Net, P9 und P10 sind umgesetzt. Lies doc/AI/
