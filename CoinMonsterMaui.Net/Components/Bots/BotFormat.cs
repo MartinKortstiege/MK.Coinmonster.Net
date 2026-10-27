@@ -60,6 +60,10 @@ namespace CoinMonsterMaui.Net.Components.Bots
                 ? "Liquidation am Mark-Preis"
                 : "Liquidation am Last-Preis";
 
+        /// <summary>The averaging condition's mode as in the panel (I3).</summary>
+        public static string AveragingConditionMode(CryptoManager.Net.Bots.Dca.AveragingConditionMode mode)
+            => mode == CryptoManager.Net.Bots.Dca.AveragingConditionMode.MarketAfterLevel ? "Markt nach Level" : "im Buch, solange erfüllt";
+
         /// <summary>"Gebühren der Börse (Maker 0.02 %, Taker 0.055 %) · Slippage 2 bps · Funding historisch · Kontokapital … ·
         /// Intrabar TradingView-Heuristik · Liquidation am Mark-Preis" - the assumptions of a run.</summary>
         /// <param name="effectiveRules">The rules after the settings' fee overrides (<c>BacktestRunner.EffectiveRules</c>).</param>

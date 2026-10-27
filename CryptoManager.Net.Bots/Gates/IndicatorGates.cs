@@ -278,9 +278,11 @@ public static class IndicatorGates
         return list.Count == 0 ? spec : null;
     }
 
-    /// <summary>The features a configuration's conditions need - what the host has to compute.</summary>
+    /// <summary>The features a configuration's conditions need - entry conditions (I2) and the averaging condition (I3)
+    /// - what the host has to compute.</summary>
     public static IReadOnlyList<FeatureDefinition> RequiredFeatures(DcaBotConfig config)
         => config.EntryGates
+            .Concat(config.Averaging.Condition is { } condition ? [condition.Gate] : [])
             .Where(IsIndicatorGate)
             .Select(g => TryParse(g, out _))
             .OfType<IndicatorGateSpec>()
@@ -293,13 +295,19 @@ public static class IndicatorGates
     /// spellings of the same condition give the same config hash; unknown kinds stay as they are.</summary>
     public static DcaBotConfig Normalize(DcaBotConfig config)
     {
-        if (config.EntryGates.Count == 0)
+        if (config.EntryGates.Count > 0)
         {
-            return config;
+            config = config with { EntryGates = config.EntryGates.Select(Canonical).ToList() };
         }
 
-        var gates = config.EntryGates.Select(g => IsIndicatorGate(g) && TryParse(g, out _) is { } spec ? spec.ToDefinition() : g).ToList();
-        return config with { EntryGates = gates };
+        if (config.Averaging.Condition is { } averaging)
+        {
+            config = config with { Averaging = config.Averaging with { Condition = averaging with { Gate = Canonical(averaging.Gate) } } };
+        }
+
+        return config;
+
+        static EntryGateDefinition Canonical(EntryGateDefinition gate) => IsIndicatorGate(gate) && TryParse(gate, out _) is { } spec ? spec.ToDefinition() : gate;
     }
 
     public static string Symbol(ComparisonOperator op) => op switch

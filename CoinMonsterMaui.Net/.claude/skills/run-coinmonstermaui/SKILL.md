@@ -138,7 +138,7 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 dotnet test ../CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj
 ```
 
-292, 36 and 56 tests pass (2026-10-27, after I2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+303, 36 and 58 tests pass (2026-10-27, after I3). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -238,6 +238,15 @@ order calculator).
   - A card is the `.dca-card` around `.dca-condition-title`. Read its fields via its `.mud-input-control`s
     (Indikator, Intervall, Periode, Vergleich, Wert); its first icon button removes it.
   - In a 506 px window the panel shows only a strip of a card - read the DOM instead of screenshotting.
+- **Averaging condition (I3)**:
+  - The card is the `.dca-card` in Bot-Einstellungen whose text starts with "Nachkauf-Bedingung". Its switch is
+    `input[type=checkbox]` (`.click()` it), the mode buttons are "Im Buch, solange erfüllt" / "Markt nach Level", and
+    the kind buttons are "Schwelle" / "Kurs" / "Kreuzung". The "Intervall" select opens like the exchange select (see
+    above).
+  - Leverage: the "10.00x" button opens a card with the field "Hebel, x". Focus it, `type 3`, wait, `press Tab`.
+  - Price lines are canvas-only, but LWC 5 lists them: per series `s.priceLines().map(l => l.options())` (series via
+    the live panes, as in the driver's `LIVE_CHART`). `lineStyle` 0 = solid, 1 = dotted, 2 = dashed. Conditional MOs
+    are 1 with the title suffix "· bedingt".
 - **Hidden/locked window**: timers throttle to 1/s and then 1/min, and `ss` hangs (CDP waits for a frame). Seen when
   the screen locked during a long job. Measure responsiveness only while `document.visibilityState` is "visible".
 - **Excel and CSV**: Excel splits a double-clicked CSV by the system list separator (en-US here: ","). Close a test

@@ -364,6 +364,13 @@ CloseReason: TakeProfit | TrailingTakeProfit | StopLoss | TrailingStopLoss | Pro
     - Basis abgelehnt → bis zu 3 Wiederholungen am nächsten Kerzenschluss, dann `Error`.
     - MO abgelehnt → MO überspringen, Warnung.
     - TP-Platzierung abgelehnt → Warnung, Nachsetzen beim nächsten `PriceObserved` (der SL schützt weiter).
+12. **Nachkauf-Bedingung** (I3, §9.6; nur mit `averaging.condition`), bei jedem `CandleClosed` und bei Regel 3:
+    - „Im Buch, solange erfüllt“: Ist die Bedingung nicht erfüllt, werden die ungefüllten MOs storniert (Level wieder
+      `Pending`) und keine neuen platziert. Ist sie wieder erfüllt, werden sie mit der nächsten Revision neu
+      platziert, wie Regel 3/4 (Limit K). Eine neue Order für ein Level erst, wenn die alte bestätigt storniert ist.
+    - „Markt nach Level“: keine MOs im Buch. Schließt die Kerze auf oder hinter Levels (Long: Schluss ≤ Level) und
+      ist die Bedingung erfüllt, werden diese Levels in Leiter-Reihenfolge zum Markt gekauft, sonst zurückgehalten.
+    - Journal je Wechsel, nicht je Kerze. SL, Liquidation und Planer rechnen weiter mit allen MOs.
 
 ### 6.4 Pflicht-Szenariotests
 
@@ -386,6 +393,10 @@ CloseReason: TakeProfit | TrailingTakeProfit | StopLoss | TrailingStopLoss | Pro
 | S15 | Stop KeepPosition vs. ClosePosition | Kommandos |
 | S16 | Gleiche Ereignisfolge zweimal → identischer Zustand (Hash) | Determinismus |
 | S17 | Zustand nach jedem Ereignis serialisieren/deserialisieren → gleiches Ergebnis | Snapshot-Fähigkeit (Stufe 2) |
+| S18 | Nachkauf-Bedingung „im Buch, solange erfüllt“: Basis ohne RSI gefüllt → MOs zurückgehalten; RSI < 35 → platziert; RSI ≥ 35 → storniert; Docht durch MO 1; wieder erfüllt → neu platziert (r1); TP | Kommandos, Journal einmal je Wechsel, Zähler zurückgehalten 3 / verpasst 1 |
+| S19 | Zurückziehen mit Teilfüllung von MO 1 und spät bestätigtem Storno von MO 2, Bedingung inzwischen wieder erfüllt | nie zwei Orders je Level, MO 2 nach der Bestätigung neu, MO 1 übersprungen |
+| S20 | „Markt nach Level“: Docht zählt nicht; Schluss unter MO 1 bei RSI ≥ 35 → zurückgehalten; RSI < 35 und Schluss unter MO 2 → MO 1 und 2 zum Markt; Level verlassen → verpasst | Markt-Orders in Leiter-Reihenfolge, einmal je Level, Zähler |
+| S21 | Bedingung immer erfüllt (Engine und Backtest) | dieselben Kommandos, Füllungen, Zyklen und Kennzahlen wie ohne Bedingung |
 
 ## 7. Ausbaustufe 1 — Backtest & CoinMonsterMaui.Net
 
@@ -709,6 +720,37 @@ Folgerung:
 - **Sie schützt nicht.** Gegen den Trend hilft nur eine Bedingung, die den Abwärtstrend erkennt, z. B. „Kurs über
   ema(200)@4h“, oder ein Stop Loss.
 
+**Nachtrag I3 (2026-10-27): Nachkauf-Bedingung** (Regel 12, §9.6)
+
+| Thema | Umsetzung |
+|---|---|
+| Panel | Bot-Einstellungen, Karte „Nachkauf-Bedingung“ unter „Mittelwertbildende Orders“. Der Schalter legt `rsi(14)@1h < 35` im Modus „Im Buch, solange erfüllt“ an. Darunter Modus („Im Buch, solange erfüllt“ / „Markt nach Level“), Art, Indikator, Intervall, Periode, Vergleich und Wert wie bei den Einstiegsbedingungen. Gemessen: Die Vorschau zeichnet die MOs gepunktet mit „· bedingt“, ohne Bedingung gestrichelt. |
+| Ergebnis | Abschnitt „Nachkauf-Bedingung“ mit „Zurückgehaltene MOs“ und „Verpasste Levels“. Im Vergleich die Zeilen „Nachkauf-Bedingung“ (mit Modus) und „MOs zurückgehalten / verpasst“. „Optimieren“ meldet: „Der Optimierer berücksichtigt Einstiegs- und Nachkauf-Bedingungen noch nicht …“. |
+| Live geprüft (Bitget BTCUSDT Long, 1 Jahr 27.10.2025–26.10.2026, Binance-Archiv, Standard-Konfiguration Cross, Marge 100 USDT, 5 MOs à 1,5 %) | Siehe Tabelle unten. Der Zeitraum beginnt einen Tag später als bei I2 (Daten jetzt bis 26.10.). Darum hat der Lauf ohne Bedingung andere Zyklen als dort. Je Lauf ~6–9 s. |
+
+| Lauf | Zyklen (gewonnen) | Netto | Zyklus 2 bis zur Liquidation | Max. gebundene Marge | Min. Abstand Liquidation | Gebühren | zurückgehalten / verpasst |
+|---|---|---|---|---|---|---|---|
+| 10x ohne Bedingung | 2 (1) | −100 % | 8 T 10 h (≈ 04.11.2025) | 97,18 USDT | 0,11 % | 0,29 USDT | – |
+| 10x `rsi(14)@1h < 35`, im Buch | 2 (1) | −100 % | 8 T 10 h | 96,94 USDT | 0,22 % | 0,41 USDT | 10 / 0 |
+| 10x `rsi(14)@1h < 35`, Markt nach Level | 2 (1) | −100 % | 8 T 10 h | 96,93 USDT | 0,22 % | 0,58 USDT | 5 / 0 |
+| 3x ohne Bedingung | 2 (1) | −100 % | 99 T 12 h (≈ 03.02.2026) | 93,00 USDT | 0,01 % | 0,08 USDT | – |
+| 3x `rsi(14)@1h < 35`, im Buch | 2 (1) | −100 % | 99 T 12 h | 92,81 USDT | 0,15 % | 0,11 USDT | 10 / 0 |
+| 3x `rsi(14)@1h < 35`, Markt nach Level | 2 (1) | −100 % | 99 T 12 h | 92,79 USDT | 0,14 % | 0,17 USDT | 5 / 0 |
+| 3x „Kurs über ema(200)@4h“, im Buch | 2 (1) | −100 % | 101 T 14 h (≈ 05.02.2026) | 84,69 USDT | 0,02 % | 0,14 USDT | 9 / 0 |
+
+Folgerung:
+- **Kein Unterschied im Ergebnis.** Alle Varianten werden im selben Zyklus liquidiert. Die Leiter (7,5 %
+  Abdeckung) füllt im Kursrutsch Anfang November ganz, mit und ohne Bedingung (max. MO-Tiefe 5).
+- **„RSI < 35“ hält kaum zurück.** Fällt der Kurs durch die Levels, ist der 1h-RSI meist ohnehin unter 35. Die
+  zurückgehaltenen MOs wurden alle nachgeholt, kein Level wurde verpasst. Die Nachholung lief jeweils unter dem
+  Level-Preis, als Taker beim erneuten Platzieren bzw. zum Markt beim Schluss. Folge: etwas weniger gebundene Marge,
+  etwas mehr Abstand zur Liquidation, aber höhere Gebühren (Taker statt Maker).
+- **Die Trendbedingung verschiebt nur.** „Kurs über ema(200)@4h“ hält 9 MOs zurück, bindet bis zu 8 USDT weniger Marge
+  und verschiebt die Liquidation um gut 2 Tage. Auch hier wurde am Ende jedes Level gekauft.
+- **Der Worst Case bleibt.** Er rechnet wie geplant mit „alle MOs gefüllt“. Die Nachkauf-Bedingung ändert Zeitpunkt
+  und Preis der Nachkäufe, nicht das Risiko der vollen Leiter. Gegen ein fallendes Jahr helfen nur ein Stop Loss,
+  ein kleinerer Hebel oder eine Einstiegsbedingung, die den Trend erkennt.
+
 **Nachtrag O3 (2026-10-27): Optimierer in der App** (PLAN_Bot-Optimierer.md §2 und §8)
 
 | Thema | Umsetzung |
@@ -814,6 +856,22 @@ Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`,
   - `CryptoManager.Net.Bots.Indicators` referenzieren (kein Blazor).
 
   Bis dahin wird kein Server-Code geändert (vermerkt bei P9 und P11).
+- **Nachkauf-Bedingung (I3, §9.6) - zusätzlich für Runner und Adapter:** Dieselbe Sperre (V01 ohne
+  `IndicatorsAvailable`). Sobald der Server Indikatoren liefert, muss er außerdem:
+  - **Storno und Neuplatzierung bei Kerzenschluss** tragen. Bei jedem Wechsel der Bedingung storniert die Engine bis zu
+    K MOs bzw. platziert sie neu, und zwar für alle Bots gleichzeitig, denn alle rechnen beim selben 1m-Schluss.
+  - die **Rate-Limits** der Börse je Konto und Symbol einhalten: Die Outbox drosselt und reiht ein, Stornos haben
+    Vorrang vor neuen Orders. Batch-Cancel/-Place nutzen, wo die Börse es anbietet. Eine 429-Antwort ist kein
+    `OrderRejected` (das würde das Level überspringen), sondern ein späterer neuer Versuch.
+  - **`OrderCanceled` verlässlich melden**, auch für Orders, die beim Storno schon weg waren. Erst danach platziert
+    die Engine dasselbe Level neu (nie zwei Orders je Level). Füllt eine Order nach dem Storno-Auftrag noch, kommt das
+    als `OrderFilled`. Eine Teilfüllung lässt das Level übersprungen.
+  - die **ClientOrderId je Revision** eindeutig halten (`…-M1r1`, `…-M1r2`). Viele Wechsel erzeugen viele Revisionen.
+  - in „Markt nach Level“ **Markt-Orders beim Kerzenschluss** senden, mit Slippage-Schutz (Bybit nativ
+    `slippageTolerance`, §8.4). Die Taker-Gebühr fällt an.
+  - in der **Reconciliation** zurückgezogene MOs nicht als fehlende Orders melden (Level `Pending` mit `HeldBack`).
+  - `CandleClosed` pünktlich liefern. Bis der Storno ankommt, kann eine MO noch füllen; das ist gewollt und zählt als
+    Füllung.
 - **Uhr:** Bybit-Requests nutzen den bestehenden AutoTimestamp-Fix gegen Clock-Drift. Bei neuen Börsen dasselbe prüfen.
 
 ### 8.6 Start, Neustart, Reconciliation
@@ -1005,6 +1063,29 @@ wie Pump/Dump-Schutz und Preisbereich), sonst startet kein neuer Zyklus. Ein lau
 | Engine | `DcaEngine.EngineVersion` 1.1.0. Alle Lauf-Schlüssel ändern sich, gespeicherte Läufe werden für gleiche Eingaben neu gerechnet, nicht „aus Speicher“ gezeigt. |
 | Backtest | `BacktestService` leitet die Features aus der Konfiguration ab (`IndicatorGates.RequiredFeatures`), lädt die Aufwärm-Historie und übergibt den Provider (§9.4). `BacktestMetrics.GateBlocks` zählt je Gate „Start gesperrt durch …“ (Episoden, Dauer; aus GateBlocked/GateOpened des Journals), auch für Pump/Dump und Preisbereich. Ohne Sperre bleibt das Feld null, und alte Kennzahlen-JSON bleiben gleich. |
 | Panel | Bereich „Einstiegsbedingungen“ zwischen Bot-Einstellungen und TP/SL: Karten mit Art, Indikator (Katalog), Perioden, Intervall, Vergleich/Wert bzw. zweitem Indikator, Gültigkeit. Fehler des Validators stehen an der Karte. Bewusst offen: der aktuelle Zustand jeder Bedingung (offen/gesperrt) in der Vorschau. Dafür bräuchte die Vorschau Live-Features. |
+
+### 9.6 Nachkauf-Bedingung (I3, 27.10.2026)
+
+Optional `averaging.condition` = `{ mode, gate }`. `gate` ist eine Bedingung wie in §9.5 (dieselben drei Arten,
+dieselbe Prüfung). Die MOs werden nur nachgekauft, solange sie bei Kerzenschluss erfüllt ist. Ohne Bedingung bleibt
+alles wie vorher.
+
+| Modus (`mode`) | Im Panel | Verhalten |
+|---|---|---|
+| `PlaceWhileTrue` (Vorgabe) | „Im Buch, solange erfüllt“ | Die Limit-MOs liegen nur bei erfüllter Bedingung im Buch. Ist sie nicht erfüllt, werden die ungefüllten MOs storniert. Ist sie wieder erfüllt, werden sie neu platziert (nächste Revision, „Limit aktiver Orders“ wie bisher). Liegt der Kurs dann schon hinter einem Level, ist dessen Limit marktfähig: Es füllt sofort zum aktuellen, besseren Kurs (Taker). |
+| `MarketAfterLevel` | „Markt nach Level“ | Keine MOs im Buch. Schließt eine Kerze auf oder hinter Levels (Long: Schluss ≤ Level, Short gespiegelt), werden diese in Leiter-Reihenfolge zum Markt gekauft, wenn die Bedingung erfüllt ist. Sonst bleiben sie zurückgehalten, bis eine spätere Kerze erfüllt **und** noch hinter dem Level schließt. Ein Docht allein zählt nicht. |
+
+| Thema | Regel |
+|---|---|
+| Zeitpunkt | Bei jedem `CandleClosed` nach den Gates und beim Füllen der Basis (Regel 3) mit dem `MarketContext` der letzten geschlossenen Kerze. Fehlt ein Feature (Aufwärmphase, Start vor dem ersten Kerzenschluss), gilt „nicht erfüllt“: Es wird zurückgehalten. |
+| Nie zwei Orders je Level | Eine zurückgezogene MO belegt ihr Level, bis `OrderCanceled` kommt. Erst danach wird neu platziert, ggf. aus `OrderCanceled` heraus. Ist sie bis dahin teilweise gefüllt, wird das Level übersprungen („nach dem Zurückziehen teilweise gefüllt“). |
+| Journal | `AveragingOrderHeldBack` „MO 1, 2, 3 zurückgehalten (rsi(14)@1h < 35 nicht erfüllt).“ bzw. „MO 1 zurückgehalten (Level erreicht, … nicht erfüllt).“. `AveragingOrderReleased` „Nachkauf-Bedingung erfüllt (…) – MOs werden wieder platziert.“ bzw. „MO 1, 2 zum Markt nachgekauft (Level erreicht, … erfüllt).“. Stabile Texte ohne Werte, einmal je Wechsel bzw. je Level, nicht je Kerze. |
+| Worst Case | Planer, Vorschau-Kennzahlen, Validator, SL-Referenz A_max und Liquidation rechnen unverändert mit „alle MOs gefüllt“. Bedingte MOs füllen auf oder hinter ihrem Level. Beim Markt-Nachkauf liegt der Schluss auf oder hinter dem Level, die Füllung höchstens um die Slippage schlechter. |
+| Zähler | Je Zyklus `CycleSummary.AveragingHeldBack` (Levels, die mindestens einmal zurückgehalten wurden) und `AveragingMissed` (davon Levels, die der Kurs erreichte, während zurückgehalten wurde, und die im Zyklus nicht mehr füllten). „Erreicht“ heißt im ersten Modus: das Kerzentief (Long) berührt ein platzierbares Level, während die Orders zurückgezogen sind. Im zweiten Modus: der Schluss liegt dahinter. `BacktestMetrics.HeldBackAveragingOrders`/`MissedAveragingLevels` summieren, inklusive eines am Ende offenen Zyklus. Ohne Bedingung bleiben sie null, die Kennzahlen-JSON alter Läufe bleiben gleich. |
+| Konfiguration | Feldklasse Leiter (Regel 10: gilt ab dem nächsten Zyklus). `[JsonIgnore(WhenWritingNull)]`: Konfigurationen ohne Bedingung behalten ihren Config-Hash (Test mit den Hashes vor I3). Die Bedingung wird kanonisch normalisiert wie §9.5. „Schnelle Einrichtung“ ersetzt die Leiter, lässt die Bedingung aber stehen. |
+| Engine | `DcaEngine.EngineVersion` 1.2.0. Neue Zustandsfelder `LadderLevel.HeldBack`/`ReachedWhileHeldBack` und `DcaCycleState.AveragingWithheld` (ohne Bedingung nie gesetzt, also nicht im Snapshot). |
+| Host | Features über `IndicatorGates.RequiredFeatures` (enthält die Bedingung). V01 ohne `IndicatorsAvailable` („… würde der Bot nie nachkaufen“), ebenso wenn keine MOs konfiguriert sind (Fix „Nachkauf-Bedingung entfernen“). Der Optimierer lehnt Vorlagen mit Nachkauf-Bedingung bis I4 ab. Server: §8.5. |
+| Panel | Karte „Nachkauf-Bedingung“ in Bot-Einstellungen unter „Mittelwertbildende Orders“: Schalter, Modus, Bedingung. Die Felder der Bedingung teilen sich Einstiegs- und Nachkauf-Bedingung (`IndicatorConditionFields`). In der Vorschau sind bedingte MOs gepunktet („MO 1 · 0.0019 · bedingt“ bzw. „· bedingt, Markt“), ohne Bedingung gestrichelt. Ergebnis: Abschnitt „Nachkauf-Bedingung“ (zurückgehaltene MOs, verpasste Levels). Vergleich: Zeilen „Nachkauf-Bedingung“ und „MOs zurückgehalten / verpasst“. |
 
 ## 10. Risiken & Festlegungen
 

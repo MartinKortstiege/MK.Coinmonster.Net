@@ -127,6 +127,14 @@ public sealed record GateState
 public sealed record LadderLevel(int Index, decimal Price, decimal Quantity)
 {
     public LadderLevelStatus Status { get; init; } = LadderLevelStatus.Pending;
+
+    /// <summary>I3: the averaging condition held this level back at least once (withdrawn, not placed, or reached).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HeldBack { get; init; }
+
+    /// <summary>I3: the price reached the level while it was held back - missed unless it fills later in the cycle.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReachedWhileHeldBack { get; init; }
 }
 
 /// <summary>One order of the cycle with its CUMULATIVE fill state (see <see cref="OrderFilled"/>).</summary>
@@ -239,6 +247,11 @@ public sealed record DcaCycleState
 
     /// <summary>Stop the bot with this reason once the closing fill arrived.</summary>
     public BotStopReason? StopAfterClose { get; init; }
+
+    /// <summary>I3, place-while-true: the averaging condition failed at the last candle close - the orders are
+    /// withdrawn until it holds again (journaled on each change).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AveragingWithheld { get; init; }
 }
 
 /// <summary>Snapshot (de)serialization of <see cref="DcaBotState"/> - same canonical conventions as the config schema

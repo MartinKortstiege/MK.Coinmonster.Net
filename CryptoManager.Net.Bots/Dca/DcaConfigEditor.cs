@@ -250,6 +250,22 @@ public sealed class DcaConfigEditor
         Commit(Config with { EntryGates = gates });
     }
 
+    // ------------------------------------------------------------------ averaging condition (I3)
+
+    /// <summary>The averaging condition's indicator condition; null without one or when it can't be read (V01).</summary>
+    public Gates.IndicatorGateSpec? AveragingConditionSpec
+        => Config.Averaging.Condition is { } condition ? Gates.IndicatorGates.TryParse(condition.Gate, out _) : null;
+
+    /// <summary>Sets (canonical form) or removes (null) the averaging condition.</summary>
+    public void SetAveragingCondition(Gates.IndicatorGateSpec? condition, AveragingConditionMode mode)
+        => Commit(Config with
+        {
+            Averaging = Config.Averaging with
+            {
+                Condition = condition == null ? null : new AveragingCondition { Mode = mode, Gate = condition.ToDefinition() }
+            }
+        });
+
     // ------------------------------------------------------------------ presets & fixes
 
     /// <summary>"Schnelle Einrichtung": takes ONLY what the preset defines - base/averaging split of the current
@@ -264,7 +280,7 @@ public sealed class DcaConfigEditor
         Commit(c with
         {
             BaseOrder = c.BaseOrder with { Margin = preset.BaseOrder.Margin },
-            Averaging = preset.Averaging,
+            Averaging = preset.Averaging with { Condition = c.Averaging.Condition },
             TakeProfit = c.TakeProfit with { Pct = preset.TakeProfit.Pct }
         });
 

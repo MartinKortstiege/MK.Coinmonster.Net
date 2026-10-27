@@ -22,8 +22,9 @@ public sealed class DcaEngine : IBotEngine<DcaBotState>
 {
     /// <summary>Raise on EVERY behavior change of the engine (stored with backtest runs and live bots).</summary>
     /// <remarks>1.1.0 (I2): entry conditions on indicator features; blocking gates are joined with " | " (feature
-    /// names contain commas).</remarks>
-    public const string EngineVersion = "1.1.0";
+    /// names contain commas). 1.2.0 (I3): optional averaging condition - averaging orders held back / withdrawn and
+    /// placed again, or bought at market once a level is reached.</remarks>
+    public const string EngineVersion = "1.2.0";
 
     /// <summary>Separator of several blocking gate names in the gate state and the journal's "gates" field.</summary>
     public const string GateSeparator = " | ";

@@ -129,6 +129,16 @@ public sealed record BacktestMetrics
     /// by gate name; null when no gate ever blocked (runs stored before keep their metrics JSON).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<GateBlockStatistic>? GateBlocks { get; init; }
+
+    /// <summary>"Zurückgehaltene MOs" (I3): averaging levels the averaging condition held back at least once, over all
+    /// cycles including one still open at the end; null for configurations without averaging condition.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? HeldBackAveragingOrders { get; init; }
+
+    /// <summary>"Verpasste Levels" (I3): levels the price reached while the condition held them back and that were not
+    /// filled later in their cycle; null for configurations without averaging condition.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? MissedAveragingLevels { get; init; }
 }
 
 /// <param name="Gate">The gate's name (e.g. "PumpDump", "rsi(14)@1h &lt; 35").</param>

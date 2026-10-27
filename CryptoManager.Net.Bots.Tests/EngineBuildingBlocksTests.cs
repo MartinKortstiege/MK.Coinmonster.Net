@@ -134,5 +134,5 @@ public class EngineSerializationTests
 
     [Test]
     public void EngineVersion_IsSet()
-        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.1.0"), "I2: indicator entry conditions");
+        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.2.0"), "I3: averaging condition");
 }

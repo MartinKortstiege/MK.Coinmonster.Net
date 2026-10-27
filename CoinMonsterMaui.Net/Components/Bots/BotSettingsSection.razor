@@ -45,12 +45,37 @@
 </div>
 
 <div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.AveragingCondition" /> Nachkauf-Bedingung</span>
+		<MudSwitch T="bool" Value="@(Config.Averaging.Condition != null)" ValueChanged="SetAveragingConditionEnabledAsync" Color="Color.Info"
+				   Disabled="@(Config.Averaging.Count == 0 && Config.Averaging.Condition == null)" />
+	</div>
+	@if (Config.Averaging.Condition is { } averagingCondition)
+	{
+		<ChoiceButtons T="AveragingConditionMode" Options="AveragingModes" Value="averagingCondition.Mode" InfoText="@DcaInfoTexts.AveragingConditionModes"
+					   ValueChanged="@(mode => SetAveragingConditionAsync(Editor.AveragingConditionSpec ?? IndicatorConditionFields.Default, mode))" />
+		@if (Editor.AveragingConditionSpec is { } spec)
+		{
+			<IndicatorConditionFields Condition="spec" ConditionChanged="@(c => SetAveragingConditionAsync(c, averagingCondition.Mode))" />
+		}
+
+		@foreach (var error in AveragingConditionErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card">
 	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.Cycle" /> Zyklus</div>
 	<DcaNumberField Editor="Editor" Changed="Changed" Path="cycleCooldownSeconds" Title="Wartezeit zwischen Zyklen, s" Get="c => c.CycleCooldownSeconds" />
 </div>
 
 @code {
 	private static readonly IReadOnlyList<(DcaOrderType Value, string Label)> OrderTypes = [(DcaOrderType.Limit, "Limit"), (DcaOrderType.Market, "Markt")];
+
+	private static readonly IReadOnlyList<(AveragingConditionMode Value, string Label)> AveragingModes =
+		[(AveragingConditionMode.PlaceWhileTrue, "Im Buch, solange erfüllt"), (AveragingConditionMode.MarketAfterLevel, "Markt nach Level")];
 
 	[Parameter, EditorRequired]
 	public DcaConfigEditor Editor { get; set; } = null!;
@@ -65,6 +90,20 @@
 	private async Task UpdateAsync(Func<DcaBotConfig, DcaBotConfig> change)
 	{
 		Editor.Update(change);
+		await Changed.InvokeAsync();
+	}
+
+	/// <summary>The validator's V01 messages about the averaging condition (I3).</summary>
+	private IEnumerable<string> AveragingConditionErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.Contains("Nachkauf-Bedingung", StringComparison.Ordinal))
+			.Select(i => i.Message.StartsWith("Nachkauf-Bedingung: ", StringComparison.Ordinal) ? i.Message["Nachkauf-Bedingung: ".Length..] : i.Message) ?? [];
+
+	private Task SetAveragingConditionEnabledAsync(bool enabled)
+		=> SetAveragingConditionAsync(enabled ? IndicatorConditionFields.Default : null, AveragingConditionMode.PlaceWhileTrue);
+
+	private async Task SetAveragingConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition, AveragingConditionMode mode)
+	{
+		Editor.SetAveragingCondition(condition, mode);
 		await Changed.InvokeAsync();
 	}
 }

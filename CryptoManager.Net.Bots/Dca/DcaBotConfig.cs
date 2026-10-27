@@ -155,6 +155,32 @@ public sealed record AveragingSettings
 
     /// <summary>"Limit aktiver Orders" - only the next N unfilled averaging orders rest on the exchange.</summary>
     public int MaxActive { get; init; } = 5;
+
+    /// <summary>"Nachkauf-Bedingung" (I3, ARCHITEKTUR §9.6): averaging orders only while an indicator condition holds.
+    /// Null = plain limit ladder as always - omitted from the canonical JSON then, so existing config hashes stay.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AveragingCondition? Condition { get; init; }
+}
+
+public enum AveragingConditionMode
+{
+    /// <summary>The next averaging orders rest as limits only while the condition holds at the candle close;
+    /// otherwise unfilled ones are cancelled and placed again later. Never placed as a marketable limit - a level the
+    /// price passed while held back is missed unless the price comes back.</summary>
+    PlaceWhileTrue,
+
+    /// <summary>No averaging orders on the book: at a candle close at or beyond a level with the condition holding,
+    /// the bot buys (Short: sells) that level's quantity at market - taker fee and slippage.</summary>
+    MarketAfterLevel
+}
+
+/// <summary>An averaging condition (I3): one of the I2 indicator conditions plus how the ladder obeys it.</summary>
+public sealed record AveragingCondition
+{
+    public AveragingConditionMode Mode { get; init; } = AveragingConditionMode.PlaceWhileTrue;
+
+    /// <summary>An I2 indicator condition (<c>IndicatorThreshold</c>, <c>PriceVsIndicator</c>, <c>IndicatorCross</c>).</summary>
+    public required EntryGateDefinition Gate { get; init; }
 }
 
 public sealed record TakeProfitSettings

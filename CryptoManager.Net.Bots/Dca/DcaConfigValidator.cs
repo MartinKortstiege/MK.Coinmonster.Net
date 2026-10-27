@@ -119,6 +119,7 @@ public static class DcaConfigValidator
         var issues = new List<ValidationIssue>();
         CheckRangesAndStructure(config, issues);                 // V01
         CheckEntryGates(config, context, issues);                // V01 (I2)
+        CheckAveragingCondition(config, context, issues);        // V01 (I3)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -231,6 +232,36 @@ public static class DcaConfigValidator
         if (indicatorGates > 0 && !context.IndicatorsAvailable)
         {
             issues.Add(Error("V01", "Einstiegsbedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten würde der Bot nie starten."));
+        }
+    }
+
+    // ---- V01 (I3): averaging condition ----
+
+    private static void CheckAveragingCondition(DcaBotConfig config, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Averaging.Condition is not { } condition)
+        {
+            return;
+        }
+
+        if (!IndicatorGates.IsIndicatorGate(condition.Gate))
+        {
+            issues.Add(Error("V01", $"Nachkauf-Bedingung: unbekannter Typ „{condition.Gate.Kind}“."));
+        }
+        else if (IndicatorGates.TryParse(condition.Gate, out var errors) == null)
+        {
+            issues.Add(Error("V01", $"Nachkauf-Bedingung: {string.Join(" ", errors)}"));
+        }
+
+        if (config.Averaging.Count == 0)
+        {
+            issues.Add(Error("V01", "Eine Nachkauf-Bedingung braucht mittelwertbildende Orders.",
+                Fix("Nachkauf-Bedingung entfernen", c => c with { Averaging = c.Averaging with { Condition = null } })));
+        }
+
+        if (!context.IndicatorsAvailable)
+        {
+            issues.Add(Error("V01", "Nachkauf-Bedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten würde der Bot nie nachkaufen."));
         }
     }
 

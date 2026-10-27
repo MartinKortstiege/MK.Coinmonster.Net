@@ -521,6 +521,8 @@ Gewinn verglichen und in ARCHITEKTUR §7.4 notiert.
 
 ## Prompt I3 — Bedingte Nachkauf-Orders
 
+Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §6.3 Regel 12, §6.4 S18–S21, §7.4 „Nachtrag I3“, §8.5 und §9.6.
+
 ```
 Kontext: Repository CryptoManager.Net, I2 ist umgesetzt. Lies ARCHITEKTUR §5 und §6 sowie
 DcaEngine, DcaEngineStep und DcaLadder. Ist-Zustand: Nachkauf-Orders (MO) liegen als

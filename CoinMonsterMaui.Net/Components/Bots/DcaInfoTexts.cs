@@ -67,6 +67,16 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string EntryConditionCrossWindow = "Wie lange nach der Kreuzung ein Start noch erlaubt ist, in Kerzen des Intervalls - solange " +
                                                         "der Indikator auf der neuen Seite bleibt.";
 
+        public const string AveragingCondition = "Nachgekauft wird nur, solange eine Indikator-Bedingung bei Kerzenschluss erfüllt ist (z. B. RSI < 30). " +
+                                                 "Der Stop Loss und das Risiko rechnen weiter so, als würden alle Orders gefüllt. Ist der Indikator " +
+                                                 "noch nicht berechenbar, wird zurückgehalten. Gilt ab dem nächsten Zyklus.";
+
+        public const string AveragingConditionModes = "Im Buch, solange erfüllt: die Limit-Orders liegen nur bei erfüllter Bedingung im Buch und werden " +
+                                                      "sonst bei Kerzenschluss zurückgezogen - ein Level, das dabei erreicht wird, ist verpasst (oder wird " +
+                                                      "beim erneuten Platzieren gleich zum besseren Kurs gefüllt). Markt nach Level: keine Orders im Buch; " +
+                                                      "schließt eine Kerze auf oder hinter einem Level und ist die Bedingung erfüllt, wird es zum Markt " +
+                                                      "gekauft (Taker-Gebühr, Schlusskurs statt Level-Preis).";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

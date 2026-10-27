@@ -77,7 +77,14 @@ public enum BotJournalEventType
     ConfigChangeRejected,
     OrderRejected,
     PositionChangedExternally,
-    UnexpectedEvent
+    UnexpectedEvent,
+
+    /// <summary>I3: averaging orders held back by the averaging condition (withdrawn, not placed, or a level reached
+    /// while held back).</summary>
+    AveragingOrderHeldBack,
+
+    /// <summary>I3: the averaging condition holds again - orders placed again / bought at market.</summary>
+    AveragingOrderReleased
 }
 
 /// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data
@@ -130,4 +137,13 @@ public sealed record CycleSummary(
     decimal Fees,
     decimal Funding,
     decimal NetPnl,
-    bool PositionLeftOpen);
+    bool PositionLeftOpen)
+{
+    /// <summary>I3: averaging levels the averaging condition held back at least once in this cycle.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int AveragingHeldBack { get; init; }
+
+    /// <summary>I3: levels the price reached while held back and that were not filled by the cycle's end.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int AveragingMissed { get; init; }
+}

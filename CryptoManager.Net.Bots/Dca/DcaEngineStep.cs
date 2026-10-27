@@ -236,6 +236,7 @@ internal sealed class DcaEngineStep
 
         State = State with { LastPrice = e.Candle.Close, RecentCloses = closes, LastMarketContext = e.MarketContext };
         EvaluateGates();
+        ApplyAveragingCondition(e.Candle);
 
         if (Cycle is { Phase: CyclePhase.BaseOrderPending, BaseRetryPending: true } && State.Status is BotStatus.Running or BotStatus.Paused)
         {
@@ -361,6 +362,19 @@ internal sealed class DcaEngineStep
             && !cycle.Orders.Any(o => o.Ref.Role == OrderRole.Base && o.IsActive))
         {
             RepriceBaseOrder();
+        }
+
+        // I3: a withdrawn averaging order is gone - a part filled meanwhile keeps the level from being placed again, and
+        // a condition that holds again by now gets its order back (never two orders for one level).
+        if (e.Ref.Role == OrderRole.Averaging && Config.Averaging.Condition != null && Cycle is { Phase: CyclePhase.InPosition } current
+            && current.Ladder.FirstOrDefault(l => l.Index == e.Ref.Index) is { Status: LadderLevelStatus.Pending } level)
+        {
+            if (order.FilledQuantity > 0)
+            {
+                SkipLevel(level, "nach dem Zurückziehen teilweise gefüllt");
+            }
+
+            MaintainAveragingOrders();
         }
     }
 
@@ -764,7 +778,18 @@ internal sealed class DcaEngineStep
             SetStopLoss(RegularStopLossPrice());
         }
 
-        MaintainAveragingOrders();
+        // I3: the first ladder follows the averaging condition as known at the last candle close.
+        if (Config.Averaging.Condition is { Mode: AveragingConditionMode.PlaceWhileTrue } && AveragingConditionDecision() is { } decision
+            && decision.Decision.Status != GateStatus.Open)
+        {
+            UpdateCycle(c => c with { AveragingWithheld = true });
+            JournalWithheld(decision.Spec, MaintainAveragingOrders());
+        }
+        else
+        {
+            MaintainAveragingOrders();
+        }
+
         RefreshTakeProfit();
     }
 
@@ -851,14 +876,23 @@ internal sealed class DcaEngineStep
     // ===================================================================================== averaging orders
 
     /// <summary>Keeps up to "Limit aktiver Orders" averaging orders working, in ladder order; levels outside the price
-    /// range or behind the stop loss are skipped for good.</summary>
-    private void MaintainAveragingOrders()
+    /// range or behind the stop loss are skipped for good. With an averaging condition (I3): nothing on the book in
+    /// market mode; in place-while-true mode the levels that would rest are held back while the condition fails.</summary>
+    /// <returns>The levels held back now (place-while-true, condition failing); empty otherwise.</returns>
+    private IReadOnlyList<int> MaintainAveragingOrders()
     {
         if (Cycle is not { Phase: CyclePhase.InPosition } cycle || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped)
         {
-            return;
+            return [];
         }
 
+        var condition = Config.Averaging.Condition;
+        if (condition?.Mode == AveragingConditionMode.MarketAfterLevel)
+        {
+            return []; // bought at candle closes only (ApplyAveragingCondition)
+        }
+
+        var held = new List<int>();
         var active = cycle.Orders.Count(o => o.Ref.Role == OrderRole.Averaging && o.IsWorking);
         foreach (var level in cycle.Ladder.Where(l => l.Status == LadderLevelStatus.Pending).OrderBy(l => l.Index))
         {
@@ -867,15 +901,24 @@ internal sealed class DcaEngineStep
                 break;
             }
 
-            var skipReason = level.Quantity <= 0 ? "Menge nach Rundung 0"
-                : IsBeyondStopLoss(level.Price) ? "liegt hinter dem Stop Loss"
-                : IsOutsidePriceRange(level.Price) ? "liegt außerhalb der Preisspanne"
-                : null;
-            if (skipReason != null)
+            if (SkipReason(level) is { } skipReason)
             {
-                SetLevelStatus(level.Index, LadderLevelStatus.Skipped);
-                Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderSkipped, $"MO {level.Index} wird übersprungen ({skipReason}).",
-                    ("level", level.Index), ("price", level.Price));
+                SkipLevel(level, skipReason);
+                continue;
+            }
+
+            // A withdrawn order whose cancel isn't confirmed yet still occupies the level (never two orders for one).
+            if (Cycle!.Orders.Any(o => o.Ref.Role == OrderRole.Averaging && o.Ref.Index == level.Index && o.IsActive))
+            {
+                active++;
+                continue;
+            }
+
+            if (Cycle.AveragingWithheld)
+            {
+                SetLevelFlags(level.Index, heldBack: true);
+                held.Add(level.Index);
+                active++;
                 continue;
             }
 
@@ -883,7 +926,175 @@ internal sealed class DcaEngineStep
             SetLevelStatus(level.Index, LadderLevelStatus.Placed);
             active++;
         }
+
+        return held;
     }
+
+    private string? SkipReason(LadderLevel level)
+        => level.Quantity <= 0 ? "Menge nach Rundung 0"
+            : IsBeyondStopLoss(level.Price) ? "liegt hinter dem Stop Loss"
+            : IsOutsidePriceRange(level.Price) ? "liegt außerhalb der Preisspanne"
+            : null;
+
+    private void SkipLevel(LadderLevel level, string reason)
+    {
+        SetLevelStatus(level.Index, LadderLevelStatus.Skipped);
+        Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderSkipped, $"MO {level.Index} wird übersprungen ({reason}).",
+            ("level", level.Index), ("price", level.Price));
+    }
+
+    // ===================================================================================== I3: averaging condition
+
+    /// <summary>
+    /// At every candle close of a cycle in position (I3, ARCHITEKTUR §9.6). Place-while-true: levels held back that
+    /// the candle reached are noted (missed unless filled later), then the orders are withdrawn (condition failing) or
+    /// placed again (holding again). Market-after-level: every level the close reached is bought at market while the
+    /// condition holds, otherwise held back.
+    /// </summary>
+    private void ApplyAveragingCondition(Candle candle)
+    {
+        if (Config.Averaging.Condition is not { } condition || Cycle is not { Phase: CyclePhase.InPosition }
+                                                           || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped
+                                                           || AveragingConditionDecision() is not { } decision)
+        {
+            return;
+        }
+
+        var holds = decision.Decision.Status == GateStatus.Open;
+        if (condition.Mode == AveragingConditionMode.MarketAfterLevel)
+        {
+            BuyReachedLevels(holds, decision.Spec, candle.Close);
+            return;
+        }
+
+        // The orders were off the book during this candle: every placeable level it reached is missed for now.
+        if (Cycle!.AveragingWithheld)
+        {
+            var extreme = Dir > 0 ? candle.Low : candle.High;
+            foreach (var level in Cycle.Ladder.Where(l => l is { Status: LadderLevelStatus.Pending, ReachedWhileHeldBack: false }
+                                                          && Dir * (extreme - l.Price) <= 0 && SkipReason(l) == null).ToList())
+            {
+                SetLevelFlags(level.Index, heldBack: true, reached: true);
+            }
+        }
+
+        if (!holds)
+        {
+            var withdrawn = new List<int>();
+            foreach (var order in Cycle.Orders.Where(o => o.Ref.Role == OrderRole.Averaging && o.IsWorking && o.FilledQuantity == 0).ToList())
+            {
+                RequestCancel(order.Ref);
+                SetLevelStatus(order.Ref.Index, LadderLevelStatus.Pending);
+                SetLevelFlags(order.Ref.Index, heldBack: true);
+                withdrawn.Add(order.Ref.Index);
+            }
+
+            var wasWithheld = Cycle.AveragingWithheld;
+            UpdateCycle(c => c with { AveragingWithheld = true });
+            var held = withdrawn.Concat(MaintainAveragingOrders()).Distinct().Order().ToList();
+            if (!wasWithheld)
+            {
+                JournalWithheld(decision.Spec, held);
+            }
+
+            return;
+        }
+
+        if (Cycle.AveragingWithheld)
+        {
+            UpdateCycle(c => c with { AveragingWithheld = false });
+            Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderReleased,
+                $"Nachkauf-Bedingung erfüllt ({decision.Spec.Text}) – MOs werden wieder platziert.", ("condition", decision.Spec.Text));
+            MaintainAveragingOrders();
+        }
+    }
+
+    /// <summary>Market-after-level: levels in ladder order whose price the close reached (Long: close ≤ level).</summary>
+    private void BuyReachedLevels(bool holds, IndicatorGateSpec spec, decimal close)
+    {
+        var bought = new List<int>();
+        var held = new List<int>();
+        foreach (var level in Cycle!.Ladder.Where(l => l.Status == LadderLevelStatus.Pending).OrderBy(l => l.Index).ToList())
+        {
+            if (SkipReason(level) is { } skipReason)
+            {
+                SkipLevel(level, skipReason);
+                continue;
+            }
+
+            if (Dir * (close - level.Price) > 0)
+            {
+                break; // not reached - the deeper levels neither
+            }
+
+            if (holds)
+            {
+                Place(NextRef(OrderRole.Averaging, level.Index), EntrySide, OrderKind.Market, null, level.Quantity, reduceOnly: false);
+                SetLevelStatus(level.Index, LadderLevelStatus.Placed);
+                bought.Add(level.Index);
+            }
+            else if (!level.HeldBack)
+            {
+                SetLevelFlags(level.Index, heldBack: true, reached: true);
+                held.Add(level.Index);
+            }
+        }
+
+        if (bought.Count > 0)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderReleased,
+                $"MO {string.Join(", ", bought)} zum Markt nachgekauft (Level erreicht, {spec.Text} erfüllt).",
+                ("levels", string.Join(",", bought)), ("condition", spec.Text));
+        }
+
+        if (held.Count > 0)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderHeldBack,
+                $"MO {string.Join(", ", held)} zurückgehalten (Level erreicht, {spec.Text} nicht erfüllt).",
+                ("levels", string.Join(",", held)), ("condition", spec.Text));
+        }
+    }
+
+    /// <summary>The averaging condition and its decision at the last candle close; null (and the bot in error) when it
+    /// can't be read - the validator rejects that before a start.</summary>
+    private (IndicatorGateSpec Spec, GateDecision Decision)? AveragingConditionDecision()
+    {
+        if (Config.Averaging.Condition is not { } condition)
+        {
+            return null;
+        }
+
+        if (IndicatorGates.TryParse(condition.Gate, out var errors) is not { } spec)
+        {
+            SetError($"Nachkauf-Bedingung ungültig: {string.Join(" ", errors)}");
+            return null;
+        }
+
+        return (spec, spec.CreateGate().Evaluate(new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext)));
+    }
+
+    private void JournalWithheld(IndicatorGateSpec spec, IReadOnlyList<int> levels)
+        => Journal(JournalLevel.Info, BotJournalEventType.AveragingOrderHeldBack,
+            levels.Count > 0
+                ? $"MO {string.Join(", ", levels)} zurückgehalten ({spec.Text} nicht erfüllt)."
+                : $"Nachkauf-Bedingung nicht erfüllt ({spec.Text}) – keine MO im Buch.",
+            ("levels", string.Join(",", levels)), ("condition", spec.Text));
+
+    private void SetLevelFlags(int index, bool heldBack = false, bool reached = false)
+        => UpdateCycle(c =>
+        {
+            var position = c.Ladder.FindIndex(l => l.Index == index);
+            if (position < 0)
+            {
+                return c;
+            }
+
+            var level = c.Ladder[position];
+            return c with
+            {
+                Ladder = c.Ladder.SetItem(position, level with { HeldBack = level.HeldBack || heldBack, ReachedWhileHeldBack = level.ReachedWhileHeldBack || reached })
+            };
+        });
 
     private bool IsBeyondStopLoss(decimal price)
         => Cycle?.StopLossPrice is { } stopLoss && Dir * (price - stopLoss) <= 0;
@@ -1265,7 +1476,11 @@ internal sealed class DcaEngineStep
                 cycle.Fees,
                 cycle.Funding,
                 net,
-                positionLeftOpen);
+                positionLeftOpen)
+            {
+                AveragingHeldBack = cycle.Ladder.Count(l => l.HeldBack),
+                AveragingMissed = cycle.Ladder.Count(l => l.ReachedWhileHeldBack && l.Status != LadderLevelStatus.Filled)
+            };
             Emit(new CycleClosed(summary));
             Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,
                 $"Zyklus {cycle.Number} beendet ({reason}): {F(net)} USDT netto.",

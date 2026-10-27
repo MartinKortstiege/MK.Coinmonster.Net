@@ -25,9 +25,25 @@ public static class BacktestRunner
         CandleSeries? markPrices = null, BacktestRunOptions? options = null)
     {
         var effectiveRules = EffectiveRules(rules, settings);
-        var result = Run(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin, candles, funding,
-            effectiveRules, settings, marketContext, progress, ct, markPrices, options);
-        return result with { Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion } };
+        var simulation = new BacktestSimulation<DcaBotState>(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin,
+            effectiveRules, settings, options ?? BacktestRunOptions.Full);
+        var result = simulation.Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
+        return result with
+        {
+            Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
+            Metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation)
+        };
+    }
+
+    /// <summary>I3: held-back and missed levels of the closed cycles plus the one still open at the end.</summary>
+    private static BacktestMetrics WithAveragingCondition(BacktestMetrics metrics, BacktestSimulation<DcaBotState> simulation)
+    {
+        var open = simulation.FinalState.Cycle?.Ladder ?? [];
+        return metrics with
+        {
+            HeldBackAveragingOrders = simulation.Cycles.AveragingHeldBack + open.Count(l => l.HeldBack),
+            MissedAveragingLevels = simulation.Cycles.AveragingMissed + open.Count(l => l.ReachedWhileHeldBack && l.Status != LadderLevelStatus.Filled)
+        };
     }
 
     /// <summary>The symbol rules with the settings' fee overrides applied - what a run simulates with and reports in
@@ -79,9 +95,15 @@ internal sealed class CycleStatistics
 
     public int MaxDepth { get; private set; }
 
+    public int AveragingHeldBack { get; private set; }
+
+    public int AveragingMissed { get; private set; }
+
     public void Add(CycleSummary cycle)
     {
         Count++;
+        AveragingHeldBack += cycle.AveragingHeldBack;
+        AveragingMissed += cycle.AveragingMissed;
         if (cycle.NetPnl > 0)
         {
             Won++;
@@ -245,6 +267,12 @@ internal sealed class BacktestSimulation<TState>
         _venue = new SimulatedVenue(rules, settings.SlippageBps, settings.AccountEquity ?? capital, recordFills: !options.MetricsOnly);
         _equity = new EquityTracker(capital, settings.EquitySampling, recordCurve: !options.MetricsOnly);
     }
+
+    /// <summary>The engine state after <see cref="Run"/>.</summary>
+    public TState FinalState => _state;
+
+    /// <summary>Sums over the closed cycles (also kept by metrics-only runs).</summary>
+    public CycleStatistics Cycles => _cycleStatistics;
 
     private bool Finished => _abortReason != null || _status == BotStatus.Stopped || (_status == BotStatus.Error && _venue.Position == 0);
 

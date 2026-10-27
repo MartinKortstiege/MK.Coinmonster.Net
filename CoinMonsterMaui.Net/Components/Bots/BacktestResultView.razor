@@ -64,6 +64,26 @@
 				}
 			</div>
 		}
+		@if (Result.Metrics.HeldBackAveragingOrders is { } heldBack)
+		{
+			@* I3: what the averaging condition held back. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Nachkauf-Bedingung</span>
+					<MudTooltip Text="Zurückgehalten: MOs, die die Nachkauf-Bedingung mindestens einmal zurückgehalten hat. Verpasst: davon Levels, die der Kurs währenddessen erreicht hat und die im Zyklus nicht mehr gefüllt wurden. Ein am Ende offener Zyklus zählt mit." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Zurückgehaltene MOs</span>
+					<span class="result-muted">@heldBack</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Verpasste Levels</span>
+					<span class="result-muted">@(Result.Metrics.MissedAveragingLevels ?? 0)</span>
+				</div>
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">

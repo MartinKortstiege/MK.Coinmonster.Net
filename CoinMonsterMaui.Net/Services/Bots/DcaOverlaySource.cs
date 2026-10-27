@@ -35,10 +35,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <param name="chartSymbol">The chart's symbol id the plan was computed for - the chart draws nothing while
         /// it shows another one.</param>
         /// <param name="plan">Null (no price/rules yet, or not plannable) clears the preview.</param>
-        public void ShowPreview(string chartSymbol, DcaPlan? plan)
+        /// <param name="condition">The averaging condition (I3) - its MOs are drawn dotted, as they rest or are bought only
+        /// while it holds.</param>
+        public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null)
         {
             Mode = DcaOverlayMode.Preview;
-            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan));
+            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition));
         }
 
         /// <summary>Backtest result (story DCA-6 AK 2): a marker per fill and, per cycle, time-bounded segments for the
@@ -81,7 +83,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             return new ChartOverlay([], segments, markers) { Symbol = chartSymbol };
         }
 
-        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan)
+        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null)
         {
             var lines = new List<OverlayPriceLine>();
             var baseOrder = plan.BaseOrder;
@@ -89,11 +91,17 @@ namespace CoinMonsterMaui.Net.Services.Bots
             lines.Add(new OverlayPriceLine("dca-base", baseOrder.Price, TradingColors.Entry, OverlayLineStyle.Solid,
                 $"Basis · {Quantity(baseOrder.Quantity)}", AxisLabel: true));
 
+            var (moStyle, moSuffix) = condition?.Mode switch
+            {
+                AveragingConditionMode.PlaceWhileTrue => (OverlayLineStyle.Dotted, " · bedingt"),
+                AveragingConditionMode.MarketAfterLevel => (OverlayLineStyle.Dotted, " · bedingt, Markt"),
+                _ => (OverlayLineStyle.Dashed, "")
+            };
             foreach (var order in plan.Orders.Skip(1))
             {
                 // No axis label per averaging order - with 10+ orders the price scale would be buried under badges.
-                lines.Add(new OverlayPriceLine($"dca-mo{order.Index}", order.Price, TradingColors.Averaging, OverlayLineStyle.Dashed,
-                    $"MO {order.Index} · {Quantity(order.Quantity)}", AxisLabel: false));
+                lines.Add(new OverlayPriceLine($"dca-mo{order.Index}", order.Price, TradingColors.Averaging, moStyle,
+                    $"MO {order.Index} · {Quantity(order.Quantity)}{moSuffix}", AxisLabel: false));
             }
 
             // The TP after the base order is the one that applies when the cycle starts; it moves with every fill.

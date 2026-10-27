@@ -561,6 +561,25 @@ library (`Bots/Features`) so gates and V01 can check them; the conditions are in
   `BacktestRunKey` only when non-null - runs without features keep their key.
 - Raise `IndicatorFeatures.Version` whenever a value can change.
 
+### Averaging condition (I3)
+
+`AveragingSettings.Condition` (`AveragingCondition`: `Mode` + `Gate`, an `EntryGateDefinition` of the I2 kinds) lets
+averaging orders rest only while an indicator condition holds (`PlaceWhileTrue`), or buys reached levels at market at a
+candle close while it holds (`MarketAfterLevel`). ARCHITEKTUR §6.3 rule 12 and §9.6 have the rules.
+- Engine: `DcaEngineStep.ApplyAveragingCondition` (every `CandleClosed`), the condition-aware branch in
+  `OnBaseCompleted`, and `MaintainAveragingOrders`, which returns the held-back levels and places nothing in market
+  mode. A withdrawn order keeps its level until `OrderCanceled` (see `OnOrderCanceled`) - never two orders per level.
+- State: `LadderLevel.HeldBack`/`ReachedWhileHeldBack`, `DcaCycleState.AveragingWithheld` - all
+  `WhenWritingDefault`, so snapshots and the config hash of bots without a condition are unchanged (hashes pinned in
+  `AveragingConditionTests`).
+- Counters: `CycleSummary.AveragingHeldBack`/`AveragingMissed`, `BacktestMetrics.HeldBackAveragingOrders`/
+  `MissedAveragingLevels` (null without condition; `BacktestRunner.Run(config…)` adds the cycle still open at the end
+  from `BacktestSimulation.FinalState`).
+- Features come through `IndicatorGates.RequiredFeatures` like entry conditions; V01 `CheckAveragingCondition`.
+- UI: card in `BotSettingsSection.razor`, fields shared with the entry conditions (`IndicatorConditionFields.razor`),
+  dotted preview MOs (`DcaOverlaySource.BuildPreview(…, condition)`), result section and compare rows. The optimizer
+  refuses templates with a condition until I4.
+
 ### Extension points
 
 | Point | Today | Meant for |
@@ -598,9 +617,10 @@ ARCHITEKTUR §9.5) - follow them for a new one:
 5. Tests: gate open/blocked/not available on constructed `MarketContext`s, settings round trip (hash stable after
    `DcaConfigSchema.Deserialize`, which normalizes known kinds), V01, an engine scenario through `EngineHarness`, and
    an end-to-end backtest with the real provider (`CryptoManager.Net.Bots.Indicators.Tests`).
-6. UI: `EntryConditionsSection.razor` / `IndicatorFeatureField.razor` (panel section "Einstiegsbedingungen"); ranges
-   and ⓘ texts from `IndicatorCatalog`; the editor's `AddEntryCondition`/`SetEntryCondition`/`RemoveEntryCondition`.
-7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0).
+6. UI: `IndicatorConditionFields.razor` (the fields of one condition, also used by the averaging condition) inside
+   `EntryConditionsSection.razor` (panel section "Einstiegsbedingungen"), `IndicatorFeatureField.razor`; ranges and ⓘ
+   texts from `IndicatorCatalog`; the editor's `AddEntryCondition`/`SetEntryCondition`/`RemoveEntryCondition`.
+7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0, I3: 1.2.0).
 
 ### Gotchas
 

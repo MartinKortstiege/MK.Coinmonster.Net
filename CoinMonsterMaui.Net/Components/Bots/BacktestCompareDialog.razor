@@ -105,6 +105,12 @@
 		("Start gesperrt", r => r.Metrics.GateBlocks is { Count: > 0 } blocks
 			? string.Join(" · ", blocks.Select(b => $"{b.Gate}: {BotFormat.Duration(b.BlockedTime)}"))
 			: "–"),
+		("Nachkauf-Bedingung", r => r.Config.Averaging.Condition is { } condition
+			? $"{CryptoManager.Net.Bots.Gates.IndicatorGates.TryParse(condition.Gate, out _)?.Text ?? condition.Gate.Kind} ({BotFormat.AveragingConditionMode(condition.Mode)})"
+			: "–"),
+		("MOs zurückgehalten / verpasst", r => r.Metrics.HeldBackAveragingOrders is { } held
+			? $"{held} / {r.Metrics.MissedAveragingLevels ?? 0}"
+			: "–"),
 		("Liquidiert", r => r.Metrics.Liquidated ? "ja" : "nein")
 	];
 

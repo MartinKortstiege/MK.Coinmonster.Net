@@ -385,7 +385,7 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             _resultOverlayRun = null;
-            Overlay.ShowPreview(_chartSymbol, _editor.Plan);
+            Overlay.ShowPreview(_chartSymbol, _editor.Plan, _editor.Config.Averaging.Condition);
 
             // The preview belongs to the pair's own exchange - back from a result's Binance candles.
             if (_chartCandleSource != null)
@@ -523,9 +523,10 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             // I4 brings indicator conditions into the search - until then its candidates would never see a feature.
-            if (config.EntryGates.Count > 0)
+            if (config.EntryGates.Count > 0 || config.Averaging.Condition != null)
             {
-                Snackbar.Add("Der Optimierer berücksichtigt Einstiegsbedingungen noch nicht – zum Optimieren die Bedingungen im Panel entfernen.", Severity.Warning);
+                Snackbar.Add("Der Optimierer berücksichtigt Einstiegs- und Nachkauf-Bedingungen noch nicht – zum Optimieren die Bedingungen im Panel entfernen.",
+                    Severity.Warning);
                 return;
             }
 

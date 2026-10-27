@@ -85,6 +85,42 @@ public class EntryConditionBacktestTests
         }
     }
 
+    [TestCase(AveragingConditionMode.PlaceWhileTrue)]
+    [TestCase(AveragingConditionMode.MarketAfterLevel)]
+    public void AveragingCondition_FillsMOsOnlyWhileRsiIsBelow35(AveragingConditionMode mode)
+    {
+        // I3 end to end: the averaging condition's feature is computed like an entry condition's.
+        var rsi = FeatureDefinition.Parse("rsi(14)@1m");
+        var plain = DcaBotConfig.CreateDefault("Bybit", "BTCUSDT") with { Risk = new RiskSettings { PumpDump = new PumpDumpSettings { Enabled = false } } };
+        var config = plain with
+        {
+            Averaging = plain.Averaging with
+            {
+                Condition = new AveragingCondition { Mode = mode, Gate = new IndicatorThresholdSpec(rsi, ComparisonOperator.LessThan, 35m).ToDefinition() }
+            }
+        };
+        Assert.That(IndicatorGates.RequiredFeatures(config).Select(f => f.Name), Is.EqualTo(new[] { rsi.Name }));
+
+        var history = Minutes.RandomWalk(4 * 1440, seed: 11);
+        var periodStart = Minutes.T0.AddDays(1);
+        var (result, provider) = Run(config, history, periodStart);
+        var free = BacktestRunner.Run(plain, Minutes.From(history, periodStart), null, Rules(), Settings);
+
+        var fills = result.Fills.Where(f => f.OrderRef?.Role == OrderRole.Averaging).ToList();
+        Assert.That(fills, Is.Not.Empty);
+        foreach (var fill in fills)
+        {
+            // A resting limit was on the book since the last close before its fill; a taker fill happened at the close that decided it.
+            var decidedAt = fill.IsMaker ? Minute(fill.Time.AddTicks(-1)) : fill.Time;
+            Assert.That(provider.GetContext(decidedAt)!.Features[rsi.Name], Is.LessThan(35), $"{fill.OrderRef} at {fill.Time:o}");
+        }
+
+        Assert.That(fills.All(f => !f.IsMaker), Is.EqualTo(mode == AveragingConditionMode.MarketAfterLevel));
+        // Market mode only holds back a level whose close comes with RSI ≥ 35 - rare on the falling 1m candles that reach it.
+        Assert.That(result.Metrics.HeldBackAveragingOrders, mode == AveragingConditionMode.PlaceWhileTrue ? Is.GreaterThan(0) : Is.Not.Null);
+        Assert.That(free.Metrics.HeldBackAveragingOrders, Is.Null);
+    }
+
     [Test]
     public void ALaggedValue_IsTheValueKCandlesEarlier()
     {
