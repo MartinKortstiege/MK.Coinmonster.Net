@@ -89,6 +89,8 @@
 		<ProjectReference Include="..\CryptoManager.Net.Trading\CryptoManager.Net.Trading.csproj" />
 		<!-- DCA-Futures-Bot: strategy core, backtester and market-data abstractions (doc/Architeture/Feature DCA-Futures-Bot). -->
 		<ProjectReference Include="..\CryptoManager.Net.Bots\CryptoManager.Net.Bots.csproj" />
+		<!-- I1: indicator features for the bot (bridge between Bots and Indicators, no Blazor). -->
+		<ProjectReference Include="..\CryptoManager.Net.Bots.Indicators\CryptoManager.Net.Bots.Indicators.csproj" />
 	</ItemGroup>
 
 </Project>

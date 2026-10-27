@@ -146,6 +146,11 @@ public sealed record BacktestRunInfo(
 
     /// <summary>The symbol under <see cref="DataExchange"/>; null = the configuration's symbol.</summary>
     public string? DataSymbol { get; init; }
+
+    /// <summary>The market context provider's <see cref="Market.IMarketContextProvider.Identity"/> (I1: indicator
+    /// version, features, history before the period) - part of the run key; null for runs without features.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MarketContextIdentity { get; init; }
 }
 
 public sealed record BacktestResult(

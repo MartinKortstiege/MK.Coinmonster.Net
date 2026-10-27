@@ -13,22 +13,33 @@ namespace CryptoManager.Net.Bots.Backtesting;
 /// </summary>
 public static class BacktestRunKey
 {
-    public static string Compute(string engineVersion, string configHash, string dataFingerprint, BacktestSettings settings, SymbolTradingRules rules)
+    /// <param name="marketContextIdentity">The <see cref="Market.IMarketContextProvider.Identity"/> of a run with
+    /// indicator features (I1) - only then part of the key, so every run without them keeps its key.</param>
+    public static string Compute(string engineVersion, string configHash, string dataFingerprint, BacktestSettings settings, SymbolTradingRules rules,
+        string? marketContextIdentity = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(rules);
 
         // Canonical JSON (normalized decimals), so 2m and 2.0m slippage give the same key.
-        var text = string.Join('\n',
+        IEnumerable<string> parts =
+        [
             engineVersion,
             configHash,
             dataFingerprint,
             JsonSerializer.Serialize(settings, DcaConfigSchema.SerializerOptions),
-            JsonSerializer.Serialize(rules, DcaConfigSchema.SerializerOptions));
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            JsonSerializer.Serialize(rules, DcaConfigSchema.SerializerOptions)
+        ];
+        if (marketContextIdentity != null)
+        {
+            parts = parts.Append("marketContext:" + marketContextIdentity);
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', parts))));
     }
 
     /// <summary>The key of an existing result (its run info carries all inputs).</summary>
     public static string Of(BacktestResult result)
-        => Compute(result.Info.EngineVersion, result.Info.ConfigHash ?? string.Empty, result.Info.DataFingerprint, result.Info.Settings, result.Info.Rules);
+        => Compute(result.Info.EngineVersion, result.Info.ConfigHash ?? string.Empty, result.Info.DataFingerprint, result.Info.Settings, result.Info.Rules,
+            result.Info.MarketContextIdentity);
 }

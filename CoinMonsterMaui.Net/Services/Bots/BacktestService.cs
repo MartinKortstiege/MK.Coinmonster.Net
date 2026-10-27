@@ -4,6 +4,7 @@ using CoinMonsterMaui.Net.Data;
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Indicators;
 using CryptoManager.Net.Bots.Market;
 
 namespace CoinMonsterMaui.Net.Services.Bots
@@ -32,7 +33,11 @@ namespace CoinMonsterMaui.Net.Services.Bots
         CandleSeries Candles,
         IReadOnlyList<FundingPoint>? Funding,
         CandleSeries? MarkPrices,
-        IReadOnlyList<string> Notices);
+        IReadOnlyList<string> Notices)
+    {
+        /// <summary>The indicator features over the history and the period (I1); null without features.</summary>
+        public IndicatorMarketContextProvider? MarketContext { get; init; }
+    }
 
     /// <summary>
     /// Runs a backtest end to end (story DCA-4 AK 5-7, ARCHITEKTUR §7.4): make the perpetual 1m data (and funding)
@@ -122,8 +127,10 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <exception cref="InvalidOperationException">Another run is still in progress.</exception>
         /// <exception cref="MarketDataException">Symbol rules or market data could not be loaded (German message).</exception>
         /// <exception cref="OperationCanceledException">Cancelled.</exception>
+        /// <param name="features">Indicator features the bot reads (I1; from I2 on out of the configuration) - their
+        /// history before the period is loaded too; null/empty = a run as before, with the same key.</param>
         public async Task<BacktestRunOutcome> RunAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
-            string name, IProgress<BacktestProgress>? progress, CancellationToken ct)
+            string name, IProgress<BacktestProgress>? progress, CancellationToken ct, IReadOnlyCollection<FeatureDefinition>? features = null)
         {
             if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             {
@@ -132,7 +139,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
 
             try
             {
-                return await RunCoreAsync(config, settings, from, to, configId, name, progress, ct);
+                return await RunCoreAsync(config, settings, from, to, configId, name, progress, ct, features);
             }
             finally
             {
@@ -141,12 +148,13 @@ namespace CoinMonsterMaui.Net.Services.Bots
         }
 
         private async Task<BacktestRunOutcome> RunCoreAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
-            string name, IProgress<BacktestProgress>? progress, CancellationToken ct)
+            string name, IProgress<BacktestProgress>? progress, CancellationToken ct, IReadOnlyCollection<FeatureDefinition>? features)
         {
-            var data = await LoadRunDataAsync(config, settings, from, to, progress, ct);
+            var data = await LoadRunDataAsync(config, settings, from, to, progress, ct, features);
             var (symbol, candles, funding, markPrices) = (data.Symbol, data.Candles, data.Funding, data.MarkPrices);
             var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
-                BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings));
+                BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings),
+                data.MarketContext?.Identity);
             if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)
             {
                 if (storedResult.Benchmark == null)
@@ -164,7 +172,8 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var simulationProgress = progress == null ? null : new Progress<double>(f =>
                 progress.Report(new BacktestProgress($"Simuliere … {f:P0}", f)));
             var stopwatch = Stopwatch.StartNew();
-            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, null, simulationProgress, ct, markPrices), ct);
+            var result = await Task.Run(() => BacktestRunner.Run(config, candles, funding, symbol.Rules, settings, data.MarketContext, simulationProgress, ct,
+                markPrices), ct);
             stopwatch.Stop();
             result = result with { Info = result.Info with { DataExchange = data.DataExchange, DataSymbol = data.Source.Symbol } };
 
@@ -187,9 +196,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// mark prices of the archive (D2/D3) for [from, to) - loaded the same way for a backtest and an optimization
         /// job (O3), so a candidate's whole-period evaluation and its backtest share the <see cref="BacktestRunKey"/>.
         /// </summary>
+        /// <param name="features">Indicator features (I1): the candles from <see cref="FeatureDefinition.MaxWarmup"/> before
+        /// the period on are loaded as well and feed an <see cref="IndicatorMarketContextProvider"/>; the simulation still
+        /// starts at the period's start. A feature without enough history is "not available" until it has (notice).</param>
         /// <exception cref="MarketDataException">Rules or market data could not be loaded, or there are no candles.</exception>
         public async Task<BacktestRunData> LoadRunDataAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to,
-            IProgress<BacktestProgress>? progress, CancellationToken ct)
+            IProgress<BacktestProgress>? progress, CancellationToken ct, IReadOnlyCollection<FeatureDefinition>? features = null)
         {
             // Rules and fees of the configuration's exchange, candles and funding of the archive (D2).
             progress?.Report(new BacktestProgress("Lade Handelsregeln …", null));
@@ -237,8 +249,21 @@ namespace CoinMonsterMaui.Net.Services.Bots
                 markPrices = await _data.LoadSeriesAsync(BacktestDataStore.ArchiveMarkKey(source.Exchange), source.Symbol, range.From, range.To, ct: ct);
             }
 
+            // I1: indicator features need the history before the period (from a UTC day start, so the first 1h/4h/1d
+            // candle is whole). One series from there to the end; the simulation is its slice from the period's start.
+            var historyFrom = range.From;
+            if (features is { Count: > 0 })
+            {
+                historyFrom = FeatureDefinition.HistoryStart(features, range.From);
+                progress?.Report(new BacktestProgress("Lade Historie für Indikatoren …", null));
+                await _data.EnsureArchiveRangeAsync(source.Exchange, source.Symbol, historyFrom, range.From, dataProgress, ct);
+            }
+
             progress?.Report(new BacktestProgress("Lese Kursdaten …", null));
-            var candles = await _data.LoadSeriesAsync(dataExchange, source.Symbol, range.From, range.To, ct: ct);
+            var series = await _data.LoadSeriesAsync(dataExchange, source.Symbol, historyFrom, range.To, ct: ct);
+            var start = series.IndexOf(range.From);
+            var firstSimulated = start >= 0 ? start : ~start;
+            var candles = series.Slice(firstSimulated, series.Count - firstSimulated);
 
             // Nothing to simulate - and a stored run without data has no period (seen live: "01.01.0001", which then
             // crashed the page when the chart tried to show it).
@@ -248,7 +273,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
                                               "möglich. Das Symbol wurde vermutlich erst später gelistet.");
             }
 
-            return new BacktestRunData(symbol, source, dataExchange, range, candles, funding, markPrices, notices);
+            IndicatorMarketContextProvider? marketContext = null;
+            if (features is { Count: > 0 })
+            {
+                progress?.Report(new BacktestProgress("Berechne Indikatoren …", null));
+                marketContext = await Task.Run(() => new IndicatorMarketContextProvider(series, features), ct);
+                notices.AddRange(marketContext.AvailabilityNotices(candles.FirstOpenTime!.Value, range.To));
+            }
+
+            return new BacktestRunData(symbol, source, dataExchange, range, candles, funding, markPrices, notices) { MarketContext = marketContext };
         }
 
         /// <summary>

@@ -418,6 +418,8 @@ Top-Kandidaten und ihrer Prüfwerte in PLAN_Bot-Optimierer.md notiert.
 
 ## Prompt I1 — Indikatoren von der Chart-Bibliothek trennen und dem Bot bereitstellen
 
+Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §2.1, §9.3 Punkt 4 und §9.4.
+
 ```
 Kontext: Repository CryptoManager.Net, D1 ist umgesetzt. Entschieden am 26.10.2026: Die
 Indikator-Berechnung wird von der Chart-Bibliothek getrennt (ARCHITEKTUR §9.3 Punkt 4)

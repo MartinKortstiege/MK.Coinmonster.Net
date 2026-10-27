@@ -426,8 +426,10 @@ namespace CoinMonsterMaui.Net.Data
         /// <summary>Every stored evaluation of one job (or of all jobs) as export rows, in job and evaluation order.</summary>
         public Task<IReadOnlyList<OptimizationExportRow>> GetOptimizationExportRowsAsync(long? jobId) => Task.Run<IReadOnlyList<OptimizationExportRow>>(async () =>
         {
-            IReadOnlyList<StoredOptimizationJob?> selected = jobId is { } id ? [await GetOptimizationJobAsync(id)] : await GetOptimizationJobsAsync();
-            var jobs = selected.OfType<StoredOptimizationJob>().ToDictionary(j => j.Id);
+            var selected = jobId is { } id
+                ? (await GetOptimizationJobAsync(id) is { } one ? [one] : [])
+                : await GetOptimizationJobsAsync();
+            var jobs = selected.ToDictionary(j => j.Id);
             using var connection = await OpenConnectionAsync();
 
             var segments = new Dictionary<(long Job, string Part), MarketSegment>();

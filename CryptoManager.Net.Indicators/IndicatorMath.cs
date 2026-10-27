@@ -13,9 +13,10 @@ namespace CryptoManager.Net.Indicators
     /// NetTrader.Indicator itself works.
     ///
     /// Originally lived inside CoinMonsterMaui.Net itself; moved into this standalone library (referencing
-    /// only CryptoManager.Net.Charts for <see cref="ChartCandle"/>, nothing MAUI/host-specific) so a second
-    /// host - the Blazor WASM CryptoManager.Net.UI app, and later CryptoManager.Net's own server - can
-    /// compute the exact same indicators client-side instead of reimplementing this math.
+    /// only CryptoManager.Net.Charts.Abstractions for <see cref="ChartCandle"/> since I1 - no Razor/Blazor,
+    /// nothing MAUI/host-specific) so a second host - the Blazor WASM CryptoManager.Net.UI app, the DCA bot
+    /// (CryptoManager.Net.Bots.Indicators) and later CryptoManager.Net's own server - can compute the exact
+    /// same indicators instead of reimplementing this math.
     /// </summary>
     public static class IndicatorMath
     {
@@ -195,12 +196,19 @@ namespace CryptoManager.Net.Indicators
         /// other segment always starts fresh at zero since its anchor IS the true reset point.
         /// </summary>
         private static double?[] FillVwapSegments(IReadOnlyList<ChartCandle> candles, IReadOnlyList<int> anchorIndices, (double PriceVolume, double Volume)? firstSegmentBaseline = null)
+            => FillVwapSegments(candles.Count, i => ((double)candles[i].High + (double)candles[i].Low + (double)candles[i].Close) / 3.0,
+                i => (double)candles[i].Volume, anchorIndices, firstSegmentBaseline);
+
+        /// <summary>The VWAP accumulation itself, over any candle representation - the typical price is
+        /// (high + low + close) / 3 in double, exactly as the chart's candles always computed it.</summary>
+        private static double?[] FillVwapSegments(int count, Func<int, double> typicalPriceAt, Func<int, double> volumeAt, IReadOnlyList<int> anchorIndices,
+            (double PriceVolume, double Volume)? firstSegmentBaseline)
         {
-            var result = new double?[candles.Count];
+            var result = new double?[count];
             for (var a = 0; a < anchorIndices.Count; a++)
             {
                 var segmentStart = anchorIndices[a];
-                var segmentEnd = a + 1 < anchorIndices.Count ? anchorIndices[a + 1] - 1 : candles.Count - 1;
+                var segmentEnd = a + 1 < anchorIndices.Count ? anchorIndices[a + 1] - 1 : count - 1;
 
                 var cumulativePriceVolume = 0.0;
                 var cumulativeVolume = 0.0;
@@ -212,9 +220,8 @@ namespace CryptoManager.Net.Indicators
 
                 for (var i = segmentStart; i <= segmentEnd; i++)
                 {
-                    var c = candles[i];
-                    var typicalPrice = ((double)c.High + (double)c.Low + (double)c.Close) / 3.0;
-                    var volume = (double)c.Volume;
+                    var typicalPrice = typicalPriceAt(i);
+                    var volume = volumeAt(i);
                     cumulativePriceVolume += typicalPrice * volume;
                     cumulativeVolume += volume;
                     result[i] = cumulativeVolume > 0 ? cumulativePriceVolume / cumulativeVolume : null;
@@ -257,6 +264,104 @@ namespace CryptoManager.Net.Indicators
             }
 
             return FillVwapSegments(candles, periodStarts, firstSegmentBaseline);
+        }
+
+        /// <summary>
+        /// <see cref="PeriodicVwap(IReadOnlyList{ChartCandle}, VwapResetPeriod, ValueTuple{double, double}?)"/> over
+        /// plain columns (open times UTC, high, low, close, volume) - for callers with their own candle type (the DCA
+        /// bot's 1m series over years), so they don't have to build a <see cref="ChartCandle"/> per candle. Same
+        /// arithmetic, same result.
+        /// </summary>
+        public static double?[] PeriodicVwap(IReadOnlyList<DateTime> openTimes, IReadOnlyList<double> high, IReadOnlyList<double> low,
+            IReadOnlyList<double> close, IReadOnlyList<double> volume, VwapResetPeriod period)
+        {
+            var count = openTimes.Count;
+            if (count == 0)
+            {
+                return [];
+            }
+
+            var periodStarts = new List<int> { 0 };
+            for (var i = 1; i < count; i++)
+            {
+                if (IsNewVwapPeriod(openTimes[i - 1], openTimes[i], period))
+                {
+                    periodStarts.Add(i);
+                }
+            }
+
+            return FillVwapSegments(count, i => (high[i] + low[i] + close[i]) / 3.0, i => volume[i], periodStarts, null);
+        }
+
+        /// <summary>Simple moving average over a nullable series: the mean of the last <paramref name="period"/>
+        /// values, null until <paramref name="period"/> consecutive non-null values exist (a null resets the window).</summary>
+        public static double?[] Sma(IReadOnlyList<double?> source, int period)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(period);
+            var result = new double?[source.Count];
+            var consecutive = 0;
+            for (var i = 0; i < source.Count; i++)
+            {
+                if (!source[i].HasValue)
+                {
+                    consecutive = 0;
+                    continue;
+                }
+
+                consecutive++;
+                if (consecutive >= period)
+                {
+                    var sum = 0.0;
+                    for (var n = i - period + 1; n <= i; n++)
+                    {
+                        sum += source[n]!.Value;
+                    }
+
+                    result[i] = sum / period;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// WaveTrend oscillator - the open formula published by LazyBear on TradingView ("WaveTrend Oscillator [WT]"):
+        /// ap = (high + low + close) / 3, esa = EMA(ap, n1), d = EMA(|ap − esa|, n1), ci = (ap − esa) / (0.015 · d),
+        /// wt1 = EMA(ci, n2), wt2 = SMA(wt1, 4). The EMAs seed like <see cref="Ema(IReadOnlyList{double?}, int)"/>
+        /// (simple average of the first values) - after the warm-up the same as TradingView's. Null where d is 0.
+        /// </summary>
+        public static (double?[] Wt1, double?[] Wt2) WaveTrend(IReadOnlyList<double> high, IReadOnlyList<double> low, IReadOnlyList<double> close,
+            int channelLength = 10, int averageLength = 21, int signalLength = 4)
+        {
+            var count = close.Count;
+            var typical = new double?[count];
+            for (var i = 0; i < count; i++)
+            {
+                typical[i] = (high[i] + low[i] + close[i]) / 3.0;
+            }
+
+            var esa = Ema(typical, channelLength);
+            var deviation = new double?[count];
+            for (var i = 0; i < count; i++)
+            {
+                if (esa[i].HasValue)
+                {
+                    deviation[i] = Math.Abs(typical[i]!.Value - esa[i]!.Value);
+                }
+            }
+
+            var d = Ema(deviation, channelLength);
+            var ci = new double?[count];
+            for (var i = 0; i < count; i++)
+            {
+                if (esa[i].HasValue && d[i] is { } dev && dev != 0)
+                {
+                    ci[i] = (typical[i]!.Value - esa[i]!.Value) / (0.015 * dev);
+                }
+            }
+
+            var wt1 = Ema(ci, averageLength);
+            return (wt1, Sma(wt1, signalLength));
         }
 
         private static bool IsNewVwapPeriod(DateTime previous, DateTime current, VwapResetPeriod period) => period switch

@@ -311,7 +311,9 @@ indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept
 |---|---|
 | `CryptoManager.Net.Charts` | Host-agnostic Blazor component library: `TradingChartPage`, `ChartToolbar`, `WatchlistPanel`, `SymbolInfoPanel`, `OrderPanel`/`RuleBoard` (see below), plus every `Abstractions/*` interface a host implements. Wraps the `LightweightCharts.Blazor` JS chart component. |
 | `CryptoManager.Net.Charts.Tests` | NUnit tests for the pure calculation pieces (`OrderCalculatorTests`, `ChartOverlayDiffTests`, `OverlayLayoutTests`) - no Blazor component test rig (no bUnit) exists yet. |
-| `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the in-memory result shape for one symbol/interval's full computed set - despite the name, nothing persists it to disk, see below). Used by `CoinMonsterMaui.Net` only today. |
+| `CryptoManager.Net.Charts.Abstractions` | Since I1 (2026-10-27): the chart's non-UI data types - today only `ChartCandle`, moved out of `CryptoManager.Net.Charts` so the indicator math no longer needs a Razor library. Same namespace `CryptoManager.Net.Charts.Abstractions`; Charts references it and type-forwards `ChartCandle` (`Charts/Abstractions/TypeForwards.cs`), so every host and Charts.Tests build unchanged. No references. |
+| `CryptoManager.Net.Indicators` | Pure, UI-free indicator math: `IndicatorMath` (EMA/DEMA/RSI/MACD/Heikin-Ashi/three VWAP variants, since I1 also `Sma`, `WaveTrend` (LazyBear's open formula) and a column-based `PeriodicVwap` overload), `IndicatorChecks` (pass/fail rules over that math), `IndicatorCachePayload` (the in-memory result shape for one symbol/interval's full computed set - despite the name, nothing persists it to disk, see below). References only `Charts.Abstractions` (I1). Used by `CoinMonsterMaui.Net`'s chart and, via `CryptoManager.Net.Bots.Indicators`, by the DCA bot. A refactor must keep the chart's values bit-identical - I1 checked that with a hash over all outputs before/after. |
+| `CryptoManager.Net.Bots.Indicators` (+ `.Tests`) | I1: bridge between the bot (`CryptoManager.Net.Bots`, which stays reference-free, E2) and `CryptoManager.Net.Indicators` - see "DCA bots" → "Indicator features". |
 | `CryptoManager.Net.CoinGecko` | Host-agnostic wrapper over CoinGecko's public API (`ICoinMetadataService`/`CoinGeckoMetadataService`) - name/logo/genesis-date/market-cap-rank lookups, used to build a "real, recognized cryptocurrency" watchlist rather than trusting an exchange's own volume ranking (which can be skewed by non-crypto tokenized products - confirmed live on Bitget). Deliberately pinned to `CoinGecko.Net 6.1.0`, not latest - see the `.csproj`'s own comment (a `CryptoExchange.Net` version-skew `TypeLoadException` incident). |
 | `CryptoManager.Net.Trading.Abstractions` | Tiny, dependency-free assembly holding just `ITradingClient` + its request/response models - the seam `OrderPanel` submits orders through. No `CryptoClients.Net`/`CryptoExchange.Net` reference, so `CryptoManager.Net.Charts` (shared with the WASM `CryptoManager.Net.UI`) never pulls exchange-SDK weight into a browser bundle. |
 | `CryptoManager.Net.Trading` | The two real `ITradingClient` implementations, referenced only by `CoinMonsterMaui.Net`: `DirectExchangeTradingClient` (Standalone mode - places orders straight against an exchange via `CryptoClients.Net`, using a locally-held API key) and `ServerTradingClient` (ServerAccount mode - calls this same repo's CryptoManager.Net server Spot/Futures endpoints with a JWT). See `doc/Architeture/CoinMonsterMaui-Trading-Modes.md` for the full two-mode rationale. |
@@ -542,12 +544,27 @@ compare 2-5 runs, JSON export to Downloads / import via `DcaConfigExport`, data 
 Both SQLite stores do all work inside `Task.Run` with a connection per call - Microsoft.Data.Sqlite's async API is
 synchronous and would block the BlazorWebView's UI thread.
 
+### Indicator features (I1)
+
+`CryptoManager.Net.Bots.Indicators` turns `IndicatorMath` into features the engine sees in every `CandleClosed`
+(`MarketContext.Features`, keyed by the stable `FeatureDefinition.Name`, e.g. `rsi(14)@1h`,
+`macd(12,26,9).hist@4h`, `vwap(day)@1m`, `wavetrend(10,21).wt1@15m`, `close@1d`). ARCHITEKTUR §9.4 has the rules.
+- `TimeframeAggregator` builds 5m–1d from 1m, buckets aligned to UTC multiples.
+- `IndicatorMarketContextProvider` computes each definition once over the whole series and looks values up per
+  close. A value counts only from its candle's end (no look-ahead). Before its warm-up a feature is missing.
+- Warm-up per definition (`WarmupCandles`/`Warmup`, e.g. RSI 20·p) makes a live window give the backtest's value
+  (< 1e-6, tested). `BacktestService.LoadRunDataAsync(…, features)` loads from `FeatureDefinition.HistoryStart` and
+  simulates from the period's start; nothing passes features before I2.
+- `IMarketContextProvider.Identity` (`IndicatorFeatures.Version`, names, data fingerprint incl. history) goes into the
+  `BacktestRunKey` only when non-null - runs without features keep their key.
+- Raise `IndicatorFeatures.Version` whenever a value can change.
+
 ### Extension points
 
 | Point | Today | Meant for |
 |---|---|---|
 | `IEntryGate` + `DcaBotConfig.EntryGates` (`EntryGateDefinition`: `Kind` + raw JSON settings) | `PumpDumpGate`, `PriceRangeGate` (from `config.Risk`); any `EntryGates` entry is rejected by V01 and `GateFactory` | stage 3 market-phase / volume / AI gates |
-| `IMarketContextProvider` → `MarketContext` in every `CandleClosed` → `GateContext.MarketContext` | `NullMarketContextProvider` (null context) | features/phases computed per closed candle, replayed identically in backtests |
+| `IMarketContextProvider` → `MarketContext` in every `CandleClosed` → `GateContext.MarketContext` | `NullMarketContextProvider` (null context); since I1 `IndicatorMarketContextProvider` (indicator features, not used by any configuration yet) | features/phases computed per closed candle, replayed identically in backtests; entry conditions from I2 on |
 | `IBacktestScorer` | `DefaultBacktestScorer` (score + version stored per run) | multi-objective ranking for the optimizer |
 | `DcaParameterCatalog` (`ParameterDescriptor`: min/max/step/unit/optimizable/field class/info text; since O1 `Search` ranges, `SearchVia` + `DerivedSearch` for base share and coverage, PLAN §3) | UI bounds, V01, ⓘ texts | optimizer search space |
 | `BacktestRunOptions` (O1: `MetricsOnly`, `MaxDrawdownPct`, `StopAtLiquidation`) | normal backtests use `Full` | optimizer runs: no lists, early abort; never changes a metric, not part of the `RunKey` |

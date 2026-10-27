@@ -135,9 +135,10 @@ see Gotchas; `launch` refuses to start a second one.
 ```bash
 dotnet test ../CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj
 dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj
+dotnet test ../CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj
 ```
 
-283 and 36 tests pass (2026-10-27, after O3). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+283, 36 and 53 tests pass (2026-10-27, after I1). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 

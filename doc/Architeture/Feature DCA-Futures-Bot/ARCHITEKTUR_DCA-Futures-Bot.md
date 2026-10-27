@@ -65,10 +65,22 @@ CryptoManager.Net.Bots/                         net10.0, KEINE PackageReferences
                 EquityTracker.cs · DataFingerprint.cs · IBacktestScorer.cs (+ DefaultBacktestScorer)
                 BacktestRunKey.cs · BacktestResultSerializer.cs (gzip-JSON) · BacktestCycleLevels.cs (P7)
   Parameters/   ParameterDescriptor.cs · DcaParameterCatalog.cs
+  Optimization/ ParameterSpace · Strategien · OptimizationObjective · OptimizationRunner · ParetoFront · Export (O2/O3)
 CryptoManager.Net.Bots.Tests/                   NUnit 4 (wie CryptoManager.Net.Charts.Tests)
+
+CryptoManager.Net.Charts.Abstractions/          net10.0, keine Verweise (I1): ChartCandle - per Type-Forward aus Charts
+CryptoManager.Net.Bots.Indicators/              net10.0, Brücke Bots ↔ Indicators (I1), kein Blazor
+                FeatureTimeframe.cs (+ TimeframeAggregator: 5m/15m/1h/4h/1d aus 1m) · FeatureDefinition.cs ("rsi(14)@1h")
+                IndicatorFeatures.cs (+ FeatureSeries, Version) · IndicatorMarketContextProvider.cs
+CryptoManager.Net.Bots.Indicators.Tests/        NUnit 4
 ```
 
 Aufnahme in `CoinMonsterMaui.Net.slnx` (Stufe 1) und `CryptoManager.Net.Server.sln` (Stufe 2).
+
+**Abhängigkeiten seit I1:** `Indicators` → `Charts.Abstractions` (nicht mehr `Charts`); `Charts` → `Charts.Abstractions`;
+`Bots.Indicators` → `Bots` + `Indicators`; `Bots` bleibt ohne Verweise (E2). Der Name `Charts.Abstractions` folgt dem
+Namespace, den `ChartCandle` schon hatte: Ein Type-Forward verlangt denselben vollen Namen. So bauen Chart-Code und
+Charts.Tests unverändert (wie `Trading.Abstractions` neben `Trading`).
 
 ### 2.2 Änderungen an bestehenden Projekten
 
@@ -904,7 +916,9 @@ Dialog, Reiter und Export. Abweichungen von der Skizze:
    - Server: keine Datumsbereichs-Abfrage, `InputOverrides` nicht exponiert, TV-Kerzen nicht gemappt.
    - Dazu eine Repaint-Prüfung: historische Werte gegen später erneut geladene vergleichen.
 3. **Look-ahead-Quellen ausschließen** oder um die Bestätigungsverzögerung verschieben. Beispiele: `SwingAnchoredVwap` (Pivot erst nachträglich bestätigt), Divergenzlinien.
-4. **`CryptoManager.Net.Indicators` von `CryptoManager.Net.Charts` entkoppeln** (`ChartCandle` in eine neutrale Assembly verschieben, Type-Forward). Dann können Server bzw. CLI Features ohne Razor-Bibliothek berechnen. *Entschieden 26.10.2026, Umsetzung in Prompt I1.*
+4. ~~**`CryptoManager.Net.Indicators` von `CryptoManager.Net.Charts` entkoppeln**~~ – **erledigt 27.10.2026 (I1):**
+   `ChartCandle` liegt in `CryptoManager.Net.Charts.Abstractions` (Type-Forward in Charts), `Indicators` verweist nur noch
+   darauf. Server, CLI und Bot rechnen Features ohne Razor-Bibliothek (§9.4).
 5. **Spot-Symbol vs. Perpetual:** TradingView-Daten basieren heute auf Spot (`BINANCE:BTCUSDT`) mit Binance-Fallback. Für Futures-Features `.P`-Symbole bzw. die Börse des Bots verwenden.
 
 **Bewusst nicht in Stufe 1/2:**
@@ -914,6 +928,23 @@ Dialog, Reiter und Export. Abweichungen von der Skizze:
 - keine Indikator-Startbedingung
 
 Es entstehen nur die oben genannten Schnittstellen.
+
+### 9.4 Indikator-Features für den Bot (I1, 27.10.2026)
+
+Der Bot rechnet Indikatoren selbst, mit derselben Mathematik wie der Chart (`CryptoManager.Net.Indicators`, keine
+zweite Implementierung in Bots). Die Brücke ist `CryptoManager.Net.Bots.Indicators`.
+
+| Thema | Regel |
+|---|---|
+| Feature | `FeatureDefinition`: Indikator, Parameter, Intervall, Ausgabe, stabiler Name als Schlüssel in `MarketContext.Features` und später in der Konfiguration: `close@1d`, `ema(50)@4h`, `dema(20)@15m`, `rsi(14)@1h`, `macd(12,26,9).line/signal/hist@…`, `vwap(day/week/month)@…`, `wavetrend(10,21).wt1/wt2@…` (WaveTrend = offene Formel von LazyBear, nicht „Wellenanker“). |
+| Intervalle | 5m, 15m, 1h, 4h und 1d werden aus 1m gebildet (`TimeframeAggregator`). Kerzen beginnen bei Vielfachen ihres Intervalls seit 1970 UTC (Tage um 00:00 UTC, 4h um 00/04/08/… UTC). Fehlende Minuten fehlen in der Kerze, eine Kerze ohne Minute gibt es nicht. |
+| Kein Blick in die Zukunft | Ein Wert gilt erst ab dem **Schluss** seiner Kerze (Öffnungszeit + Intervall). Ein 1h-Wert ändert sich nur zu vollen Stunden, zur Stunde hh:00 gilt der Wert der Stunde [hh−1, hh). Getestet: Der Wert zur Zeit T ändert sich nicht, wenn Kerzen nach T fehlen oder hinzukommen. |
+| Parität Backtest ↔ Live (E1) | Der Live-Bot rechnet später über ein Fenster der jüngsten Kerzen, der Backtest über die ganze Serie. EMA- und Wilder-Werte hängen vom Startpunkt ab, sein Einfluss klingt geometrisch ab. Feste **Aufwärmlänge** je Definition (Kerzen des Intervalls): EMA 12·p, DEMA 15·p, RSI 20·p, MACD 12·(slow + signal), WaveTrend 12·(2·n1 + n2) + 4, Schlusskurs 1. Eine VWAP setzt zurück und ist exakt, sobald die Daten ihren Tag, ihre Woche bzw. ihren Monat abdecken. Geladen wird je eine Intervall-Kerze mehr (eine angeschnittene erste Kerze). Getestet für 15 Definitionen, auch mit angeschnittener erster Kerze: Wert aus dem Fenster = Wert aus der langen Serie, relative Abweichung < 1e-6 (Maßstab: Kurs bzw. 100 bei RSI und WaveTrend). |
+| Nicht verfügbar | Vor Ende der Aufwärmphase fehlt das Feature in `Features`. Ein Gate (ab I2) muss „nicht verfügbar“ behandeln. |
+| Backtest | `BacktestService.LoadRunDataAsync(…, features)` lädt ab `FeatureDefinition.HistoryStart` (längste Aufwärmzeit vor dem Start, auf den UTC-Tag abgerundet) aus dem Binance-Archiv. Der `IndicatorMarketContextProvider` rechnet einmal über alles, simuliert wird ab dem Start (`CandleSeries.Slice`). Reicht die Historie nicht (z. B. Listing), entsteht ein Hinweis „erst ab … verfügbar“ bzw. „im ganzen Zeitraum nicht verfügbar“. |
+| Lauf-Schlüssel | `IMarketContextProvider.Identity` (Rechenversion `IndicatorFeatures.Version`, Feature-Namen, Fingerprint der ganzen Serie inklusive Historie) geht als `BacktestRunInfo.MarketContextIdentity` in den `BacktestRunKey`, **nur wenn gesetzt**. Läufe ohne Features behalten ihren Schlüssel (getestet gegen die alte Formel). |
+| Rechenversion | Jede Änderung, die einen Wert ändern kann (Formel, Aufwärmlänge, Aggregation), erhöht `IndicatorFeatures.Version`. |
+| Bewusst offen | Noch keine Bot-UI und keine Konfigurationsfelder: Einstiegsbedingungen kommen mit I2, bedingte Nachkäufe mit I3, Optimierer-Parameter mit I4. Datenlücken: EMA/RSI laufen über eine Lücke hinweg weiter (wie im Chart), der letzte Wert vor der Lücke gilt in ihr. |
 
 ## 10. Risiken & Festlegungen
 

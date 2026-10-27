@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!-- The chart data types that are not UI (I1, ARCHITEKTUR §9.3 point 4): plain records without Razor/Blazor, so
+       CryptoManager.Net.Indicators - and through it the bot and later the server - can use them without the chart
+       library. Named after the namespace the types already had: CryptoManager.Net.Charts keeps them reachable by a
+       type forward, which needs the same full name (like CryptoManager.Net.Trading.Abstractions next to Trading).
+       Deliberately no references. -->
+
+</Project>

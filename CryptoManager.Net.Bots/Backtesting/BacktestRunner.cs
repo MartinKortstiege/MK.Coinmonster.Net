@@ -218,7 +218,7 @@ internal sealed class BacktestSimulation<TState>
         var info = new BacktestRunInfo(_engine.Version,
             BacktestRunner.Fingerprint(candles, funding, _settings, markPrices),
             candles.FirstOpenTime ?? default, candles.Count > 0 ? candles.LastOpenTime!.Value + candles.Interval : default,
-            candles.Count, _settings, _rules);
+            candles.Count, _settings, _rules) { MarketContextIdentity = marketContext.Identity };
 
         if (candles.Count == 0)
         {

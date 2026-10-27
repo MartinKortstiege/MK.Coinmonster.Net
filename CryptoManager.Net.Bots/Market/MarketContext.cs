@@ -28,6 +28,13 @@ public interface IMarketContextProvider
     /// <summary>The context as known at the close of the candle ending at <paramref name="closeTime"/>, or null when
     /// the provider has nothing to say.</summary>
     MarketContext? GetContext(DateTime closeTime);
+
+    /// <summary>
+    /// Everything the contexts depend on beyond the run's own candles - calculation version, feature definitions, the
+    /// history before the period (I1). Part of the <see cref="Backtesting.BacktestRunKey"/>; null = the provider adds
+    /// nothing, and the run keeps the key it had without one.
+    /// </summary>
+    string? Identity => null;
 }
 
 /// <summary>Stage 1/2 provider: no market context at all.</summary>
@@ -36,4 +43,6 @@ public sealed class NullMarketContextProvider : IMarketContextProvider
     public static NullMarketContextProvider Instance { get; } = new();
 
     public MarketContext? GetContext(DateTime closeTime) => null;
+
+    public string? Identity => null;
 }

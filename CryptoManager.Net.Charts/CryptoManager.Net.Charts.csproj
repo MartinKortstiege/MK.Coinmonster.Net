@@ -25,6 +25,8 @@
          with no trading backend (CryptoManager.Net.UI, CryptoSeeker.Net today) just never passes one to
          OrderPanel/TradingChartPage, no exchange-SDK weight added to a WASM bundle that doesn't use it. -->
     <ProjectReference Include="..\CryptoManager.Net.Trading.Abstractions\CryptoManager.Net.Trading.Abstractions.csproj" />
+    <!-- ChartCandle (I1): moved there for the indicator math, forwarded by Abstractions/TypeForwards.cs. -->
+    <ProjectReference Include="..\CryptoManager.Net.Charts.Abstractions\CryptoManager.Net.Charts.Abstractions.csproj" />
   </ItemGroup>
 
 </Project>
