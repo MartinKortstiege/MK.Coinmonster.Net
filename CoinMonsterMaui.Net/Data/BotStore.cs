@@ -39,11 +39,12 @@ namespace CoinMonsterMaui.Net.Data
     /// (Microsoft.Data.Sqlite's async API is synchronous and would block the BlazorWebView's UI thread), schema
     /// migrations by PRAGMA user_version. Times are unix seconds, decimals invariant TEXT. Schema 2 (O3) adds the
     /// optimizer's tables (<c>BotStore.Optimization.cs</c>), schema 3 (O4) the columns of its robustness checks, schema 4
-    /// the mark of the template's own evaluation (comparison with the panel's setting).</remarks>
+    /// the mark of the template's own evaluation (comparison with the panel's setting), schema 5 the saved configurations
+    /// rewritten as config schema v2 (DCA-16).</remarks>
     public sealed partial class BotStore
     {
-        /// <summary>4: which candidate of a job is its template (column added, nothing rewritten).</summary>
-        public const int CurrentSchemaVersion = 4;
+        /// <summary>5 (DCA-16): saved configurations as config schema v2 with their new hash (rows rewritten).</summary>
+        public const int CurrentSchemaVersion = 5;
 
         private readonly string _connectionString;
         private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -346,7 +347,7 @@ namespace CoinMonsterMaui.Net.Data
                     throw new InvalidOperationException($"bots.db hat Schema-Version {version}, diese App-Version kennt höchstens {CurrentSchemaVersion}.");
                 }
 
-                // Migration steps, one per schema version - add "if (version < 5) { ... }" for the next change.
+                // Migration steps, one per schema version - add "if (version < 6) { ... }" for the next change.
                 if (version < 1)
                 {
                     using var transaction = connection.BeginTransaction();
@@ -396,6 +397,44 @@ namespace CoinMonsterMaui.Net.Data
                     alter.Transaction = transaction;
                     alter.CommandText = OptimizationTemplateSchemaSql + "PRAGMA user_version = 4;";
                     await alter.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                // 5 (DCA-16): config schema v2 - saved configurations are rewritten as v2 and get their v2 hash, so "Speichern"
+                // still recognises the loaded one. Runs and jobs keep the hashes they ran with (like after an engine change).
+                if (version < 5)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var read = connection.CreateCommand();
+                    read.Transaction = transaction;
+                    read.CommandText = "SELECT Id, ConfigJson FROM BotConfigs";
+                    var rows = new List<(long Id, string Json)>();
+                    using (var reader = await read.ExecuteReaderAsync())
+                    {
+                        while (await reader.ReadAsync())
+                        {
+                            rows.Add((reader.GetInt64(0), reader.GetString(1)));
+                        }
+                    }
+
+                    var update = connection.CreateCommand();
+                    update.Transaction = transaction;
+                    update.CommandText = "UPDATE BotConfigs SET ConfigJson = $json, SchemaVersion = $schema, ConfigHash = $hash WHERE Id = $id";
+                    foreach (var (id, json) in rows)
+                    {
+                        var config = DcaConfigSchema.Deserialize(json);
+                        update.Parameters.Clear();
+                        update.Parameters.AddWithValue("$json", DcaConfigSchema.ToCanonicalJson(config));
+                        update.Parameters.AddWithValue("$schema", config.SchemaVersion);
+                        update.Parameters.AddWithValue("$hash", DcaConfigSchema.ComputeHash(config));
+                        update.Parameters.AddWithValue("$id", id);
+                        await update.ExecuteNonQueryAsync();
+                    }
+
+                    var bump = connection.CreateCommand();
+                    bump.Transaction = transaction;
+                    bump.CommandText = "PRAGMA user_version = 5;";
+                    await bump.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }
 

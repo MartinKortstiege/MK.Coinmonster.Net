@@ -375,7 +375,8 @@ public static class OptimizationRunner
                 var hash = DcaConfigSchema.ComputeHash(config);
                 var period = PeriodOf(request.Part);
                 var context = ContextOf(config);
-                var key = BacktestRunKey.Compute(DcaEngine.EngineVersion, hash, period.Fingerprint, job.Settings, effectiveRules, context?.Identity);
+                var key = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaDynamics.RunHash(config), period.Fingerprint, job.Settings, effectiveRules,
+                    context?.Identity);
                 if (cache.TryGetValue(key, out var known))
                 {
                     batch[i] = known;
@@ -445,7 +446,7 @@ public static class OptimizationRunner
             foreach (var request in requests)
             {
                 var config = request.Config ?? space.ToConfig(request.Vector);
-                var key = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config), PeriodOf(request.Part).Fingerprint, job.Settings,
+                var key = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaDynamics.RunHash(config), PeriodOf(request.Part).Fingerprint, job.Settings,
                     effectiveRules, ContextOf(config)?.Identity);
                 if (!cache.ContainsKey(key) && !space.Validate(config).Issues.Any(i => i.Severity == ValidationSeverity.Error))
                 {

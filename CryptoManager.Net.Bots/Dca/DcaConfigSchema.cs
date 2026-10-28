@@ -42,12 +42,18 @@ public sealed class DcaConfigSchemaException(DcaConfigSchemaErrorKind kind, stri
 /// </summary>
 public static class DcaConfigSchema
 {
-    public const int CurrentVersion = 1;
+    /// <summary>2 (DCA-16, 2026-10-28): the "dynamics" block. A reader of v1 would ignore it silently, so v2 is rejected
+    /// there instead. Every config hash changed once with it (only test runs existed, decided by the user).</summary>
+    public const int CurrentVersion = 2;
 
-    /// <summary>Upgrade steps keyed by the version they upgrade FROM (v -> v+1). Empty while only v1 exists; a
-    /// future schema change adds one entry here instead of breaking stored configs/backtest runs.</summary>
+    /// <summary>Upgrade steps keyed by the version they upgrade FROM (v -> v+1) - a schema change adds one entry here
+    /// instead of breaking stored configs/backtest runs.</summary>
     private static readonly IReadOnlyDictionary<int, Func<JsonObject, JsonObject>> Upgrades =
-        new Dictionary<int, Func<JsonObject, JsonObject>>();
+        new Dictionary<int, Func<JsonObject, JsonObject>>
+        {
+            // v1 has no dynamics - the same fields, read as the static bot.
+            [1] = root => root
+        };
 
     private static readonly (string Prefix, FieldClass FieldClass)[] FieldClassMap =
     [
@@ -63,7 +69,9 @@ public static class DcaConfigSchema
         ("entryGates", FieldClass.Ladder),
         ("takeProfit", FieldClass.Risk),
         ("stopLoss", FieldClass.Risk),
-        ("risk", FieldClass.Risk)
+        ("risk", FieldClass.Risk),
+        // A running cycle keeps its behaviour; a block that must act sooner gets its own, longer prefix BEFORE this one.
+        ("dynamics", FieldClass.Ladder)
     ];
 
     private const string SchemaVersionPath = "schemaVersion";

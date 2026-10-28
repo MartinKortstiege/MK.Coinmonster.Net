@@ -758,10 +758,12 @@ namespace CoinMonsterMaui.Net.Pages
         private async Task LoadIntoPanelAsync(DcaBotConfig config)
         {
             _panelOpen = true;
-            _editor.Update(_ => config);
             _resultOverlayRun = null;
-            SyncAccountEquity();
+            // The pair first: ShowSymbolOfAsync compares with the editor - after _editor.Update it saw "same pair" and kept the
+            // previous pair's chart and market (seen live 2026-10-28: a BTCUSDT configuration planned at NEAR's price and rules).
             await ShowSymbolOfAsync(config);
+            _editor.Update(_ => config);
+            SyncAccountEquity();
             RedrawOverlay();
             StateHasChanged();
         }

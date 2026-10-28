@@ -96,6 +96,8 @@ public static class DcaConfigValidator
     public static DcaEvaluation Evaluate(DcaBotConfig config, decimal referencePrice, SymbolTradingRules rules, DcaValidationContext? context = null)
     {
         context ??= DcaValidationContext.Default;
+        // Only what acts is checked - a switched-off block keeps its settings unchecked (DCA-16).
+        config = DcaDynamics.Effective(config);
         var plan = CanPlan(config, referencePrice) ? DcaPlanner.Plan(config, referencePrice, rules, context.CrossAccountEquity) : null;
 
         var issues = new List<ValidationIssue>();

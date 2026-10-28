@@ -91,8 +91,10 @@ public sealed record DcaBotState
     /// <summary>The running cycle; null while waiting for the next start.</summary>
     public DcaCycleState? Cycle { get; init; }
 
+    /// <summary>The bot runs its configuration as it acts (<see cref="DcaDynamics.Effective"/>) - switched-off blocks
+    /// never reach the engine, in the backtest as live.</summary>
     public static DcaBotState Create(string botId, DcaBotConfig config, SymbolTradingRules rules)
-        => new() { BotId = botId, Config = config, Rules = rules };
+        => new() { BotId = botId, Config = DcaDynamics.Effective(config), Rules = rules };
 }
 
 /// <summary>Results of all CLOSED cycles.</summary>

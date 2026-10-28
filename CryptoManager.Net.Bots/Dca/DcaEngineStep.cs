@@ -173,6 +173,7 @@ internal sealed class DcaEngineStep
     /// <summary>Rule 10 - by field class (decision E6).</summary>
     private void OnConfigChange(DcaBotConfig newConfig)
     {
+        newConfig = DcaDynamics.Effective(newConfig);
         var changes = DcaConfigSchema.ClassifyChanges(Config, newConfig);
         if (changes.Count == 0)
         {

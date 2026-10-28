@@ -16,7 +16,8 @@ public class DcaConfigSchemaTests
             MinPrice = 60000m,
             ReinvestProfit = true
         },
-        CycleCooldownSeconds = 30
+        CycleCooldownSeconds = 30,
+        Dynamics = new DynamicsSettings { Enabled = false }
     };
 
     [Test]
@@ -53,11 +54,24 @@ public class DcaConfigSchemaTests
     {
         var json = DcaConfigSchema.ToCanonicalJson(DcaBotConfig.CreateDefault("Bybit", "BTCUSDT"));
 
-        Assert.That(json, Does.StartWith("{\"schemaVersion\":1,\"exchange\":\"Bybit\",\"symbol\":\"BTCUSDT\",\"direction\":\"Long\",\"leverage\":10,\"marginMode\":\"Cross\","));
+        Assert.That(json, Does.StartWith("{\"schemaVersion\":2,\"exchange\":\"Bybit\",\"symbol\":\"BTCUSDT\",\"direction\":\"Long\",\"leverage\":10,\"marginMode\":\"Cross\","));
         Assert.That(json, Does.Contain("\"averaging\":{\"margin\":75,\"count\":5,\"stepPct\":1.5,\"stepMultiplier\":1,\"amountMultiplier\":1,\"maxActive\":5}"));
         Assert.That(json, Does.Contain("\"totalProfitTarget\":null"), "nulls are written explicitly");
-        Assert.That(json, Does.EndWith("\"cycleCooldownSeconds\":0,\"entryGates\":[]}"));
+        Assert.That(json, Does.EndWith("\"cycleCooldownSeconds\":0,\"entryGates\":[]}"), "no dynamics block = static, not written");
         Assert.That(json, Does.Not.Contain("initialMargin"), "derived, never stored");
+    }
+
+    [Test]
+    public void Version1_IsUpgradedToVersion2_AsTheStaticBot()
+    {
+        var v2 = DcaConfigSchema.ToCanonicalJson(TestData.Tv1());
+        var v1 = v2.Replace("\"schemaVersion\":2", "\"schemaVersion\":1");
+
+        var upgraded = DcaConfigSchema.Deserialize(v1);
+
+        Assert.That(upgraded.SchemaVersion, Is.EqualTo(2));
+        Assert.That(upgraded.Dynamics, Is.Null);
+        Assert.That(DcaConfigSchema.ToCanonicalJson(upgraded), Is.EqualTo(v2));
     }
 
     [Test]
@@ -85,7 +99,8 @@ public class DcaConfigSchemaTests
     [Test]
     public void Deserialize_RejectsNewerSchemaVersions()
     {
-        var json = DcaConfigSchema.ToCanonicalJson(TestData.Tv1()).Replace("\"schemaVersion\":1", "\"schemaVersion\":2");
+        var json = DcaConfigSchema.ToCanonicalJson(TestData.Tv1())
+            .Replace($"\"schemaVersion\":{DcaConfigSchema.CurrentVersion}", $"\"schemaVersion\":{DcaConfigSchema.CurrentVersion + 1}");
 
         var ex = Assert.Throws<DcaConfigSchemaException>(() => DcaConfigSchema.Deserialize(json));
         Assert.That(ex!.Kind, Is.EqualTo(DcaConfigSchemaErrorKind.UnsupportedVersion));

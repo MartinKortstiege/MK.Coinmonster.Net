@@ -585,7 +585,7 @@
 			der Kurs bis 104, verkauft der Bot spätestens bei 103,48 (104 minus 0,5 %), oder früher, wenn der Impuls
 			abflacht. Gewinn rund +3,5 % statt +1 %, abzüglich der etwas höheren Gebühr.
 		</div>
-		<h4>Der Boden: genau am TP oder mit Puffer? (noch nicht entschieden)</h4>
+		<h4>Der Boden: TP minus Puffer</h4>
 		<p>
 			Der Boden ist der Absicherungs-Stop während des Ritts. Er liegt an der Börse, damit vom Gewinn auch dann etwas
 			bleibt, wenn der Kurs plötzlich fällt oder die Verbindung ausfällt. Steigt der Kurs, wandert die Ausstiegsschwelle
@@ -598,7 +598,7 @@
 				<tr><td>Mit Puffer (z. B. 0,3 %)</td><td>Stop bei etwa 100,70: Kleine Wackler am TP beenden den Ritt nicht, der Impuls bekommt Raum. Bricht der Kurs wirklich ein, verkauft der Bot bei etwa 100,70, also bis zu 0,3 % unter dem normalen TP.</td></tr>
 			</tbody>
 		</table>
-		<p class="help-small">Vorschlag: einstellbarer Puffer mit Vorgabe 0,3 %, 0 % ergibt „genau am TP“. Entscheidung steht aus.</p>
+		<p class="help-small">Entschieden: Der Puffer ist einstellbar, Vorgabe 0,3 %. Mit 0 % liegt der Boden genau am TP.</p>
 		<p>
 			<b>Worauf achten:</b> Ein Ritt endet per Markt, kostet also Taker-Gebühr und in schnellen Märkten Slippage. Der
 			Mehrgewinn muss das übersteigen. Eine zu enge Abweichung steigt zu früh aus, eine zu weite gibt viel Gewinn zurück.
@@ -645,7 +645,7 @@
 				<tr><td>Impuls erkennen</td><td>Momentum (Anstieg in W Minuten), Indikator-Bedingung wählbar</td></tr>
 				<tr><td>MOs während des Ritts</td><td>stornieren</td></tr>
 				<tr><td>Zeitlimit beim Wiedereinstieg</td><td>weiter warten (normal starten wählbar)</td></tr>
-				<tr><td>Boden</td><td>noch offen (genau am TP oder mit Puffer)</td></tr>
+				<tr><td>Boden</td><td>TP minus Puffer, Vorgabe 0,3 % (0 % = genau am TP)</td></tr>
 			</tbody>
 		</table>
 		<p class="help-small help-footer">Stand dieser Anleitung: 28.10.2026.</p>

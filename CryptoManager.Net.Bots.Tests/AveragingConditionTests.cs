@@ -307,10 +307,10 @@ public class AveragingConditionTests
     [Test]
     public void Config_WithoutCondition_KeepsItsHash_WithConditionRoundTrips()
     {
-        // Computed with the code before I3 (commit 97453ad).
-        Assert.That(DcaConfigSchema.ComputeHash(TestData.Tv1()), Is.EqualTo("e9cd5a305ffe8458dc1a732daede025a2ede7118811c7dc19b149ccd83de116b"));
-        Assert.That(DcaConfigSchema.ComputeHash(DcaBotConfig.CreateDefault("Bybit", "BTCUSDT")),
-            Is.EqualTo("06c5921fb8ea8fa6bcd0e9ed15afb3386e77472bbecb6818b31a447dfcc7f089"));
+        // Schema v2 (DCA-16, 2026-10-28) changed every hash once; within v2 a config without condition hashes like this
+        // (the same check guarded I3 against v1's hashes before).
+        Assert.That(DcaConfigSchema.ComputeHash(TestData.Tv1()), Is.EqualTo(DynamicsTests.Tv1HashV2));
+        Assert.That(DcaConfigSchema.ComputeHash(DcaBotConfig.CreateDefault("Bybit", "BTCUSDT")), Is.EqualTo(DynamicsTests.DefaultHashV2));
         Assert.That(DcaConfigSchema.ToCanonicalJson(TestData.Tv1()), Does.Not.Contain("condition"));
 
         var config = WithCondition(AveragingConditionMode.MarketAfterLevel);

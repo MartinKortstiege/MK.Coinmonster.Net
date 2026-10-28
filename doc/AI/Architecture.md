@@ -626,7 +626,8 @@ candle close while it holds (`MarketAfterLevel`). ARCHITEKTUR §6.3 rule 12 and 
 | Field classes + `DcaBotState.PendingConfig` | `ConfigChangeRequested` applies risk fields at once, ladder fields at the next cycle | switching config variants per market phase |
 | `IPerpMarketDataSource` | `ExchangePerpMarketDataSource` | another data source (e.g. a server-side cache) |
 | `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |
-| `DcaConfigSchema.Upgrades`, store migrations | schema version 1 everywhere | new config fields / tables without breaking stored data |
+| `DcaConfigSchema.Upgrades`, store migrations | config schema 2 (Y1: `dynamics`), upgrade 1 → 2; `bots.db` 5, `backtest.db` 3 | new config fields / tables without breaking stored data |
+| `DcaDynamics.Blocks` (DCA-16) | none yet (Y1 is the frame) | the dynamic bot's building blocks (Y2–Y9) - each switchable, see below |
 
 ### How to add an entry gate (stage 3)
 
@@ -655,6 +656,25 @@ ARCHITEKTUR §9.5) - follow them for a new one:
    `EntryConditionsSection.razor` (panel section "Einstiegsbedingungen"), `IndicatorFeatureField.razor`; ranges and ⓘ
    texts from `IndicatorCatalog`; the editor's `AddEntryCondition`/`SetEntryCondition`/`RemoveEntryCondition`.
 7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0, I3: 1.2.0).
+
+### How to add a dynamics block (DCA-16 ff., prompts Y2–Y9)
+
+"Statisch" is the bot as before; "Dynamisch" = at least one block of `DcaBotConfig.Dynamics` acts
+(`Bots/Dca/DcaDynamics.cs`, ARCHITEKTUR §4.2, §9.7, §9.8). For a new block:
+
+1. A sub-block record on `DynamicsSettings` with its own `bool Enabled` (optional, `WhenWritingNull`), plus its
+   settings. The percent TP/SL of the config stay - static values and fallback.
+2. Register a `DynamicsBlock` in `DcaDynamics.Blocks`: key, German display name, `IsActive` (configured AND enabled),
+   `Remove` (sub-block null). `Effective` then leaves it out when it's off - engine (`DcaBotState.Create`, config
+   change), validator and backtest never see a switched-off block, and `RunHash` (the run key's config hash) equals
+   the static one. The stored config keeps the block; its `ConfigHash` includes it.
+3. If the block must act at once in a running cycle, add a longer `FieldClassMap` prefix (`dynamics.<key>`) BEFORE
+   the `dynamics` entry (which is Ladder).
+4. Validator rules only for active blocks (they get the effective config anyway). Features a block reads must be part
+   of `IndicatorGates.RequiredFeatures`/`ParameterSpace.FeatureUniverse`.
+5. Engine: bump `EngineVersion`; a stop that protects profit (floor, break-even) closes with its own `CloseReason`, never
+   `StopLoss` (else "Nach Stop Loss: Bot stoppen" would stop the bot after a gain - decided 2026-10-28).
+6. Tests: without the block identical events/metrics; switched off = same `RunHash`; `ToStatic` = static behaviour.
 
 ### Gotchas
 

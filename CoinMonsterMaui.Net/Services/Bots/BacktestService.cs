@@ -158,7 +158,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
         {
             var data = await LoadRunDataAsync(config, settings, from, to, progress, ct, features);
             var (symbol, candles, funding, markPrices) = (data.Symbol, data.Candles, data.Funding, data.MarkPrices);
-            var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaConfigSchema.ComputeHash(config),
+            var runKey = BacktestRunKey.Compute(DcaEngine.EngineVersion, DcaDynamics.RunHash(config),
                 BacktestRunner.Fingerprint(candles, funding, settings, markPrices), settings, BacktestRunner.EffectiveRules(symbol.Rules, settings),
                 data.MarketContext?.Identity);
             if (await _store.FindRunByKeyAsync(runKey) is { } stored && await _store.GetRunResultAsync(stored.Id) is { } storedResult)

@@ -10,6 +10,7 @@
 **Zugehörige Dokumente:**
 - `ARCHITEKTUR_DCA-Futures-Bot.md`: Bausteine, Rechenkern (verbindlich), Datenmodell, Phase-3-Vorkehrungen.
 - `CLAUDE_CODE_PROMPTS_DCA-Futures-Bot.md`: ein Umsetzungs-Prompt je Story.
+- `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`: Prompts Y0–Y9 für Abschnitt 7 (DCA-16 bis DCA-24, Stand 2026-10-28).
 - `doc/AI/Architecture.md`: Ist-Stand Server/UI 2026.8.10.1559, plus der Charts/CoinMonsterMaui-Abschnitt vom 2026-09-14.
 - `doc/Architeture/CoinMonsterMaui-Trading-Modes.md`: Standalone- vs. ServerAccount-Modus.
 - `images/bitsgap-*.png`: Referenz-UI (Bitsgap „DCA-Futures Bot erstellen").
@@ -315,6 +316,9 @@ Ziel-Akzeptanzkriterien (vorläufig):
 3. Regime-Policy: je Marktphase eine Konfigurations-Variante oder „keine neuen Zyklen"; der Wechsel greift an Zyklusgrenzen (Engine-Fähigkeit aus DCA-3).
 4. **Voraussetzung:** Eine schriftliche Spezifikation der Volumen-Strategie liegt vor. Im Repo existiert heute nur das Wellenanker-Handbuch (`doc/ebooks/Wellenanker - Trademania.pdf`) und die TradingView-Anbindung.
 
+**Nachtrag 28.10.2026:** Die Spezifikation der Volumen-Strategie liegt vor (ARCHITEKTUR §9.8: TP/SL an VWAP- und
+POC-Levels, Einstand bei RR 1:1). Umgesetzt wird sie als dynamischer Bot in DCA-20 bis DCA-24 (Abschnitt 7).
+
 ### DCA-15 — KI-Analyst
 **Als** Benutzer **möchte ich** eine KI, die Marktphasen einordnet, Optimierungsergebnisse erklärt und Konfigurationen vorschlägt, **damit** meine Bots effizienter werden, ohne dass ich jedes Detail selbst analysieren muss.
 
@@ -323,3 +327,205 @@ Ziel-Akzeptanzkriterien (vorläufig):
 2. Jede KI-Einschätzung wird als Zeitreihe gespeichert (Eingabe-Features, Modell, Prompt-Version, Ergebnis). Backtests können diese Einschätzungen deterministisch nachspielen.
 3. Automatisch wirken nur risikomindernde Empfehlungen (z. B. „keine neuen Zyklen"). Alles andere braucht eine Freigabe in der App oder per Telegram (Muster der Copytrading-Freigabe).
 4. Fällt die KI aus, gilt „keine Änderung" (deterministischer Fallback).
+
+## 7. User Stories — Dynamischer DCA-Bot (Stufe 3, Teil 2)
+
+> Stand: 2026-10-28 · Status: geplant, nichts davon ist umgesetzt. Konzepte: ARCHITEKTUR §9.7 (Impuls-Trailing,
+> Wiedereinstieg) und §9.8 (Levels, Einstand). Prompts: `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md` (Y0–Y9).
+
+**Statisch und dynamisch.** „Statisch“ ist der DCA-Bot, wie er heute umgesetzt ist: TP und SL in festen Prozent,
+neuer Zyklus nach der Wartezeit. „Dynamisch“ heißt, dass einer oder mehrere **Dynamik-Bausteine** eingeschaltet sind:
+
+| Baustein | Story | Konzept |
+|---|---|---|
+| Impuls-Trailing am TP | DCA-17 | §9.7 A/B |
+| Wiedereinstieg nach Rücksetzer | DCA-18 | §9.7 C |
+| TP am Level (VWAP/POC) mit RR-Startprüfung | DCA-21 | §9.8 B/C |
+| SL am Level, Einstand bei RR 1:1 | DCA-22 | §9.8 C/D |
+| Leiter bis zum Level | DCA-23 | §9.8 C |
+| Einstieg nach Level-Retest | DCA-24 | §9.8 E |
+
+Jeder Baustein lässt sich einzeln ein- und ausschalten. Ein Hauptschalter stellt den ganzen Bot auf „Statisch“, ohne die
+Einstellungen der Bausteine zu verlieren. Der Optimierer vergleicht bei den Finalisten jede dynamische Konfiguration mit
+ihrem **statischen Zwilling** (DCA-19). So kann der Benutzer entscheiden, ob er einen Bot statisch oder dynamisch
+laufen lässt.
+
+### DCA-16 — Dynamik-Bausteine schaltbar, Modus „Statisch“/„Dynamisch“
+**Als** Benutzer **möchte ich** jede Optimierung des Bot-Verhaltens einzeln und alle zusammen ein- und ausschalten
+können, **damit** ich denselben Bot statisch oder dynamisch backtesten, vergleichen und später laufen lassen kann.
+
+Akzeptanzkriterien:
+1. Die Bausteine liegen in einem optionalen Block `DcaBotConfig.Dynamics`, mit Hauptschalter `enabled` und je Baustein
+   ein eigener Unterblock mit `enabled`. Fehlt der Block (null), verhält sich der Bot wie heute.
+   **Schema-Version 2** (entschieden 28.10.2026, es gibt nur Testläufe): Alle Hashes und Lauf-Schlüssel ändern sich
+   einmal. v1-Konfigurationen werden beim Lesen auf v2 gehoben. Eine ältere App lehnt v2 ab, statt Bausteine zu
+   ignorieren. Ab v2 bleiben Hash und Lauf-Schlüssel ohne aktive Bausteine stabil (Test).
+2. Die Prozent-Werte von TP und SL bleiben immer in der Konfiguration. Sie gelten statisch, und dynamisch dienen sie als
+   Ersatz, wenn ein Baustein keinen Wert findet.
+3. `DcaDynamics` (Bots, rein):
+   - `Effective(config)` entfernt ausgeschaltete Bausteine (Hauptschalter aus = alle).
+   - `ToStatic(config)` liefert den statischen Zwilling.
+   - `IsDynamic(config)` und `ActiveBlocks(config)` geben Auskunft über die aktiven Bausteine.
+   - Engine, Backtest, Validator und Optimierer rechnen nur mit der effektiven Konfiguration.
+   - Der Lauf-Schlüssel nutzt den Hash der effektiven Konfiguration. Ein ausgeschalteter Baustein ergibt also denselben
+     Lauf wie gar keiner, und der Backtest kommt „aus Speicher“.
+4. Gespeicherte Konfigurationen behalten ausgeschaltete Bausteine mit ihren Werten, Export und Import ebenso.
+5. Panel: Bereich **„Dynamik“** mit dem Hauptschalter (Statisch / Dynamisch) und einer Karte je verfügbarem Baustein
+   (Schalter plus Einstellungen). Ist der Hauptschalter aus, sind die Karten ausgegraut, aber erhalten.
+6. Sichtbarkeit:
+   - Vorschau, Ergebnis, Backtest-Liste, Vergleich und Rangliste zeigen „Statisch“ bzw. „Dynamisch: Impuls-Trailing,
+     Wiedereinstieg …“.
+   - Die Bot-Liste lässt sich danach filtern.
+7. Der Validator prüft nur aktive Bausteine. Die Fehler stehen an der Karte des Bausteins.
+
+### DCA-17 — Impuls-Trailing am Take Profit
+**Als** Benutzer **möchte ich**, dass der Bot bei einem impulsiven Anstieg am TP nicht sofort verkauft, sondern dem
+Kurs folgt und erst realisiert, wenn der Impuls abflacht, **damit** ich in starken Bewegungen mehr Gewinn mitnehme.
+
+Akzeptanzkriterien (Regeln ARCHITEKTUR §9.7 A/B):
+1. Impuls-Erkennung **Momentum** (Vorgabe): Anstieg ≥ X % in W Minuten, Ende mit Hysterese unter Y %. Alternative ist
+   eine Indikator-Bedingung wie in §9.5.
+2. Ablauf:
+   - Ohne Impuls füllt der Limit-TP wie heute.
+   - Mit Impuls in der Annäherungszone wird der Limit-TP aus dem Buch genommen. Endet der Impuls vor dem TP, wird er
+     neu platziert.
+   - Ab dem TP beginnt der Ritt: Der Bot folgt dem besten Kurs, die MOs werden **storniert**, der Boden-Stop liegt an der
+     Börse.
+   - Ausstieg bei Rücklauf um `dev`, abflachendem Impuls, Boden-Stop oder maximaler Ritt-Dauer.
+3. Boden: **TP minus Puffer**, Puffer einstellbar, Vorgabe 0,3 % (0 % = genau am TP; entschieden 28.10.2026).
+4. Backtest-Kennzahlen:
+   - Impuls-Ritte.
+   - Mehrgewinn gegenüber dem regulären TP (nach den Taker-Mehrkosten).
+   - Ausstiege je Auslöser.
+5. Szenariotests ARCHITEKTUR §9.7 E 1–5, 7 und 8. Ohne den Baustein sind Ereignisse und Kennzahlen identisch.
+6. Hilfe: Kapitel 9.2 wird von „Geplant“ zur echten Beschreibung, mit Screenshot der Karte.
+
+### DCA-18 — Wiedereinstieg nach Rücksetzer
+**Als** Benutzer **möchte ich**, dass der Bot nach einer Gewinnmitnahme erst wieder einsteigt, wenn der Kurs
+zurückgesetzt hat und dreht, **damit** er nicht am Hoch kauft.
+
+Akzeptanzkriterien (Regeln ARCHITEKTUR §9.7 C):
+1. Gilt nur nach einem Schluss mit Gewinn: Rücksetzer ≥ P % unter dem Verkaufspreis, dann Drehung ≥ R % über dem Tief.
+   Statt R % ist auch eine Indikator-Bedingung möglich.
+2. Zeitlimit: Vorgabe **weiter warten**, wahlweise „nach der Wartezeit normal starten“.
+3. Einstiegsbedingungen, Pump/Dump-Schutz und Preisbereich gelten zusätzlich.
+4. Journal und Vorschau zeigen den Zustand („wartet auf Rücksetzer 2 %“, „bereit, wartet auf Drehung“).
+5. Kennzahlen: Wiedereinstiege, mittlere Wartezeit, Zeitlimit-Starts, verpasste Bewegung (Kurs stieg ohne
+   Rücksetzer).
+6. Szenariotest §9.7 E 6 (Long und Short), Snapshot im Wartezustand.
+
+### DCA-19 — Optimierer: statisch gegen dynamisch
+**Als** Benutzer **möchte ich** in der Optimierung bei den Finalisten sehen, was die Dynamik gegenüber dem statischen
+Bot bringt, **damit** ich entscheiden kann, ob ich den Bot statisch oder dynamisch laufen lasse.
+
+Akzeptanzkriterien:
+1. Suchraum:
+   - Jeder in der Vorlage aktive Baustein bekommt eine Dimension „an/aus“ plus seine Zahlen (wie die Bedingungs-Slots
+     in I4). Ausgeschaltete Bausteine werden nicht gesucht.
+   - Damit enthält die Suche statische und dynamische Kandidaten.
+2. **Statischer Zwilling je Finalist:**
+   - Jeder dynamische Finalist wird zusätzlich als `ToStatic` gerechnet, auf denselben Teilen wie seine Prüfungen
+     (Walk-Forward-Abschnitte, Prüfabschnitt, versetzte Starts).
+   - Neue Stufe `StaticTwin`, außerhalb des Budgets, ohne Nachbarn.
+   - Dasselbe gilt für „Ihre Einstellung“, wenn die Vorlage dynamisch ist.
+3. Rangliste:
+   - Neue Spalten „Statisch“ (Prüfwert und Netto des Zwillings) und „Dynamik-Vorteil“ (Differenz von Prüfwert und
+     Netto).
+   - Statische Finalisten zeigen „statisch“.
+   - Ein Tooltip nennt die aktiven Bausteine.
+4. Karte „Statisch gegen Dynamisch“ über der Rangliste:
+   - Bester statischer gegen besten dynamischen Kandidaten. Platzierte Finalisten zählen zuerst, sonst der beste Score
+     der Suche.
+   - Dazu Anzahl, Score, Netto, Drawdown, Zyklen und Prüfwert.
+   - Filter der Rangliste: Alle / Statisch / Dynamisch, kombinierbar mit dem MO-Filter.
+5. „Vergleichen“ kann einen Finalisten und seinen Zwilling nebeneinander zeigen, beide als volle Backtests über den
+   ganzen Zeitraum.
+6. Speicherung:
+   - `bots.db` Schema 6: Variante und aktive Bausteine je Kandidat, Zwilling je Finalist.
+   - Der Export nennt Stufe `StaticTwin` und die Spalten `cand.variant` und `cand.dynamics`.
+7. Tests:
+   - Zwilling = `ToStatic`, gleiche Teile.
+   - Die Suche ist ohne aktive Bausteine unverändert, eine Vorlage ohne Dynamik ergibt dieselbe Suche wie heute.
+   - Determinismus mit 1 und 8 Threads.
+
+### DCA-20 — Levels für den Bot: VWAP, POC, Anchored VWAP
+**Als** Benutzer **möchte ich**, dass der Bot dieselben Levels kennt, mit denen ich handle, **damit** TP und SL daran
+ausgerichtet werden können.
+
+Akzeptanzkriterien (ARCHITEKTUR §9.8 A):
+1. VWAP Tag, Woche und Monat gibt es (I1). Neu:
+   - **Volumenprofil** in `CryptoManager.Net.Indicators` (Volumen je Kerze gleichmäßig über Low–High verteilt, Stufen
+     `max(Tick, Spanne/200)`), POC und wahlweise VAH/VAL.
+   - Features `poc(day)` und `poc(week)` (abgeschlossene Vorperiode).
+   - `avwap(ath)` und `avwap(swinglow|swinghigh, p)`.
+2. Kein Blick in die Zukunft:
+   - Der Anchored VWAP vom Swing gilt erst ab der Bestätigungskerze.
+   - Der POC einer Periode gilt erst nach ihrem Ende.
+   - Getestet: Der Wert zur Zeit T ändert sich nicht, wenn Kerzen nach T fehlen.
+3. Der ATH-Anker nutzt 1h-Kerzen aus dem Archiv. Liegt das ATH vor dem Archivbeginn, gilt das höchste Hoch im Archiv
+   mit Hinweis.
+4. Clustering naher Levels zu Zonen (`clusterPct`).
+5. Der Chart zeigt POC-Linien (Tag/Woche) als Indikator. Die Anchored VWAPs des Charts bleiben unverändert, der
+   Unterschied zum Bot ist in der Hilfe erklärt.
+6. POC Vormonat und POC der letzten Schwankung folgen später (nicht in dieser Story).
+
+### DCA-21 — Take Profit am Level mit RR-Startprüfung
+**Als** Benutzer **möchte ich**, dass der TP am nächsten VWAP oder POC liegt statt bei festen Prozent und ein Zyklus
+nur bei ausreichendem Chance-Risiko-Verhältnis startet, **damit** der Bot wie mein Trading arbeitet.
+
+Akzeptanzkriterien (ARCHITEKTUR §9.8 B/C):
+1. TP:
+   - Das nächste Level über `A` im Bereich `minTp`–`maxTp`, mit RR ≥ `rrMin`, knapp davor (`bufferPct`).
+   - Neu bestimmt bei jedem 1m-Schluss und nach jeder MO-Füllung, gedrosselt versetzt, kein Hinterherjagen beim
+     Tages-VWAP-Sprung.
+2. `rrMin` ist einstellbar (Vorgabe 2). Ohne passendes Level startet **kein Zyklus** (Vorgabe, entschieden
+   28.10.2026). Wahlweise gilt Prozent-TP als Ersatz.
+3. Startprüfung mit der Basisorder allein (ungünstigster Fall), als Gate „RR zu klein“ im Journal und in
+   „Start gesperrt durch“.
+4. Welche Level-Familien zählen, wählt der Benutzer (Häkchen).
+5. Mit Impuls-Trailing (DCA-17) ist der Boden am Level-TP das Level.
+6. Vorschau: Kandidaten-Levels als dünne Linien, der gewählte TP beschriftet („TP · Wochen-VWAP · RR 2,3“).
+7. Kennzahlen: TP-Level je Zyklus, RR beim Start, Trefferquote je Level-Familie.
+
+### DCA-22 — Stop Loss am Level und Einstand bei RR 1:1
+**Als** Benutzer **möchte ich**, dass der SL knapp unter einem VWAP oder POC liegt und bei RR 1:1 so nachgezogen wird,
+dass die Position nicht mehr in den Verlust gehen kann, **damit** Verluste begrenzt und Gewinne gesichert sind.
+
+Akzeptanzkriterien (ARCHITEKTUR §9.8 C/D):
+1. SL:
+   - Das nächste Level hinter der Leiter, minus `bufferPct`.
+   - Abstand zu `A_max` ≤ `maxPct`, vor der Liquidation (V05).
+   - Rückt nur in Gewinnrichtung.
+2. Einstand bei RR 1:1 (`triggerRr` einstellbar):
+   - Liegt ein brauchbares Level zwischen Einstieg und Kurs, kommt der SL knapp unter das höchste davon (über dem
+     Einstand, mindestens `minGap` unter dem Kurs).
+   - Sonst gilt Einstand plus Gebühren plus kleiner Puffer.
+   - Die MOs werden storniert, der native Stop wird nachgezogen.
+3. Die Regel gilt **fortlaufend**: Der SL rückt unter jedes weitere brauchbare Level nach, nie zurück. Vorgaben sind
+   `minGap` 0,3 % und Einstands-Puffer 0,1 % (entschieden 28.10.2026).
+4. Das Impuls-Trailing am TP bleibt bestehen.
+5. Kennzahlen: Einstand ausgelöst, Ausstiege auf Einstand, gesicherter Mindestgewinn.
+6. Szenariotests §9.8 G 5–8.
+
+### DCA-23 — Leiter bis zum Level (Option)
+**Als** Benutzer **möchte ich** wählen können, dass die Nachkauf-Orders nur bis zur Unterstützung reichen und der SL
+darunter liegt, **damit** der Bot nicht unter einer Unterstützung nachkauft.
+
+Akzeptanzkriterien:
+1. Option `ladder: Fixed | ToLevel`, Vorgabe „Fixed“ (wie heute).
+2. Bei `ToLevel`:
+   - Abdeckung je Zyklus = Abstand zum SL-Level minus Puffer.
+   - Schritt nach §5.2, Validierung V02/V04 beim Zyklusstart.
+   - Passt die Leiter nicht, startet kein Zyklus (Journal).
+3. Vorschau und Ergebnis zeigen die Leiter des jeweiligen Zyklus.
+
+### DCA-24 — Einstieg nach Level-Retest
+**Als** Benutzer **möchte ich**, dass ein Zyklus nach einem (impulsiven) Durchbruch durch ein Level erst beim Retest
+von oben startet, **damit** der Bot wie ich einsteigt.
+
+Akzeptanzkriterien (ARCHITEKTUR §9.8 E):
+1. Neue Gate-Art `LevelRetest`:
+   - Durchbruch durch das Level innerhalb von N Kerzen, optional impulsiv (Momentum wie DCA-17).
+   - Danach berührt ein Tief das Level mit Toleranz `z`, und die Kerze schließt über dem Level.
+2. Kombinierbar mit den Einstiegsbedingungen (UND) und der RR-Startprüfung (DCA-21). Short gespiegelt.
+3. Panel-Karte in „Einstiegsbedingungen“, Optimierer-Zahlen (N, z, Momentum) wie I4.

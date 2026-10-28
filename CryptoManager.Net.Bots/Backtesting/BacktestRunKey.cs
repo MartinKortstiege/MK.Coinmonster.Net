@@ -13,6 +13,8 @@ namespace CryptoManager.Net.Bots.Backtesting;
 /// </summary>
 public static class BacktestRunKey
 {
+    /// <param name="configHash"><see cref="Dca.DcaDynamics.RunHash"/> - over the configuration as it acts, so switched-off
+    /// dynamics blocks (DCA-16) give the same key as none.</param>
     /// <param name="marketContextIdentity">The <see cref="Market.IMarketContextProvider.Identity"/> of a run with
     /// indicator features (I1) - only then part of the key, so every run without them keeps its key.</param>
     public static string Compute(string engineVersion, string configHash, string dataFingerprint, BacktestSettings settings, SymbolTradingRules rules,

@@ -47,6 +47,11 @@ public sealed record DcaBotConfig
     /// entry is rejected by validation rule V01 instead of being silently ignored.</summary>
     public IReadOnlyList<EntryGateDefinition> EntryGates { get; init; } = [];
 
+    /// <summary>"Dynamik" (DCA-16): the switchable building blocks that change the bot's behaviour. Null = the static bot
+    /// as always - omitted from the canonical JSON then. What acts is <see cref="DcaDynamics.Effective"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DynamicsSettings? Dynamics { get; init; }
+
     /// <summary>"Anfängliche Marge" - derived, never stored: base order margin + total averaging margin.</summary>
     [JsonIgnore]
     public decimal InitialMargin => BaseOrder.Margin + Averaging.Margin;
@@ -259,4 +264,15 @@ public sealed record EntryGateDefinition
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Settings { get; init; }
+}
+
+/// <summary>
+/// "Dynamik" (DCA-16, ARCHITEKTUR §9.7/§9.8): one optional sub-block per building block, each with its own on/off
+/// switch, plus the main switch "Statisch/Dynamisch". Switched-off blocks keep their settings in the stored
+/// configuration but don't act and don't count for a run (<see cref="DcaDynamics.Effective"/>).
+/// </summary>
+public sealed record DynamicsSettings
+{
+    /// <summary>Main switch: false = the static bot, whatever the blocks say.</summary>
+    public bool Enabled { get; init; } = true;
 }
