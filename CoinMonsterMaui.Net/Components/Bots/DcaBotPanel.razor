@@ -157,6 +157,15 @@
 				<TpSlSection Editor="Editor" Changed="OnChangedAsync" />
 			}
 
+			<div class="@SectionClass(Section.Dynamics)" @onclick="@(() => Toggle(Section.Dynamics))">
+				<span>Dynamik · @(DcaDynamics.IsDynamic(Editor.Config) ? "Dynamisch" : "Statisch") <InfoTip Text="@DcaInfoTexts.Dynamics" /></span>
+				<MudIcon Icon="@Chevron(Section.Dynamics)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.Dynamics)
+			{
+				<DynamicsSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
 			<div class="@SectionClass(Section.Risk)" @onclick="@(() => Toggle(Section.Risk))">
 				<span>Risikomanagement</span><MudIcon Icon="@Chevron(Section.Risk)" Size="Size.Small" />
 			</div>

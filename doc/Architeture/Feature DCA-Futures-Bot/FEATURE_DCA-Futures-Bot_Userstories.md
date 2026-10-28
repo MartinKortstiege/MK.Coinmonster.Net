@@ -330,7 +330,7 @@ Ziel-Akzeptanzkriterien (vorläufig):
 
 ## 7. User Stories — Dynamischer DCA-Bot (Stufe 3, Teil 2)
 
-> Stand: 2026-10-28 · Status: geplant, nichts davon ist umgesetzt. Konzepte: ARCHITEKTUR §9.7 (Impuls-Trailing,
+> Stand: 2026-10-28 · Status: DCA-16 und DCA-17 umgesetzt (Y1, Y2), DCA-18 bis DCA-24 geplant. Konzepte: ARCHITEKTUR §9.7 (Impuls-Trailing,
 > Wiedereinstieg) und §9.8 (Levels, Einstand). Prompts: `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md` (Y0–Y9).
 
 **Statisch und dynamisch.** „Statisch“ ist der DCA-Bot, wie er heute umgesetzt ist: TP und SL in festen Prozent,
@@ -353,6 +353,9 @@ laufen lässt.
 ### DCA-16 — Dynamik-Bausteine schaltbar, Modus „Statisch“/„Dynamisch“
 **Als** Benutzer **möchte ich** jede Optimierung des Bot-Verhaltens einzeln und alle zusammen ein- und ausschalten
 können, **damit** ich denselben Bot statisch oder dynamisch backtesten, vergleichen und später laufen lassen kann.
+
+**Status:** umgesetzt 28.10.2026 (Y1 Grundlage, Y2 Panel, Anzeige und Filter). Offen aus AK 6: die Anzeige in der
+Rangliste des Optimierers, sie kommt mit DCA-19 (Y4).
 
 Akzeptanzkriterien:
 1. Die Bausteine liegen in einem optionalen Block `DcaBotConfig.Dynamics`, mit Hauptschalter `enabled` und je Baustein
@@ -381,6 +384,9 @@ Akzeptanzkriterien:
 ### DCA-17 — Impuls-Trailing am Take Profit
 **Als** Benutzer **möchte ich**, dass der Bot bei einem impulsiven Anstieg am TP nicht sofort verkauft, sondern dem
 Kurs folgt und erst realisiert, wenn der Impuls abflacht, **damit** ich in starken Bewegungen mehr Gewinn mitnehme.
+
+**Status:** umgesetzt 28.10.2026 (Y2, Engine 1.3.0, ARCHITEKTUR §9.7 G). Die Hilfe beschreibt den Baustein in
+Abschnitt 3.5 „Dynamik“ statt in Kapitel 9.2 (AK 6). Messungen: ARCHITEKTUR §7.4, Nachtrag Y2.
 
 Akzeptanzkriterien (Regeln ARCHITEKTUR §9.7 A/B):
 1. Impuls-Erkennung **Momentum** (Vorgabe): Anstieg ≥ X % in W Minuten, Ende mit Hysterese unter Y %. Alternative ist

@@ -139,7 +139,7 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 dotnet test ../CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj
 ```
 
-333, 36 and 62 tests pass (2026-10-28, after Y1). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+344, 36 and 62 tests pass (2026-10-28, after Y2). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 

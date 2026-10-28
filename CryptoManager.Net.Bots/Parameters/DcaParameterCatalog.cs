@@ -127,7 +127,35 @@ public static class DcaParameterCatalog
             with { Search = new(2m, 30m, 0.5m) }
     ];
 
-    private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.ToDictionary(d => d.Path, StringComparer.Ordinal);
+    /// <summary>
+    /// The fields of <see cref="DcaBotConfig.Dynamics"/> (DCA-16 ff.): bounds, defaults and ⓘ texts for panel and
+    /// validator. Kept apart from <see cref="All"/>: the block is absent in the default configuration (not null), and
+    /// the optimizer gets its dimensions per block (Y4), not from here.
+    /// </summary>
+    public static IReadOnlyList<ParameterDescriptor> Dynamics { get; } =
+    [
+        Bool("dynamics.enabled", "Dynamik", true, FieldClass.Ladder, optimizable: false,
+            "Hauptschalter: „Statisch“ rechnet ohne alle Bausteine, ihre Einstellungen bleiben erhalten."),
+        Bool("dynamics.impulseTrailing.enabled", "Impuls-Trailing am TP", true, FieldClass.Ladder, optimizable: false,
+            "Läuft beim Erreichen des TP ein Impuls, folgt der Bot dem Kurs und nimmt den Gewinn erst mit, wenn der Impuls abflacht."),
+        Integer("dynamics.impulseTrailing.windowMinutes", "Impuls-Zeitfenster", "min", 1, 240, 15, FieldClass.Ladder, optimizable: false,
+            "Über dieses Zeitfenster wird der Anstieg gemessen (Long; Short: der Fall)."),
+        Number("dynamics.impulseTrailing.risePct", "Impuls ab", "%", 0.1m, 50m, 0.1m, 1.5m, FieldClass.Ladder, optimizable: false,
+            "Ein Impuls beginnt, wenn der Kurs im Zeitfenster um mindestens diesen Wert gestiegen ist."),
+        Number("dynamics.impulseTrailing.fadePct", "Impuls vorbei unter", "%", 0m, 50m, 0.1m, 0.5m, FieldClass.Ladder, optimizable: false,
+            "Der Impuls gilt erst als vorbei, wenn der Anstieg im Zeitfenster unter diesen Wert fällt - kleiner als „Impuls ab“, " +
+            "damit der Bot an der Schwelle nicht hin und her schaltet."),
+        Number("dynamics.impulseTrailing.approachPct", "Annäherungszone", "%", 1m, 100m, 1m, 50m, FieldClass.Ladder, optimizable: false,
+            "Ab welchem Anteil des Wegs vom Bezugspreis zum TP ein Impuls den Limit-TP aus dem Buch nimmt (50 = ab halbem Weg)."),
+        Number("dynamics.impulseTrailing.deviationPct", "Rücklauf", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: false,
+            "Fällt der Kurs während des Ritts um diesen Wert unter den besten Kurs seit dem TP, wird die Position geschlossen."),
+        Number("dynamics.impulseTrailing.floorBufferPct", "Puffer Boden", "%", 0m, 20m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: false,
+            "Der Boden-Stop an der Börse liegt so weit unter dem TP. Er sichert den Gewinn, wenn der Kurs plötzlich einbricht; 0 = genau am TP."),
+        Integer("dynamics.impulseTrailing.maxRideMinutes", "Max. Ritt-Dauer", "min", 1, 10080, 240, FieldClass.Ladder, optimizable: false,
+            "Spätestens nach dieser Zeit wird die Position geschlossen, auch wenn der Impuls noch läuft.", optional: true)
+    ];
+
+    private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.Concat(Dynamics).ToDictionary(d => d.Path, StringComparer.Ordinal);
 
     public static ParameterDescriptor? Find(string path) => ByPath.GetValueOrDefault(path);
 
@@ -139,8 +167,8 @@ public static class DcaParameterCatalog
         => new(path, name, ParameterKind.Decimal, unit, min, max, step, defaultValue, fieldClass, optimizable, info) { IsOptional = optional };
 
     private static ParameterDescriptor Integer(string path, string name, string? unit, int min, int max, int defaultValue,
-        FieldClass fieldClass, bool optimizable, string info)
-        => new(path, name, ParameterKind.Integer, unit, min, max, 1m, (decimal)defaultValue, fieldClass, optimizable, info);
+        FieldClass fieldClass, bool optimizable, string info, bool optional = false)
+        => new(path, name, ParameterKind.Integer, unit, min, max, 1m, (decimal)defaultValue, fieldClass, optimizable, info) { IsOptional = optional };
 
     private static ParameterDescriptor Enum<TEnum>(string path, string name, TEnum defaultValue, FieldClass fieldClass, bool optimizable,
         string info, bool optional = false) where TEnum : struct, System.Enum

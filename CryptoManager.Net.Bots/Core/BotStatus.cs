@@ -40,7 +40,27 @@ public enum CloseReason
     BotStop,
 
     /// <summary>The position was closed outside the bot (manual intervention or an unexplained change).</summary>
-    External
+    External,
+
+    /// <summary>DCA-17: the impulse ride at the take profit ended - a profit exit, also via the floor stop (never a stop
+    /// loss, decided 2026-10-28: "Nach Stop Loss: Bot stoppen" doesn't apply). Which trigger: <see cref="ImpulseExit"/>.</summary>
+    ImpulseTrailing
+}
+
+/// <summary>What ended an impulse ride (DCA-17).</summary>
+public enum ImpulseExit
+{
+    /// <summary>The price fell back by the deviation from its best since the TP.</summary>
+    Pullback,
+
+    /// <summary>The impulse faded at a candle close.</summary>
+    Fade,
+
+    /// <summary>The floor stop at the exchange was hit.</summary>
+    Floor,
+
+    /// <summary>The maximum ride duration passed.</summary>
+    MaxDuration
 }
 
 public enum StopMode

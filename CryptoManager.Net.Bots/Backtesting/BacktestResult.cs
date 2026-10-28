@@ -139,7 +139,24 @@ public sealed record BacktestMetrics
     /// filled later in their cycle; null for configurations without averaging condition.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? MissedAveragingLevels { get; init; }
+
+    /// <summary>"Impuls-Ritte" (DCA-17): cycles whose take profit became an impulse ride, a ride still open at the end
+    /// included; null for configurations without impulse trailing.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ImpulseRides { get; init; }
+
+    /// <summary>"Mehrgewinn" (DCA-17): over the finished rides, their net result minus what the regular TP would have
+    /// made (taker exit and slippage included); null without impulse trailing.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? ImpulseExtraPnl { get; init; }
+
+    /// <summary>The finished rides by what ended them; null without impulse trailing.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImpulseExitCounts? ImpulseExits { get; init; }
 }
+
+/// <summary>Finished impulse rides per exit trigger (DCA-17).</summary>
+public sealed record ImpulseExitCounts(int Pullback, int Fade, int Floor, int MaxDuration);
 
 /// <param name="Gate">The gate's name (e.g. "PumpDump", "rsi(14)@1h &lt; 35").</param>
 /// <param name="Episodes">Times it started blocking while the bot waited for a start.</param>

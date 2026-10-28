@@ -275,4 +275,45 @@ public sealed record DynamicsSettings
 {
     /// <summary>Main switch: false = the static bot, whatever the blocks say.</summary>
     public bool Enabled { get; init; } = true;
+
+    /// <summary>"Impuls-Trailing am TP" (DCA-17); null = not configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImpulseTrailingSettings? ImpulseTrailing { get; init; }
+}
+
+/// <summary>
+/// "Impuls-Trailing am TP" (DCA-17, ARCHITEKTUR §9.7 A/B): runs the price up impulsively towards the take profit, the
+/// limit TP is taken off the book; from the TP on the bot follows the price and takes the profit only when it falls back
+/// by <see cref="DeviationPct"/>, the impulse fades, the floor stop is hit or <see cref="MaxRideMinutes"/> pass. Without
+/// an impulse the TP works as always. Needs the regular take profit (V01).
+/// </summary>
+public sealed record ImpulseTrailingSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>Momentum rule (decided 2026-10-28 as the default): the move in the trade's direction over this window.</summary>
+    public int WindowMinutes { get; init; } = 15;
+
+    /// <summary>An impulse starts at a move of at least this much in <see cref="WindowMinutes"/> (Long: up).</summary>
+    public decimal RisePct { get; init; } = 1.5m;
+
+    /// <summary>It is over once the move falls below this (hysteresis, smaller than <see cref="RisePct"/>).</summary>
+    public decimal FadePct { get; init; } = 0.5m;
+
+    /// <summary>Instead of the momentum rule: an indicator condition (§9.5) - an impulse while it holds. Null = momentum.</summary>
+    public EntryGateDefinition? Condition { get; init; }
+
+    /// <summary>"Annäherungszone": the share of the way from the TP's reference price to the TP from which an impulse takes
+    /// the limit TP off the book (50 = halfway).</summary>
+    public decimal ApproachPct { get; init; } = 50m;
+
+    /// <summary>Pullback from the best price since the TP that ends the ride.</summary>
+    public decimal DeviationPct { get; init; } = 0.5m;
+
+    /// <summary>The floor stop during the ride lies this far below the TP (Long); 0 = exactly at the TP (decided 2026-10-28:
+    /// default 0.3 %).</summary>
+    public decimal FloorBufferPct { get; init; } = 0.3m;
+
+    /// <summary>The ride ends after this long at the latest; null = no limit.</summary>
+    public int? MaxRideMinutes { get; init; }
 }

@@ -238,6 +238,7 @@ internal sealed class DcaEngineStep
         State = State with { LastPrice = e.Candle.Close, RecentCloses = closes, LastMarketContext = e.MarketContext };
         EvaluateGates();
         ApplyAveragingCondition(e.Candle);
+        ApplyImpulse(e.Candle.Close);
 
         if (Cycle is { Phase: CyclePhase.BaseOrderPending, BaseRetryPending: true } && State.Status is BotStatus.Running or BotStatus.Paused)
         {
@@ -269,6 +270,11 @@ internal sealed class DcaEngineStep
         if (Cycle is { Phase: CyclePhase.InPosition })
         {
             UpdateTrailingTakeProfit(price);
+        }
+
+        if (Cycle is { Phase: CyclePhase.InPosition })
+        {
+            UpdateImpulseRide(price);
         }
 
         if (CheckTargets())
@@ -484,7 +490,10 @@ internal sealed class DcaEngineStep
             ExternalChangeReason.Manual or ExternalChangeReason.Unknown => JournalLevel.Warning,
             _ => JournalLevel.Info
         };
-        Journal(level, BotJournalEventType.PositionChangedExternally, PositionChangeMessage(e.Reason),
+        // DCA-17: during an impulse ride the stop at the exchange is the floor - a profit exit, not a stop loss.
+        var floorHit = e.Reason == ExternalChangeReason.StopLoss && cycle.TakeProfitPhase == TakeProfitPhase.Riding;
+        Journal(level, floorHit ? BotJournalEventType.ImpulseRideEnded : BotJournalEventType.PositionChangedExternally,
+            floorHit ? $"Impuls-Ritt beendet ({ExitText(ImpulseExit.Floor)}) bei {F(exitPrice)}." : PositionChangeMessage(e.Reason),
             ("quantity", e.Quantity), ("exitPrice", exitPrice), ("reason", e.Reason), ("realized", realized));
 
         if (e.Quantity > 0)
@@ -493,8 +502,14 @@ internal sealed class DcaEngineStep
             return;
         }
 
+        if (floorHit)
+        {
+            UpdateCycle(c => c with { RideExit = c.RideExit ?? ImpulseExit.Floor });
+        }
+
         var reason = e.Reason switch
         {
+            ExternalChangeReason.StopLoss when floorHit => CloseReason.ImpulseTrailing,
             ExternalChangeReason.StopLoss => Config.StopLoss.Mode == StopLossMode.Trailing ? CloseReason.TrailingStopLoss : CloseReason.StopLoss,
             ExternalChangeReason.TakeProfit => CloseReason.TakeProfit,
             ExternalChangeReason.Liquidation => CloseReason.Liquidation,
@@ -633,13 +648,15 @@ internal sealed class DcaEngineStep
 
     private int RequiredHistoryMinutes()
     {
+        // DCA-17: the momentum rule compares with the close one window back.
+        var impulse = Config.Dynamics?.ImpulseTrailing is { Condition: null } momentum ? momentum.WindowMinutes + 1 : 0;
         try
         {
-            return GateFactory.RequiredHistoryMinutes(GateFactory.Create(Config));
+            return Math.Max(impulse, GateFactory.RequiredHistoryMinutes(GateFactory.Create(Config)));
         }
         catch (NotSupportedException)
         {
-            return 0;
+            return impulse;
         }
     }
 
@@ -1141,8 +1158,10 @@ internal sealed class DcaEngineStep
         var reference = DcaPriceRules.TakeProfitReference(tp, cycle.AveragePrice, cycle.AnchorPrice ?? cycle.AveragePrice);
         var price = DcaPriceRules.TakeProfitPrice(Direction, reference, DcaPriceRules.TakeProfitPct(tp), Rules.TickSize);
         var quantity = cycle.PositionQuantity;
-        var useLimitOrder = tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Limit;
-        var usePositionStop = tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Market;
+        // DCA-17: while an impulse is watched or ridden the TP is only virtual - a limit would fill at the first touch.
+        var resting = cycle.TakeProfitPhase == TakeProfitPhase.Resting;
+        var useLimitOrder = resting && tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Limit;
+        var usePositionStop = resting && tp.Mode == TakeProfitMode.Regular && tp.OrderType == DcaOrderType.Market;
 
         var working = cycle.Orders.Where(o => o.Ref.Role == OrderRole.TakeProfit && o.IsWorking).ToList();
         if (useLimitOrder)
@@ -1221,6 +1240,230 @@ internal sealed class DcaEngineStep
         }
     }
 
+    // ===================================================================================== DCA-17: impulse trailing
+
+    /// <summary>
+    /// At every candle close of a cycle in position (ARCHITEKTUR §9.7 A/B): the impulse with hysteresis, then the TP
+    /// phase - an impulse in the approach zone takes the TP off the book, one that ends before the TP puts it back; a ride
+    /// ends when the impulse fades or its maximum duration passed.
+    /// </summary>
+    private void ApplyImpulse(decimal close)
+    {
+        if (Config.Dynamics?.ImpulseTrailing is not { } impulse || Cycle is not { Phase: CyclePhase.InPosition } cycle
+                                                                || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped)
+        {
+            return;
+        }
+
+        var active = ImpulseHolds(impulse, cycle.ImpulseActive);
+        if (active != cycle.ImpulseActive)
+        {
+            UpdateCycle(c => c with { ImpulseActive = active });
+        }
+
+        switch (Cycle!.TakeProfitPhase)
+        {
+            case TakeProfitPhase.Resting when active && InApproachZone(impulse, close):
+                StartWatching(impulse);
+                break;
+            case TakeProfitPhase.Watching when !active:
+                StopWatching();
+                break;
+            case TakeProfitPhase.Watching when Cycle.TakeProfitPrice is { } tp && Dir * (close - tp) >= 0:
+                StartRide(close);
+                break;
+            case TakeProfitPhase.Riding when !active:
+                EndRide(ImpulseExit.Fade, close);
+                break;
+            case TakeProfitPhase.Riding when RideExpired(impulse):
+                EndRide(ImpulseExit.MaxDuration, close);
+                break;
+        }
+    }
+
+    /// <summary>On every price: the TP reached while watched starts the ride; in the ride the best price is followed and a
+    /// pullback by the deviation (or the maximum duration) ends it. The floor is the exchange's stop.</summary>
+    private void UpdateImpulseRide(decimal price)
+    {
+        if (Config.Dynamics?.ImpulseTrailing is not { } impulse || Cycle is not { } cycle)
+        {
+            return;
+        }
+
+        if (cycle.TakeProfitPhase == TakeProfitPhase.Watching && cycle.TakeProfitPrice is { } tp && Dir * (price - tp) >= 0)
+        {
+            StartRide(price);
+            return;
+        }
+
+        if (cycle.TakeProfitPhase != TakeProfitPhase.Riding)
+        {
+            return;
+        }
+
+        var extreme = Dir > 0 ? Math.Max(cycle.TrailingTakeProfitExtreme ?? price, price) : Math.Min(cycle.TrailingTakeProfitExtreme ?? price, price);
+        if (extreme != cycle.TrailingTakeProfitExtreme)
+        {
+            UpdateCycle(c => c with { TrailingTakeProfitExtreme = extreme });
+        }
+
+        var trigger = extreme * (1 - Dir * impulse.DeviationPct / 100);
+        if (Dir * (price - trigger) <= 0)
+        {
+            EndRide(ImpulseExit.Pullback, price);
+        }
+        else if (RideExpired(impulse))
+        {
+            EndRide(ImpulseExit.MaxDuration, price);
+        }
+    }
+
+    /// <summary>An impulse as of the last candle close: the indicator condition holds, or the momentum reached the rise
+    /// (and, once running, stays above the fade threshold).</summary>
+    private bool ImpulseHolds(ImpulseTrailingSettings impulse, bool wasActive)
+    {
+        if (impulse.Condition is { } condition)
+        {
+            if (IndicatorGates.TryParse(condition, out var errors) is not { } spec)
+            {
+                SetError($"Impuls-Bedingung ungültig: {string.Join(" ", errors)}");
+                return false;
+            }
+
+            return spec.CreateGate().Evaluate(new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext)).Status == GateStatus.Open;
+        }
+
+        return MomentumPct(impulse.WindowMinutes) is { } move && move >= (wasActive ? impulse.FadePct : impulse.RisePct);
+    }
+
+    /// <summary>The last close against the close one window earlier, in the trade's direction (Long: rise), in %; null
+    /// without enough history - like the pump/dump protection.</summary>
+    private decimal? MomentumPct(int windowMinutes)
+    {
+        var closes = State.RecentCloses;
+        if (closes.Count < 2)
+        {
+            return null;
+        }
+
+        var latest = closes[^1];
+        var referenceTime = latest.CloseTime.AddMinutes(-windowMinutes);
+        for (var i = closes.Count - 2; i >= 0; i--)
+        {
+            if (closes[i].CloseTime <= referenceTime)
+            {
+                return closes[i].Close > 0 ? Dir * (latest.Close / closes[i].Close - 1) * 100 : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Not yet at the TP, but at least the approach share of the way from the TP's reference price to it.</summary>
+    private bool InApproachZone(ImpulseTrailingSettings impulse, decimal price)
+    {
+        var cycle = Cycle!;
+        if (cycle.TakeProfitPrice is not { } tp)
+        {
+            return false;
+        }
+
+        var reference = DcaPriceRules.TakeProfitReference(Config.TakeProfit, cycle.AveragePrice, cycle.AnchorPrice ?? cycle.AveragePrice);
+        var distance = Dir * (tp - reference);
+        var covered = Dir * (price - reference);
+        return distance > 0 && covered < distance && covered >= distance * (1 - impulse.ApproachPct / 100);
+    }
+
+    private void StartWatching(ImpulseTrailingSettings impulse)
+    {
+        UpdateCycle(c => c with { TakeProfitPhase = TakeProfitPhase.Watching });
+        RefreshTakeProfit();
+        var tp = Cycle!.TakeProfitPrice ?? 0m;
+        Journal(JournalLevel.Info, BotJournalEventType.ImpulseWatching,
+            $"Impuls erkannt ({ImpulseText(impulse)}) – Take Profit {F(tp)} aus dem Buch, der Bot wartet auf den TP.", ("takeProfit", tp));
+    }
+
+    private void StopWatching()
+    {
+        UpdateCycle(c => c with { TakeProfitPhase = TakeProfitPhase.Resting });
+        RefreshTakeProfit(force: true);
+        Journal(JournalLevel.Info, BotJournalEventType.ImpulseWatching, "Impuls vorbei vor dem Take Profit – Take Profit wieder im Buch.",
+            ("takeProfit", Cycle!.TakeProfitPrice));
+    }
+
+    /// <summary>The TP reached in the impulse: averaging ends (decided 2026-10-28 - over the TP nothing is averaged), the
+    /// floor stop goes to the exchange (a higher trailing stop loss stays), the bot follows the price from here.</summary>
+    private void StartRide(decimal price)
+    {
+        var cycle = Cycle!;
+        var impulse = Config.Dynamics!.ImpulseTrailing!;
+        var tp = cycle.TakeProfitPrice!.Value;
+
+        var dropped = cycle.Ladder.Where(l => l.Status is LadderLevelStatus.Pending or LadderLevelStatus.Placed).Select(l => l.Index).ToList();
+        foreach (var index in dropped)
+        {
+            foreach (var order in Cycle!.Orders.Where(o => o.Ref.Role == OrderRole.Averaging && o.Ref.Index == index && o.IsWorking).ToList())
+            {
+                RequestCancel(order.Ref);
+            }
+
+            SetLevelStatus(index, LadderLevelStatus.Skipped);
+        }
+
+        var floor = DcaPriceRules.StopLossPrice(Direction, tp, impulse.FloorBufferPct, Rules.TickSize);
+        if (Cycle!.StopLossPrice is { } current && Dir * (current - floor) > 0)
+        {
+            floor = current;
+        }
+
+        var ride = new ImpulseRide(_now, tp, floor, Cycle.PositionQuantity, Cycle.AveragePrice, Cycle.RealizedGross, Cycle.Fees);
+        UpdateCycle(c => c with { TakeProfitPhase = TakeProfitPhase.Riding, Ride = ride, TrailingTakeProfitExtreme = price });
+        if (Cycle!.StopLossPrice != floor)
+        {
+            Emit(new SetPositionStop(PositionStopKind.StopLoss, floor));
+            UpdateCycle(c => c with { StopLossPrice = floor });
+        }
+
+        Journal(JournalLevel.Info, BotJournalEventType.ImpulseRideStarted,
+            $"Take Profit {F(tp)} im Impuls erreicht – der Bot folgt dem Kurs, Boden-Stop bei {F(floor)}."
+            + (dropped.Count > 0 ? $" MO {string.Join(", ", dropped)} entfallen." : string.Empty),
+            ("takeProfit", tp), ("floor", floor), ("price", price), ("levels", string.Join(",", dropped)));
+    }
+
+    private void EndRide(ImpulseExit exit, decimal price)
+    {
+        UpdateCycle(c => c with { RideExit = exit });
+        Journal(JournalLevel.Info, BotJournalEventType.ImpulseRideEnded, $"Impuls-Ritt beendet ({ExitText(exit)}) bei {F(price)}.",
+            ("exit", exit), ("price", price), ("best", Cycle!.TrailingTakeProfitExtreme));
+        IssueClose(CloseReason.ImpulseTrailing, null);
+    }
+
+    private bool RideExpired(ImpulseTrailingSettings impulse)
+        => impulse.MaxRideMinutes is { } max && Cycle?.Ride is { } ride && _now >= ride.StartedAt.AddMinutes(max);
+
+    /// <summary>What the regular TP would have made for the ride's quantity: closed at the TP price with the TP's fee
+    /// (maker for a limit TP), funding as it was.</summary>
+    private decimal RegularTakeProfitNet(DcaCycleState cycle, ImpulseRide ride)
+    {
+        var feeRate = Config.TakeProfit.OrderType == DcaOrderType.Limit ? Rules.MakerFeeRate : Rules.TakerFeeRate;
+        return ride.RealizedGrossBefore + Dir * ride.Quantity * (ride.TakeProfitPrice - ride.AveragePrice)
+               - ride.FeesBefore - ride.Quantity * ride.TakeProfitPrice * feeRate + cycle.Funding;
+    }
+
+    /// <summary>The impulse rule as a stable text (settings, not live values).</summary>
+    private string ImpulseText(ImpulseTrailingSettings impulse)
+        => impulse.Condition is { } condition && IndicatorGates.TryParse(condition, out _) is { } spec
+            ? spec.Text
+            : $"{(Dir > 0 ? "Anstieg" : "Fall")} ≥ {F(impulse.RisePct)} % in {impulse.WindowMinutes} min";
+
+    private static string ExitText(ImpulseExit exit) => exit switch
+    {
+        ImpulseExit.Pullback => "Rücklauf vom besten Kurs",
+        ImpulseExit.Fade => "Impuls abgeflacht",
+        ImpulseExit.Floor => "Boden-Stop",
+        _ => "maximale Ritt-Dauer"
+    };
+
     // ===================================================================================== stop loss
 
     private decimal RegularStopLossPrice()
@@ -1258,6 +1501,12 @@ internal sealed class DcaEngineStep
 
     private void RefreshStopLossForConfigChange()
     {
+        // DCA-17: during a ride the stop is the floor above the average - a changed stop loss must not pull it back.
+        if (Cycle!.TakeProfitPhase == TakeProfitPhase.Riding)
+        {
+            return;
+        }
+
         var sl = Config.StopLoss;
         if (!sl.Enabled)
         {
@@ -1413,7 +1662,8 @@ internal sealed class DcaEngineStep
             RequestCancel(order.Ref);
         }
 
-        var stopLossConsumed = reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss or CloseReason.Liquidation;
+        var stopLossConsumed = reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss or CloseReason.Liquidation
+                               || (reason == CloseReason.ImpulseTrailing && cycle.RideExit == ImpulseExit.Floor);
         var takeProfitStopConsumed = reason is CloseReason.TakeProfit or CloseReason.Liquidation;
         if (cycle.StopLossPrice != null && !stopLossConsumed)
         {
@@ -1480,7 +1730,9 @@ internal sealed class DcaEngineStep
                 positionLeftOpen)
             {
                 AveragingHeldBack = cycle.Ladder.Count(l => l.HeldBack),
-                AveragingMissed = cycle.Ladder.Count(l => l.ReachedWhileHeldBack && l.Status != LadderLevelStatus.Filled)
+                AveragingMissed = cycle.Ladder.Count(l => l.ReachedWhileHeldBack && l.Status != LadderLevelStatus.Filled),
+                ImpulseExit = cycle.Ride != null ? cycle.RideExit : null,
+                ImpulseExtraPnl = cycle is { Ride: { } ride, RideExit: not null } ? net - RegularTakeProfitNet(cycle, ride) : null
             };
             Emit(new CycleClosed(summary));
             Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,

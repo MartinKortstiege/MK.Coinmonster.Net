@@ -84,7 +84,16 @@ public enum BotJournalEventType
     AveragingOrderHeldBack,
 
     /// <summary>I3: the averaging condition holds again - orders placed again / bought at market.</summary>
-    AveragingOrderReleased
+    AveragingOrderReleased,
+
+    /// <summary>DCA-17: an impulse near the TP took the limit TP off the book, or it ended before the TP (back on the book).</summary>
+    ImpulseWatching,
+
+    /// <summary>DCA-17: the price reached the TP during an impulse - the ride with the floor stop began.</summary>
+    ImpulseRideStarted,
+
+    /// <summary>DCA-17: the ride ended (pullback, fade, floor, max. duration) - the position is closed.</summary>
+    ImpulseRideEnded
 }
 
 /// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data
@@ -146,4 +155,13 @@ public sealed record CycleSummary(
     /// <summary>I3: levels the price reached while held back and that were not filled by the cycle's end.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int AveragingMissed { get; init; }
+
+    /// <summary>DCA-17: what ended the cycle's impulse ride; null without one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImpulseExit? ImpulseExit { get; init; }
+
+    /// <summary>DCA-17: net result of the ride minus what the regular TP would have made (same quantity at the TP price
+    /// with its fee) - the "Mehrgewinn", negative when the ride gave back more than it won; null without a ride.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? ImpulseExtraPnl { get; init; }
 }

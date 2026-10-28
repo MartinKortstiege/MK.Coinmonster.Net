@@ -98,6 +98,20 @@ namespace CoinMonsterMaui.Net.Components.Bots
                                                       "schließt eine Kerze auf oder hinter einem Level und ist die Bedingung erfüllt, wird es zum Markt " +
                                                       "gekauft (Taker-Gebühr, Schlusskurs statt Level-Preis).";
 
+        public const string Dynamics = "Statisch ist der Bot wie bisher: TP und SL in festen Prozent. Dynamisch heißt: einer oder mehrere " +
+                                       "Bausteine sind eingeschaltet. Jeder lässt sich einzeln ein- und ausschalten; „Statisch“ schaltet " +
+                                       "alle ab, ihre Einstellungen bleiben erhalten. Änderungen gelten ab dem nächsten Zyklus.";
+
+        public const string ImpulseTrailing = "Steigt der Kurs impulsiv zum TP, nimmt der Bot den Limit-TP aus dem Buch (er würde sonst beim " +
+                                              "ersten Berühren füllen). Ab dem TP folgt er dem Kurs und schließt erst, wenn der Kurs um den " +
+                                              "Rücklauf vom besten Kurs zurückfällt, der Impuls abflacht oder der Boden-Stop greift - per " +
+                                              "Markt (Taker-Gebühr). Die übrigen MOs entfallen dann. Ohne Impuls füllt der TP wie immer. " +
+                                              "Braucht den regulären TP.";
+
+        public const string ImpulseDetection = "Momentum: Impuls, solange der Kurs im Zeitfenster um mindestens „Impuls ab“ gestiegen ist (Short: " +
+                                               "gefallen); vorbei erst unter „Impuls vorbei unter“. Indikator-Bedingung: Impuls, solange die " +
+                                               "Bedingung bei Kerzenschluss erfüllt ist (z. B. RSI über 70).";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

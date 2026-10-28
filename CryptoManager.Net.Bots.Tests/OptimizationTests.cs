@@ -16,7 +16,11 @@ public class ParameterSpaceTests
         yield return ("Standard 10x Cross", DcaBotConfig.CreateDefault("Bybit", "BTCUSDT"));
         yield return ("TV-1 10x Isolated", TestData.Tv1());
         yield return ("Short 20x Isolated", TestData.Tv1() with { Direction = TradeDirection.Short, Leverage = 20m });
+        yield return ("TV-1 mit Impuls-Trailing", WithImpulse(TestData.Tv1()));
     }
+
+    private static DcaBotConfig WithImpulse(DcaBotConfig config, decimal floorBufferPct = 0.3m)
+        => config with { Dynamics = new DynamicsSettings { ImpulseTrailing = new ImpulseTrailingSettings { FloorBufferPct = floorBufferPct } } };
 
     /// <summary>A latin hypercube sample and plain random points - both reach the corners of the space.</summary>
     private static IEnumerable<ParameterVector> Vectors(ParameterSpace space, int count)
@@ -133,6 +137,23 @@ public class ParameterSpaceTests
         Assert.That(space.Validate(steep).Issues.Select(i => i.Code), Does.Not.Contain("V08"));
         Assert.That(space.ToConfig(space.Default.With(space.IndexOf("averaging.count"), 2).With(space.IndexOf("averaging.amountMultiplier"), 28)).Averaging.AmountMultiplier,
             Is.EqualTo(2.4m), "two orders: the multiplier counts");
+    }
+
+    [Test]
+    public void ImpulseTrailing_KeepsTheTakeProfitRegular_AboveTheFloorBuffer()
+    {
+        var space = ParameterSpace.Create(WithImpulse(TestData.Tv1(), floorBufferPct: 0.5m), Price, TestData.BtcRules());
+        var mode = space.IndexOf("takeProfit.mode");
+        var pct = space.IndexOf("takeProfit.pct");
+
+        // Trailing would be V01 next to the block - the vector is the regular one with the same percentage.
+        Assert.That(space.ConfigHash(space.Default.With(mode, 1)), Is.EqualTo(space.ConfigHash(space.Default.With(mode, 0))));
+        // The grid starts at 0.3 % - at or below the 0.5 % buffer it becomes the next step above.
+        Assert.That(space.ToConfig(space.Default.With(pct, 0)).TakeProfit.Pct, Is.EqualTo(0.55m));
+        Assert.That(space.ToConfig(space.Default.With(pct, 4)).TakeProfit.Pct, Is.EqualTo(0.55m));
+        Assert.That(space.ToConfig(space.Default.With(pct, 5)).TakeProfit.Pct, Is.EqualTo(0.55m));
+        Assert.That(space.ToConfig(space.Default.With(pct, 6)).TakeProfit.Pct, Is.EqualTo(0.6m));
+        Assert.That(space.ToConfig(space.Default.With(pct, 0)).Dynamics, Is.EqualTo(space.Template.Dynamics), "the block itself stays as set");
     }
 }
 

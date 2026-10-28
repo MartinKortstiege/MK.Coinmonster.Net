@@ -254,7 +254,40 @@ public sealed record DcaCycleState
     /// withdrawn until it holds again (journaled on each change).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AveragingWithheld { get; init; }
+
+    /// <summary>DCA-17: where the take profit stands with impulse trailing (never anything but Resting without it).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TakeProfitPhase TakeProfitPhase { get; init; }
+
+    /// <summary>DCA-17: an impulse runs, as of the last candle close (with hysteresis: it ends below the fade threshold).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ImpulseActive { get; init; }
+
+    /// <summary>DCA-17: the running ride; null before one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImpulseRide? Ride { get; init; }
+
+    /// <summary>DCA-17: what ended the ride - set with the close.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImpulseExit? RideExit { get; init; }
 }
+
+/// <summary>The take profit with impulse trailing (DCA-17, ARCHITEKTUR §9.7 B).</summary>
+public enum TakeProfitPhase
+{
+    /// <summary>As always: limit TP on the book (or the market TP as position stop).</summary>
+    Resting,
+
+    /// <summary>An impulse in the approach zone: the TP is off the book, only virtual.</summary>
+    Watching,
+
+    /// <summary>The TP was reached during the impulse: the bot follows the price, the floor stop protects.</summary>
+    Riding
+}
+
+/// <summary>The start of an impulse ride - the floor, and what the regular TP would have made ("Mehrgewinn").</summary>
+public sealed record ImpulseRide(DateTime StartedAt, decimal TakeProfitPrice, decimal FloorPrice, decimal Quantity, decimal AveragePrice,
+    decimal RealizedGrossBefore, decimal FeesBefore);
 
 /// <summary>Snapshot (de)serialization of <see cref="DcaBotState"/> - same canonical conventions as the config schema
 /// (camelCase, enums as strings, normalized decimals), so equal states serialize to equal JSON.</summary>

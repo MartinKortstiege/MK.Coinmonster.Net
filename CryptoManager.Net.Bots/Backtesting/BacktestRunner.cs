@@ -28,10 +28,25 @@ public static class BacktestRunner
         var simulation = new BacktestSimulation<DcaBotState>(new DcaEngine(), DcaBotState.Create("backtest", config, effectiveRules), config.InitialMargin,
             effectiveRules, settings, options ?? BacktestRunOptions.Full);
         var result = simulation.Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
+        var metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation);
         return result with
         {
             Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
-            Metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation)
+            Metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation)
+        };
+    }
+
+    /// <summary>DCA-17: rides (one still open at the end included), their extra profit and exits.</summary>
+    private static BacktestMetrics WithImpulseTrailing(BacktestMetrics metrics, BacktestSimulation<DcaBotState> simulation)
+    {
+        var cycles = simulation.Cycles;
+        var open = simulation.FinalState.Cycle is { Ride: not null } ? 1 : 0;
+        return metrics with
+        {
+            ImpulseRides = cycles.ImpulseRides + open,
+            ImpulseExtraPnl = cycles.ImpulseExtraPnl,
+            ImpulseExits = new ImpulseExitCounts(cycles.ImpulseExitsOf(ImpulseExit.Pullback), cycles.ImpulseExitsOf(ImpulseExit.Fade),
+                cycles.ImpulseExitsOf(ImpulseExit.Floor), cycles.ImpulseExitsOf(ImpulseExit.MaxDuration))
         };
     }
 
@@ -99,11 +114,25 @@ internal sealed class CycleStatistics
 
     public int AveragingMissed { get; private set; }
 
+    public int ImpulseRides { get; private set; }
+
+    public decimal ImpulseExtraPnl { get; private set; }
+
+    private readonly Dictionary<ImpulseExit, int> _impulseExits = [];
+
+    public int ImpulseExitsOf(ImpulseExit exit) => _impulseExits.GetValueOrDefault(exit);
+
     public void Add(CycleSummary cycle)
     {
         Count++;
         AveragingHeldBack += cycle.AveragingHeldBack;
         AveragingMissed += cycle.AveragingMissed;
+        if (cycle.ImpulseExit is { } exit)
+        {
+            ImpulseRides++;
+            ImpulseExtraPnl += cycle.ImpulseExtraPnl ?? 0;
+            _impulseExits[exit] = _impulseExits.GetValueOrDefault(exit) + 1;
+        }
         if (cycle.NetPnl > 0)
         {
             Won++;

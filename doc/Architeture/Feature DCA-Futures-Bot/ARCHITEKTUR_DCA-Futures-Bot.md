@@ -798,6 +798,29 @@ Folgerung:
 | Konfiguration laden (gefunden bei Y1) | Seit P7 wechselte „Konfiguration ins Panel laden“ bei einer anderen Paarung weder Chart noch Markt. `LoadIntoPanelAsync` übernahm erst die Konfiguration in den Editor, `ShowSymbolOfAsync` verglich danach mit dem Editor und fand dieselbe Paarung. Folge: BTCUSDT-Konfiguration mit Preis und Regeln von NEAR. Jetzt wird zuerst die Paarung gewechselt, dann geladen. Live geprüft: Chart, Panel und Datenquelle zeigen BTCUSDT. |
 | Bitget-Tageskerzen (Chart) | Gemeldet: „Tageskerzen werden nicht geladen“. Bitgets 6h-, 12h- und 1D-Kerzen (die einzigen, die SharedApis abfragt) beginnen um Mitternacht UTC+8, also 16:00 UTC. `CandleSeries.Create` lehnte sie als „nicht ausgerichtet“ ab, der Chart blieb leer, und die Preisskala behielt den Bereich des vorigen Symbols („bleibt bei 80000“). `ExchangePerpMarketDataSource` fragt Bitget dafür nativ mit `SixHourUtc`/`TwelfHourUtc`/`OneDayUtc` ab, auch `history-candles`. Geprüft: NEARUSDT 1001 Tageskerzen, 12h und 6h je 241, alle ausgerichtet, ohne Lücke. `backtest.db` Schema 3 löscht nicht ausgerichtete Kerzen samt Coverage ihrer Reihe, sie werden neu geladen. |
 
+**Nachtrag Y2 (2026-10-28): Bereich Dynamik, Impuls-Trailing am TP**
+
+| Thema | Umsetzung |
+|---|---|
+| Panel | Akkordeon-Abschnitt „Dynamik · Statisch \| Dynamisch“ nach „Position-TP & -SL“ (`DynamicsSection.razor`). Hauptschalter Statisch/Dynamisch (`dynamics.enabled`, die Einstellungen der Bausteine bleiben), Zeile „Wirksam: …“ (`DcaDynamics.Describe`). Karte „Impuls-Trailing am TP“ mit Schalter, Momentum/Indikator-Bedingung, Feldern aus `DcaParameterCatalog.Dynamics`, Schalter „Max. Ritt-Dauer“ und der Zeile „Boden-Stop nach dem Basis-Fill“. Bei Hauptschalter aus ist die Karte ausgegraut. |
+| Vorschau, Ergebnis | TP-Linie „· Impuls-Trailing möglich“. Ergebnis: Marke „Dynamisch: …“, Abschnitt „Impuls-Trailing am TP“ (Ritte, Mehrgewinn, Ausstiege je Auslöser), Grund „Impuls-Ritt · Rücklauf/abgeflacht/Boden/max. Dauer“ in der Zyklenliste, Marker „Ritt“ und „Boden“ im Chart. |
+| Listen, Vergleich | Marke „Dynamisch“ in der Bot-Zelle (Tooltip `Describe`). Filter Alle/Statisch/Dynamisch in der Backtest-Liste, sobald ein dynamischer Lauf existiert. Vergleich: Zeilen „Dynamik“ und „Impuls-Ritte / Mehrgewinn“. |
+| Optimierer (beim Prüfen gefunden) | Mit aktivem Baustein wäre jeder Kandidat mit Trailing-TP oder mit TP ≤ Boden-Puffer ein V01-Fehler gewesen, also Budget ohne Lauf. `ParameterSpace` macht daraus den regulären TP mit demselben Prozentwert, einen TP am oder unter dem Puffer hebt es auf die nächste Rasterstufe darüber. Der Baustein selbst bleibt wie in der Vorlage (Suchdimensionen erst mit Y4). |
+| Live geprüft | Bitget, Binance-Archiv, Vorgaben 15 min / 1,5 % / 0,5 % / 50 % / 0,5 % / 0,3 %. Keine Blazor-Fehler. Ergebnisse unten. |
+
+| Lauf | Netto | Drawdown | Zyklen | Ritte | Mehrgewinn | Ausstiege |
+|---|---|---|---|---|---|---|
+| BTCUSDT 1 Jahr (28.10.2025–27.10.2026), statisch und dynamisch | −100 % | 100 % | 2 | 0 | – | liquidiert um den 04.11.2025, beide Läufe identisch |
+| NEARUSDT 90 Tage (30.07.–27.10.2026), statisch | +787,04 % | 84,43 % | 273 | – | – | Gebühren 41,66 USDT |
+| NEARUSDT 90 Tage, dynamisch (Vorgaben) | +752,16 % | 84,01 % | 279 | 73 | −40,52 USDT | Rücklauf 28, abgeflacht 2, Boden 43, max. Dauer 0; Gebühren 56,66 USDT |
+| NEARUSDT 90 Tage, Anstieg 3 %, vorbei 1 %, Boden-Puffer 0,6 % | +785,52 % | 84,47 % | 273 | 11 | −1,50 USDT | Rücklauf 9, abgeflacht 1, Boden 1 |
+
+Bewertung: Die BTC-Abnahme nach Prompt Y2 sagt nichts über den Baustein. Die Vorlage liquidiert in der ersten Woche,
+bevor ein Ritt möglich ist. Deshalb wurde zusätzlich NEARUSDT gerechnet. Dort sind die Vorgaben schlechter als statisch:
+Die meisten Ritte enden am Boden, der Kurs dreht also direkt nach dem TP. Dazu kommen Taker-Gebühren. Strengere Werte
+machen den Baustein fast wirkungslos (11 Ritte, −1,50 USDT). Ob eine Einstellung mehr bringt als statisch, soll der
+Vergleich im Optimierer zeigen (Y4).
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -904,6 +927,25 @@ Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`,
   - in der **Reconciliation** zurückgezogene MOs nicht als fehlende Orders melden (Level `Pending` mit `HeldBack`).
   - `CandleClosed` pünktlich liefern. Bis der Storno ankommt, kann eine MO noch füllen; das ist gewollt und zählt als
     Füllung.
+- **Impuls-Trailing am TP (Y2, §9.7 G) - was Runner und Adapter brauchen:** Die Momentum-Variante braucht keine
+  Indikatoren, also keine Sperre. Ein Server-Bot könnte sie sofort nutzen. Vorher muss der Live-Pfad Folgendes tragen:
+  - **Preisstrom:** Ritt-Beginn am TP und Rücklauf prüft die Engine bei `PriceObserved`. Mit dem 2-s-Poll beginnt und
+    endet ein Ritt bis zu 2 s zu spät. Für diesen Baustein lohnt sich der WebSocket-Ticker.
+  - **Historie:** Das Momentum liest `RecentCloses`. Beim Start mindestens Fenster + 1 Minuten vorladen
+    (`RequiredHistoryMinutes` enthält das schon).
+  - **TP aus dem Buch und zurück:** In `Watching` storniert die Engine den Limit-TP. Endet der Impuls, platziert sie ihn
+    mit neuer Revision neu (`…-T0r1`). `OrderCanceled` muss verlässlich kommen. Füllt der TP vor dem Storno, ist das ein
+    normaler TP-Schluss.
+  - **Boden als Positions-Stop:** `SetPositionStop(StopLoss, Boden)` ersetzt den nativen SL der Position, ein höherer SL
+    bleibt. Löst er aus, meldet der Adapter `PositionChangedExternally(StopLoss)`. Die Engine wertet das im Ritt als
+    `CloseReason.ImpulseTrailing` (Boden), nicht als Stop Loss. Der Boden wandert nicht mit. Eine gedrosselte
+    Nachführung (höchstens einmal je Kerze, ab n Ticks) braucht es erst, wenn das später gewünscht wird.
+  - **Ausstieg zum Markt:** Rücklauf, Abflachen und maximale Dauer schließen per `ClosePosition`, mit Slippage-Schutz
+    (Bybit `slippageTolerance`, §8.4).
+  - **Reconciliation und Neustart:** In `Watching` fehlt der Limit-TP absichtlich. In `Riding` ist der native SL der
+    Boden (`Cycle.StopLossPrice`), nicht der reguläre SL. Beides darf nicht als Abweichung gemeldet oder „repariert“
+    werden. Phase, Ritt und bestes Extrem stehen im Snapshot. Nach einem Neustart rechnet der Bot mit dem Extrem von
+    vorher weiter. Lag der Kurs in der Pause unter der Rücklauf-Schwelle, schließt das erste `PriceObserved`.
 - **Uhr:** Bybit-Requests nutzen den bestehenden AutoTimestamp-Fix gegen Clock-Drift. Bei neuen Börsen dasselbe prüfen.
 
 ### 8.6 Start, Neustart, Reconciliation
@@ -1119,7 +1161,10 @@ alles wie vorher.
 | Host | Features über `IndicatorGates.RequiredFeatures` (enthält die Bedingung). V01 ohne `IndicatorsAvailable` („… würde der Bot nie nachkaufen“), ebenso wenn keine MOs konfiguriert sind (Fix „Nachkauf-Bedingung entfernen“). Seit I4 variiert der Optimierer auch ihre Zahlen (an/aus, Intervall, Periode, Wert; ohne MOs entfällt sie). Server: §8.5. |
 | Panel | Karte „Nachkauf-Bedingung“ in Bot-Einstellungen unter „Mittelwertbildende Orders“: Schalter, Modus, Bedingung. Die Felder der Bedingung teilen sich Einstiegs- und Nachkauf-Bedingung (`IndicatorConditionFields`). In der Vorschau sind bedingte MOs gepunktet („MO 1 · 0.0019 · bedingt“ bzw. „· bedingt, Markt“), ohne Bedingung gestrichelt. Ergebnis: Abschnitt „Nachkauf-Bedingung“ (zurückgehaltene MOs, verpasste Levels). Vergleich: Zeilen „Nachkauf-Bedingung“ und „MOs zurückgehalten / verpasst“. |
 
-### 9.7 Konzept (nicht umgesetzt): Impuls-Trailing am Take Profit und Wiedereinstieg nach Rücksetzer (28.10.2026)
+### 9.7 Konzept: Impuls-Trailing am Take Profit (umgesetzt in Y2) und Wiedereinstieg nach Rücksetzer (offen, Y3) (28.10.2026)
+
+A, B, D und E für das Impuls-Trailing sind mit Y2 umgesetzt. Was davon abweicht und wie die Felder heißen, steht in
+G. C (Wiedereinstieg) folgt mit Y3.
 
 **Idee (Anfrage 28.10.2026):** Steigt der Kurs impulsiv, soll der Bot beim Erreichen des TP nicht sofort verkaufen. Er
 wechselt auf einen Trailing-TP und realisiert erst, wenn der Impuls abflacht. Umgekehrt soll er nach einer
@@ -1218,6 +1263,19 @@ Auslösen zum Markt oder als Limit zum Auslösepreis, wie `baseOrder.orderType`.
 - **Umsetzung:** Stories DCA-17/DCA-18, Prompts Y2/Y3 in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md` (28.10.2026).
   Beide Bausteine sind ein- und ausschaltbar (DCA-16), der Optimierer vergleicht statisch gegen dynamisch (DCA-19).
   Live-Adapter nach Stufe 2.
+
+#### G. Umsetzung Impuls-Trailing (Y2, 28.10.2026, Engine 1.3.0)
+
+| Thema | Umgesetzt |
+|---|---|
+| Konfiguration | `dynamics.impulseTrailing` (`ImpulseTrailingSettings`): `enabled`, `windowMinutes` 15, `risePct` 1,5, `fadePct` 0,5, `condition` (null = Momentum, sonst `EntryGateDefinition` wie §9.5), `approachPct` 50, `deviationPct` 0,5, `floorBufferPct` 0,3, `maxRideMinutes` (optional). Statt `trailFloor: bool` aus D gibt es `floorBufferPct` (Entscheidung 28.10.). Katalog: `DcaParameterCatalog.Dynamics`, Feldklasse Leiter, nicht optimierbar (bis Y4). Registriert in `DcaDynamics.Blocks` als `impulseTrailing`. |
+| Validator (V01) | Trailing-TP zusammen mit dem Baustein (mit Korrektur „Take Profit auf Regulär stellen“), Momentum mit `fadePct ≥ risePct`, `floorBufferPct ≥ takeProfit.pct`, Bedingung nicht lesbar oder ohne `IndicatorsAvailable`. Geprüft wird die effektive Konfiguration. |
+| Engine | `TakeProfitPhase` Resting → Watching → Riding, `ImpulseActive` (Hysterese), `Ride` (`ImpulseRide`: Start, TP, Boden, Menge, Durchschnitt, realisiert und Gebühren vorher), `RideExit`. Watching beginnt bei Kerzenschluss, wenn der Impuls läuft und der Schlusskurs mindestens `approachPct` des Wegs vom TP-Bezugspreis zum TP zurückgelegt hat. Der Ritt beginnt beim ersten Preis auf oder über dem TP (`PriceObserved`, im Backtest an den drei Segmentenden der Kerze) oder beim Kerzenschluss. Ungefüllte MOs werden storniert und als übersprungen markiert. Der Boden ist `DcaPriceRules.StopLossPrice(TP, floorBufferPct)`, ein höherer SL bleibt. Ausstiege: Rücklauf (`PriceObserved`), Abflachen und maximale Dauer (Kerzenschluss), Boden (Positions-Stop). |
+| Abschluss | `CloseReason.ImpulseTrailing` mit `ImpulseExit` Pullback/Fade/Floor/MaxDuration in `CycleSummary`. Der Boden zählt als Gewinnmitnahme: „Nach Stop Loss“ greift nicht. Im Ritt ändert eine Konfigurationsänderung den Stop nicht. Journal: `ImpulseWatching`, `ImpulseRideStarted`, `ImpulseRideEnded`. |
+| Mehrgewinn | Netto des Zyklus minus Gegenrechnung „regulärer TP“: die Ritt-Menge zum TP-Preis mit der TP-Gebühr (Maker bei Limit), Funding wie gehabt. Kennzahlen `ImpulseRides` (offener Ritt am Ende zählt mit), `ImpulseExtraPnl`, `ImpulseExits`. Ohne Baustein null, alte Kennzahlen-JSON unverändert. |
+| Backtest | Der Boden füllt wie jeder Positions-Stop (`SimulatedVenue`) zum Stop-Preis, bei einer Lücke zum Segmentende, jeweils mit Slippage. |
+| Abweichungen von B/D | Kein mitwandernder Boden (B „optional“): Nach oben schützt die Rücklauf-Schwelle, die die Engine selbst prüft. Feldklasse Leiter statt Risiko (`dynamics` → `PendingConfig`): Ein- und Ausschalten und neue Werte greifen ab dem nächsten Zyklus, ein laufender Ritt endet mit seinen Werten. |
+| Tests | `ImpulseTrailingTests` (10): E 1–5 und 8, Short gespiegelt, Validator, Katalog, End-to-End-Backtest. E 7: Jedes Szenario läuft durch `VerifyDeterminismAndSnapshots` (Snapshot und Wiederherstellung nach jedem Ereignis). `ParameterSpaceTests`: Vorlage mit Impuls-Trailing, alle Kandidaten gültig, TP bleibt regulär über dem Puffer. |
 
 ### 9.8 Konzept (nicht umgesetzt): TP und SL an VWAP- und POC-Levels, Einstand bei RR 1:1 (28.10.2026)
 
@@ -1409,7 +1467,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan) → Y1 (Bausteine schaltbar, Statisch/Dynamisch) → Y2 (Impuls-Trailing) → Y3 (Wiedereinstieg) → Y4 (Optimierer: statisch gegen dynamisch) → Y5 (Levels: POC, Anchored VWAP) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg) → Y4 (Optimierer: statisch gegen dynamisch) → Y5 (Levels: POC, Anchored VWAP) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

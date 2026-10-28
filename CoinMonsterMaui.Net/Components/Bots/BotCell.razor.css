@@ -32,3 +32,9 @@
 .bot-cell-exchange {
     color: #7b8590;
 }
+
+/* DCA-16: at least one building block acts */
+.bot-cell-dynamic {
+    color: #ffa726;
+    cursor: help;
+}

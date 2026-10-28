@@ -7,6 +7,10 @@
 		<span class="bot-cell-badge">@(Config.MarginMode == MarginMode.Cross ? "Cross" : "Isolated")</span>
 		<span class="@(Config.Direction == TradeDirection.Long ? "bot-cell-long" : "bot-cell-short")">@(Config.Direction == TradeDirection.Long ? "Long" : "Short")</span>
 		<span class="bot-cell-exchange">@Config.Exchange</span>
+		@if (DcaDynamics.IsDynamic(Config))
+		{
+			<span class="bot-cell-badge bot-cell-dynamic" title="@DcaDynamics.Describe(Config)">Dynamisch</span>
+		}
 	</div>
 </div>
 

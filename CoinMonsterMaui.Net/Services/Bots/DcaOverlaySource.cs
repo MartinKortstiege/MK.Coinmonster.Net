@@ -37,10 +37,11 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <param name="plan">Null (no price/rules yet, or not plannable) clears the preview.</param>
         /// <param name="condition">The averaging condition (I3) - its MOs are drawn dotted, as they rest or are bought only
         /// while it holds.</param>
-        public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null)
+        /// <param name="impulseTrailing">DCA-17 acts: the TP's label says it may become a ride.</param>
+        public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null, bool impulseTrailing = false)
         {
             Mode = DcaOverlayMode.Preview;
-            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition));
+            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition, impulseTrailing));
         }
 
         /// <summary>Backtest result (story DCA-6 AK 2): a marker per fill and, per cycle, time-bounded segments for the
@@ -66,8 +67,13 @@ namespace CoinMonsterMaui.Net.Services.Bots
             // Entries point in the trade's direction (Long buys: up), exits the other way.
             var entryShape = config.Direction == TradeDirection.Long ? OverlayMarkerShape.ArrowUp : OverlayMarkerShape.ArrowDown;
             var exitShape = config.Direction == TradeDirection.Long ? OverlayMarkerShape.ArrowDown : OverlayMarkerShape.ArrowUp;
+            // DCA-17: the exits of impulse rides - the floor is the stop at the exchange, the others a market close.
+            var rideExits = result.Cycles.Where(c => c.Reason == CloseReason.ImpulseTrailing).Select(c => c.ClosedAt).ToHashSet();
             var markers = result.Fills.Select(fill => fill.Kind switch
             {
+                BacktestFillKind.StopLoss when rideExits.Contains(fill.Time) => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Up, "Boden"),
+                _ when fill.OrderRef?.Role == OrderRole.Close && rideExits.Contains(fill.Time) =>
+                    new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Up, "Ritt"),
                 BacktestFillKind.StopLoss => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Down, "SL"),
                 BacktestFillKind.TakeProfitStop => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Up, "TP"),
                 BacktestFillKind.Liquidation => new OverlayMarker(fill.Time, fill.Price, exitShape, TradingColors.Liquidation, "Liq"),
@@ -83,7 +89,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             return new ChartOverlay([], segments, markers) { Symbol = chartSymbol };
         }
 
-        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null)
+        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null, bool impulseTrailing = false)
         {
             var lines = new List<OverlayPriceLine>();
             var baseOrder = plan.BaseOrder;
@@ -106,7 +112,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
 
             // The TP after the base order is the one that applies when the cycle starts; it moves with every fill.
             lines.Add(new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
-                $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}", AxisLabel: true));
+                $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}{(impulseTrailing ? " · Impuls-Trailing möglich" : "")}", AxisLabel: true));
 
             if (plan.StopLossPrice is { } stopLoss)
             {

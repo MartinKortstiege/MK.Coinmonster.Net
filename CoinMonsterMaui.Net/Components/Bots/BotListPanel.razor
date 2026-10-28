@@ -21,6 +21,16 @@
 
 		<MudSpacer />
 
+		@if (ActiveTab == BotListTab.Runs && _runs.Any(r => DcaDynamics.IsDynamic(r.Config)))
+		{
+			@* DCA-16: static and dynamic runs apart. *@
+			<MudSelect T="string" Value="_variantFilter" ValueChanged="@(v => _variantFilter = v)" Variant="Variant.Text" Margin="Margin.Dense" Dense="true"
+					   Class="botlist-variant-filter">
+				<MudSelectItem T="string" Value="@AllVariants">Alle</MudSelectItem>
+				<MudSelectItem T="string" Value="@("Statisch")">Statisch</MudSelectItem>
+				<MudSelectItem T="string" Value="@("Dynamisch")">Dynamisch</MudSelectItem>
+			</MudSelect>
+		}
 		@if (ActiveTab == BotListTab.Runs)
 		{
 			<MudTooltip Text="2 bis 5 Backtests mit den Kästchen auswählen">
@@ -75,7 +85,7 @@
 							</tr>
 						</thead>
 						<tbody>
-							@foreach (var run in _runs)
+							@foreach (var run in VisibleRuns)
 							{
 								<tr class="@(run.Id == ShownRun?.Id ? "botlist-active" : "")" @ondblclick="@(() => RunShowRequested.InvokeAsync(run))">
 									<td><MudCheckBox T="bool" Value="@_selectedRuns.Contains(run.Id)" ValueChanged="@(v => ToggleRun(run.Id, v))" Dense="true" Size="Size.Small" /></td>

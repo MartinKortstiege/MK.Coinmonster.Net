@@ -24,6 +24,18 @@ namespace CoinMonsterMaui.Net.Components.Bots
     {
         private IReadOnlyList<StoredBotConfig> _configs = [];
         private IReadOnlyList<StoredBacktestRun> _runs = [];
+
+        private const string AllVariants = "Alle";
+
+        /// <summary>DCA-16: "Alle", "Statisch" or "Dynamisch".</summary>
+        private string _variantFilter = AllVariants;
+
+        private IEnumerable<StoredBacktestRun> VisibleRuns => _variantFilter switch
+        {
+            "Statisch" => _runs.Where(r => !DcaDynamics.IsDynamic(r.Config)),
+            "Dynamisch" => _runs.Where(r => DcaDynamics.IsDynamic(r.Config)),
+            _ => _runs
+        };
         private readonly HashSet<long> _selectedRuns = [];
         private readonly Dictionary<long, string> _configStatus = [];
 

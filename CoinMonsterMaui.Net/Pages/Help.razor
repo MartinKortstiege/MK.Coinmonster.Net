@@ -221,13 +221,88 @@
 					</tbody>
 				</table>
 				<p class="help-small">
-					Geplant, noch nicht verfügbar: Am TP bei einem Impuls auf Trailing wechseln und nach einer Gewinnmitnahme
-					erst nach einem Rücksetzer wieder einsteigen, siehe <a class="help-link" @onclick="@(() => GoToAsync("geplant"))">Kapitel 9</a>.
+					Am TP bei einem Impuls dem Kurs folgen: <a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5 Dynamik</a>.
+					Geplant, noch nicht verfügbar: nach einer Gewinnmitnahme erst nach einem Rücksetzer wieder einsteigen, siehe
+					<a class="help-link" @onclick="@(() => GoToAsync("geplant"))">Kapitel 9</a>.
 				</p>
 			</div>
 		</div>
 
-		<h3 id="risiko">3.5 Risikomanagement</h3>
+		<h3 id="dynamik">3.5 Dynamik: statisch oder dynamisch</h3>
+		<div class="help-split">
+			@Image("panel-dynamik.png", "Bereich Dynamik mit Impuls-Trailing am TP (Beispielwerte, nicht die Vorgaben)", narrow: true)
+			<div>
+				<p>
+					<b>Statisch</b> arbeitet der Bot wie in 3.1 bis 3.4 beschrieben: TP und SL in festen Prozent. <b>Dynamisch</b>
+					heißt: Mindestens ein Baustein ist eingeschaltet. Jeder Baustein hat einen eigenen Schalter. „Statisch“ schaltet
+					alle ab, ihre Einstellungen bleiben erhalten. So rechnen Sie dieselbe Konfiguration mit und ohne Bausteine.
+					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar ist bisher ein Baustein, das Impuls-Trailing
+					am TP. Weitere sind geplant (Kapitel 9).
+				</p>
+				<h4>Impuls-Trailing am TP</h4>
+				<p>
+					Steigt der Kurs impulsiv zum TP, verkauft der Bot nicht am TP. Er folgt dem Kurs und nimmt den Gewinn später mit.
+					Ohne Impuls füllt der TP wie immer. Der Baustein braucht Take Profit „Regulär“. Bei „Trailing“ meldet das Panel
+					einen Fehler mit dem Knopf „Take Profit auf Regulär stellen“.
+				</p>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+					<tbody>
+						<tr><td>Momentum / Indikator-Bedingung</td><td>Wie der Bot einen Impuls erkennt. <b>Momentum:</b> Der Kurs ist im Zeitfenster um mindestens „Impuls ab“ gestiegen (Short: gefallen). <b>Indikator-Bedingung:</b> aufgebaut wie eine Einstiegsbedingung, z. B. „RSI(14) auf 15m über 70“. Ein Impuls besteht, solange sie bei Kerzenschluss erfüllt ist.</td></tr>
+						<tr><td>Impuls-Zeitfenster, min</td><td>Zeitraum, über den der Anstieg gemessen wird (15).</td></tr>
+						<tr><td>Impuls ab, %</td><td>Ab diesem Anstieg im Zeitfenster gilt die Bewegung als Impuls (1,5).</td></tr>
+						<tr><td>Impuls vorbei unter, %</td><td>Der Impuls ist erst vorbei, wenn der Anstieg im Zeitfenster unter diesen Wert fällt (0,5). Der Wert muss kleiner als „Impuls ab“ sein. So schaltet der Bot nicht hin und her, wenn der Kurs an der Schwelle pendelt.</td></tr>
+						<tr><td>Annäherungszone, % des TP-Wegs</td><td>Wie nahe am TP ein Impuls den Limit-TP aus dem Buch nimmt, als Anteil des Wegs vom Bezugspreis zum TP (50 = die zweite Hälfte des Wegs).</td></tr>
+						<tr><td>Rücklauf, %</td><td>Fällt der Kurs im Ritt um diesen Wert vom besten Kurs zurück, verkauft der Bot (0,5).</td></tr>
+						<tr><td>Puffer Boden unter dem TP, %</td><td>So weit unter dem TP liegt der Boden-Stop (0,3; 0 = genau am TP). Der Wert muss kleiner als der TP sein.</td></tr>
+						<tr><td>Max. Ritt-Dauer, min</td><td>Optional: Nach dieser Zeit verkauft der Bot auch ohne Rücklauf (Vorgabe aus).</td></tr>
+						<tr><td>Boden-Stop nach dem Basis-Fill</td><td>Wo der Boden-Stop mit dem TP nach der Basisorder läge.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+		<table class="help-table">
+			<thead><tr><th>Lage</th><th>Was der Bot tut</th></tr></thead>
+			<tbody>
+				<tr><td>Kein Impuls</td><td>Der Limit-TP liegt im Buch und füllt am Zielpreis (Maker-Gebühr).</td></tr>
+				<tr><td>Impuls in der Annäherungszone</td><td>Bei Kerzenschluss nimmt der Bot den Limit-TP aus dem Buch, sonst würde er beim ersten Berühren füllen. Endet der Impuls vor dem TP, legt der Bot den Limit-TP wieder ins Buch.</td></tr>
+				<tr><td>Kurs erreicht den TP</td><td>Der <b>Ritt</b> beginnt. Der Bot merkt sich den besten Kurs, die noch offenen MOs entfallen. An der Börse liegt der <b>Boden-Stop</b> (TP minus Puffer). Ein Stop Loss, der schon höher liegt, bleibt.</td></tr>
+				<tr><td>Ausstieg</td><td>Was zuerst eintritt: Rücklauf vom besten Kurs (bei jedem Preis), Impuls abgeflacht (bei Kerzenschluss), Boden-Stop, maximale Ritt-Dauer. Der Bot verkauft zum Markt (Taker-Gebühr, evtl. Slippage). Der Boden-Stop füllt als Stop an der Börse.</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Durchschnittspreis 100, TP 1 % = 101, Rücklauf 0,5 %, Puffer 0,3 %. Der Kurs steigt in
+			15 Minuten um 2 %, das ist ein Impuls. Ab 100,50 (halber Weg zum TP) nimmt der Bot den Limit-TP aus dem Buch. Bei
+			101 beginnt der Ritt, der Boden-Stop liegt bei 100,70. Steigt der Kurs bis 104, verkauft der Bot spätestens bei
+			103,48 (104 minus 0,5 %), oder früher, wenn der Impuls abflacht. Fällt der Kurs direkt nach dem TP zurück, greift
+			der Boden bei 100,70, also 0,3 % unter dem normalen TP.
+		</div>
+		<p>
+			<b>Der Boden</b> liegt an der Börse, damit vom Gewinn auch dann etwas bleibt, wenn der Kurs plötzlich fällt oder die
+			Verbindung ausfällt. Steigt der Kurs, wandert die Ausstiegsschwelle ohnehin mit (bester Kurs minus Rücklauf). Der
+			Puffer entscheidet also vor allem über den Anfang des Ritts:
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Puffer</th><th>Wirkung (Beispiel TP 101)</th></tr></thead>
+			<tbody>
+				<tr><td>0 % (genau am TP)</td><td>Stop bei 101: kaum weniger als beim normalen TP. Wackelt der Kurs direkt nach dem TP kurz auf 100,98 zurück, endet der Ritt aber sofort, mit Taker-Gebühr und Slippage etwas schlechter als der normale Limit-TP.</td></tr>
+				<tr><td>0,3 % (Vorgabe)</td><td>Stop bei etwa 100,70: Kleine Wackler am TP beenden den Ritt nicht, der Impuls bekommt Raum. Bricht der Kurs ein, verkauft der Bot bis zu 0,3 % unter dem normalen TP.</td></tr>
+			</tbody>
+		</table>
+		<p>
+			Auch der Ausstieg am Boden-Stop zählt als Gewinnmitnahme, nicht als Stop Loss: „Nach Stop Loss: Bot stoppen“
+			greift dort nicht, der nächste Zyklus startet normal. Im Ergebnis zeigt der Abschnitt <b>Impuls-Trailing am TP</b> die
+			Zahl der Ritte, den <b>Mehrgewinn</b> gegenüber dem regulären TP (nach Gebühren, negativ = der reguläre TP wäre
+			besser gewesen) und die Ausstiege je Auslöser.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Ein Ritt endet zum Markt oder per Stop, kostet also Taker-Gebühr und in schnellen Märkten
+			Slippage. Der Mehrgewinn muss das übersteigen. Dreht der Kurs oft direkt am TP, enden viele Ritte am Boden, unter
+			dem normalen TP. Im Test über 90 Tage NEARUSDT brachten die Vorgaben 73 Ritte, 43 davon endeten am Boden, der
+			Mehrgewinn war −40,52 USDT. Vergleichen Sie deshalb immer mit derselben Konfiguration auf „Statisch“.
+		</div>
+
+		<h3 id="risiko">3.6 Risikomanagement</h3>
 		<div class="help-split">
 			@Image("panel-risiko.png", "Bereich Risikomanagement", narrow: true)
 			<div>
@@ -245,7 +320,7 @@
 			</div>
 		</div>
 
-		<h3 id="pruefung">3.6 Hinweise und Fehler im Panel</h3>
+		<h3 id="pruefung">3.7 Hinweise und Fehler im Panel</h3>
 		<p>
 			Das Panel prüft jede Änderung sofort. <b>Konfigurationsfehler</b> (rot, oben im Panel) verhindern den Backtest,
 			<b>Hinweise</b> (gelb) nicht. Oft gibt es einen Knopf, der den Fehler behebt (z. B. „Hebel auf … setzen“). Die
@@ -265,7 +340,7 @@
 			</tbody>
 		</table>
 
-		<h3 id="wirkung">3.7 Was ändert was? – Faustregeln</h3>
+		<h3 id="wirkung">3.8 Was ändert was? – Faustregeln</h3>
 		<table class="help-table">
 			<thead><tr><th>Wenn Sie …</th><th>… dann</th></tr></thead>
 			<tbody>
@@ -277,6 +352,7 @@
 				<tr><td>einen <b>Stop Loss</b> setzen</td><td>verhindern Sie die Liquidation, nehmen aber Verluste mit; mit „Bot stoppen“ endet der Bot beim ersten Treffer.</td></tr>
 				<tr><td><b>Cross</b> statt Isolated wählen</td><td>stützt das Kontoguthaben die Position; die Liquidation kommt später, ein Totalverlust trifft aber mehr Kapital.</td></tr>
 				<tr><td>eine <b>Einstiegsbedingung</b> setzen</td><td>startet der Bot seltener und wartet auf passende Marktlagen.</td></tr>
+				<tr><td><b>Impuls-Trailing</b> einschalten</td><td>nimmt der Bot in starken Anstiegen mehr mit, zahlt aber Taker-Gebühr; dreht der Kurs oft direkt am TP, endet der Ritt am Boden und bringt weniger als der normale TP.</td></tr>
 			</tbody>
 		</table>
 
@@ -287,7 +363,8 @@
 		<ul>
 			<li><b>Basis</b> (blau, durchgezogen, mit Menge): die Basisorder.</li>
 			<li><b>MO 1, MO 2 …</b> (hellblau, gestrichelt): die Nachkauf-Orders; mit Nachkauf-Bedingung gepunktet und „· bedingt“.</li>
-			<li><b>Take Profit</b> (grün, mit geschätztem Gewinn): das Ziel nach der Basisorder; es sinkt mit jedem Nachkauf.</li>
+			<li><b>Take Profit</b> (grün, mit geschätztem Gewinn): das Ziel nach der Basisorder; es sinkt mit jedem Nachkauf. Mit
+				Impuls-Trailing steht „· Impuls-Trailing möglich“ dabei.</li>
 			<li><b>Stop Loss</b> (rot), wenn eingeschaltet.</li>
 			<li><b>Liquidation (alle MOs gefüllt)</b> (orange, gepunktet): die geschätzte Liquidation mit voller Position. Je weiter
 				sie von der letzten MO entfernt ist, desto mehr Puffer hat der Bot.</li>
@@ -370,7 +447,9 @@
 		</p>
 		<p>
 			Je nach Konfiguration kommen Abschnitte dazu: <b>Start gesperrt durch</b> (Einstiegsbedingungen, Pump/Dump-Schutz,
-			Preisbereich) und <b>Nachkauf-Bedingung</b> (zurückgehaltene MOs, verpasste Levels). Hinweise am Ende nennen
+			Preisbereich), <b>Nachkauf-Bedingung</b> (zurückgehaltene MOs, verpasste Levels) und <b>Impuls-Trailing am TP</b>
+			(Ritte, Mehrgewinn, Ausstiege; Abschnitt 3.5). Ein dynamischer Lauf trägt oben die Marke „Dynamisch: …“ mit den
+			wirksamen Bausteinen, in der Zyklenliste steht als Grund z. B. „Impuls-Ritt · Rücklauf“. Hinweise am Ende nennen
 			Datenlücken oder Annahmen, z. B. „Maintenance-Margin-Rate unbekannt – es wird mit 1 % gerechnet“.
 		</p>
 		<div class="help-split">
@@ -378,7 +457,8 @@
 			<div>
 				<p>
 					<b>Im Chart:</b> Pfeile markieren jede Füllung – <b>B</b> Basisorder, <b>MO1, MO2 …</b> Nachkäufe, <b>TP</b> Take
-					Profit, <b>SL</b> Stop Loss, <b>Liq</b> Liquidation. Je Zyklus zeigen Linien den Durchschnittspreis (blau) und den
+					Profit, <b>SL</b> Stop Loss, <b>Liq</b> Liquidation, <b>Ritt</b> und <b>Boden</b> das Ende eines Impuls-Ritts
+					(zum Markt bzw. am Boden-Stop). Je Zyklus zeigen Linien den Durchschnittspreis (blau) und den
 					Take Profit (grün, gestrichelt), wie sie sich mit jedem Nachkauf bewegten.
 				</p>
 				<p>
@@ -407,6 +487,11 @@
 		</p>
 		@Image("vergleich.png", "Zwei Backtests im Vergleich")
 		<p>Der Vergleich stellt Kennzahlen und Einstellungen nebeneinander und zeigt die Rendite über die Zeit als gemeinsame Kurve.</p>
+		<p>
+			Ein dynamischer Lauf trägt in der Liste die Marke <b>Dynamisch</b> (Tooltip: die wirksamen Bausteine). Sobald es
+			einen gibt, filtert die Auswahl <b>Alle / Statisch / Dynamisch</b> die Liste. Der Vergleich zeigt dazu die Zeilen
+			„Dynamik“ und „Impuls-Ritte / Mehrgewinn“.
+		</p>
 
 		@* ================================================================== 6 *@
 		<h2 id="optimieren">6. Optimieren</h2>
@@ -415,7 +500,9 @@
 			Fest bleiben Paar, Börse, Marge, Margin-Modus, Richtung und Hebel. Er variiert Basis-Anteil, Anzahl MOs, Abdeckung,
 			Multiplikatoren, Limit aktiver Orders, Take Profit (regulär oder Trailing), Stop Loss, Pump/Dump-Schutz und Wartezeit.
 			Sind Einstiegs- oder Nachkauf-Bedingungen gesetzt, variiert er auch deren Zahlen: an/aus, Intervall (15m, 1h, 4h),
-			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Der Knopf
+			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Die Bausteine der
+			Dynamik (Abschnitt 3.5) variiert er noch nicht, sie bleiben wie im Panel. Ist Impuls-Trailing eingeschaltet, prüft
+			er nur reguläre Take Profits oberhalb des Boden-Puffers. Der Knopf
 			<b>Optimieren</b> steht in der Fußzeile (nur auf dem Desktop).
 		</p>
 		<h3 id="optimieren-dialog">6.1 Der Dialog</h3>
@@ -512,7 +599,9 @@
 		<p>
 			<b>Wiederverwendung:</b> Jeder Lauf hat einen Lauf-Schlüssel aus Engine-Version, Konfiguration, Kursdaten, Annahmen
 			und Handelsregeln. Ist derselbe Schlüssel schon gespeichert, wird nicht neu gerechnet („aus Speicher“). Nach einem
-			Update der Bot-Engine ändert sich der Schlüssel, und Läufe werden neu gerechnet.
+			Update der Bot-Engine ändert sich der Schlüssel, und Läufe werden neu gerechnet. Ausgeschaltete Bausteine der
+			Dynamik zählen nicht: Ein Lauf auf „Statisch“ kommt „aus Speicher“, wenn dieselbe Konfiguration ohne Bausteine schon
+			gerechnet wurde.
 		</p>
 		<p>
 			<b>Sichern:</b> Kopieren Sie bei geschlossener App die Datei <code>bots.db</code> – darin steckt alles, was Sie
@@ -536,75 +625,30 @@
 				<tr><td>Walk-Forward</td><td>Optimieren auf einem Teil der Daten, Prüfen auf dem folgenden, ungesehenen Teil.</td></tr>
 				<tr><td>Pareto-Front</td><td>Kandidaten, die kein anderer gleichzeitig in Gewinn und Drawdown übertrifft.</td></tr>
 				<tr><td>Überanpassung</td><td>Einstellungen, die genau auf die Vergangenheit passen und anderswo versagen.</td></tr>
+				<tr><td>Statisch / Dynamisch</td><td>Ohne bzw. mit eingeschalteten Bausteinen der Dynamik (Abschnitt 3.5).</td></tr>
+				<tr><td>Impuls-Ritt</td><td>Phase nach dem TP, in der der Bot einem Impuls folgt, statt am TP zu verkaufen.</td></tr>
+				<tr><td>Boden-Stop</td><td>Absicherungs-Stop an der Börse während eines Ritts, TP minus Puffer.</td></tr>
 			</tbody>
 		</table>
 
 		@* ================================================================== 9 *@
-		<h2 id="geplant">9. Geplant: Impuls-Trailing am Take Profit und Wiedereinstieg nach Rücksetzer</h2>
+		<h2 id="geplant">9. Geplant: Wiedereinstieg nach Rücksetzer</h2>
 		<div class="help-note">
-			<b>Noch nicht verfügbar.</b> Dieses Kapitel beschreibt eine geplante Funktion. Im Panel gibt es dafür noch keine
-			Einstellungen, Backtests und Optimierungen rechnen ohne sie. Die Vorgaben unten sind entschieden (Stand 28.10.2026),
-			Einzelheiten können sich bei der Umsetzung noch ändern.
+			<b>Noch nicht verfügbar.</b> Dieses Kapitel beschreibt einen geplanten Baustein der Dynamik. Im Panel gibt es dafür
+			noch keine Einstellungen, Backtests und Optimierungen rechnen ohne ihn. Die Vorgaben unten sind entschieden (Stand
+			28.10.2026), Einzelheiten können sich bei der Umsetzung noch ändern. Das Impuls-Trailing am TP ist umgesetzt, siehe
+			<a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5</a>.
 		</div>
 
 		<h3 id="geplant-idee">9.1 Die Idee</h3>
 		<p>
-			Heute verkauft der Bot beim regulären Take Profit genau am Zielpreis und startet nach der Wartezeit sofort den
-			nächsten Zyklus. Das hat zwei Schwächen: In einem starken Anstieg verkauft er zu früh, der Rest der Bewegung geht
-			verloren. Und er kauft gleich danach wieder ein, oft nahe am Hoch und kurz vor dem Rücksetzer.
-		</p>
-		<p>Geplant sind dafür zwei Schalter, beide freiwillig. Ohne sie bleibt alles wie heute.</p>
-		<ol>
-			<li><b>Impuls-Trailing am TP:</b> Steigt der Kurs beim Erreichen des TP impulsiv, verkauft der Bot nicht sofort. Er
-				folgt dem Kurs und nimmt den Gewinn erst mit, wenn der Impuls abflacht.</li>
-			<li><b>Wiedereinstieg nach Rücksetzer:</b> Nach einer Gewinnmitnahme startet der nächste Zyklus erst, wenn der Kurs
-				zurückgesetzt hat und danach wieder dreht.</li>
-		</ol>
-
-		<h3 id="geplant-impuls">9.2 Impuls-Trailing am Take Profit</h3>
-		<p>
-			<b>Wann ist es ein Impuls?</b> Vorgabe ist die <b>Momentum-Regel</b>: Der Kurs ist in den letzten W Minuten um
-			mindestens X % gestiegen (bei Short: gefallen), z. B. 3 % in 15 Minuten. Geprüft wird bei jedem Schluss einer
-			1-Minuten-Kerze, wie beim Pump/Dump-Schutz. Statt der Momentum-Regel lässt sich auch eine Indikator-Bedingung
-			wählen, aufgebaut wie die Einstiegsbedingungen (z. B. „RSI(14) auf 15 Minuten über 70“). Als abgeflacht gilt der
-			Impuls erst unter einem zweiten, kleineren Wert, z. B. unter 1 % in 15 Minuten. So schaltet der Bot nicht ständig
-			hin und her, wenn der Kurs genau an der Schwelle pendelt.
-		</p>
-		<table class="help-table">
-			<thead><tr><th>Lage</th><th>Was der Bot tut</th></tr></thead>
-			<tbody>
-				<tr><td>Kein Impuls</td><td>Wie heute: Der Limit-TP liegt im Buch und füllt am Zielpreis (Maker-Gebühr).</td></tr>
-				<tr><td>Impuls kurz vor dem TP</td><td>Der Bot nimmt den Limit-TP aus dem Buch, sonst würde er beim ersten Berühren sofort füllen. Endet der Impuls, bevor der TP erreicht ist, legt er den Limit-TP wieder ins Buch.</td></tr>
-				<tr><td>Kurs erreicht den TP</td><td>Der <b>Ritt</b> beginnt: Der Bot merkt sich den besten Kurs seit dem TP. Die noch nicht gefüllten MOs werden <b>storniert</b> (Vorgabe), über dem TP braucht es keinen Nachkauf mehr. Zur Absicherung legt er einen Stop an die Börse, den <b>Boden</b> (siehe unten).</td></tr>
-				<tr><td>Ausstieg</td><td>Was zuerst eintritt: Der Kurs fällt um die eingestellte Abweichung vom besten Kurs; der Impuls flacht ab; der Boden-Stop löst aus; optional eine maximale Ritt-Dauer ist erreicht. Der Verkauf läuft zum Markt (Taker-Gebühr, evtl. Slippage).</td></tr>
-			</tbody>
-		</table>
-		<div class="help-example">
-			<b>Beispiel (Long):</b> Durchschnittspreis 100, TP 1 % = 101, Abweichung 0,5 %. Der Kurs steigt in 15 Minuten um
-			3 %, das ist ein Impuls. Kurz vor 101 nimmt der Bot den Limit-TP aus dem Buch. Bei 101 beginnt der Ritt. Steigt
-			der Kurs bis 104, verkauft der Bot spätestens bei 103,48 (104 minus 0,5 %), oder früher, wenn der Impuls
-			abflacht. Gewinn rund +3,5 % statt +1 %, abzüglich der etwas höheren Gebühr.
-		</div>
-		<h4>Der Boden: TP minus Puffer</h4>
-		<p>
-			Der Boden ist der Absicherungs-Stop während des Ritts. Er liegt an der Börse, damit vom Gewinn auch dann etwas
-			bleibt, wenn der Kurs plötzlich fällt oder die Verbindung ausfällt. Steigt der Kurs, wandert die Ausstiegsschwelle
-			ohnehin mit (bester Kurs minus Abweichung). Der Boden entscheidet also vor allem über den Anfang des Ritts.
-		</p>
-		<table class="help-table">
-			<thead><tr><th>Variante</th><th>Wirkung (Beispiel TP 101)</th></tr></thead>
-			<tbody>
-				<tr><td>Genau am TP</td><td>Stop bei 101: fast nie weniger als beim normalen TP. Wackelt der Kurs direkt nach dem TP kurz auf 100,98 zurück, endet der Ritt aber sofort. Der Stop füllt zum Markt, etwa bei 100,97 mit Taker-Gebühr, also etwas schlechter als der normale Limit-TP.</td></tr>
-				<tr><td>Mit Puffer (z. B. 0,3 %)</td><td>Stop bei etwa 100,70: Kleine Wackler am TP beenden den Ritt nicht, der Impuls bekommt Raum. Bricht der Kurs wirklich ein, verkauft der Bot bei etwa 100,70, also bis zu 0,3 % unter dem normalen TP.</td></tr>
-			</tbody>
-		</table>
-		<p class="help-small">Entschieden: Der Puffer ist einstellbar, Vorgabe 0,3 %. Mit 0 % liegt der Boden genau am TP.</p>
-		<p>
-			<b>Worauf achten:</b> Ein Ritt endet per Markt, kostet also Taker-Gebühr und in schnellen Märkten Slippage. Der
-			Mehrgewinn muss das übersteigen. Eine zu enge Abweichung steigt zu früh aus, eine zu weite gibt viel Gewinn zurück.
+			Heute startet der Bot nach einer Gewinnmitnahme und der Wartezeit sofort den nächsten Zyklus. Er kauft also oft
+			nahe am Hoch und kurz vor dem Rücksetzer wieder ein. Geplant ist dafür ein eigener Schalter im Bereich Dynamik: Nach
+			einer Gewinnmitnahme startet der nächste Zyklus erst, wenn der Kurs zurückgesetzt hat und danach wieder dreht. Ohne
+			den Schalter bleibt alles wie heute.
 		</p>
 
-		<h3 id="geplant-wiedereinstieg">9.3 Wiedereinstieg nach Rücksetzer</h3>
+		<h3 id="geplant-wiedereinstieg">9.2 Wiedereinstieg nach Rücksetzer</h3>
 		<p>
 			Gilt nur nach einem Schluss mit Gewinn (regulärer TP, Trailing-TP oder Impuls-Ritt). Nach Stop Loss, Liquidation
 			oder Stop bleibt es bei der Einstellung „Nach Stop Loss“. Der Bot merkt sich den Verkaufspreis und wartet in zwei
@@ -631,21 +675,19 @@
 			eines Absturzes sein. Die Drehung mildert das, verhindert es aber nicht.
 		</p>
 
-		<h3 id="geplant-auswertung">9.4 Was Backtest und Optimierer dazu zeigen werden</h3>
+		<h3 id="geplant-auswertung">9.3 Was Backtest und Optimierer dazu zeigen werden</h3>
 		<ul>
-			<li><b>Ergebnis:</b> Anzahl der Impuls-Ritte, der <b>Mehrgewinn gegenüber dem normalen TP</b> (nach den höheren
-				Gebühren), Wiedereinstiege nach Rücksetzer und die mittlere Wartezeit.</li>
-			<li><b>Optimierer:</b> Er kann Fenster, Anstieg, Abweichung, Rücksetzer und Drehung variieren. Das sind
-				Timing-Werte, die leicht überangepasst werden. Deshalb nur mit Walk-Forward und Nachbarn verwenden. Die Zeile
-				„Ihre Einstellung“ zeigt, ob die Funktion gegenüber derselben Konfiguration ohne sie etwas bringt.</li>
+			<li><b>Ergebnis:</b> Wiedereinstiege nach Rücksetzer, die mittlere Wartezeit, Starts nach dem Zeitlimit und
+				verpasste Bewegungen (der Kurs stieg ohne Rücksetzer weiter).</li>
+			<li><b>Optimierer:</b> Er soll die Bausteine der Dynamik an- und ausschalten und ihre Zahlen variieren (Fenster,
+				Anstieg, Rücklauf, Rücksetzer, Drehung). Das sind Timing-Werte, die leicht überangepasst werden. Deshalb nur mit
+				Walk-Forward und Nachbarn verwenden. Je dynamischem Finalisten rechnet er dieselbe Konfiguration auf „Statisch“
+				mit, so sehen Sie, ob die Bausteine etwas bringen.</li>
 		</ul>
 		<table class="help-table">
 			<thead><tr><th>Vorgabe</th><th>Stand 28.10.2026</th></tr></thead>
 			<tbody>
-				<tr><td>Impuls erkennen</td><td>Momentum (Anstieg in W Minuten), Indikator-Bedingung wählbar</td></tr>
-				<tr><td>MOs während des Ritts</td><td>stornieren</td></tr>
 				<tr><td>Zeitlimit beim Wiedereinstieg</td><td>weiter warten (normal starten wählbar)</td></tr>
-				<tr><td>Boden</td><td>TP minus Puffer, Vorgabe 0,3 % (0 % = genau am TP)</td></tr>
 			</tbody>
 		</table>
 		<p class="help-small help-footer">Stand dieser Anleitung: 28.10.2026.</p>
@@ -673,9 +715,10 @@
 		("nachkauf-bedingung", "Nachkauf-Bedingung", 2),
 		("einstieg", "3.3 Einstiegsbedingungen", 2),
 		("tp-sl", "3.4 Take Profit & Stop Loss", 2),
-		("risiko", "3.5 Risikomanagement", 2),
-		("pruefung", "3.6 Hinweise und Fehler", 2),
-		("wirkung", "3.7 Faustregeln", 2),
+		("dynamik", "3.5 Dynamik", 2),
+		("risiko", "3.6 Risikomanagement", 2),
+		("pruefung", "3.7 Hinweise und Fehler", 2),
+		("wirkung", "3.8 Faustregeln", 2),
 		("vorschau", "4. Chart-Vorschau", 1),
 		("backtest", "5. Backtest", 1),
 		("zeitraum", "5.1 Zeitraum und Daten", 2),
@@ -688,9 +731,8 @@
 		("optimierung-reiter", "6.2 Reiter Optimierung", 2),
 		("speicher", "7. Ergebnisse und Speicherorte", 1),
 		("begriffe", "8. Begriffe", 1),
-		("geplant", "9. Geplant: Impuls-Trailing", 1),
-		("geplant-impuls", "9.2 Impuls-Trailing am TP", 2),
-		("geplant-wiedereinstieg", "9.3 Wiedereinstieg", 2)
+		("geplant", "9. Geplant: Wiedereinstieg", 1),
+		("geplant-wiedereinstieg", "9.2 Wiedereinstieg", 2)
 	];
 
 	private IJSObjectReference? _module;

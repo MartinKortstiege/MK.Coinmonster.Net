@@ -1,0 +1,106 @@
+@* "Dynamik" (DCA-16/DCA-17): the main switch Statisch/Dynamisch and one card per building block - each switchable,
+   switched-off blocks keep their settings (DcaDynamics.Effective leaves them out of every run). *@
+<div class="dca-card">
+	<ChoiceButtons T="bool" Options="Modes" Value="MainOn" ValueChanged="SetMainAsync" InfoText="@DcaInfoTexts.Dynamics" />
+	<div class="dca-hint">Wirksam: @DcaDynamics.Describe(Config)</div>
+</div>
+
+<div class="dca-card" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.ImpulseTrailing" /> Impuls-Trailing am TP</span>
+		<MudSwitch T="bool" Value="@(Impulse is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.impulseTrailing.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Impulse is { Enabled: true } impulse)
+	{
+		<ChoiceButtons T="bool" Options="Detections" Value="@(impulse.Condition != null)" ValueChanged="SetDetectionAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.ImpulseDetection" />
+		@if (impulse.Condition == null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.windowMinutes" Title="Impuls-Zeitfenster, min"
+							Get="c => c.Dynamics?.ImpulseTrailing?.WindowMinutes" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.risePct" Title="Impuls ab, %"
+							Get="c => c.Dynamics?.ImpulseTrailing?.RisePct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.fadePct" Title="Impuls vorbei unter, %"
+							Get="c => c.Dynamics?.ImpulseTrailing?.FadePct" Disabled="!MainOn" />
+		}
+		else if (Editor.ImpulseConditionSpec is { } spec)
+		{
+			<IndicatorConditionFields Condition="spec" ConditionChanged="SetConditionAsync" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.approachPct" Title="Annäherungszone, % des TP-Wegs"
+						Get="c => c.Dynamics?.ImpulseTrailing?.ApproachPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.deviationPct" Title="Rücklauf, %"
+						Get="c => c.Dynamics?.ImpulseTrailing?.DeviationPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.floorBufferPct" Title="Puffer Boden unter dem TP, %"
+						Get="c => c.Dynamics?.ImpulseTrailing?.FloorBufferPct" Disabled="!MainOn" />
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.impulseTrailing.maxRideMinutes" /> Max. Ritt-Dauer</span>
+			<MudSwitch T="bool" Value="@(impulse.MaxRideMinutes != null)" ValueChanged="@(on => SetEnabledAsync("dynamics.impulseTrailing.maxRideMinutes", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (impulse.MaxRideMinutes != null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.maxRideMinutes" Title="Max. Ritt-Dauer, min"
+							Get="c => c.Dynamics?.ImpulseTrailing?.MaxRideMinutes" Disabled="!MainOn" />
+		}
+
+		@if (Editor.Plan?.BaseOrder.TakeProfitPriceAfter is { } tp)
+		{
+			<div class="dca-leader-row">
+				<span>Boden-Stop nach dem Basis-Fill</span>
+				<span class="dca-leader"></span>
+				<span class="dca-profit">@BotFormat.Price(tp * (1 - Sign * impulse.FloorBufferPct / 100), TickSize)</span>
+			</div>
+		}
+
+		@foreach (var error in ImpulseErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(bool Value, string Label)> Modes = [(false, "Statisch"), (true, "Dynamisch")];
+
+	private static readonly IReadOnlyList<(bool Value, string Label)> Detections = [(false, "Momentum"), (true, "Indikator-Bedingung")];
+
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private DcaBotConfig Config => Editor.Config;
+
+	private bool MainOn => Config.Dynamics is { Enabled: true };
+
+	private ImpulseTrailingSettings? Impulse => Config.Dynamics?.ImpulseTrailing;
+
+	private int Sign => Config.Direction == TradeDirection.Long ? 1 : -1;
+
+	private decimal TickSize => Editor.Market?.Rules.TickSize ?? 0.01m;
+
+	/// <summary>The validator's V01 messages about the impulse trailing.</summary>
+	private IEnumerable<string> ImpulseErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Impuls", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private Task SetMainAsync(bool on) => SetEnabledAsync("dynamics.enabled", on);
+
+	private async Task SetEnabledAsync(string path, bool enabled)
+	{
+		Editor.SetEnabled(path, enabled);
+		await Changed.InvokeAsync();
+	}
+
+	private Task SetDetectionAsync(bool useCondition) => SetConditionAsync(useCondition ? IndicatorConditionFields.Default : null);
+
+	private async Task SetConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition)
+	{
+		Editor.SetImpulseCondition(condition);
+		await Changed.InvokeAsync();
+	}
+}

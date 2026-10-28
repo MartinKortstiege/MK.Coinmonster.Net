@@ -8,6 +8,12 @@
     font-size: 13px;
 }
 
+.botlist-header ::deep .botlist-variant-filter {
+    max-width: 130px;
+    flex: 0 0 130px;
+    margin-right: 6px;
+}
+
 .botlist-header {
     flex: 0 0 auto;
     display: flex;

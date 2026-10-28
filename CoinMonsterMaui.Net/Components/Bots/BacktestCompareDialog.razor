@@ -111,6 +111,10 @@
 		("MOs zurückgehalten / verpasst", r => r.Metrics.HeldBackAveragingOrders is { } held
 			? $"{held} / {r.Metrics.MissedAveragingLevels ?? 0}"
 			: "–"),
+		("Dynamik", r => DcaDynamics.Describe(r.Config)),
+		("Impuls-Ritte / Mehrgewinn", r => r.Metrics.ImpulseRides is { } rides
+			? $"{rides} / {BotFormat.SignedMoney(r.Metrics.ImpulseExtraPnl ?? 0)} USDT"
+			: "–"),
 		("Liquidiert", r => r.Metrics.Liquidated ? "ja" : "nein")
 	];
 

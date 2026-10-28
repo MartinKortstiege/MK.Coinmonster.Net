@@ -72,7 +72,8 @@ public sealed class ParameterVector : IEquatable<ParameterVector>
 /// <remarks>
 /// <para><see cref="ToConfig"/> turns grid indices into a configuration and keeps it valid: base + averaging margin =
 /// the template's initial margin, the step follows from the coverage (§5.2, rounded to the 0.01 % input step), active
-/// orders ≤ averaging orders, trailing deviation &lt; activation. Fields without effect in the chosen mode are set to
+/// orders ≤ averaging orders, trailing deviation &lt; activation, with impulse trailing (DCA-17) a regular take profit
+/// above the floor buffer. Fields without effect in the chosen mode are set to
 /// their defaults (no averaging orders, multipliers with fewer than two, regular take profit, stop loss or pump/dump
 /// protection off), so two vectors
 /// that only differ there give the SAME configuration - and the runner computes it once.</para>
@@ -556,6 +557,12 @@ public sealed class ParameterSpace
 
     private static decimal DefaultValue(string path) => (decimal)DcaParameterCatalog.Get(path).DefaultValue!;
 
+    /// <summary>The take profit itself, or the smallest one on the grid above the floor buffer (unchanged if none is).</summary>
+    private decimal TakeProfitAbove(decimal pct, decimal floorBufferPct)
+        => pct > floorBufferPct
+            ? pct
+            : Dimensions[IndexOf("takeProfit.pct")].Values.Cast<decimal>().FirstOrDefault(v => v > floorBufferPct, pct);
+
     /// <summary>What a vector chooses, after mapping the grid - the repair works on it, then it becomes the config.</summary>
     private sealed record Choice(
         int Count,
@@ -618,8 +625,17 @@ public sealed class ParameterSpace
                 MaxActive = hasOrders ? Math.Min(MaxActive, Count) : 1
             };
 
-            var takeProfit = TakeProfitMode == TakeProfitMode.Regular
-                ? template.TakeProfit with { Mode = TakeProfitMode.Regular, Pct = TakeProfitPct, TrailingActivationPct = null, TrailingDeviationPct = null }
+            // DCA-17: impulse trailing needs the regular take profit above its floor buffer (V01) - a trailing vector
+            // becomes the regular one with the same percentage, a percentage at or below the buffer the next one above.
+            var impulse = DcaDynamics.ImpulseTrailing(template);
+            var takeProfit = TakeProfitMode == TakeProfitMode.Regular || impulse != null
+                ? template.TakeProfit with
+                {
+                    Mode = TakeProfitMode.Regular,
+                    Pct = impulse != null ? space.TakeProfitAbove(TakeProfitPct, impulse.FloorBufferPct) : TakeProfitPct,
+                    TrailingActivationPct = null,
+                    TrailingDeviationPct = null
+                }
                 : template.TakeProfit with
                 {
                     Mode = TakeProfitMode.Trailing,

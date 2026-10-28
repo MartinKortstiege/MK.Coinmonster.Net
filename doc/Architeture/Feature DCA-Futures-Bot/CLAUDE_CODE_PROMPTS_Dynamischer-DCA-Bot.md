@@ -196,6 +196,21 @@ Lauf kommt „aus Speicher“, ebenso ein Lauf mit ausgeschaltetem Hauptschalter
 
 ## Prompt Y2 — Impuls-Trailing am Take Profit
 
+Umgesetzt 28.10.2026 (nicht committet). Ergebnis in ARCHITEKTUR §9.7 G (Felder, Engine, Abweichungen), §8.5
+(Live-Adapter) und §7.4 „Nachtrag Y2“ (Panel, Messungen).
+- Baustein `dynamics.impulseTrailing`, Engine 1.3.0. Alle Lauf-Schlüssel ändern sich damit, alte Läufe gelten als
+  „ältere Version“.
+- Tests: 344 Bots (11 neu: 10 `ImpulseTrailingTests`, 1 `ParameterSpaceTests`), 62 Brücke, 36 Charts.
+- **Live geprüft:**
+  - BTCUSDT 1 Jahr statisch und dynamisch: identisch. Die Vorlage liquidiert um den 04.11.2025, vor jedem Ritt.
+    Die Abnahme ist also erfüllt, sagt aber nichts über den Baustein.
+  - Zusätzlich NEARUSDT 90 Tage: statisch +787,04 %. Dynamisch mit den Vorgaben +752,16 %, 73 Ritte, Mehrgewinn
+    −40,52 USDT, davon 43 Ausstiege am Boden.
+- **Dabei gefunden und behoben:** Mit aktivem Baustein wäre jeder Optimierer-Kandidat mit Trailing-TP oder TP ≤
+  Boden-Puffer ungültig gewesen. `ParameterSpace` hält den TP jetzt regulär und über dem Puffer.
+- **Abweichung:** Die Hilfe beschreibt den Baustein im neuen Abschnitt 3.5 „Dynamik“. Kapitel 9 behält nur den
+  Wiedereinstieg.
+
 ```
 Kontext: Y1 ist umgesetzt. Boden entschieden: TP minus Puffer, Vorgabe 0,3 %. Lies DCA-17,
 ARCHITEKTUR §9.7 A, B, D, E, F, §5.3, §6.3 Regel 5, DcaEngineStep (UpdateTrailingTakeProfit,

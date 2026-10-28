@@ -187,10 +187,31 @@ public sealed class DcaConfigEditor
             "risk.maxTotalLoss" => c with { Risk = risk with { MaxTotalLoss = enabled ? risk.MaxTotalLoss ?? DefaultThreshold("risk.maxTotalLoss.value") : null } },
             "risk.maxPrice" => c with { Risk = risk with { MaxPrice = enabled ? risk.MaxPrice ?? DefaultRangePrice(110m) : null } },
             "risk.minPrice" => c with { Risk = risk with { MinPrice = enabled ? risk.MinPrice ?? DefaultRangePrice(90m) : null } },
+            "dynamics.enabled" => c with { Dynamics = (c.Dynamics ?? new DynamicsSettings()) with { Enabled = enabled } },
+            "dynamics.impulseTrailing.enabled" => WithImpulseTrailing(c, i => i with { Enabled = enabled }),
+            "dynamics.impulseTrailing.maxRideMinutes" => WithImpulseTrailing(c, i => i with
+            {
+                MaxRideMinutes = enabled ? i.MaxRideMinutes ?? (int)CatalogDefault("dynamics.impulseTrailing.maxRideMinutes") : null
+            }),
             _ => throw new ArgumentException($"'{path}' is not a switchable field.", nameof(path))
         };
 
         Commit(updated);
+    }
+
+    /// <summary>DCA-17: the impulse condition, readable; null with the momentum rule (or when it can't be read).</summary>
+    public Gates.IndicatorGateSpec? ImpulseConditionSpec
+        => Config.Dynamics?.ImpulseTrailing?.Condition is { } condition ? Gates.IndicatorGates.TryParse(condition, out _) : null;
+
+    /// <summary>DCA-17: the impulse as an indicator condition, or null for the momentum rule.</summary>
+    public void SetImpulseCondition(Gates.IndicatorGateSpec? condition)
+        => Commit(WithImpulseTrailing(Config, i => i with { Condition = condition?.ToDefinition() }));
+
+    /// <summary>The impulse trailing block changed - created with its defaults (and the dynamics frame) on first use.</summary>
+    private static DcaBotConfig WithImpulseTrailing(DcaBotConfig c, Func<ImpulseTrailingSettings, ImpulseTrailingSettings> change)
+    {
+        var dynamics = c.Dynamics ?? new DynamicsSettings();
+        return c with { Dynamics = dynamics with { ImpulseTrailing = change(dynamics.ImpulseTrailing ?? new ImpulseTrailingSettings()) } };
     }
 
     /// <summary>Regular ↔ trailing take profit. Trailing gets the catalog defaults for activation/deviation if it
@@ -360,6 +381,13 @@ public sealed class DcaConfigEditor
             "risk.maxPrice" => c with { Risk = risk with { MaxPrice = v } },
             "risk.minPrice" => c with { Risk = risk with { MinPrice = v } },
             "cycleCooldownSeconds" => c with { CycleCooldownSeconds = (int)v },
+            "dynamics.impulseTrailing.windowMinutes" => WithImpulseTrailing(c, i => i with { WindowMinutes = (int)v }),
+            "dynamics.impulseTrailing.risePct" => WithImpulseTrailing(c, i => i with { RisePct = v }),
+            "dynamics.impulseTrailing.fadePct" => WithImpulseTrailing(c, i => i with { FadePct = v }),
+            "dynamics.impulseTrailing.approachPct" => WithImpulseTrailing(c, i => i with { ApproachPct = v }),
+            "dynamics.impulseTrailing.deviationPct" => WithImpulseTrailing(c, i => i with { DeviationPct = v }),
+            "dynamics.impulseTrailing.floorBufferPct" => WithImpulseTrailing(c, i => i with { FloorBufferPct = v }),
+            "dynamics.impulseTrailing.maxRideMinutes" => WithImpulseTrailing(c, i => i with { MaxRideMinutes = (int)v }),
             _ => throw new ArgumentException($"'{path}' is not an editable numeric field.", nameof(path))
         };
     }

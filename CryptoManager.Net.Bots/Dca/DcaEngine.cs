@@ -23,8 +23,10 @@ public sealed class DcaEngine : IBotEngine<DcaBotState>
     /// <summary>Raise on EVERY behavior change of the engine (stored with backtest runs and live bots).</summary>
     /// <remarks>1.1.0 (I2): entry conditions on indicator features; blocking gates are joined with " | " (feature
     /// names contain commas). 1.2.0 (I3): optional averaging condition - averaging orders held back / withdrawn and
-    /// placed again, or bought at market once a level is reached.</remarks>
-    public const string EngineVersion = "1.2.0";
+    /// placed again, or bought at market once a level is reached. 1.3.0 (DCA-17): impulse trailing at the take profit -
+    /// TP off the book during an impulse near it, the ride from the TP with a floor stop, exits by pullback, fade, floor,
+    /// max. duration (<see cref="CloseReason.ImpulseTrailing"/>).</remarks>
+    public const string EngineVersion = "1.3.0";
 
     /// <summary>Separator of several blocking gate names in the gate state and the journal's "gates" field.</summary>
     public const string GateSeparator = " | ";

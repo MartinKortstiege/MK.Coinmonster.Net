@@ -6,6 +6,10 @@
 		<div class="result-heading">
 			<span>@Run.Name</span>
 			<span class="result-muted">@BotFormat.Period(Run.From, Run.To)</span>
+			@if (DcaDynamics.IsDynamic(Run.Config))
+			{
+				<MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">@DcaDynamics.Describe(Run.Config)</MudChip>
+			}
 			@if (FromStore)
 			{
 				<MudTooltip Text="Identischer Lauf (Konfiguration, Kursdaten, Annahmen, Engine-Version) war schon gespeichert - nicht neu gerechnet.">
@@ -84,6 +88,33 @@
 				</div>
 			</div>
 		}
+		@if (Result.Metrics.ImpulseRides is { } rides)
+		{
+			@* DCA-17: what the impulse trailing brought against the regular TP. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Impuls-Trailing am TP</span>
+					<MudTooltip Text="Impuls-Ritte: Zyklen, deren TP zum Ritt wurde (ein am Ende offener zählt mit). Mehrgewinn: Ergebnis der beendeten Ritte minus das, was der reguläre TP mit derselben Menge gebracht hätte - nach der höheren Taker-Gebühr und dem Slippage des Ausstiegs. Negativ heißt: der Ritt gab mehr zurück, als er gewann." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Impuls-Ritte</span>
+					<span class="result-muted">@rides</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Mehrgewinn gegenüber dem regulären TP</span>
+					<span class="@((Result.Metrics.ImpulseExtraPnl ?? 0) >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(Result.Metrics.ImpulseExtraPnl ?? 0) USDT</span>
+				</div>
+				@if (Result.Metrics.ImpulseExits is { } exits)
+				{
+					<div class="result-gate-block">
+						<span>Ausstiege</span>
+						<span class="result-muted">Rücklauf @exits.Pullback · abgeflacht @exits.Fade · Boden @exits.Floor · max. Dauer @exits.MaxDuration</span>
+					</div>
+				}
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">
@@ -127,7 +158,7 @@
 								<td>@cycle.Number</td>
 								<td>@BotFormat.Time(cycle.StartedAt)</td>
 								<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
-								<td>@ReasonLabel(cycle.Reason)</td>
+								<td>@ReasonLabel(cycle)</td>
 								<td>@cycle.AveragingOrdersFilled</td>
 								<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
 							</tr>
@@ -399,7 +430,20 @@
 		CloseReason.MaxLoss => "Max. Verlust",
 		CloseReason.Liquidation => "Liquidation",
 		CloseReason.BotStop => "Stopp",
+		CloseReason.ImpulseTrailing => "Impuls-Ritt",
 		_ => "Extern"
+	};
+
+	/// <summary>DCA-17: the ride's exit after the reason ("Impuls-Ritt · Rücklauf").</summary>
+	private static string ReasonLabel(CycleSummary cycle)
+		=> cycle.ImpulseExit is { } exit ? $"{ReasonLabel(cycle.Reason)} · {ImpulseExitLabel(exit)}" : ReasonLabel(cycle.Reason);
+
+	public static string ImpulseExitLabel(ImpulseExit exit) => exit switch
+	{
+		ImpulseExit.Pullback => "Rücklauf",
+		ImpulseExit.Fade => "abgeflacht",
+		ImpulseExit.Floor => "Boden",
+		_ => "max. Dauer"
 	};
 
 	private static string StopLabel(BotStopReason reason) => reason switch

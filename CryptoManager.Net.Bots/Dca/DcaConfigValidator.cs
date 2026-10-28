@@ -122,6 +122,7 @@ public static class DcaConfigValidator
         CheckRangesAndStructure(config, issues);                 // V01
         CheckEntryGates(config, context, issues);                // V01 (I2)
         CheckAveragingCondition(config, context, issues);        // V01 (I3)
+        CheckImpulseTrailing(config, context, issues);           // V01 (DCA-17)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -156,7 +157,7 @@ public static class DcaConfigValidator
         }
 
         var json = JsonNode.Parse(DcaConfigSchema.ToCanonicalJson(config));
-        foreach (var descriptor in DcaParameterCatalog.All.Where(d => d.IsNumeric))
+        foreach (var descriptor in DcaParameterCatalog.All.Concat(DcaParameterCatalog.Dynamics).Where(d => d.IsNumeric))
         {
             if (GetNode(json, descriptor.Path) is not JsonValue node)
             {
@@ -264,6 +265,54 @@ public static class DcaConfigValidator
         if (!context.IndicatorsAvailable)
         {
             issues.Add(Error("V01", "Nachkauf-Bedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten würde der Bot nie nachkaufen."));
+        }
+    }
+
+    // ---- V01 (DCA-17): impulse trailing at the take profit ----
+
+    private static void CheckImpulseTrailing(DcaBotConfig config, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Dynamics?.ImpulseTrailing is not { } impulse)
+        {
+            return; // off or switched off - the validator sees the effective configuration
+        }
+
+        if (config.TakeProfit.Mode == TakeProfitMode.Trailing)
+        {
+            issues.Add(Error("V01", "Impuls-Trailing am TP braucht den regulären Take Profit – der Trailing Take Profit trailt schon in jedem Zyklus.",
+                Fix("Take Profit auf Regulär stellen", c => c with
+                {
+                    TakeProfit = c.TakeProfit with { Mode = TakeProfitMode.Regular, TrailingActivationPct = null, TrailingDeviationPct = null }
+                })));
+        }
+
+        if (impulse.Condition == null && impulse.FadePct >= impulse.RisePct)
+        {
+            issues.Add(Error("V01",
+                $"Impuls-Trailing: „Impuls vorbei unter“ ({Format(impulse.FadePct)} %) muss kleiner sein als „Impuls ab“ ({Format(impulse.RisePct)} %)."));
+        }
+
+        if (impulse.FloorBufferPct >= config.TakeProfit.Pct)
+        {
+            issues.Add(Error("V01",
+                $"Impuls-Trailing: Der Puffer des Bodens ({Format(impulse.FloorBufferPct)} %) muss kleiner sein als der Take Profit ({Format(config.TakeProfit.Pct)} %) – sonst sichert der Boden keinen Gewinn."));
+        }
+
+        if (impulse.Condition is { } condition)
+        {
+            if (!IndicatorGates.IsIndicatorGate(condition))
+            {
+                issues.Add(Error("V01", $"Impuls-Bedingung: unbekannter Typ „{condition.Kind}“."));
+            }
+            else if (IndicatorGates.TryParse(condition, out var errors) == null)
+            {
+                issues.Add(Error("V01", $"Impuls-Bedingung: {string.Join(" ", errors)}"));
+            }
+
+            if (!context.IndicatorsAvailable)
+            {
+                issues.Add(Error("V01", "Impuls-Bedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten gäbe es nie einen Impuls."));
+            }
         }
     }
 

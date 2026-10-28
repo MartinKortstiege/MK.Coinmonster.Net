@@ -278,11 +278,13 @@ public static class IndicatorGates
         return list.Count == 0 ? spec : null;
     }
 
-    /// <summary>The features a configuration's conditions need - entry conditions (I2) and the averaging condition (I3)
-    /// - what the host has to compute.</summary>
+    /// <summary>The features a configuration's conditions need - entry conditions (I2), the averaging condition (I3) and
+    /// the impulse condition of an acting impulse trailing (DCA-17) - what the host has to compute. A switched-off block
+    /// needs nothing (its features would otherwise enter the run key).</summary>
     public static IReadOnlyList<FeatureDefinition> RequiredFeatures(DcaBotConfig config)
         => config.EntryGates
             .Concat(config.Averaging.Condition is { } condition ? [condition.Gate] : [])
+            .Concat(DcaDynamics.ImpulseTrailing(config)?.Condition is { } impulse ? [impulse] : [])
             .Where(IsIndicatorGate)
             .Select(g => TryParse(g, out _))
             .OfType<IndicatorGateSpec>()
@@ -303,6 +305,11 @@ public static class IndicatorGates
         if (config.Averaging.Condition is { } averaging)
         {
             config = config with { Averaging = config.Averaging with { Condition = averaging with { Gate = Canonical(averaging.Gate) } } };
+        }
+
+        if (config.Dynamics is { ImpulseTrailing.Condition: { } impulse } dynamics)
+        {
+            config = config with { Dynamics = dynamics with { ImpulseTrailing = dynamics.ImpulseTrailing with { Condition = Canonical(impulse) } } };
         }
 
         return config;

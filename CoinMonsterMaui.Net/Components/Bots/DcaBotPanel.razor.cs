@@ -22,6 +22,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
             BotSettings,
             EntryConditions,
             TpSl,
+            Dynamics,
             Risk
         }
 
