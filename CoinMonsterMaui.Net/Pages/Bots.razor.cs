@@ -4,7 +4,9 @@ using CoinMonsterMaui.Net.Services.Bots;
 using CryptoManager.Net.Bots.Backtesting;
 using CryptoManager.Net.Bots.Core;
 using CryptoManager.Net.Bots.Dca;
+using CryptoManager.Net.Bots.Features;
 using CryptoManager.Net.Bots.Market;
+using CryptoManager.Net.Bots.Optimization;
 using CryptoManager.Net.Charts;
 using CryptoManager.Net.Charts.Abstractions;
 using Microsoft.JSInterop;
@@ -457,8 +459,10 @@ namespace CoinMonsterMaui.Net.Pages
 
         /// <summary>A backtest with the footer's progress and "Abbrechen"; null when cancelled or failed (a snackbar
         /// says so). Also for the optimizer's candidates (O3).</summary>
+        /// <param name="features">The indicator features to compute (null = what the configuration reads) - a candidate of
+        /// an optimization with conditions passes its job's (I4), so it reads values computed over the same history.</param>
         private async Task<BacktestRunOutcome?> RunWithProgressAsync(DcaBotConfig config, BacktestSettings settings, DateTime from, DateTime to, long? configId,
-            string name)
+            string name, IReadOnlyCollection<FeatureDefinition>? features = null)
         {
             _runCts = new CancellationTokenSource();
             _running = true;
@@ -474,7 +478,7 @@ namespace CoinMonsterMaui.Net.Pages
 
             try
             {
-                var outcome = await Backtests.RunAsync(config, settings, from, to, configId, name, progress, _runCts.Token);
+                var outcome = await Backtests.RunAsync(config, settings, from, to, configId, name, progress, _runCts.Token, features);
                 if (outcome.FromStore)
                 {
                     Snackbar.Add("Identischer Backtest war schon gespeichert - Ergebnis aus dem Speicher.", Severity.Info);
@@ -522,14 +526,6 @@ namespace CoinMonsterMaui.Net.Pages
                 return;
             }
 
-            // I4 brings indicator conditions into the search - until then its candidates would never see a feature.
-            if (config.EntryGates.Count > 0 || config.Averaging.Condition != null)
-            {
-                Snackbar.Add("Der Optimierer berücksichtigt Einstiegs- und Nachkauf-Bedingungen noch nicht – zum Optimieren die Bedingungen im Panel entfernen.",
-                    Severity.Warning);
-                return;
-            }
-
             (_dataSource, _dataSourceError) = await TryGetDataSourceAsync(config.Exchange, config.Symbol);
             if (_dataSourceError != null || _dataSource is not { } source)
             {
@@ -540,7 +536,8 @@ namespace CoinMonsterMaui.Net.Pages
             var rules = _editor.Market?.Rules;
             var settingsPreview = BacktestAssumptions.ForRun(_assumptions, config);
             var last = Optimizer.Current?.Request is { } previous
-                ? new OptimizeDialog.Choice(previous.Template.Direction, previous.Template.Leverage, _period, previous.Goal, previous.Limits, previous.Effort)
+                ? new OptimizeDialog.Choice(previous.Template.Direction, previous.Template.Leverage, _period, previous.Goal, previous.Limits, previous.Effort,
+                    previous.Robustness?.WalkForward ?? true)
                 : null;
             var parameters = new DialogParameters<OptimizeDialog>
             {
@@ -565,7 +562,7 @@ namespace CoinMonsterMaui.Net.Pages
             try
             {
                 Optimizer.Start(new OptimizationRequest(template, BacktestAssumptions.ForRun(_assumptions, template), from, to, choice.Period.Label,
-                    choice.Goal, choice.Limits, choice.Effort));
+                    choice.Goal, choice.Limits, choice.Effort, choice.Robustness));
             }
             catch (InvalidOperationException ex)
             {
@@ -634,15 +631,21 @@ namespace CoinMonsterMaui.Net.Pages
         private async Task<BacktestRunOutcome?> RunCandidateAsync(StoredOptimizationJob job, StoredOptimizationCandidate candidate)
         {
             _panelOpen = true; // the footer shows the progress
-            var name = $"Optimierung #{job.Id} Rang {candidate.Rank?.ToString(BotFormat.Culture) ?? "–"}";
-            var outcome = await RunWithProgressAsync(candidate.Config, job.Settings, job.From, job.To, null, name);
+            var name = candidate.IsTemplate
+                ? $"Optimierung #{job.Id} Ihre Einstellung"
+                : $"Optimierung #{job.Id} Rang {candidate.Rank?.ToString(BotFormat.Culture) ?? "–"}";
+            // I4: with the job's features - over the same history the optimizer read them from.
+            var universe = ParameterSpace.FeatureUniverse(job.Template);
+            var outcome = await RunWithProgressAsync(candidate.Config, job.Settings, job.From, job.To, null, name, universe.Count > 0 ? universe : null);
             if (outcome == null)
             {
                 return null;
             }
 
             await Store.SetOptimizationCandidateRunAsync(candidate.Id, outcome.Run.Id);
-            if (candidate.Metrics is { } expected
+            // With walk-forward (O4) the ranking's figures are those of the training sections, the backtest covers the whole period.
+            // An excluded run (the template beyond a limit) was aborted early - its figures end there.
+            if (job.MainPart.IsWhole && candidate.Score != null && candidate.Metrics is { } expected
                 && BacktestResultSerializer.SerializeMetrics(expected) != BacktestResultSerializer.SerializeMetrics(outcome.Result.Metrics))
             {
                 Snackbar.Add($"Achtung: Die Kennzahlen des Backtests weichen von der Rangliste ab (Netto {BotFormat.SignedPercent(outcome.Result.Metrics.NetProfitPct)} statt " +

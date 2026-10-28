@@ -388,6 +388,9 @@ Läufe; der Export öffnet sich in einem Tabellenprogramm.
 
 ## Prompt O4 — Robustheit gegen Überanpassung
 
+Umgesetzt 27.10.2026 (nicht committet); Walk-Forward verankert mit Prüfabschnitt (entschieden 27.10.); Ergebnis in
+PLAN_Bot-Optimierer.md §6 „Umgesetzt (O4)“, §7 (Abnahme) und §8.
+
 ```
 Kontext: Repository CryptoManager.Net, O3 ist umgesetzt. Lies PLAN_Bot-Optimierer.md §6.
 
@@ -555,6 +558,8 @@ Unterschiede in ARCHITEKTUR §7.4 notiert.
 ---
 
 ## Prompt I4 — Indikator-Bedingungen im Optimierer
+
+Umgesetzt 27.10.2026 (nicht committet); Ergebnis in PLAN_Bot-Optimierer.md §3 „Umgesetzt (I4 = O5)“ und §7 (Abnahme).
 
 ```
 Kontext: Repository CryptoManager.Net, O2–O4 und I2 (bei Bedarf I3) sind umgesetzt. Lies

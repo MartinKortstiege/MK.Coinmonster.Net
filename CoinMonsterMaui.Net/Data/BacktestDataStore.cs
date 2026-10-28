@@ -41,7 +41,7 @@ namespace CoinMonsterMaui.Net.Data
     /// </remarks>
     public sealed class BacktestDataStore
     {
-        public const int CurrentSchemaVersion = 2;
+        public const int CurrentSchemaVersion = 3;
 
         private const string CandleKind = "Candles";
         private const string FundingKind = "Funding";
@@ -932,7 +932,7 @@ namespace CoinMonsterMaui.Net.Data
                         $"backtest.db hat Schema-Version {version}, diese App-Version kennt höchstens {CurrentSchemaVersion}.");
                 }
 
-                // Migration steps, one per schema version - add "if (version < 3) { ... }" for the next change.
+                // Migration steps, one per schema version - add "if (version < 4) { ... }" for the next change.
                 if (version < 1)
                 {
                     using var transaction = connection.BeginTransaction();
@@ -965,6 +965,23 @@ namespace CoinMonsterMaui.Net.Data
                     var migrate = connection.CreateCommand();
                     migrate.Transaction = transaction;
                     migrate.CommandText = "DELETE FROM Coverage; PRAGMA user_version = 2;";
+                    await migrate.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                // 3: Bitget's 6h/12h/1D candles were stored with their UTC+8 open (16:00 UTC) - off the interval grid, so
+                // every series containing one threw and the bot chart's 1D stayed empty. They're now fetched on the UTC grid;
+                // the misaligned ones go, together with the coverage of their series so it is fetched again.
+                if (version < 3)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var migrate = connection.CreateCommand();
+                    migrate.Transaction = transaction;
+                    migrate.CommandText =
+                        "DELETE FROM Coverage WHERE Kind = 'Candles' AND EXISTS (SELECT 1 FROM PerpCandles p WHERE p.Exchange = Coverage.Exchange " +
+                        "  AND p.Symbol = Coverage.Symbol AND p.IntervalSec = Coverage.IntervalSec AND p.OpenTime % p.IntervalSec <> 0);" +
+                        "DELETE FROM PerpCandles WHERE OpenTime % IntervalSec <> 0;" +
+                        "PRAGMA user_version = 3;";
                     await migrate.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }

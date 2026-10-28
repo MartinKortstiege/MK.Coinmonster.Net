@@ -33,15 +33,7 @@ public sealed record MarketSegment(
     public static MarketSegment Of(OptimizationJob job, PeriodPart part, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(job);
-        var candles = part.Of(job.Candles);
-        if (candles.Count == 0)
-        {
-            throw new ArgumentException("No candles in this part of the period.", nameof(job));
-        }
-
-        var end = candles.LastOpenTime!.Value + candles.Interval;
-        var funding = PeriodPart.FundingUntil(job.Funding, end);
-        var marks = job.MarkPrices is { } allMarks ? PeriodPart.Until(allMarks, end) : null;
+        var (candles, funding, marks) = PartData.Of(job, part);
         var hold = HoldBenchmark.Run(job.Template, candles, funding, job.Rules, job.Settings, ct, marks);
         return Of(part, candles, funding, hold.Metrics);
     }

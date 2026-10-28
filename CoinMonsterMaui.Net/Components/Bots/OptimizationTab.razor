@@ -71,6 +71,13 @@
 							Drawdown @BotFormat.Percent(best.MaxDrawdownPct) % · @best.Cycles Zyklen · @ConfigSummary(bestCandidate.Config)
 						</div>
 					}
+					@if (_template is { Metrics: { } own } ownTemplate && ownTemplate.JobId == _selectedJobId)
+					{
+						<div class="opt-best opt-muted">
+							Ihre Einstellung: @(ownTemplate.Score is { } ownScore ? $"Score {Score(ownScore)}" : "ausgeschlossen") · Netto <span class="@ProfitClass(own.NetProfitPct)">@BotFormat.SignedPercent(own.NetProfitPct)</span> ·
+							Drawdown @BotFormat.Percent(own.MaxDrawdownPct) % · @own.Cycles Zyklen
+						</div>
+					}
 					@if (state.Error != null)
 					{
 						<div class="opt-loss">@state.Error</div>
@@ -82,6 +89,7 @@
 			{
 				<div class="opt-summary">
 					@BotFormat.Period(job.From, job.To) · Ziel @GoalLabel(job.Goal)@LimitsLabel(job) · @OptimizationEfforts.Label(job.Effort) (@job.Budget.ToString("N0", BotFormat.Culture) Läufe) ·
+					@RobustnessLabel(job) ·
 					Kerzen @DataLabel(job) · Regeln/Gebühren @job.Template.Exchange · @job.Runs.ToString("N0", BotFormat.Culture) Läufe, @job.Evaluations.ToString("N0", BotFormat.Culture) Auswertungen
 					@if (job.Status != OptimizationJobStatus.Running)
 					{
@@ -100,24 +108,179 @@
 				}
 				<div class="opt-disclaimer">@DcaInfoTexts.OptimizeDisclaimer</div>
 
+				@if (_scatter.Count > 0)
+				{
+					<OptimizationScatter Points="_scatter" SelectedId="_focused?.Id" PartLabel="@PartLabel(job)" PointSelected="FocusAsync" />
+				}
+
+				@if (_focused is { } focused)
+				{
+					var fm = focused.Metrics;
+					<div class="opt-focused">
+						<span>Ausgewählt: @(focused.Rank is { } fr ? $"Rang {fr}" : focused.Finalist != null ? "Finalist (ausgeschieden)" : "Kandidat")</span>
+						@if (fm != null)
+						{
+							<span>Score @Score(focused.Score) · Netto <span class="@ProfitClass(fm.NetProfitPct)">@BotFormat.SignedPercent(fm.NetProfitPct)</span> ·
+								Drawdown @BotFormat.Percent(fm.MaxDrawdownPct) % · @fm.Cycles Zyklen</span>
+						}
+						@if (focused.Finalist is { } ff)
+						{
+							<span>· @FinalistLabel(focused, ff)</span>
+						}
+						<span class="opt-config">· @ConfigSummary(focused.Config)</span>
+						<MudSpacer />
+						<MudCheckBox T="bool" Value="@_selected.Contains(focused.Id)" ValueChanged="@(v => Toggle(focused.Id, v))" Dense="true" Size="Size.Small" Label="Vergleichen" />
+						<MudTooltip Text="Ins Panel übernehmen"><MudIconButton Icon="@Icons.Material.Outlined.Input" Size="Size.Small" OnClick="@(() => ApplyRequested.InvokeAsync(focused.Config))" /></MudTooltip>
+						@if (focused.BacktestRunId is { } focusedRun)
+						{
+							<MudTooltip Text="Gespeicherten Backtest anzeigen"><MudIconButton Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" Color="Color.Info" OnClick="@(() => ShowRunAsync(focusedRun))" /></MudTooltip>
+						}
+						else
+						{
+							<MudTooltip Text="Als Backtest speichern (ganzer Zeitraum)"><MudIconButton Icon="@Icons.Material.Outlined.Save" Size="Size.Small" Disabled="Busy" OnClick="@(() => SaveAsync(job, focused))" /></MudTooltip>
+						}
+						<MudIconButton Icon="@Icons.Material.Outlined.Close" Size="Size.Small" OnClick="@(() => _focused = null)" />
+					</div>
+				}
+
+				@if (_counts.Count > 0)
+				{
+					<div class="opt-counts">
+						<div class="opt-section-title" @onclick="@(() => _countsOpen = !_countsOpen)">
+							<MudIcon Icon="@(_countsOpen ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ChevronRight)" Size="Size.Small" />
+							<span>Beste je MO-Anzahl</span>
+							<span class="opt-muted">je Anzahl mittelwertbildender Orders der beste Kandidat@(PartLabel(job) is { } countsPart ? $" ({countsPart})" : "") - Klick auf die Anzahl filtert die Rangliste</span>
+							<InfoTip Text="@DcaInfoTexts.OptimizeCounts" />
+						</div>
+						@if (_countsOpen)
+						{
+							<MudSimpleTable Dense="true" Hover="true" Style="background:transparent;">
+								<thead>
+									<tr>
+										<th></th>
+										<th>MOs</th>
+										<th style="text-align:right;">
+											<MudTooltip Text="Bewertet auf dem Optimierungsteil / insgesamt mit dieser Anzahl versucht (alle Stufen, auch Nachbarn); darunter: davon zuletzt ausgeschlossen (Grenzen, Liquidation, zu wenige Zyklen)">
+												<span class="opt-changes">Kandidaten</span>
+											</MudTooltip>
+										</th>
+										<th>Rang</th>
+										<th style="text-align:right;">@(job.Robustness != null ? "Score Suche" : "Score")</th>
+										<th style="text-align:right;">Netto-Gewinn</th>
+										<th style="text-align:right;">Max. Drawdown</th>
+										<th style="text-align:right;">Zyklen</th>
+										<th style="text-align:right;">
+											<MudTooltip Text="Wie viele MOs in einem Zyklus höchstens gefüllt wurden"><span class="opt-changes">MO-Tiefe erreicht</span></MudTooltip>
+										</th>
+										<th>Konfiguration</th>
+										<th></th>
+									</tr>
+								</thead>
+								<tbody>
+									@foreach (var row in _counts)
+									{
+										var summary = row;
+										var bestOfCount = summary.Best;
+										var bm = bestOfCount?.Metrics;
+										<tr class="@(summary.AveragingCount == _countFilter ? "opt-row-focused" : "")">
+											<td>
+												@if (bestOfCount != null)
+												{
+													<MudCheckBox T="bool" Value="@_selected.Contains(bestOfCount.Id)" ValueChanged="@(v => Toggle(bestOfCount.Id, v))" Dense="true" Size="Size.Small" />
+												}
+											</td>
+											<td style="white-space:nowrap;">
+												<MudTooltip Text="@(summary.AveragingCount == _countFilter ? "Filter aufheben" : "Rangliste auf diese Anzahl filtern")">
+													<span class="opt-link" @onclick="@(() => FilterCountAsync(summary.AveragingCount == _countFilter ? null : summary.AveragingCount))">@CountLabel(summary.AveragingCount)</span>
+												</MudTooltip>
+												@if (_template?.Config.Averaging.Count == summary.AveragingCount)
+												{
+													<MudTooltip Text="Ihre Einstellung hat diese Anzahl"><span class="opt-badge-template">Ihre</span></MudTooltip>
+												}
+											</td>
+											<td style="text-align:right;white-space:nowrap;">
+												@summary.Scored.ToString("N0", BotFormat.Culture) / @summary.Candidates.ToString("N0", BotFormat.Culture)
+												@if (summary.Excluded > 0)
+												{
+													<br /><span class="opt-muted">@summary.Excluded.ToString("N0", BotFormat.Culture) ausgeschl.</span>
+												}
+											</td>
+											@if (bestOfCount != null && bm != null)
+											{
+												<td>@(bestOfCount.Rank?.ToString(BotFormat.Culture) ?? "–")</td>
+												<td style="text-align:right;">@Score(bestOfCount.Score)</td>
+												<td style="text-align:right;white-space:nowrap;">
+													<span class="opt-count-bar"><span class="@(bm.NetProfitPct >= 0 ? "opt-count-bar-gain" : "opt-count-bar-loss")" style="width:@CountBarWidth(bm.NetProfitPct)"></span></span>
+													<span class="@ProfitClass(bm.NetProfitPct)">@BotFormat.SignedPercent(bm.NetProfitPct)</span>
+												</td>
+												<td style="text-align:right;">@BotFormat.Percent(bm.MaxDrawdownPct) %</td>
+												<td style="text-align:right;">@bm.Cycles</td>
+												<td style="text-align:right;">@bm.MaxAveragingDepth</td>
+												<td class="opt-config">@ConfigSummary(bestOfCount.Config)</td>
+												<td style="white-space:nowrap;">@CandidateActions(job, bestOfCount)</td>
+											}
+											else
+											{
+												<td colspan="8" class="opt-muted">kein Kandidat mit dieser Anzahl auf dem Optimierungsteil bewertet</td>
+											}
+										</tr>
+									}
+								</tbody>
+							</MudSimpleTable>
+						}
+					</div>
+				}
+
+				<div class="opt-ranking-head">
+					<span class="opt-section-title-text">Rangliste@(_countFilter is { } filtered ? $" · nur {CountLabel(filtered)}" : "")</span>
+					@if (_counts.Count > 1)
+					{
+						<MudSelect T="int" Value="@(_countFilter ?? -1)" ValueChanged="@(v => FilterCountAsync(v < 0 ? null : v))" Variant="Variant.Outlined" Margin="Margin.Dense"
+								   Dense="true" Class="opt-count-select" ToStringFunc="@(n => n < 0 ? "Alle MO-Anzahlen" : CountLabel(n))">
+							<MudSelectItem T="int" Value="-1">Alle MO-Anzahlen</MudSelectItem>
+							@foreach (var row in _counts)
+							{
+								<MudSelectItem T="int" Value="@row.AveragingCount">@CountLabel(row.AveragingCount)</MudSelectItem>
+							}
+						</MudSelect>
+					}
+					@if (_countFilter != null)
+					{
+						<span class="opt-muted">die besten mit dieser Anzahl auf dem Optimierungsteil, auch ohne Robustheitsprüfung (Prüf- und Optimierungswert nur für Finalisten)</span>
+					}
+				</div>
 				@if (_ranking.Count == 0)
 				{
-					<div class="opt-muted" style="padding:8px 0;">@(job.Status switch
-					{
-						OptimizationJobStatus.Running => "Noch kein Kandidat über den ganzen Zeitraum gerechnet …",
-						OptimizationJobStatus.Completed => "Kein Kandidat hat alle Grenzen eingehalten.",
-						_ => "Beendet, bevor ein Kandidat über den ganzen Zeitraum gerechnet wurde - die Auswertungen der gekürzten Stufen sind gespeichert (Export)."
-					})</div>
+					<div class="opt-muted" style="padding:8px 0;">@(_countFilter is { } none
+						? $"Kein Kandidat mit {CountLabel(none)} auf dem Optimierungsteil bewertet."
+						: job.Status switch
+						{
+							OptimizationJobStatus.Running => "Noch kein Kandidat über den ganzen Zeitraum gerechnet …",
+							OptimizationJobStatus.Completed => job.Robustness != null ? "Kein Kandidat hat alle Grenzen und Prüfungen bestanden." : "Kein Kandidat hat alle Grenzen eingehalten.",
+							_ => "Beendet, bevor ein Kandidat über den ganzen Zeitraum gerechnet wurde - die Auswertungen der gekürzten Stufen sind gespeichert (Export)."
+						})</div>
 				}
-				else
+				@if (_ranking.Count > 0 || _template != null)
 				{
 					<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="background:transparent;">
 						<thead>
 							<tr>
 								<th></th>
 								<th>Rang</th>
-								<th style="text-align:right;">Score</th>
-								<th style="text-align:right;">Netto-Gewinn</th>
+								@if (IsWalkForward(job))
+								{
+									<th style="text-align:right;">
+										<MudTooltip Text="Score im Prüfabschnitt (letzter Abschnitt) - die Suche hat ihn nie gesehen. Die Rangliste sortiert danach."><span class="opt-changes">Prüfwert</span></MudTooltip>
+									</th>
+								}
+								@if (job.Robustness != null)
+								{
+									<th style="text-align:right;">
+										<MudTooltip Text="@DcaInfoTexts.OptimizeOptimizationValue"><span class="opt-changes">Optimierungswert</span></MudTooltip>
+									</th>
+								}
+								<th style="text-align:right;">@(job.Robustness != null ? "Score Suche" : "Score")</th>
+								<th style="text-align:right;">Netto-Gewinn@(PartLabel(job) is { } partLabel ? $" ({partLabel})" : "")</th>
 								<th style="text-align:right;">Max. Drawdown</th>
 								<th style="text-align:right;">Zyklen</th>
 								<th style="text-align:right;">Gewinnquote</th>
@@ -129,75 +292,161 @@
 							</tr>
 						</thead>
 						<tbody>
+							@if (_template is { } template)
+							{
+								@CandidateRow(job, template, pinned: true)
+							}
 							@foreach (var candidate in _ranking)
 							{
-								var m = candidate.Metrics;
-								var changes = ParameterSpace.Changes(job.Template, candidate.Config);
-								<tr>
-									<td><MudCheckBox T="bool" Value="@_selected.Contains(candidate.Id)" ValueChanged="@(v => Toggle(candidate.Id, v))" Dense="true" Size="Size.Small" /></td>
-									<td style="white-space:nowrap;">
-										@(candidate.Rank?.ToString(BotFormat.Culture) ?? "–")
-										@if (candidate.IsPareto)
-										{
-											<MudTooltip Text="Pareto-Front: kein anderer Kandidat hat mehr Rendite UND weniger Drawdown"><span class="opt-pareto">◆</span></MudTooltip>
-										}
-										@if (candidate.Equivalents > 1)
-										{
-											<MudTooltip Text="@($"{candidate.Equivalents} Kandidaten mit genau diesem Ergebnis - sie unterscheiden sich nur in Einstellungen, die im Zeitraum nie gegriffen haben (z. B. ein Pump/Dump-Schutz, der nie auslöste). Gezeigt wird der bestplatzierte.")">
-												<span class="opt-equivalents">×@candidate.Equivalents</span>
-											</MudTooltip>
-										}
-									</td>
-									<td style="text-align:right;">@Score(candidate.Score)</td>
-									@if (m != null)
-									{
-										<td style="text-align:right;" class="@ProfitClass(m.NetProfitPct)">@BotFormat.SignedPercent(m.NetProfitPct)<br /><span class="opt-muted">@BotFormat.SignedMoney(m.NetProfit) USDT</span></td>
-										<td style="text-align:right;">@BotFormat.Percent(m.MaxDrawdownPct) %</td>
-										<td style="text-align:right;">@m.Cycles</td>
-										<td style="text-align:right;">@BotFormat.Percent(m.WinRatePct) %</td>
-										<td style="text-align:right;">@(m.MinLiquidationDistancePct is { } d ? $"{BotFormat.Percent(d)} %" : "–")</td>
-										<td style="text-align:right;">@m.MaxAveragingDepth</td>
-									}
-									else
-									{
-										<td colspan="6" class="opt-muted">–</td>
-									}
-									<td class="opt-config">@ConfigSummary(candidate.Config)</td>
-									<td>
-										@if (changes.Count == 0)
-										{
-											<span class="opt-muted">= Vorlage</span>
-										}
-										else
-										{
-											<MudTooltip Arrow="true">
-												<ChildContent><span class="opt-changes">@ChangesSummary(changes)</span></ChildContent>
-												<TooltipContent>
-													@foreach (var change in changes)
-													{
-														<div style="text-align:left;">@change.Dimension.Descriptor.DisplayName: @FormatValue(change.Dimension, change.From) → @FormatValue(change.Dimension, change.To)</div>
-													}
-												</TooltipContent>
-											</MudTooltip>
-										}
-									</td>
-									<td style="white-space:nowrap;">
-										<MudTooltip Text="Ins Panel übernehmen"><MudIconButton Icon="@Icons.Material.Outlined.Input" Size="Size.Small" OnClick="@(() => ApplyRequested.InvokeAsync(candidate.Config))" /></MudTooltip>
-										@if (candidate.BacktestRunId is { } runId)
-										{
-											<MudTooltip Text="Gespeicherten Backtest anzeigen (Chart und Ergebnis)"><MudIconButton Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" Color="Color.Info" OnClick="@(() => ShowRunAsync(runId))" /></MudTooltip>
-										}
-										else
-										{
-											<MudTooltip Text="Als Backtest speichern (voller Lauf mit Füllungen und Equity, danach im Chart)"><MudIconButton Icon="@Icons.Material.Outlined.Save" Size="Size.Small" Disabled="Busy" OnClick="@(() => SaveAsync(job, candidate))" /></MudTooltip>
-										}
-									</td>
-								</tr>
+								@CandidateRow(job, candidate, pinned: false)
 							}
 						</tbody>
 					</MudSimpleTable>
+				}
+				@if (_template == null && job.Status != OptimizationJobStatus.Running && job.Evaluations > 0)
+				{
+					<div class="opt-muted" style="padding:4px 0;">Ohne Zeile „Ihre Einstellung“: Der Vergleich mit der Einstellung beim Start wird erst bei neuen Optimierungen mitgerechnet.</div>
 				}
 			}
 		}
 	</div>
 </div>
+
+@code {
+	/// <summary>One row of the ranking - also "Ihre Einstellung" pinned on top of it (<paramref name="pinned"/>).</summary>
+	private RenderFragment CandidateRow(StoredOptimizationJob job, StoredOptimizationCandidate candidate, bool pinned) => @<tr class="@RowClass(candidate, pinned)">
+		@{
+			var m = candidate.Metrics;
+			var changes = ParameterSpace.Changes(job.Template, candidate.Config);
+		}
+		<td><MudCheckBox T="bool" Value="@_selected.Contains(candidate.Id)" ValueChanged="@(v => Toggle(candidate.Id, v))" Dense="true" Size="Size.Small" /></td>
+		<td style="white-space:nowrap;">
+			@if (pinned)
+			{
+				<MudTooltip Text="@DcaInfoTexts.OptimizeTemplate"><span class="opt-template-label">Ihre Einstellung</span></MudTooltip>
+				@if (candidate.Rank is { } templateRank)
+				{
+					<span class="opt-muted"> · Rang @templateRank</span>
+				}
+			}
+			else
+			{
+				@(candidate.Rank?.ToString(BotFormat.Culture) ?? "–")
+				@if (candidate.IsTemplate)
+				{
+					<MudTooltip Text="Das ist Ihre Einstellung"><span class="opt-badge-template">Ihre</span></MudTooltip>
+				}
+			}
+			@if (candidate.IsPareto)
+			{
+				<MudTooltip Text="Pareto-Front: kein anderer Kandidat hat mehr Rendite UND weniger Drawdown"><span class="opt-pareto">◆</span></MudTooltip>
+			}
+			@if (!pinned && candidate.Equivalents > 1)
+			{
+				<MudTooltip Text="@($"{candidate.Equivalents} Kandidaten mit genau diesem Ergebnis - sie unterscheiden sich nur in Einstellungen, die im Zeitraum nie gegriffen haben (z. B. ein Pump/Dump-Schutz, der nie auslöste). Gezeigt wird der bestplatzierte.")">
+					<span class="opt-equivalents">×@candidate.Equivalents</span>
+				</MudTooltip>
+			}
+		</td>
+		@if (IsWalkForward(job))
+		{
+			<td style="text-align:right;white-space:nowrap;">
+				@if (candidate.Finalist is { ExclusionReason: { } excluded })
+				{
+					<span class="opt-loss" style="font-size:12px;">@excluded</span>
+				}
+				else if ((candidate.Finalist?.TestScore ?? candidate.TestScore) is { } testScore)
+				{
+					<span>@Score(testScore)</span>
+					@if (candidate.TestMetrics is { } tm)
+					{
+						<br /><span class="opt-muted"><span class="@ProfitClass(tm.NetProfitPct)">@BotFormat.SignedPercent(tm.NetProfitPct)</span> · DD @BotFormat.Percent(tm.MaxDrawdownPct) %</span>
+					}
+				}
+				else if (candidate.TestExclusionReason is { } testReason)
+				{
+					<span class="opt-loss" style="font-size:12px;">@testReason</span>
+				}
+				else
+				{
+					<span class="opt-muted">–</span>
+				}
+			</td>
+		}
+		@if (job.Robustness != null)
+		{
+			<td style="text-align:right;white-space:nowrap;">
+				@if (candidate.Finalist is { ExclusionReason: null } finalist)
+				{
+					<MudTooltip Text="@OptimizationValueTooltip(candidate, finalist)">
+						<span class="opt-changes">@Score(finalist.OptimizationScore)</span>
+					</MudTooltip>
+				}
+				else if (!IsWalkForward(job) && candidate.Finalist?.ExclusionReason is { } reason)
+				{
+					<span class="opt-loss" style="font-size:12px;">@reason</span>
+				}
+				else
+				{
+					<span class="opt-muted">–</span>
+				}
+			</td>
+		}
+		<td style="text-align:right;">
+			@if (candidate.Score == null && candidate.ExclusionReason is { } mainReason)
+			{
+				<MudTooltip Text="@mainReason"><span class="opt-loss" style="font-size:12px;">ausgeschlossen</span></MudTooltip>
+			}
+			else
+			{
+				@Score(candidate.Score)
+			}
+		</td>
+		@if (m != null)
+		{
+			<td style="text-align:right;" class="@ProfitClass(m.NetProfitPct)">@BotFormat.SignedPercent(m.NetProfitPct)<br /><span class="opt-muted">@BotFormat.SignedMoney(m.NetProfit) USDT</span></td>
+			<td style="text-align:right;">@BotFormat.Percent(m.MaxDrawdownPct) %</td>
+			<td style="text-align:right;">@m.Cycles</td>
+			<td style="text-align:right;">@BotFormat.Percent(m.WinRatePct) %</td>
+			<td style="text-align:right;">@(m.MinLiquidationDistancePct is { } d ? $"{BotFormat.Percent(d)} %" : "–")</td>
+			<td style="text-align:right;">@m.MaxAveragingDepth</td>
+		}
+		else
+		{
+			<td colspan="6" class="opt-muted">@(candidate.ExclusionReason ?? "–")</td>
+		}
+		<td class="opt-config">@ConfigSummary(candidate.Config)</td>
+		<td>
+			@if (changes.Count == 0)
+			{
+				<span class="opt-muted">= Vorlage</span>
+			}
+			else
+			{
+				<MudTooltip Arrow="true">
+					<ChildContent><span class="opt-changes">@ChangesSummary(changes)</span></ChildContent>
+					<TooltipContent>
+						@foreach (var change in changes)
+						{
+							<div style="text-align:left;">@change.Dimension.Descriptor.DisplayName: @FormatValue(change.Dimension, change.From) → @FormatValue(change.Dimension, change.To)</div>
+						}
+					</TooltipContent>
+				</MudTooltip>
+			}
+		</td>
+		<td style="white-space:nowrap;">@CandidateActions(job, candidate)</td>
+	</tr>;
+
+	/// <summary>"Ins Panel übernehmen" and "Als Backtest speichern" / "Gespeicherten Backtest anzeigen".</summary>
+	private RenderFragment CandidateActions(StoredOptimizationJob job, StoredOptimizationCandidate candidate) => @<span>
+		<MudTooltip Text="Ins Panel übernehmen"><MudIconButton Icon="@Icons.Material.Outlined.Input" Size="Size.Small" OnClick="@(() => ApplyRequested.InvokeAsync(candidate.Config))" /></MudTooltip>
+		@if (candidate.BacktestRunId is { } runId)
+		{
+			<MudTooltip Text="Gespeicherten Backtest anzeigen (Chart und Ergebnis)"><MudIconButton Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" Color="Color.Info" OnClick="@(() => ShowRunAsync(runId))" /></MudTooltip>
+		}
+		else
+		{
+			<MudTooltip Text="Als Backtest speichern (voller Lauf mit Füllungen und Equity, danach im Chart)"><MudIconButton Icon="@Icons.Material.Outlined.Save" Size="Size.Small" Disabled="Busy" OnClick="@(() => SaveAsync(job, candidate))" /></MudTooltip>
+		}
+	</span>;
+}

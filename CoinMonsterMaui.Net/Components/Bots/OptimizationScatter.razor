@@ -1,0 +1,120 @@
+@using CoinMonsterMaui.Net.Data
+@* Profit against drawdown of every candidate of a job (O4, PLAN_Bot-Optimierer.md §6/§8): plain SVG like EquityChart
+   (no chart library). Pareto front connected, finalists ringed, the ranking's places numbered; a click selects. *@
+<div class="opt-scatter">
+	<div class="opt-scatter-title">
+		Netto-Gewinn gegen Drawdown @(PartLabel != null ? $"({PartLabel})" : "") · @Points.Count.ToString("N0", BotFormat.Culture) Kandidaten
+		<span class="opt-scatter-legend">
+			<span class="opt-scatter-swatch" style="background:@ParetoColor"></span>Pareto-Front
+			<span class="opt-scatter-swatch opt-scatter-ring"></span>Finalist
+			@if (Points.Any(p => p.IsTemplate))
+			{
+				<span class="opt-scatter-swatch opt-scatter-template"></span>@("Ihre Einstellung")
+			}
+		</span>
+	</div>
+	@if (_bounds is { } b)
+	{
+		<svg viewBox="0 0 @Width @Height" preserveAspectRatio="xMidYMid meet" style="width:100%;display:block;">
+			<line x1="@Left" x2="@Left" y1="@Top" y2="@(Height - Bottom)" stroke="#3a4148" stroke-width="1" />
+			<line x1="@Left" x2="@(Width - Right)" y1="@(Height - Bottom)" y2="@(Height - Bottom)" stroke="#3a4148" stroke-width="1" />
+			@if (b.MinY < 0 && b.MaxY > 0)
+			{
+				<line x1="@Left" x2="@(Width - Right)" y1="@Y(0)" y2="@Y(0)" stroke="#3a4148" stroke-width="1" stroke-dasharray="4 4" />
+			}
+			<text x="@(Left - 4)" y="@(Top + 4)" class="opt-scatter-axis" text-anchor="end">@BotFormat.SignedPercent((decimal)b.MaxY)</text>
+			<text x="@(Left - 4)" y="@(Height - Bottom)" class="opt-scatter-axis" text-anchor="end">@BotFormat.SignedPercent((decimal)b.MinY)</text>
+			<text x="@Left" y="@(Height - 4)" class="opt-scatter-axis">DD @BotFormat.Percent((decimal)b.MinX) %</text>
+			<text x="@(Width - Right)" y="@(Height - 4)" class="opt-scatter-axis" text-anchor="end">@BotFormat.Percent((decimal)b.MaxX) %</text>
+			<polyline points="@_front" fill="none" stroke="@ParetoColor" stroke-width="1.5" />
+			@foreach (var p in Points)
+			{
+				var point = p;
+				var selected = point.CandidateId == SelectedId;
+				<circle cx="@X(point.MaxDrawdownPct)" cy="@Y(point.NetProfitPct)" r="@(selected ? 6 : point.IsFinalist ? 4.5 : 3)"
+						fill="@(point.IsPareto ? ParetoColor : "#7b8590")" fill-opacity="@(point.IsPareto || point.IsFinalist ? 1 : 0.45)"
+						stroke="@(selected ? "#ffffff" : point.IsFinalist ? "#4FC3F7" : "none")" stroke-width="1.5" style="cursor:pointer;"
+						@onclick="@(() => PointSelected.InvokeAsync(point.CandidateId))">
+					<title>@Tooltip(point)</title>
+				</circle>
+				@if (point.Rank is { } rank && rank <= 10)
+				{
+					@* In a code block Razor takes <text> for its own tag - inside <g> it is SVG again. *@
+					<g><text x="@(X(point.MaxDrawdownPct) + 6)" y="@(Y(point.NetProfitPct) - 5)" class="opt-scatter-rank">@rank</text></g>
+				}
+			}
+			@* The template last, on top of the cloud: a square around its point. *@
+			@foreach (var p in Points.Where(p => p.IsTemplate))
+			{
+				var point = p;
+				<rect x="@(X(point.MaxDrawdownPct) - 6)" y="@(Y(point.NetProfitPct) - 6)" width="12" height="12" fill="none" stroke="@TemplateColor" stroke-width="2"
+					  style="cursor:pointer;" @onclick="@(() => PointSelected.InvokeAsync(point.CandidateId))">
+					<title>Ihre Einstellung · @Tooltip(point)</title>
+				</rect>
+			}
+		</svg>
+	}
+	else
+	{
+		<div class="opt-muted" style="padding:8px 0;">Noch keine bewerteten Kandidaten.</div>
+	}
+</div>
+
+@code {
+	private const double Width = 640;
+	private const double Height = 220;
+	private const double Left = 52;
+	private const double Right = 10;
+	private const double Top = 8;
+	private const double Bottom = 18;
+	private const string ParetoColor = "#26a69a";
+	private const string TemplateColor = "#f0b90b";
+
+	private (double MinX, double MaxX, double MinY, double MaxY)? _bounds;
+	private string _front = string.Empty;
+	private IReadOnlyList<OptimizationScatterPoint>? _drawnOf;
+
+	[Parameter, EditorRequired]
+	public IReadOnlyList<OptimizationScatterPoint> Points { get; set; } = [];
+
+	[Parameter]
+	public long? SelectedId { get; set; }
+
+	/// <summary>"Viertel 1–3" with walk-forward - what the figures cover.</summary>
+	[Parameter]
+	public string? PartLabel { get; set; }
+
+	[Parameter]
+	public EventCallback<long> PointSelected { get; set; }
+
+	protected override void OnParametersSet()
+	{
+		if (ReferenceEquals(_drawnOf, Points))
+		{
+			return;
+		}
+
+		_drawnOf = Points;
+		if (Points.Count == 0)
+		{
+			_bounds = null;
+			return;
+		}
+
+		var minY = Math.Min(0, Points.Min(p => p.NetProfitPct));
+		var maxY = Math.Max(0, Points.Max(p => p.NetProfitPct));
+		var maxX = Math.Max(1, Points.Max(p => p.MaxDrawdownPct));
+		_bounds = (0, maxX * 1.05, minY - (maxY - minY) * 0.05, maxY + (maxY - minY) * 0.05 + 1e-9);
+		_front = string.Join(' ', Points.Where(p => p.IsPareto).OrderBy(p => p.MaxDrawdownPct).ThenByDescending(p => p.NetProfitPct)
+			.Select(p => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{X(p.MaxDrawdownPct):0.#},{Y(p.NetProfitPct):0.#}")));
+	}
+
+	private double X(double drawdown) => _bounds is { } b ? Left + (drawdown - b.MinX) / (b.MaxX - b.MinX) * (Width - Left - Right) : 0;
+
+	private double Y(double profit) => _bounds is { } b ? Top + (b.MaxY - profit) / (b.MaxY - b.MinY) * (Height - Top - Bottom) : 0;
+
+	private static string Tooltip(OptimizationScatterPoint p)
+		=> $"Netto {BotFormat.SignedPercent((decimal)p.NetProfitPct)} · Drawdown {BotFormat.Percent((decimal)p.MaxDrawdownPct)} %" +
+		   (p.Rank is { } rank ? $" · Rang {rank}" : p.IsFinalist ? " · Finalist (ausgeschieden)" : string.Empty) +
+		   (p.IsPareto ? " · Pareto-Front" : string.Empty) + " - klicken zum Auswählen";
+}

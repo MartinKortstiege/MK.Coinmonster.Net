@@ -28,6 +28,13 @@ public sealed record IndicatorDescriptor(
 
     public VwapPeriod? VwapPeriod { get; init; }
 
+    /// <summary>I4: the periods the optimizer tries - a fixed list, like the presets of the chart (empty = none to vary).</summary>
+    public IReadOnlyList<IReadOnlyList<int>> PeriodChoices { get; init; } = [];
+
+    /// <summary>I4: where the optimizer searches a threshold (like <see cref="Parameters.ParameterDescriptor.Search"/>);
+    /// null for indicators in price units (EMA, MACD, …) - their scale depends on the pair.</summary>
+    public Parameters.SearchRange? ThresholdSearch { get; init; }
+
     /// <summary>Close, EMA, DEMA, VWAP - comparable with the price.</summary>
     public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap;
 
@@ -63,20 +70,27 @@ public static class IndicatorCatalog
 
     private static readonly IndicatorParameter[] WaveTrend = [new("Kanal", 2, 50, 10), new("Durchschnitt", 2, 100, 21)];
 
+    private static readonly IReadOnlyList<IReadOnlyList<int>> MacdChoices = [[12, 26, 9], [8, 17, 9], [5, 35, 5]];
+
+    private static readonly IReadOnlyList<IReadOnlyList<int>> WaveTrendChoices = [[10, 21], [9, 18], [12, 26]];
+
+    private static readonly Parameters.SearchRange WaveTrendThresholds = new(-100m, 100m, 10m);
+
     public static IReadOnlyList<IndicatorDescriptor> All { get; } =
     [
         new("rsi", FeatureKind.Rsi, "RSI", [new("Periode", 2, 100, 14)], 0m, 100m, 35m,
-            "Relative Strength Index nach Wilder, 0–100: unter 30 gilt als überverkauft, über 70 als überkauft."),
+            "Relative Strength Index nach Wilder, 0–100: unter 30 gilt als überverkauft, über 70 als überkauft.")
+            { PeriodChoices = [[7], [14], [21], [28]], ThresholdSearch = new(10m, 90m, 5m) },
         new("ema", FeatureKind.Ema, "EMA", [new("Periode", 2, 500, 50)], null, null, 0m,
-            "Exponentieller gleitender Durchschnitt des Schlusskurses."),
+            "Exponentieller gleitender Durchschnitt des Schlusskurses.") { PeriodChoices = [[20], [50], [100], [200]] },
         new("dema", FeatureKind.Dema, "DEMA", [new("Periode", 2, 500, 20)], null, null, 0m,
-            "Doppelter EMA (2·EMA − EMA der EMA) - folgt dem Kurs mit weniger Verzögerung."),
+            "Doppelter EMA (2·EMA − EMA der EMA) - folgt dem Kurs mit weniger Verzögerung.") { PeriodChoices = [[10], [20], [50], [100]] },
         new("macd.line", FeatureKind.Macd, "MACD-Linie", Macd, null, null, 0m,
-            "Schneller minus langsamer EMA des Schlusskurses (in USDT).") { MacdOutput = Features.MacdOutput.Line },
+            "Schneller minus langsamer EMA des Schlusskurses (in USDT).") { MacdOutput = Features.MacdOutput.Line, PeriodChoices = MacdChoices },
         new("macd.signal", FeatureKind.Macd, "MACD-Signal", Macd, null, null, 0m,
-            "EMA der MACD-Linie.") { MacdOutput = Features.MacdOutput.Signal },
+            "EMA der MACD-Linie.") { MacdOutput = Features.MacdOutput.Signal, PeriodChoices = MacdChoices },
         new("macd.hist", FeatureKind.Macd, "MACD-Histogramm", Macd, null, null, 0m,
-            "MACD-Linie minus Signal - über 0 steigt das Momentum.") { MacdOutput = Features.MacdOutput.Histogram },
+            "MACD-Linie minus Signal - über 0 steigt das Momentum.") { MacdOutput = Features.MacdOutput.Histogram, PeriodChoices = MacdChoices },
         new("vwap.day", FeatureKind.Vwap, "VWAP Tag", [], null, null, 0m,
             "Volumengewichteter Durchschnittspreis seit 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Day },
         new("vwap.week", FeatureKind.Vwap, "VWAP Woche", [], null, null, 0m,
@@ -85,12 +99,16 @@ public static class IndicatorCatalog
             "Volumengewichteter Durchschnittspreis seit dem Monatsersten 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Month },
         new("wavetrend.wt1", FeatureKind.WaveTrend, "WaveTrend WT1", WaveTrend, -200m, 200m, -60m,
             "WaveTrend-Oszillator (offene Formel von LazyBear): unter −60 überverkauft, über 60 überkauft.")
-            { WaveTrendOutput = Features.WaveTrendOutput.Wt1 },
+            { WaveTrendOutput = Features.WaveTrendOutput.Wt1, PeriodChoices = WaveTrendChoices, ThresholdSearch = WaveTrendThresholds },
         new("wavetrend.wt2", FeatureKind.WaveTrend, "WaveTrend WT2", WaveTrend, -200m, 200m, -60m,
-            "Signallinie des WaveTrend: Durchschnitt der letzten 4 WT1-Werte.") { WaveTrendOutput = Features.WaveTrendOutput.Wt2 },
+            "Signallinie des WaveTrend: Durchschnitt der letzten 4 WT1-Werte.")
+            { WaveTrendOutput = Features.WaveTrendOutput.Wt2, PeriodChoices = WaveTrendChoices, ThresholdSearch = WaveTrendThresholds },
         new("close", FeatureKind.Close, "Schlusskurs", [], null, null, 0m,
             "Schlusskurs der letzten abgeschlossenen Kerze des Intervalls (z. B. Tagesschluss).")
     ];
+
+    /// <summary>I4: the intervals the optimizer tries for a condition (the template's own is always added).</summary>
+    public static IReadOnlyList<FeatureTimeframe> TimeframeChoices { get; } = [FeatureTimeframe.M15, FeatureTimeframe.H1, FeatureTimeframe.H4];
 
     public static IndicatorDescriptor Get(string key) => All.First(d => d.Key == key);
 

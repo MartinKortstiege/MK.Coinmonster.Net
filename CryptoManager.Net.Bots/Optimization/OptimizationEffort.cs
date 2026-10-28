@@ -42,20 +42,43 @@ public static class OptimizationEfforts
         _ => "Intensiv"
     };
 
+    /// <summary>Neighbours per finalist that are a configuration of their own (17 dimensions ± one step, minus fields
+    /// without effect and the grid's edges) - an estimate for the duration only.</summary>
+    public const int TypicalNeighbors = 20;
+
     /// <summary>
     /// Rough duration of a job with <see cref="DefaultOptimizationStrategy"/>: at most every run simulates its whole part
     /// of the period (<see cref="FullRunEquivalents"/>) - <c>Max</c>; typically liquidated candidates end early -
     /// <c>Min</c>. Runs in flight are the threads, at most a batch; fewer than
-    /// <see cref="CalibrationThreads"/> scale linearly.
+    /// <see cref="CalibrationThreads"/> scale linearly. The robustness checks (O4) run their whole parts - the finalists
+    /// are the good candidates: <c>Min</c> when the first finalists pass, <c>Max</c> when all
+    /// <see cref="RobustnessSettings.MaxCandidates"/> are tried.
     /// </summary>
-    public static (TimeSpan Min, TimeSpan Max) EstimateDuration(int budget, double days, int threads)
+    public static (TimeSpan Min, TimeSpan Max) EstimateDuration(int budget, double days, int threads, RobustnessSettings? robustness = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
         var inFlight = Math.Clamp(threads, 1, OptimizationJob.DefaultBatchSize);
-        var years = FullRunEquivalents(budget) * Math.Max(days, 0) / 365;
-        var max = TimeSpan.FromSeconds(years * WallSecondsPerSimulatedYear * CalibrationThreads / inFlight);
-        return (max * TypicalShareSimulated, max);
+        var perYear = TimeSpan.FromSeconds(WallSecondsPerSimulatedYear * CalibrationThreads / inFlight);
+        var years = Math.Max(days, 0) / 365;
+        var search = FullRunEquivalents(budget) * MainShare(robustness) * years;
+        var checks = RobustnessRunEquivalents(robustness) * years;
+        var replacements = robustness == null ? 0 : (robustness.MaxCandidates - robustness.Finalists) * BasicCheckEquivalents(robustness) * years;
+        return (perYear * (search * TypicalShareSimulated + checks), perYear * (search + checks + replacements));
     }
+
+    /// <summary>The checks' runs of the finalists that pass, weighted by the part of the period they cover: per finalist
+    /// the walk-forward sections (together the whole period), the staggered starts (k/40 shorter each) and
+    /// <see cref="TypicalNeighbors"/> on the optimization part.</summary>
+    public static double RobustnessRunEquivalents(RobustnessSettings? robustness)
+        => robustness == null ? 0 : robustness.Finalists * (BasicCheckEquivalents(robustness) + (robustness.Neighbors ? TypicalNeighbors * MainShare(robustness) : 0));
+
+    /// <summary>Sections and staggered starts of one candidate - what a replaced finalist costs.</summary>
+    private static double BasicCheckEquivalents(RobustnessSettings robustness)
+        => (robustness.WalkForward ? 1 : 0)
+           + Enumerable.Range(1, robustness.StaggeredStarts).Sum(k => 1 - (double)k / RobustnessSettings.StartOffsetDenominator) * MainShare(robustness);
+
+    private static double MainShare(RobustnessSettings? robustness)
+        => robustness is { WalkForward: true } ? (robustness.Sections - 1.0) / robustness.Sections : 1;
 
     /// <summary>The budget's runs weighted by the part of the period they cover - the sample of
     /// <see cref="DefaultOptimizationStrategy.SampleShare"/> plus the template on ⅓, the best third of it on ⅔, the

@@ -25,7 +25,21 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
         private IReadOnlyList<StoredOptimizationJob> _jobs = [];
         private IReadOnlyList<StoredOptimizationCandidate> _ranking = [];
+        private IReadOnlyList<OptimizationScatterPoint> _scatter = [];
         private readonly HashSet<long> _selected = [];
+
+        /// <summary>The job's template evaluated as it was ("Ihre Einstellung"); null for jobs before schema 4.</summary>
+        private StoredOptimizationCandidate? _template;
+
+        /// <summary>"Beste je MO-Anzahl": per number of averaging orders the best candidate and how many there were.</summary>
+        private IReadOnlyList<OptimizationCountSummary> _counts = [];
+
+        /// <summary>The ranking only for this number of averaging orders; null = the job's ranking.</summary>
+        private int? _countFilter;
+        private bool _countsOpen = true;
+
+        /// <summary>The candidate picked in the scatter (O4) - also one outside the ranking.</summary>
+        private StoredOptimizationCandidate? _focused;
         private long _selectedJobId;
         private DateTime _lastRankingRefresh;
         private bool _refreshing;
@@ -101,9 +115,17 @@ namespace CoinMonsterMaui.Net.Components.Bots
             _refreshing = true;
             try
             {
-                _ranking = _selectedJobId > 0 ? await Store.GetOptimizationRankingAsync(_selectedJobId, RankingSize) : [];
+                _ranking = _selectedJobId > 0 ? await Store.GetOptimizationRankingAsync(_selectedJobId, RankingSize, _countFilter) : [];
+                _scatter = _selectedJobId > 0 ? await Store.GetOptimizationScatterAsync(_selectedJobId) : [];
                 _storedRuns = _selectedJobId > 0 ? await Store.CountOptimizationRunsAsync(_selectedJobId) : 0;
-                _selected.IntersectWith(_ranking.Select(c => c.Id));
+                _template = _selectedJobId > 0 ? await Store.GetOptimizationTemplateAsync(_selectedJobId) : null;
+                _counts = _selectedJobId > 0 ? await Store.GetOptimizationCountSummaryAsync(_selectedJobId) : [];
+                if (_focused is { } focused)
+                {
+                    _focused = focused.JobId == _selectedJobId ? _ranking.FirstOrDefault(c => c.Id == focused.Id) ?? await Store.GetOptimizationCandidateAsync(focused.Id) : null;
+                }
+
+                _selected.IntersectWith(SelectableCandidates.Select(c => c.Id));
                 _lastRankingRefresh = DateTime.UtcNow;
             }
             finally
@@ -141,7 +163,32 @@ namespace CoinMonsterMaui.Net.Components.Bots
         {
             _selectedJobId = jobId;
             _selected.Clear();
+            _focused = null;
+            _countFilter = null;
             await LoadRankingAsync();
+        }
+
+        /// <summary>The ranking for one number of averaging orders (null = all) - also from a row of "Beste je MO-Anzahl".</summary>
+        private async Task FilterCountAsync(int? count)
+        {
+            _countFilter = count;
+            await LoadRankingAsync();
+        }
+
+        /// <summary>Everything shown with a checkbox - ranking, template, the best per number of orders and the candidate picked in
+        /// the scatter: what "Vergleichen" can take (the dialog orders them by score).</summary>
+        private IEnumerable<StoredOptimizationCandidate> SelectableCandidates
+            => _ranking
+                .Concat(_template is { } template ? [template] : [])
+                .Concat(_counts.Select(c => c.Best).OfType<StoredOptimizationCandidate>())
+                .Concat(_focused is { } focused ? [focused] : [])
+                .DistinctBy(c => c.Id);
+
+        /// <summary>A point of the scatter clicked: that candidate is shown above the ranking (its row highlighted).</summary>
+        private async Task FocusAsync(long candidateId)
+        {
+            _focused = _ranking.FirstOrDefault(c => c.Id == candidateId) ?? await Store.GetOptimizationCandidateAsync(candidateId);
+            StateHasChanged();
         }
 
         private void Toggle(long candidateId, bool selected)
@@ -169,7 +216,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
                 return;
             }
 
-            await CompareRequested.InvokeAsync(new CandidateSelection(job, _ranking.Where(c => _selected.Contains(c.Id)).ToList()));
+            await CompareRequested.InvokeAsync(new CandidateSelection(job, SelectableCandidates.Where(c => _selected.Contains(c.Id)).ToList()));
             await LoadRankingAsync();
         }
 
@@ -306,10 +353,55 @@ namespace CoinMonsterMaui.Net.Components.Bots
             return " · Grenzen: " + string.Join(", ", parts);
         }
 
+        private static bool IsWalkForward(StoredOptimizationJob job) => job.Robustness is { WalkForward: true };
+
+        /// <summary>"Abschnitt 1–3 von 4" - what the figures of the search cover with walk-forward; null = the whole period.</summary>
+        private static string? PartLabel(StoredOptimizationJob job)
+            => job.Robustness is { WalkForward: true } r ? $"Abschnitt 1–{r.Sections - 1} von {r.Sections}" : null;
+
+        private static string RobustnessLabel(StoredOptimizationJob job) => job.Robustness switch
+        {
+            null => "ohne Absicherung",
+            { WalkForward: true } r => $"Walk-Forward: Suche auf Abschnitt 1–{r.Sections - 1}, Prüfung auf {r.Sections} · {r.Finalists} Finalisten mit " +
+                                       $"{r.StaggeredStarts} versetzten Starts{(r.Neighbors ? " und Nachbarn" : "")}",
+            var r => $"ohne Walk-Forward · {r.Finalists} Finalisten mit {r.StaggeredStarts} versetzten Starts{(r.Neighbors ? " und Nachbarn" : "")}"
+        };
+
+        private static string OptimizationValueTooltip(StoredOptimizationCandidate candidate, FinalistSummary finalist)
+            => $"Optimierungswert {Score(finalist.OptimizationScore)} = ½ · schlechtester Start {Score(finalist.WorstStartScore)} + ½ · Nachbarn " +
+               $"{Score(finalist.NeighborScore)} ({finalist.Neighbors} gerechnet). Eigener Score der Suche: {Score(candidate.Score)}.";
+
+        private static string FinalistLabel(StoredOptimizationCandidate candidate, FinalistSummary finalist)
+            => finalist.ExclusionReason is { } reason
+                ? $"ausgeschieden: {reason}"
+                : $"Optimierungswert {Score(finalist.OptimizationScore)}" + (finalist.TestScore is { } test ? $" · Prüfwert {Score(test)}" : string.Empty) +
+                  (candidate.TestMetrics is { } tm ? $" (Prüfabschnitt {BotFormat.SignedPercent(tm.NetProfitPct)}, DD {BotFormat.Percent(tm.MaxDrawdownPct)} %)" : string.Empty);
+
         private static string DataLabel(StoredOptimizationJob job)
             => BacktestDataStore.ArchiveExchangeOf(job.DataExchange) is { } archive ? $"{archive} {job.DataSymbol} (Archiv)" : $"{job.DataExchange} {job.DataSymbol}";
 
         private static string Score(decimal? score) => score?.ToString("0.##", BotFormat.Culture) ?? "–";
+
+        private static string CountLabel(int count) => count switch
+        {
+            0 => "keine MOs",
+            1 => "1 MO",
+            _ => $"{count} MOs"
+        };
+
+        /// <summary>Bar of "Beste je MO-Anzahl": the best's net profit relative to the largest of them.</summary>
+        private string CountBarWidth(decimal netProfitPct)
+        {
+            var largest = _counts.Select(c => c.Best?.Metrics is { } m ? Math.Abs(m.NetProfitPct) : 0m).DefaultIfEmpty(0m).Max();
+            var share = largest > 0 ? Math.Abs(netProfitPct) / largest * 100 : 0m;
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{share:0.#}%");
+        }
+
+        private string RowClass(StoredOptimizationCandidate candidate, bool pinned)
+            => pinned ? "opt-row-template"
+                : candidate.Id == _focused?.Id ? "opt-row-focused"
+                : candidate.Finalist?.ExclusionReason != null ? "opt-row-excluded"
+                : string.Empty;
 
         private static string ProfitClass(decimal value) => value >= 0 ? "opt-profit" : "opt-loss";
 
@@ -324,7 +416,9 @@ namespace CoinMonsterMaui.Net.Components.Bots
                 ? $"Trailing {BotFormat.Percent(config.TakeProfit.TrailingActivationPct ?? 0)}/{BotFormat.Percent(config.TakeProfit.TrailingDeviationPct ?? 0)} %"
                 : $"TP {BotFormat.Percent(config.TakeProfit.Pct)} %";
             var stopLoss = config.StopLoss.Enabled ? $"SL {BotFormat.Percent(config.StopLoss.Pct)} %" : "SL aus";
-            return $"{ladder} · {takeProfit} · {stopLoss}";
+            // I4: the chosen conditions ("Einstieg: rsi(21)@4h < 30").
+            var conditions = ParameterSpace.ConditionsText(config);
+            return $"{ladder} · {takeProfit} · {stopLoss}" + (conditions.Length > 0 ? $" · {conditions}" : string.Empty);
         }
 
         private static string ChangesSummary(IReadOnlyList<ParameterChange> changes)
@@ -348,13 +442,17 @@ namespace CoinMonsterMaui.Net.Components.Bots
             "stopLoss.enabled" => "SL",
             "stopLoss.pct" => "SL",
             "cycleCooldownSeconds" => "Wartezeit",
+            "entryGates" => "Einstieg",
+            "averaging.condition" => "Nachkauf",
             _ when dimension.Path.StartsWith("risk.pumpDump", StringComparison.Ordinal) => "Pump/Dump",
             _ => dimension.Descriptor.DisplayName
         };
 
         private static string FormatValue(SearchDimension dimension, object? value) => value switch
         {
+            null when dimension.Path is "entryGates" or "averaging.condition" => "keine",
             null => "–",
+            string text => text,
             bool b => b ? "an" : "aus",
             TakeProfitMode mode => mode == TakeProfitMode.Trailing ? "Trailing" : "Regulär",
             decimal d => BotFormat.Percent(d) + (dimension.Descriptor.Unit is { } unit ? (unit == "%" ? " %" : " " + unit) : string.Empty),

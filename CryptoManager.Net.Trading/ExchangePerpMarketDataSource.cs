@@ -170,21 +170,29 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
             return await GetBitgetHistoryAsync(shared.Name, interval, from, to, ct);
         }
 
-        var request = new GetKlinesRequest(shared.SharedSymbol, sharedInterval, from, to, GetKlinePageSize(exchange), exchangeParameters: Parameters(exchange));
-        var result = await KlineClient(exchange).GetKlinesAsync(request, null, ct);
-        if (!result.Success)
+        List<Candle> candles;
+        if (bitget && BitgetUtcInterval(interval) is { } utcInterval)
         {
-            // CryptoExchange.Net reports a cancelled request as a failed result, not as an exception - without this a
-            // cancelled backtest download surfaced as "Kerzen … konnten nicht geladen werden:" (seen live).
-            ct.ThrowIfCancellationRequested();
-            throw new MarketDataException($"Kerzen von {exchange} {symbol} konnten nicht geladen werden: {result.Error?.Message}");
+            candles = await GetBitgetUtcCandlesAsync(shared.Name, utcInterval, from, to, GetKlinePageSize(exchange), ct);
         }
+        else
+        {
+            var request = new GetKlinesRequest(shared.SharedSymbol, sharedInterval, from, to, GetKlinePageSize(exchange), exchangeParameters: Parameters(exchange));
+            var result = await KlineClient(exchange).GetKlinesAsync(request, null, ct);
+            if (!result.Success)
+            {
+                // CryptoExchange.Net reports a cancelled request as a failed result, not as an exception - without this a
+                // cancelled backtest download surfaced as "Kerzen … konnten nicht geladen werden:" (seen live).
+                ct.ThrowIfCancellationRequested();
+                throw new MarketDataException($"Kerzen von {exchange} {symbol} konnten nicht geladen werden: {result.Error?.Message}");
+            }
 
-        var candles = result.Data
-            .Where(k => k.OpenTime >= from && k.OpenTime < to)
-            .OrderBy(k => k.OpenTime)
-            .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
-            .ToList();
+            candles = result.Data
+                .Where(k => k.OpenTime >= from && k.OpenTime < to)
+                .OrderBy(k => k.OpenTime)
+                .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
+                .ToList();
+        }
 
         if (bitget && (candles.Count == 0 || candles[0].OpenTime > from))
         {
@@ -211,7 +219,7 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
     /// </summary>
     private async Task<List<Candle>> GetBitgetHistoryAsync(string symbol, TimeSpan interval, DateTime from, DateTime to, CancellationToken ct)
     {
-        var bitgetInterval = (BitgetFuturesKlineInterval)(int)interval.TotalSeconds;
+        var bitgetInterval = BitgetUtcInterval(interval) ?? (BitgetFuturesKlineInterval)(int)interval.TotalSeconds;
         var page = interval * BitgetHistoryPageSize < BitgetMaxSpan ? interval * BitgetHistoryPageSize : BitgetMaxSpan;
         var candles = new List<Candle>();
         for (var start = from; start < to; start += page)
@@ -232,6 +240,37 @@ public sealed class ExchangePerpMarketDataSource : IPerpMarketDataSource
         }
 
         return candles;
+    }
+
+    /// <summary>
+    /// Bitget's plain 6h/12h/1D candles - the only ones SharedApis asks for - open at midnight UTC+8, i.e. 16:00 UTC, off
+    /// the UTC grid the store and CandleSeries require (seen live 2026-10-27: the bot chart's 1D stayed empty, every daily
+    /// candle was rejected as "not aligned"). Its "…utc" variants open at midnight UTC. Shorter intervals divide 16:00.
+    /// </summary>
+    private static BitgetFuturesKlineInterval? BitgetUtcInterval(TimeSpan interval)
+        => interval == TimeSpan.FromHours(6) ? BitgetFuturesKlineInterval.SixHourUtc
+            : interval == TimeSpan.FromHours(12) ? BitgetFuturesKlineInterval.TwelfHourUtc
+            : interval == TimeSpan.FromDays(1) ? BitgetFuturesKlineInterval.OneDayUtc
+            : null;
+
+    /// <summary>Bitget's "candles" endpoint with a UTC interval (<see cref="BitgetUtcInterval"/>) - natively, SharedApis has
+    /// no way to ask for those. Same exclusive start as through SharedApis; the caller fills the head from history.</summary>
+    private async Task<List<Candle>> GetBitgetUtcCandlesAsync(string symbol, BitgetFuturesKlineInterval interval, DateTime from, DateTime to,
+        int limit, CancellationToken ct)
+    {
+        var result = await Client.Bitget.FuturesApiV2.ExchangeData.GetKlinesAsync(BitgetProductTypeV2.UsdtFutures, symbol, interval,
+            startTime: from, endTime: to, limit: limit, ct: ct);
+        if (!result.Success)
+        {
+            ct.ThrowIfCancellationRequested(); // see GetKlinesAsync
+            throw new MarketDataException($"Kerzen von Bitget {symbol} konnten nicht geladen werden: {result.Error?.Message}");
+        }
+
+        return result.Data
+            .Where(k => k.OpenTime >= from && k.OpenTime < to)
+            .OrderBy(k => k.OpenTime)
+            .Select(k => ToCandle(k.OpenTime, k.OpenPrice, k.HighPrice, k.LowPrice, k.ClosePrice, k.Volume))
+            .ToList();
     }
 
     private static Candle ToCandle(DateTime openTime, decimal open, decimal high, decimal low, decimal close, decimal volume)

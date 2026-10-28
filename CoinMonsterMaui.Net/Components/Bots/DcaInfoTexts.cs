@@ -53,8 +53,29 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string OptimizeLimits = "Harte Grenzen: Wer sie verletzt, scheidet aus, statt nur schlechter bewertet zu werden. Liquidierte Kandidaten " +
                                              "scheiden immer aus. Wenige Zyklen sind Zufall - die Mindestzahl gilt anteilig auch für die gekürzten Stufen.";
 
+        public const string OptimizeRobustness = "Gegen Überanpassung. Walk-Forward: Die Suche sieht nur die ersten drei Viertel des Zeitraums; die 10 " +
+                                                 "besten Ergebnisse werden auf dem letzten Viertel geprüft, und die Rangliste sortiert nach diesem " +
+                                                 "Prüfwert. Immer: Jeder Finalist wird zusätzlich auf jedem Viertel einzeln (mit Walk-Forward), mit 4 " +
+                                                 "um 2,5–10 % später gestarteten Läufen und mit allen Nachbarn (ein Parameter einen Schritt daneben) " +
+                                                 "gerechnet. Eine Liquidation darin wirft ihn raus; der schlechteste Start zählt, und schlechte " +
+                                                 "Nachbarn senken den Optimierungswert (Spitzen, die nur mit genau einem Wert funktionieren).";
+
+        public const string OptimizeOptimizationValue = "S = ½ · s₀ + ½ · Mittel der Nachbarn. s₀ ist der schlechteste Score aus dem eigenen und den 4 " +
+                                                        "versetzten Starts. Jeder Nachbar zählt höchstens s₀; ein ausgeschlossener (z. B. " +
+                                                        "liquidierter) Nachbar zählt −|s₀| − 1. Ein Plateau behält seinen Wert, eine Spitze " +
+                                                        "zwischen schlechten Nachbarn verliert bis zur Hälfte.";
+
         public const string OptimizeDisclaimer = "Die Vergangenheit garantiert nichts: Das Ergebnis gilt nur für diese Datenquelle, dieses Paar und diesen " +
                                                  "Zeitraum. Ein Optimum, das nur hier funktioniert, kann anderswo verlieren.";
+
+        public const string OptimizeTemplate = "Die Konfiguration, die beim Start der Optimierung im Panel stand - genau so gerechnet (nicht auf das Suchraster " +
+                                               "gerundet), auf demselben Teil des Zeitraums wie die Kandidaten und mit Walk-Forward auch im Prüfabschnitt. " +
+                                               "Sie läuft außerhalb des Budgets und steht auch in der Rangliste, wenn sie gut genug ist.";
+
+        public const string OptimizeCounts = "Je Anzahl mittelwertbildender Orders (MOs) der beste Kandidat: ein platzierter Finalist, sonst der beste Score der " +
+                                             "Suche. So sieht man, was die Tiefe der Leiter bringt, auch wenn die Rangliste nur eine Anzahl enthält. Die besten " +
+                                             "ohne Rang haben keine Robustheitsprüfung bekommen - für einen Vergleich auf dem ganzen Zeitraum ankreuzen und " +
+                                             "„Vergleichen“.";
 
         public const string EntryConditions = "Ein neuer Zyklus startet erst, wenn alle Bedingungen bei Kerzenschluss erfüllt sind. Indikatoren werden selbst " +
                                               "aus den 1-Minuten-Kerzen berechnet (wie im Chart); ein Wert eines höheren Intervalls gilt erst ab dem " +

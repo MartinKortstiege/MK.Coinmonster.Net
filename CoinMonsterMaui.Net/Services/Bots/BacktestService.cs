@@ -285,7 +285,8 @@ namespace CoinMonsterMaui.Net.Services.Bots
             if (features is { Count: > 0 })
             {
                 progress?.Report(new BacktestProgress("Berechne Indikatoren …", null));
-                marketContext = await Task.Run(() => new IndicatorMarketContextProvider(series, features), ct);
+                // An optimization job's many features (I4) on several threads - the values are the same.
+                marketContext = await Task.Run(() => new IndicatorMarketContextProvider(series, features, parallel: features.Count > 4), ct);
                 notices.AddRange(marketContext.AvailabilityNotices(candles.FirstOpenTime!.Value, range.To));
             }
 

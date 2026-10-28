@@ -38,10 +38,12 @@ namespace CoinMonsterMaui.Net.Data
     /// <remarks>Same access pattern as <see cref="BacktestDataStore"/>: a connection per call, all work in Task.Run
     /// (Microsoft.Data.Sqlite's async API is synchronous and would block the BlazorWebView's UI thread), schema
     /// migrations by PRAGMA user_version. Times are unix seconds, decimals invariant TEXT. Schema 2 (O3) adds the
-    /// optimizer's tables (<c>BotStore.Optimization.cs</c>).</remarks>
+    /// optimizer's tables (<c>BotStore.Optimization.cs</c>), schema 3 (O4) the columns of its robustness checks, schema 4
+    /// the mark of the template's own evaluation (comparison with the panel's setting).</remarks>
     public sealed partial class BotStore
     {
-        public const int CurrentSchemaVersion = 2;
+        /// <summary>4: which candidate of a job is its template (column added, nothing rewritten).</summary>
+        public const int CurrentSchemaVersion = 4;
 
         private readonly string _connectionString;
         private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -344,7 +346,7 @@ namespace CoinMonsterMaui.Net.Data
                     throw new InvalidOperationException($"bots.db hat Schema-Version {version}, diese App-Version kennt höchstens {CurrentSchemaVersion}.");
                 }
 
-                // Migration steps, one per schema version - add "if (version < 2) { ... }" for the next change.
+                // Migration steps, one per schema version - add "if (version < 5) { ... }" for the next change.
                 if (version < 1)
                 {
                     using var transaction = connection.BeginTransaction();
@@ -374,6 +376,26 @@ namespace CoinMonsterMaui.Net.Data
                     create.Transaction = transaction;
                     create.CommandText = OptimizationSchemaSql + "PRAGMA user_version = 2;";
                     await create.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                if (version < 3)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var alter = connection.CreateCommand();
+                    alter.Transaction = transaction;
+                    alter.CommandText = OptimizationRobustnessSchemaSql + "PRAGMA user_version = 3;";
+                    await alter.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                if (version < 4)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var alter = connection.CreateCommand();
+                    alter.Transaction = transaction;
+                    alter.CommandText = OptimizationTemplateSchemaSql + "PRAGMA user_version = 4;";
+                    await alter.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }
 

@@ -647,9 +647,7 @@ internal sealed class BacktestSimulation<TState>
             FinalEquity = finalEquity,
             NetProfit = netProfit,
             NetProfitPct = netProfitPct,
-            AnnualizedPct = days >= 7 && 1 + netProfitPct / 100 > 0
-                ? (decimal)(Math.Pow((double)(1 + netProfitPct / 100), 365.0 / days) - 1) * 100
-                : null,
+            AnnualizedPct = Annualized(netProfitPct, days),
             RealizedGross = _venue.RealizedGross,
             Fees = _venue.Fees,
             Funding = _venue.Funding,
@@ -692,5 +690,22 @@ internal sealed class BacktestSimulation<TState>
         }
 
         return new BacktestResult(info, metrics, _cycles.ToList(), _venue.Fills.ToList(), _equity.Complete().ToList(), _notices.ToList());
+    }
+
+    /// <summary>Largest annualized return still reported, in % - beyond it the figure says nothing and doesn't fit a
+    /// decimal (found by O4's tests: +400 % in 8 days is 10³⁰ % a year, and the cast threw).</summary>
+    private const double MaxAnnualizedPct = 1e15;
+
+    /// <summary>(1 + ROI)^(365/days) − 1 in percent; null for runs shorter than 7 days, a total loss or beyond
+    /// <see cref="MaxAnnualizedPct"/>.</summary>
+    private static decimal? Annualized(decimal netProfitPct, double days)
+    {
+        if (days < 7 || 1 + netProfitPct / 100 <= 0)
+        {
+            return null;
+        }
+
+        var annualized = Math.Pow((double)(1 + netProfitPct / 100), 365.0 / days) - 1;
+        return double.IsFinite(annualized) && annualized * 100 <= MaxAnnualizedPct ? (decimal)annualized * 100 : null;
     }
 }

@@ -37,6 +37,22 @@ public interface IMarketContextProvider
     string? Identity => null;
 }
 
+/// <summary>
+/// I4: indicator features computed ONCE for a whole optimization job, over one series - each run gets a view on the
+/// features its configuration reads instead of a provider of its own. A view's values and
+/// <see cref="IMarketContextProvider.Identity"/> are the source's, so every candidate reads exactly what a backtest
+/// with the source's features over the same series reads.
+/// </summary>
+public interface IFeatureContextSource
+{
+    /// <summary>Every feature the source holds.</summary>
+    IReadOnlyList<Features.FeatureDefinition> Definitions { get; }
+
+    /// <summary>The provider of a run that reads <paramref name="features"/>.</summary>
+    /// <exception cref="ArgumentException">A feature the source doesn't hold.</exception>
+    IMarketContextProvider For(IReadOnlyCollection<Features.FeatureDefinition> features);
+}
+
 /// <summary>Stage 1/2 provider: no market context at all.</summary>
 public sealed class NullMarketContextProvider : IMarketContextProvider
 {

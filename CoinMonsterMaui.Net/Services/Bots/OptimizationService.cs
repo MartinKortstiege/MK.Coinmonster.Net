@@ -14,6 +14,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
     /// and margin stay fixed for every candidate.</param>
     /// <param name="Settings">The run's assumptions (<see cref="BacktestAssumptions.ForRun"/>).</param>
     /// <param name="PeriodLabel">How the period is shown ("Letzte 365 Tage").</param>
+    /// <param name="Robustness">O4: the checks of the finalists (walk-forward on or off); null = none.</param>
     public sealed record OptimizationRequest(
         DcaBotConfig Template,
         BacktestSettings Settings,
@@ -22,7 +23,8 @@ namespace CoinMonsterMaui.Net.Services.Bots
         string PeriodLabel,
         OptimizationGoal Goal,
         OptimizationLimits Limits,
-        OptimizationEffort Effort);
+        OptimizationEffort Effort,
+        RobustnessSettings? Robustness);
 
     /// <summary>The job of this app session - running or the last one.</summary>
     /// <param name="JobId">Null while the data loads (the job is stored once it can run).</param>
@@ -50,6 +52,9 @@ namespace CoinMonsterMaui.Net.Services.Bots
     public sealed class OptimizationService
     {
         public const string StrategyName = "LatinHypercube+SuccessiveHalving+Evolutionary v1";
+
+        /// <summary>O4: the strategy plus the finalists' checks.</summary>
+        public const string RobustStrategyName = StrategyName + "+Robustness v1";
         public const ulong DefaultSeed = 1;
 
         private readonly BacktestService _backtests;
@@ -89,7 +94,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
             _cts = cts;
             var template = request.Template;
             var name = $"{template.Symbol} {(template.Direction == TradeDirection.Long ? "Long" : "Short")} {template.Leverage:0.##}x · {request.PeriodLabel} · " +
-                       OptimizationEfforts.Label(request.Effort);
+                       OptimizationEfforts.Label(request.Effort) + (request.Robustness is { WalkForward: true } ? " · Walk-Forward" : string.Empty);
             Update(new OptimizationRunState(null, name, request, OptimizationJobStatus.Running, "Lade Kursdaten …", null, null, null, DateTime.UtcNow, Threads));
             _ = Task.Run(() => RunAsync(request, name, cts.Token));
         }
@@ -103,7 +108,9 @@ namespace CoinMonsterMaui.Net.Services.Bots
             try
             {
                 var dataProgress = new SyncProgress<BacktestProgress>(p => Update(Current! with { PhaseText = p.Text, Fraction = p.Fraction }));
-                var data = await _backtests.LoadRunDataAsync(request.Template, request.Settings, request.From, request.To, dataProgress, ct);
+                // I4: every feature a candidate can read, once for the whole job (over one history), shared by all runs.
+                var universe = ParameterSpace.FeatureUniverse(request.Template);
+                var data = await _backtests.LoadRunDataAsync(request.Template, request.Settings, request.From, request.To, dataProgress, ct, universe);
                 var job = new OptimizationJob
                 {
                     Template = request.Template,
@@ -115,23 +122,32 @@ namespace CoinMonsterMaui.Net.Services.Bots
                     Objective = new OptimizationObjective(request.Goal, request.Limits),
                     Budget = OptimizationEfforts.Budget(request.Effort),
                     Seed = DefaultSeed,
-                    MaxDegreeOfParallelism = Threads
+                    MaxDegreeOfParallelism = Threads,
+                    Robustness = request.Robustness,
+                    MarketContext = data.MarketContext,
+                    // The panel's setting at the start, for "Ihre Einstellung" in the ranking.
+                    CompareTemplate = true
                 };
 
                 var fingerprint = BacktestRunner.Fingerprint(data.Candles, data.Funding, request.Settings, data.MarkPrices);
                 var notices = data.Notices.Concat(data.Symbol.Assumptions).ToList();
-                jobId = await _store.InsertOptimizationJobAsync(name, job, request.Effort, StrategyName, data.DataExchange, data.Source.Symbol,
-                    data.Range.From, data.Range.To, fingerprint, notices);
+                if (data.MarketContext is { } features)
+                {
+                    notices.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"Indikatoren einmal für den Job berechnet und von allen Kandidaten geteilt: {features.Definitions.Count} Merkmale, " +
+                        $"{features.MemoryBytes / 1024.0 / 1024.0:0.0} MB."));
+                }
+                jobId = await _store.InsertOptimizationJobAsync(name, job, request.Effort, job.Robustness == null ? StrategyName : RobustStrategyName,
+                    data.DataExchange, data.Source.Symbol, data.Range.From, data.Range.To, fingerprint, notices);
                 Update(Current! with { JobId = jobId, PhaseText = "Marktmerkmale und „Halten“ …", Fraction = null });
 
-                // The parts of the period successive halving evaluates on - their market features and "hold".
-                var parts = SuccessiveHalvingStrategy.Parts;
+                // Every part of the period the job may evaluate on - their market features and "hold".
+                var parts = job.Plan.Parts;
                 var segments = await Task.Run(() => parts.AsParallel().AsOrdered().WithCancellation(ct).Select(p => MarketSegment.Of(job, p, ct)).ToList(), ct);
                 await _store.InsertOptimizationSegmentsAsync(jobId.Value, segments);
-                var ranges = parts.ToDictionary(p => p, p => p.RangeOf(data.Candles)!.Value);
 
                 Update(Current! with { PhaseText = "Optimiere …", Fraction = 0 });
-                var result = await RunSearchAsync(jobId.Value, job, ranges, stopwatch, ct);
+                var result = await RunSearchAsync(jobId.Value, job, stopwatch, ct);
 
                 var status = result.Cancelled ? OptimizationJobStatus.Cancelled : OptimizationJobStatus.Completed;
                 await _store.FinishOptimizationJobAsync(jobId.Value, status, result, null, stopwatch.ElapsedMilliseconds);
@@ -177,15 +193,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
         }
 
         /// <summary>The search on its own thread; every batch goes into a channel and is stored by a writer next to it.</summary>
-        private async Task<OptimizationResult> RunSearchAsync(long jobId, OptimizationJob job, IReadOnlyDictionary<PeriodPart, (DateTime From, DateTime To)> ranges,
-            Stopwatch stopwatch, CancellationToken ct)
+        private async Task<OptimizationResult> RunSearchAsync(long jobId, OptimizationJob job, Stopwatch stopwatch, CancellationToken ct)
         {
+            var mainPart = job.Plan.Main;
             var batches = Channel.CreateUnbounded<OptimizationProgress>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             var writer = Task.Run(async () =>
             {
                 await foreach (var batch in batches.Reader.ReadAllAsync())
                 {
-                    await _store.InsertOptimizationBatchAsync(jobId, batch.NewEvaluations, ranges);
+                    await _store.InsertOptimizationBatchAsync(jobId, batch.NewEvaluations, mainPart);
                     await _store.UpdateOptimizationProgressAsync(jobId, batch.Runs, batch.Candidates, batch.Best?.Score, stopwatch.ElapsedMilliseconds);
                 }
             });
@@ -193,7 +209,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
             var progress = new SyncProgress<OptimizationProgress>(p =>
             {
                 batches.Writer.TryWrite(p);
-                Update(Current! with { Progress = p, Fraction = (double)p.Runs / p.Budget });
+                Update(Current! with
+                {
+                    Progress = p,
+                    Fraction = (double)p.Runs / p.Budget,
+                    PhaseText = p.Phase == OptimizationPhase.Robustness ? "Prüfe die Finalisten (Walk-Forward, versetzte Starts, Nachbarn) …" : "Optimiere …"
+                });
             });
 
             try

@@ -102,6 +102,9 @@ public sealed record OptimizationExportRow
     public MarketSegment? Segment { get; init; }
 
     public TimeSpan Duration { get; init; }
+
+    /// <summary>O4: the checks of the candidate if it was a finalist (the same on all its rows).</summary>
+    public FinalistSummary? Finalist { get; init; }
 }
 
 /// <summary>A column of the export, with what the schema description says about it.</summary>
@@ -119,7 +122,8 @@ public sealed record OptimizationExportColumn(string Name, string Type, string? 
 /// (<see cref="DcaConfigSchema.Deserialize"/>) to the configuration with the row's <c>eval.configHash</c>.</remarks>
 public static class OptimizationExport
 {
-    public const string FormatVersion = "optimization-export-1";
+    /// <summary>2 (O4): stages and parts of the robustness checks, <c>cand.*</c> columns.</summary>
+    public const string FormatVersion = "optimization-export-2";
 
     /// <summary>RFC 4180. A host may pass the system's list separator instead - spreadsheet programs split by it
     /// (seen live: an en-US Excel put a ';' file into one column).</summary>
@@ -203,7 +207,8 @@ public static class OptimizationExport
             writer.WriteString("description",
                 "Auswertungen des DCA-Bot-Optimierers (CoinMonsterMaui.Net). Eine Zeile je Auswertung eines Kandidaten - auch ausgeschlossene " +
                 "(Grenze verletzt, liquidiert) und ungültige (vom Validator abgelehnt, nie gerechnet). Ein Kandidat kann mehrere Auswertungen haben " +
-                "(Successive Halving: 1/3, 2/3 und ganzer Zeitraum).");
+                "(Successive Halving: 1/3, 2/3 und ganzer Optimierungsteil; für Finalisten zusätzlich Walk-Forward-Abschnitte, Prüfabschnitt, " +
+                "versetzte Starts und Nachbarn).");
             writer.WriteStartObject("files");
             writer.WriteString("jsonl", "Eine JSON-Zeile je Auswertung: die Spalten unten (gleiche Namen), dazu 'config' (vollständige Konfiguration, " +
                                         "kanonisches JSON) und 'metrics' (alle Kennzahlen des Laufs, null bei ungültigen Kandidaten).");
@@ -275,8 +280,13 @@ public static class OptimizationExport
             new("job.settings", "string", null, "Backtest-Annahmen als JSON (Gebühren, Slippage, Funding, Kontokapital, Intrabar, Liquidation)",
                 r => BacktestResultSerializer.SerializeSettings(r.Job.Settings)),
             new("eval.id", "integer", null, "Nummer der Auswertung im Job (Reihenfolge der Berechnung)", r => r.EvaluationId),
-            new("eval.stage", "string", null, "Stufe: Screening (1/3 des Zeitraums), Narrowing (2/3), Final (ganz), Refinement (Verfeinern, ganz)", r => r.Stage),
-            new("eval.part", "string", null, "Teil des Zeitraums: 1/3, 2/3 oder 1", r => r.Part.ToString()),
+            new("eval.stage", "string", null,
+                "Stufe: Screening (1/3 des Optimierungsteils), Narrowing (2/3), Final (ganz), Refinement (Verfeinern, ganz); für Finalisten WalkForward " +
+                "(ein Abschnitt allein), Test (Prüfabschnitt, von der Suche nie gesehen), StaggeredStart (Optimierungsteil später gestartet), Neighbor " +
+                "(Nachbar: ein Parameter einen Schritt daneben); Template = die Vorlage selbst (die Einstellung im Panel beim Start, exakt, nicht auf " +
+                "das Raster gerundet) auf dem Optimierungsteil und dem Prüfabschnitt - zum Vergleich, außerhalb des Budgets", r => r.Stage),
+            new("eval.part", "string", null,
+                "Teil des Zeitraums: '1' ganz, 'a/b' die ersten a/b, 's-e/b' von s/b bis e/b (z. B. '3-4/4' = letztes Viertel)", r => r.Part.ToString()),
             new("eval.from", "datetime", null, "Beginn des ausgewerteten Abschnitts", r => r.From),
             new("eval.to", "datetime", null, "Ende des ausgewerteten Abschnitts (exklusiv)", r => r.To),
             new("eval.status", "string", null, "Evaluated (bewertet), Excluded (Grenze verletzt oder liquidiert), Invalid (vom Validator abgelehnt, nie gerechnet)", r => r.Status),
@@ -287,7 +297,15 @@ public static class OptimizationExport
             new("eval.issueCodes", "string", null, "Validator-Codes (V01–V12) der Konfiguration, durch Leerzeichen getrennt", r => string.Join(' ', r.IssueCodes)),
             new("eval.configHash", "string", null, "SHA-256 der kanonischen Konfiguration", r => r.ConfigHash),
             new("eval.runKey", "string", null, "Lauf-Schlüssel (Engine, Konfiguration, Daten, Annahmen, Regeln) - wie beim normalen Backtest", r => r.RunKey),
-            new("eval.durationMs", "integer", "ms", "Rechenzeit des Laufs", r => (long)r.Duration.TotalMilliseconds)
+            new("eval.durationMs", "integer", "ms", "Rechenzeit des Laufs", r => (long)r.Duration.TotalMilliseconds),
+            new("cand.finalist", "boolean", null, "Der Kandidat war Finalist und bekam die Robustheitsprüfungen", r => r.Finalist != null),
+            new("cand.optimizationScore", "number", null,
+                "Optimierungswert S = ½·s₀ + ½·Mittel der Nachbarn (je min(Nachbar, s₀), ausgeschlossener Nachbar = −|s₀|−1)", r => r.Finalist?.OptimizationScore),
+            new("cand.testScore", "number", null, "Prüfwert: Score im Prüfabschnitt (Walk-Forward); die Rangliste sortiert danach", r => r.Finalist?.TestScore),
+            new("cand.worstStartScore", "number", null, "s₀: schlechtester Score aus eigenem und versetzten Starts", r => r.Finalist?.WorstStartScore),
+            new("cand.neighborScore", "number", null, "Mittel der Nachbar-Werte (je min(Nachbar, s₀))", r => r.Finalist?.NeighborScore),
+            new("cand.neighbors", "integer", null, "Gerechnete Nachbar-Konfigurationen", r => r.Finalist?.Neighbors),
+            new("cand.exclusion", "string", null, "Warum der Finalist aus der Rangliste fiel (leer = in der Rangliste)", r => r.Finalist?.ExclusionReason)
         };
 
         foreach (var dimension in ParameterSpace.SearchDimensions)
@@ -304,6 +322,14 @@ public static class OptimizationExport
             columns.Add(new OptimizationExportColumn($"p.{path}", type, descriptor.Unit, $"{descriptor.DisplayName} - {descriptor.InfoText}",
                 r => ParameterSpace.EffectiveValues(r.Config).First(v => v.Dimension.Path == path).Value));
         }
+
+        // I4: the conditions as text (their numbers vary with the job; the configuration has them in full).
+        columns.Add(new OptimizationExportColumn("p.entryConditions", "string", null,
+            "Einstiegsbedingungen als Text, mit ' + ' verbunden (leer = keine), z. B. 'rsi(14)@1h < 35'",
+            r => r.Config.EntryGates.Count == 0 ? null : string.Join(" + ", r.Config.EntryGates.Select(g => Gates.IndicatorGates.TryParse(g, out _)?.Text ?? g.Kind))));
+        columns.Add(new OptimizationExportColumn("p.averagingCondition", "string", null,
+            "Nachkauf-Bedingung als Text mit Modus (leer = keine)",
+            r => r.Config.Averaging.Condition is { } c ? $"{Gates.IndicatorGates.TryParse(c.Gate, out _)?.Text ?? c.Gate.Kind} ({c.Mode})" : null));
 
         columns.AddRange(
         [

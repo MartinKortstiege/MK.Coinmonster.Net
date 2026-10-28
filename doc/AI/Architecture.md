@@ -453,7 +453,7 @@ total profit target, max loss, reinvest). Three stages:
 |---|---|---|
 | 1 - configure + backtest locally | `CoinMonsterMaui.Net`, page `/bots` ("DCA-Bots") | done (P0-P8) |
 | 2 - live bots | `CryptoManager.Net` server (`DcaBotEngineService`, Bybit first), monitored from the app | not built yet (P9+) |
-| 3 - optimizer, market phases, AI analyst | optimizer: `CryptoManager.Net.Bots/Optimization` + `/bots` tab "Optimierung" | optimizer core and app done (O1-O3, robustness O4 open); market phases and AI analyst only architectural provisions (see "Extension points") |
+| 3 - optimizer, market phases, AI analyst | optimizer: `CryptoManager.Net.Bots/Optimization` + `/bots` tab "Optimierung" | optimizer core, app and robustness done (O1-O4); market phases and AI analyst only architectural provisions (see "Extension points") |
 
 The central decision (E1): **one pure, deterministic engine** (`DcaEngine`) makes every trading decision; the
 backtester and the future live runner only feed it events and execute the commands it returns. A backtest therefore
@@ -532,12 +532,46 @@ compare 2-5 runs, JSON export to Downloads / import via `DcaConfigExport`, data 
 7. Export: `OptimizationExport` writes JSONL/CSV/schema to Downloads. The CSV uses the system's list separator,
    because Excel splits by it.
 
+**Robustness (O4, PLAN_Bot-Optimierer.md §6).** `OptimizationJob.Robustness` (`RobustnessSettings`, null = O3's
+search alone) turns on the checks:
+- `WalkForwardPlan`:
+  - With walk-forward (anchored, decided 27.10.2026) the search optimizes on sections 1..N−1 (`Main`, e.g. "3/4").
+    Successive halving then runs on 1, 1–2 and 1–3 sections.
+  - Section N is the test, never seen by the search.
+  - `PeriodPart` is a range [s/b, e/b) since O4. Prefix text stays "1/3", ranges are written "3-4/4".
+- After the search the runner checks the best distinct results in waves until `Finalists` (10) pass, at most
+  `MaxCandidates` (50):
+  - First the excluding checks: single sections, test section, staggered starts (`Main` started k/40 later).
+  - Then, only for those that passed, all neighbours (±1 grid step per dimension).
+- `CandidateRobustness.Create` is pure:
+  - A liquidation anywhere excludes.
+  - s₀ = the worst start.
+  - S = `RobustScore.Stable` (formula in its doc).
+  - The ranking sorts by the test score (walk-forward), else by S.
+- Every check is an ordinary `CandidateEvaluation` with stage `WalkForward`/`Test`/`StaggeredStart`/`Neighbor` and
+  `From`/`To`.
+- The store (schema 3) keeps the finalist figures per candidate. `WholeScore` means the optimization part.
+- The tab shows Prüfwert/Optimierungswert and an SVG scatter (`OptimizationScatter`); a click selects a candidate.
+
+**Indicator conditions in the optimizer (I4, PLAN §3).**
+- Each entry condition and the averaging condition of the template is a `ConditionSlot` (`Optimization/ConditionSearch.cs`).
+  It adds dimensions after the catalog's 17: on/off, interval (`IndicatorCatalog.TimeframeChoices`), periods
+  (`IndicatorDescriptor.PeriodChoices`) and threshold (`IndicatorDescriptor.ThresholdSearch`). The structure stays as
+  the user set it.
+- `ParameterSpace.FeatureUniverse(template)` lists every feature a candidate can read. The app loads the history for
+  the longest of them and computes them once (`BacktestService.LoadRunDataAsync(…, features)`).
+- `OptimizationJob.MarketContext` (`IFeatureContextSource`, implemented by `IndicatorMarketContextProvider`) hands each
+  run a view (`For(features)`) with the source's values and identity. Run keys include that identity.
+- "Als Backtest speichern" passes the job's universe, so the saved run reads the same values.
+- Without a source, a template with conditions is rejected (`ArgumentException`); the space then validates with
+  `indicatorsAvailable`.
+
 ### Stores
 
 | File (`%APPDATA%\CoinMonsterMaui.Net\` on Windows) | Class | Content | Character |
 |---|---|---|---|
 | `backtest.db` | `BacktestDataStore` | `PerpCandles` (1m, never pruned; archive data under `"<Exchange>-Archiv"`), `FundingRates`, `Coverage` (what was asked for, incl. ranges the exchange had no data for; kinds `Candles`, `Funding`, `FundingRest`), `SymbolLists`, `SymbolRules` | cache - can be deleted per symbol ("Daten verwalten") and reloaded; `PRAGMA user_version` 2 (step 2 forgot coverage recorded while data was incomplete) |
-| `bots.db` | `BotStore` | `BotConfigs` (config JSON + hash + note), `BacktestRuns` (config snapshot, period, assumptions, rules, engine version, data fingerprint, unique `RunKey`, metrics, score, gzip details); since schema 2 (O3) `OptimizationJobs`, `OptimizationCandidates` (unique per job + config hash), `OptimizationEvaluations` (every evaluation with all metrics, also excluded/invalid), `OptimizationSegments` (market features + hold per part) | user data; `PRAGMA user_version` 2, migration steps `if (version < n)`; jobs still `Running` at startup become `Interrupted` |
+| `bots.db` | `BotStore` | `BotConfigs` (config JSON + hash + note), `BacktestRuns` (config snapshot, period, assumptions, rules, engine version, data fingerprint, unique `RunKey`, metrics, score, gzip details); since schema 2 (O3) `OptimizationJobs`, `OptimizationCandidates` (unique per job + config hash), `OptimizationEvaluations` (every evaluation with all metrics, also excluded/invalid), `OptimizationSegments` (market features + hold per part); schema 3 (O4) adds robustness columns (job: `RobustnessJson`, `MainPart`; candidate: `IsFinalist`, `OptimizationScore`, `TestScore`, `TestEvaluationId`, `WorstStartScore`, `NeighborScore`, `Neighbors`, `RobustReason`) | user data; `PRAGMA user_version` 3, migration steps `if (version < n)`; jobs still `Running` at startup become `Interrupted` |
 | `candles.db` | `CandleCache` | chart candles | unrelated to backtests (retention!) |
 | `AppSettings.json` | `AppConfiguration` | `BotsChartSettings`, `BotBacktestCapital`, `BotListHeightPx`, `BotBacktestSettings` | preferences |
 

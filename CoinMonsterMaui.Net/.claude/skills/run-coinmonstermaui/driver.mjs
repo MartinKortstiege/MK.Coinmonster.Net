@@ -249,6 +249,38 @@ const commands = {
     console.log(resolve(file));
   },
 
+  /** Screenshot as if the window were w×h CSS px (device scale 1), optionally cut to one element (CSS selector) - for
+   *  documentation images. The native window stays as it is: the override only lives in this one CDP session (every
+   *  driver command opens its own), so the page snaps back to the window afterwards. "0 0" keeps the window's size
+   *  (only the cut) - the chart's zoom survives that; a resize resets it. */
+  async 'ss-at'(w, h, file, selector) {
+    if (!w || !h || !file) fail('usage: ss-at <width|0> <height|0> <file.png> [css selector]');
+    const resize = Number(w) > 0 && Number(h) > 0;
+    const res = await withCdp(async send => {
+      if (resize) await send('Emulation.setDeviceMetricsOverride', { width: Number(w), height: Number(h), deviceScaleFactor: 1, mobile: false });
+      try {
+        if (resize) await sleep(1500); // Blazor/MudBlazor and the chart re-layout on the resize
+        let clip;
+        if (selector) {
+          const rect = await send('Runtime.evaluate', {
+            expression: `(() => { const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r ? [r.x, r.y, r.width, r.height, devicePixelRatio] : null; })()`,
+            returnByValue: true,
+          });
+          const box = rect.result?.result?.value;
+          if (!box) throw new Error(`no element for selector ${selector}`);
+          // At the window's size the cut keeps its device pixels (sharp on a scaled display).
+          clip = { x: Math.max(0, box[0]), y: Math.max(0, box[1]), width: box[2], height: box[3], scale: resize ? 1 : box[4] };
+        }
+        return await send('Page.captureScreenshot', clip ? { format: 'png', clip } : { format: 'png' });
+      } finally {
+        if (resize) await send('Emulation.clearDeviceMetricsOverride');
+      }
+    });
+    mkdirSync(dirname(resolve(file)), { recursive: true });
+    writeFileSync(file, Buffer.from(res.result.data, 'base64'));
+    console.log(resolve(file));
+  },
+
   async eval(expression) {
     if (!expression) fail('usage: eval "<js expression>"');
     console.log(JSON.stringify(await evaluate(expression), null, 2));

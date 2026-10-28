@@ -12,30 +12,66 @@ namespace CryptoManager.Net.Bots.Indicators;
 /// Features not available yet (warm-up, VWAP period not covered) are missing from
 /// <see cref="MarketContext.Features"/>.
 /// </summary>
-/// <remarks>Immutable after construction - safe to share between parallel runs (optimizer).</remarks>
-public sealed class IndicatorMarketContextProvider : IMarketContextProvider
+/// <remarks>Immutable after construction - safe to share between parallel runs. For the optimizer (I4) it is the job's
+/// <see cref="IFeatureContextSource"/>: computed once over every feature the search can reach, each run reads a view
+/// (<see cref="For"/>) with the same values and identity.</remarks>
+public sealed class IndicatorMarketContextProvider : IMarketContextProvider, IFeatureContextSource
 {
     private readonly FeatureSeries[] _series;
+    private readonly Dictionary<FeatureDefinition, FeatureSeries> _byDefinition;
 
     /// <param name="minutes">1m candles from before the simulated period (warm-up, <see cref="FeatureDefinition.MaxWarmup"/>)
     /// to its end.</param>
-    public IndicatorMarketContextProvider(CandleSeries minutes, IEnumerable<FeatureDefinition> definitions)
+    /// <param name="parallel">Compute the indicators on several threads (a job's many features, I4) - same values.</param>
+    public IndicatorMarketContextProvider(CandleSeries minutes, IEnumerable<FeatureDefinition> definitions, bool parallel = false)
     {
         ArgumentNullException.ThrowIfNull(minutes);
         ArgumentNullException.ThrowIfNull(definitions);
 
         // Each indicator once; its lagged values (cross conditions) are the same series shifted.
         var wanted = definitions.Distinct().OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
-        var current = wanted.Select(d => d.Current).Distinct().ToDictionary(d => d, d => IndicatorFeatures.Compute(d, minutes));
+        var currents = wanted.Select(d => d.Current).Distinct().ToList();
+        var computed = parallel
+            ? currents.AsParallel().AsOrdered().Select(d => IndicatorFeatures.Compute(d, minutes)).ToList()
+            : currents.Select(d => IndicatorFeatures.Compute(d, minutes)).ToList();
+        var current = currents.Zip(computed).ToDictionary(p => p.First, p => p.Second);
         _series = wanted.Select(d => d.Lag == 0 ? current[d] : IndicatorFeatures.Lagged(current[d.Current], d)).ToArray();
+        _byDefinition = _series.ToDictionary(s => s.Definition);
         Definitions = _series.Select(s => s.Definition).ToList();
         Identity = $"indicators-v{IndicatorFeatures.Version};{string.Join(',', Definitions.Select(d => d.Name))};{DataFingerprint.Compute(minutes)}";
     }
 
+    /// <summary>A view on some of <paramref name="source"/>'s series - nothing computed again.</summary>
+    private IndicatorMarketContextProvider(IndicatorMarketContextProvider source, FeatureSeries[] series)
+    {
+        _series = series;
+        _byDefinition = series.ToDictionary(s => s.Definition);
+        Definitions = series.Select(s => s.Definition).ToList();
+        Identity = source.Identity;
+    }
+
     public IReadOnlyList<FeatureDefinition> Definitions { get; }
 
-    /// <summary>Calculation version, features and the whole input series (history included) - part of the run key.</summary>
+    /// <summary>Calculation version, features and the whole input series (history included) - part of the run key. A
+    /// view (<see cref="For"/>) has its source's: what it reads was computed exactly as there.</summary>
     public string Identity { get; }
+
+    /// <summary>The memory of the computed values (I4: measured per job) - candle ends and values of every series; lagged
+    /// series share the ends of their current one.</summary>
+    public long MemoryBytes
+        => _series.Select(s => s.KnownAtUnix).Distinct().Sum(a => (long)a.Length * sizeof(long))
+           + _series.Sum(s => (long)s.Values.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<double?>());
+
+    /// <summary>A view on the features one run reads (I4) - same values, same identity.</summary>
+    /// <exception cref="ArgumentException">A feature this provider doesn't hold.</exception>
+    public IMarketContextProvider For(IReadOnlyCollection<FeatureDefinition> features)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+        var series = features.Distinct().OrderBy(d => d.Name, StringComparer.Ordinal)
+            .Select(d => _byDefinition.TryGetValue(d, out var s) ? s : throw new ArgumentException($"Feature {d.Name} was not computed for this job.", nameof(features)))
+            .ToArray();
+        return new IndicatorMarketContextProvider(this, series);
+    }
 
     public MarketContext? GetContext(DateTime closeTime)
     {

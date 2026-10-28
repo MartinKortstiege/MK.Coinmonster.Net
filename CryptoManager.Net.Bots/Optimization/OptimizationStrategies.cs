@@ -1,3 +1,5 @@
+using CryptoManager.Net.Bots.Dca;
+
 namespace CryptoManager.Net.Bots.Optimization;
 
 /// <summary>Which step of the search an evaluation belongs to (PLAN §5) - stored with it for the later analysis.</summary>
@@ -9,15 +11,37 @@ public enum OptimizationStage
     /// <summary>Successive halving, two thirds.</summary>
     Narrowing,
 
-    /// <summary>Successive halving, the whole period.</summary>
+    /// <summary>Successive halving, the whole optimization part.</summary>
     Final,
 
-    /// <summary>Evolutionary refinement, the whole period.</summary>
-    Refinement
+    /// <summary>Evolutionary refinement, the whole optimization part.</summary>
+    Refinement,
+
+    /// <summary>O4: a finalist on one walk-forward section alone (1..N−1).</summary>
+    WalkForward,
+
+    /// <summary>O4: a finalist on the walk-forward test section N - never seen by the search.</summary>
+    Test,
+
+    /// <summary>O4: a finalist on the optimization part, started later.</summary>
+    StaggeredStart,
+
+    /// <summary>O4: a neighbour of a finalist (± one grid step in one parameter) on the optimization part.</summary>
+    Neighbor,
+
+    /// <summary>The template itself, exactly as it was in the panel (not its nearest grid point), on the optimization
+    /// part and - with walk-forward - the test section: the user's own setting to compare with, outside the budget.</summary>
+    Template
 }
 
 /// <summary>One evaluation a strategy asks for: a candidate on a part of the period.</summary>
-public sealed record CandidateRequest(ParameterVector Vector, PeriodPart Part, OptimizationStage Stage);
+public sealed record CandidateRequest(ParameterVector Vector, PeriodPart Part, OptimizationStage Stage)
+{
+    /// <summary>The configuration to run instead of the vector's - the exact template, or a candidate's checks running what
+    /// it ran (<see cref="CandidateEvaluation.Config"/>); null = <see cref="ParameterSpace.ToConfig"/> of the vector. Not
+    /// repaired on the grid: what the validator rejects stays invalid.</summary>
+    public DcaBotConfig? Config { get; init; }
+}
 
 /// <summary>
 /// Proposes candidates and learns from their results (PLAN §5). The runner calls <see cref="Propose"/>, evaluates the
@@ -61,15 +85,13 @@ public static class LatinHypercube
 }
 
 /// <summary>
-/// Successive halving (PLAN §5 "grob sieben"): all candidates on the first third of the period, the best third of them
-/// on two thirds, the best third of those on the whole period - most candidates never cost a full run. Candidates that
-/// are invalid or excluded drop out.
+/// Successive halving (PLAN §5 "grob sieben"): all candidates on the first third of the optimization part, the best
+/// third of them on two thirds, the best third of those on all of it - most candidates never cost a full run.
+/// Candidates that are invalid or excluded drop out.
 /// </summary>
 public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
 {
-    private static readonly (PeriodPart Part, OptimizationStage Stage)[] Steps =
-        [(new PeriodPart(1, 3), OptimizationStage.Screening), (new PeriodPart(2, 3), OptimizationStage.Narrowing), (PeriodPart.Whole, OptimizationStage.Final)];
-
+    private readonly (PeriodPart Part, OptimizationStage Stage)[] _steps;
     private readonly List<CandidateEvaluation> _final = [];
     private List<ParameterVector> _candidates;
     private CandidateEvaluation?[] _results;
@@ -77,16 +99,20 @@ public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
     private int _proposed;
     private int _reported;
 
-    public SuccessiveHalvingStrategy(IEnumerable<ParameterVector> candidates)
+    /// <param name="main">The optimization part (<see cref="WalkForwardPlan.Main"/>): the whole period, or with
+    /// walk-forward its training sections.</param>
+    public SuccessiveHalvingStrategy(IEnumerable<ParameterVector> candidates, PeriodPart? main = null)
     {
+        var whole = main ?? PeriodPart.Whole;
+        _steps = [(whole.PrefixOf(1, 3), OptimizationStage.Screening), (whole.PrefixOf(2, 3), OptimizationStage.Narrowing), (whole, OptimizationStage.Final)];
         _candidates = candidates.ToList();
         _results = new CandidateEvaluation?[_candidates.Count];
     }
 
-    /// <summary>The parts of the period it evaluates on: ⅓, ⅔, whole.</summary>
-    public static IReadOnlyList<PeriodPart> Parts { get; } = Steps.Select(s => s.Part).ToList();
+    /// <summary>The parts of the period it evaluates on without walk-forward: ⅓, ⅔, whole.</summary>
+    public static IReadOnlyList<PeriodPart> Parts { get; } = WalkForwardPlan.For(null).Halving;
 
-    public bool IsFinished => _step >= Steps.Length || _candidates.Count == 0;
+    public bool IsFinished => _step >= _steps.Length || _candidates.Count == 0;
 
     /// <summary>The whole-period evaluations of the survivors.</summary>
     public IReadOnlyList<CandidateEvaluation> Final => _final;
@@ -99,7 +125,7 @@ public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
         }
 
         var count = Math.Min(maxCount, _candidates.Count - _proposed);
-        var (part, stage) = Steps[_step];
+        var (part, stage) = _steps[_step];
         var requests = _candidates.Skip(_proposed).Take(count).Select(v => new CandidateRequest(v, part, stage)).ToList();
         _proposed += requests.Count;
         return requests;
@@ -125,7 +151,7 @@ public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
             .OrderByDescending(e => e.Score)
             .ThenBy(e => e.Id)
             .ToList();
-        if (Steps[_step].Part.IsWhole)
+        if (_step == _steps.Length - 1)
         {
             _final.AddRange(ranked);
         }
@@ -141,7 +167,7 @@ public sealed class SuccessiveHalvingStrategy : IOptimizationStrategy
 /// <summary>
 /// Evolutionary refinement (PLAN §5 "verfeinern"): children of the best candidates so far - a tournament picks the
 /// parents, half of the children cross two parents per dimension, every child moves one to three parameters by ±1–2
-/// grid steps. Always on the whole period; configurations already known are never proposed again.
+/// grid steps. Always on the whole optimization part; configurations already known are never proposed again.
 /// </summary>
 public sealed class EvolutionaryStrategy : IOptimizationStrategy
 {
@@ -150,15 +176,19 @@ public sealed class EvolutionaryStrategy : IOptimizationStrategy
 
     private readonly ParameterSpace _space;
     private readonly DeterministicRandom _random;
+    private readonly PeriodPart _main;
     private readonly List<CandidateEvaluation> _population = [];
     private readonly HashSet<string> _known;
 
-    /// <param name="seeds">Evaluations to start from - whole-period ones rank before shortened ones.</param>
+    /// <param name="seeds">Evaluations to start from - ones on the whole optimization part rank before shortened ones.</param>
     /// <param name="knownHashes">Configurations evaluated before (not to be proposed again).</param>
-    public EvolutionaryStrategy(ParameterSpace space, DeterministicRandom random, IEnumerable<CandidateEvaluation> seeds, IEnumerable<string>? knownHashes = null)
+    /// <param name="main">The optimization part (<see cref="WalkForwardPlan.Main"/>), null = the whole period.</param>
+    public EvolutionaryStrategy(ParameterSpace space, DeterministicRandom random, IEnumerable<CandidateEvaluation> seeds, IEnumerable<string>? knownHashes = null,
+        PeriodPart? main = null)
     {
         _space = space;
         _random = random;
+        _main = main ?? PeriodPart.Whole;
         _known = new HashSet<string>(knownHashes ?? [], StringComparer.Ordinal);
         Add(seeds);
     }
@@ -170,7 +200,7 @@ public sealed class EvolutionaryStrategy : IOptimizationStrategy
         var requests = new List<CandidateRequest>();
         while (requests.Count < maxCount && _population.Count > 0 && Child() is { } child)
         {
-            requests.Add(new CandidateRequest(child, PeriodPart.Whole, OptimizationStage.Refinement));
+            requests.Add(new CandidateRequest(child, _main, OptimizationStage.Refinement));
         }
 
         return requests;
@@ -189,7 +219,7 @@ public sealed class EvolutionaryStrategy : IOptimizationStrategy
             }
         }
 
-        _population.Sort((a, b) => a.Part.IsWhole != b.Part.IsWhole ? (a.Part.IsWhole ? -1 : 1)
+        _population.Sort((a, b) => (a.Part == _main) != (b.Part == _main) ? (a.Part == _main ? -1 : 1)
             : b.Score != a.Score ? b.Score!.Value.CompareTo(a.Score!.Value)
             : a.Id.CompareTo(b.Id));
         if (_population.Count > PopulationSize)
@@ -247,16 +277,19 @@ public sealed class DefaultOptimizationStrategy : IOptimizationStrategy
 
     private readonly ParameterSpace _space;
     private readonly DeterministicRandom _random;
+    private readonly PeriodPart _main;
     private readonly SuccessiveHalvingStrategy _halving;
     private readonly List<CandidateEvaluation> _evaluations = [];
     private EvolutionaryStrategy? _evolution;
 
-    public DefaultOptimizationStrategy(ParameterSpace space, int budget, ulong seed)
+    /// <param name="main">The optimization part (<see cref="WalkForwardPlan.Main"/>), null = the whole period.</param>
+    public DefaultOptimizationStrategy(ParameterSpace space, int budget, ulong seed, PeriodPart? main = null)
     {
         _space = space;
         _random = new DeterministicRandom(seed);
+        _main = main ?? PeriodPart.Whole;
         var sample = LatinHypercube.Sample(space, Math.Max(6, (int)Math.Round(budget * SampleShare)), _random);
-        _halving = new SuccessiveHalvingStrategy(sample.Prepend(space.Default));
+        _halving = new SuccessiveHalvingStrategy(sample.Prepend(space.Default), _main);
     }
 
     public IReadOnlyList<CandidateRequest> Propose(int maxCount)
@@ -266,7 +299,7 @@ public sealed class DefaultOptimizationStrategy : IOptimizationStrategy
             return _halving.Propose(maxCount);
         }
 
-        _evolution ??= new EvolutionaryStrategy(_space, _random, _evaluations, _evaluations.Select(e => e.ConfigHash));
+        _evolution ??= new EvolutionaryStrategy(_space, _random, _evaluations, _evaluations.Select(e => e.ConfigHash), _main);
         return _evolution.Propose(maxCount);
     }
 

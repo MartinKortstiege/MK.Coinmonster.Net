@@ -133,8 +133,117 @@
     cursor: help;
 }
 
+.opt-focused {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    background: rgba(79, 195, 247, 0.08);
+    border: 1px solid rgba(79, 195, 247, 0.35);
+    border-radius: 8px;
+    padding: 2px 8px;
+    margin-bottom: 6px;
+}
+
+.opt-tab ::deep .opt-row-focused td {
+    background: rgba(79, 195, 247, 0.12);
+}
+
+.opt-tab ::deep .opt-row-excluded td {
+    opacity: 0.6;
+}
+
 .opt-tab ::deep .opt-pareto {
     color: #f0b90b;
     margin-left: 4px;
     cursor: help;
+}
+
+/* "Ihre Einstellung" (the job's template), pinned on top of the ranking */
+.opt-tab ::deep .opt-row-template td {
+    background: rgba(240, 185, 11, 0.07);
+    border-bottom: 1px solid rgba(240, 185, 11, 0.35);
+}
+
+.opt-tab ::deep .opt-template-label {
+    color: #f0b90b;
+    font-weight: 600;
+    cursor: help;
+}
+
+.opt-tab ::deep .opt-badge-template {
+    font-size: 11px;
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: rgba(240, 185, 11, 0.18);
+    color: #f0b90b;
+    cursor: help;
+}
+
+.opt-counts {
+    background: #1b1f23;
+    border-radius: 8px;
+    padding: 2px 8px 4px;
+    margin-bottom: 6px;
+}
+
+.opt-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    cursor: pointer;
+    padding: 2px 0;
+    font-weight: 600;
+    color: #e2e6ea;
+}
+
+.opt-ranking-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 2px 0 2px;
+}
+
+.opt-section-title-text {
+    font-weight: 600;
+    color: #e2e6ea;
+}
+
+.opt-ranking-head ::deep .opt-count-select {
+    max-width: 200px;
+    flex: 0 0 200px;
+}
+
+.opt-tab ::deep .opt-link {
+    color: #4fc3f7;
+    cursor: pointer;
+    border-bottom: 1px dotted #4fc3f7;
+}
+
+.opt-tab ::deep .opt-count-bar {
+    display: inline-block;
+    width: 60px;
+    height: 6px;
+    margin-right: 6px;
+    background: #2a3036;
+    border-radius: 3px;
+    vertical-align: middle;
+    overflow: hidden;
+}
+
+.opt-tab ::deep .opt-count-bar-gain,
+.opt-tab ::deep .opt-count-bar-loss {
+    display: block;
+    height: 100%;
+}
+
+.opt-tab ::deep .opt-count-bar-gain {
+    background: #3dd68c;
+}
+
+.opt-tab ::deep .opt-count-bar-loss {
+    background: #f6465d;
 }

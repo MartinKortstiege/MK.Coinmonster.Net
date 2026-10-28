@@ -1,8 +1,8 @@
 # Plan: Automatischer Bot-Optimierer
 
-Stand 27.10.2026. O1–O3 umgesetzt (Runner-Optionen, Suchbereiche, Optimierer-Kern in der Bots-Bibliothek, App mit
-Dialog, Reiter, Datenhaltung und Export, Abschnitt 8); Robustheit (O4) offen. Konkretisiert ARCHITEKTUR §9.2 (Zielbild Stufe 3, „Automatische
-Parameter-Optimierung“, Story DCA-13) für die App.
+Stand 27.10.2026. O1–O4 umgesetzt (Runner-Optionen, Suchbereiche, Optimierer-Kern in der Bots-Bibliothek, App mit
+Dialog, Reiter, Datenhaltung und Export, Abschnitt 8; Robustheit, Abschnitt 6). Konkretisiert ARCHITEKTUR §9.2 (Zielbild
+Stufe 3, „Automatische Parameter-Optimierung“, Story DCA-13) für die App.
 
 ## 1. Ziel
 
@@ -67,6 +67,37 @@ Was der Validator ablehnt, wird auf dem Gitter repariert:
 
 Nicht Reparierbares bleibt ungültig, z. B. ein Hebel über dem Maximum des Symbols. Ungültige Kandidaten werden gemeldet
 und nicht gerechnet. Die Vorlage-Konfiguration ist selbst ein Punkt des Raums und wird immer mitgerechnet.
+
+**Umgesetzt (I4 = O5, `ConditionSlot` in `Optimization/ConditionSearch.cs`): Indikator-Bedingungen.** Die Struktur legt
+der User im Panel fest: Art, Indikator, Vergleich bzw. Seite, Gültigkeit einer Kreuzung, Modus der Nachkauf-Bedingung.
+Der Optimierer variiert nur Zahlen. Jede Einstiegsbedingung und die Nachkauf-Bedingung der Vorlage bringen Dimensionen
+nach den 17 des Katalogs mit:
+
+| Dimension | Werte | Bemerkung |
+|---|---|---|
+| an/aus | aus, an | aus = Bedingung entfällt; ihre übrigen Werte sind dann ohne Wirkung (gleiche Konfiguration) |
+| Intervall | 15m, 1h, 4h (`IndicatorCatalog.TimeframeChoices`) + das der Vorlage | eine Kreuzung mit zweitem Indikator: beide |
+| Periode | feste Liste je Indikator (`IndicatorDescriptor.PeriodChoices`) + die der Vorlage: RSI 7/14/21/28, EMA 20/50/100/200, DEMA 10/20/50/100, MACD (12,26,9)/(8,17,9)/(5,35,5), WaveTrend (10,21)/(9,18)/(12,26) | VWAP und Schlusskurs haben keine. MACD-Linie × Signal bzw. WT1 × WT2 variieren gemeinsam; bei EMA 50 × EMA 200 nur der erste, nie auf den zweiten. |
+| Wert | Suchbereich je Indikator (`IndicatorDescriptor.ThresholdSearch`) + der der Vorlage: RSI 10–90 (5), WaveTrend −100–100 (10) | nicht für Indikatoren in Preis-Einheiten (EMA, MACD …): deren Größenordnung hängt vom Paar ab |
+
+Ohne MOs entfällt eine Nachkauf-Bedingung (sonst V01). Die Vorlage bleibt ein Punkt des Raums; `ToConfig(FromConfig(c))`
+ergibt `c` (getestet über 400 Vektoren mit Schwelle, MACD-Kreuzung und Nachkauf-Bedingung). Die Rangliste zeigt die
+gewählten Bedingungen in der Konfigurationsspalte („Einstieg: rsi(21)@4h < 30“). „Abweichung zur Vorlage“ zeigt sie
+als Text, der Export in `p.entryConditions` und `p.averagingCondition`.
+
+**Merkmale einmal je Job (`IFeatureContextSource`):**
+- `ParameterSpace.FeatureUniverse(template)` sind alle Merkmale, die ein Kandidat irgendwo im Raum lesen kann. Bei
+  `rsi(14)@1h < 35` sind das 4 Perioden × 3 Intervalle = 12, eine Kreuzung mit Versätzen entsprechend mehr.
+- Der Job lädt die Historie für das längste davon und berechnet sie einmal (`IndicatorMarketContextProvider`, parallel).
+- Jeder Lauf liest eine Sicht darauf (`For(features)`), mit denselben Werten und derselben Identität, also demselben
+  `RunKey` wie ein Backtest mit diesen Merkmalen über dieselbe Historie.
+- „Als Backtest speichern“ rechnet deshalb mit den Merkmalen des Jobs. So liest der Kandidat genau die Werte der
+  Optimierung. Eine eigene, kürzere Historie gäbe nach der Aufwärmregel Werte, die nur bis 1e-6 gleich sind.
+- **Gemessen:** 12 RSI-Reihen über 1 Jahr + 95 Tage Aufwärmzeit (662 400 Minuten) brauchen 5,3 MiB und 0,4 s. Ein Wert
+  liegt je Kerze des Intervalls vor, nicht je Minute; je Minute wären es 182 MiB. Die Meldung des Jobs nennt Zahl und
+  Größe.
+- **Tests:** Geteilte Merkmale liefern dieselben Auswertungen, Scores und Kennzahlen wie ein Provider je Lauf.
+  Deterministisch mit 1 und 8 Threads. Eine Sicht liest dieselben Werte wie ihre Quelle.
 
 ## 4. Nebenbedingungen und Bewertung
 
@@ -150,6 +181,35 @@ Später austauschbar über `IOptimizationStrategy` (z. B. Bayes/TPE).
   Spitzen, die nur mit genau einem Wert funktionieren, fallen zurück.
 - Hinweis in der Oberfläche: Die Vergangenheit garantiert nichts; Ergebnisse gelten für Börse, Paar und Zeitraum.
 
+**Umgesetzt (O4, `Optimization/Robustness.cs`, `OptimizationRunner`):**
+
+Entschieden am 27.10.2026: **Walk-Forward verankert mit Prüfabschnitt.** Es gibt eine Suche, kein Neuoptimieren je
+Fold. Sie läuft auf den Abschnitten 1–3 von 4. Die Finalisten werden auf Abschnitt 4 geprüft, den die Suche nie gesehen
+hat. Das entspricht dem letzten Fold eines verankerten Walk-Forward. Rollierend mit einer Suche je Fold hätte etwa die
+doppelte Rechenzeit gekostet.
+
+| Baustein | Regel |
+|---|---|
+| `PeriodPart` | jetzt ein Bereich [s/b, e/b) statt nur ein Anfang. Text „1“, „1/3“ (wie gespeichert vor O4) und „3-4/4“ (letztes Viertel). Gekürzt (3/12 = 1/4), Grenzindex aufgerundet: zwei benachbarte Teile teilen ihren Grenzindex, also keine Lücke und keine Überlappung (getestet für 43 200, 43 201, 7 und 1 000 Kerzen). |
+| `WalkForwardPlan` | Mit Walk-Forward ist der Optimierungsteil `Main` = Abschnitt 1–3. Successive Halving läuft dann genau auf Abschnitt 1, 1–2 und 1–3, die Verfeinerung auf 1–3. Abschnitte nach Kerzenzahl, über `CandleSeries.Slice` (keine Kopie). Ohne Walk-Forward ist `Main` der ganze Zeitraum wie in O3. |
+| Versetzte Starts | `Main`, k/40 seiner Länge später gestartet (k = 1..4, also 2,5–10 %). Bei einem Jahr mit Walk-Forward sind das 7, 14, 21 und 27 Tage. |
+| Finalisten | Die besten unterschiedlichen Ergebnisse der Suche (gleiche Kennzahlen zählen einmal), bis 10 bestanden haben. Wer durchfällt, wird durch das nächste Ergebnis ersetzt, höchstens 50 werden versucht. Live gefunden: Alle zehn Besten waren Varianten einer Einstellung, die 20 Tage später gestartet liquidiert wurde. Ohne Ersatz blieb die Rangliste leer. Je Kandidat erst die Prüfungen, die ausschließen (Abschnitte einzeln, Prüfabschnitt, versetzte Starts). Die ~20 Nachbarn nur für die, die bestanden haben. |
+| Ausschluss | Liquidation in irgendeinem Abschnitt, versetzten Start oder im Prüfabschnitt. Versetzter Start und Prüfabschnitt zusätzlich über die Grenzen des Jobs (Drawdown, Liquidationsabstand, anteilige Mindestzyklen). Ein einzelner Trainingsabschnitt zählt nur bei Liquidation, denn ein Viertel allein kann wenige Zyklen haben. Grund z. B. „Start 16.11.2025: liquidiert“, „Prüfabschnitt: weniger als 3 Zyklen“. |
+| Stabilität (`RobustScore`, Version `r1`) | S = ½ · s₀ + ½ · (1/m) · Σ min(vᵢ, s₀). s₀ ist der schlechteste Score aus eigenem Start und versetzten Starts („der schlechteste Wert zählt“). vᵢ ist der Score von Nachbar i auf `Main`; ein ausgeschlossener Nachbar zählt −\|s₀\| − 1. Ein Nachbar hebt nie (min). Ein Plateau behält s₀, eine Spitze zwischen schlechten Nachbarn verliert bis zur Hälfte. Ungültige Nachbarn zählen nicht. |
+| Rangliste | Mit Walk-Forward nach dem **Prüfwert** (Score im Prüfabschnitt), dann Optimierungswert S, dann Id. Ohne Walk-Forward nach S. Ausgeschiedene Finalisten stehen danach mit Grund. Wird der Job in den Prüfungen abgebrochen, gilt die Rangliste der Suche. |
+| Versionen | Bewertung im Job: `ScoringVersion` = Ziel/Scorer/Strafe + `r1` + Einstellungen, z. B. `Balanced/1.0/w0.05/r1/wf4/f10of50/s4/n`. Der Backtest-Scorer (`DefaultBacktestScorer` 1.0) bleibt, denn sein Score gespeicherter Backtests ändert sich nicht. |
+| Budget | Die Prüfungen laufen zusätzlich zum Budget der Suche. Der Fortschritt zeigt „Läufe / (bisher + geplant)“ und die Phase „Prüfe die Finalisten …“. Ihre Batches sind so groß, wie die Threads erlauben (2 × Threads). Das ist ohne Rückkopplung, das Ergebnis hängt nicht davon ab: gleich mit 1 und 8 Threads (getestet). |
+
+Tests (`RobustnessTests`): Abschnitte lückenlos ohne Überlappung. Der Prüfabschnitt fließt nie in die Suche ein:
+Zwei Reihen haben dieselben ersten drei Viertel, im letzten Viertel fällt die zweite um 40 %. Ergebnis: dieselbe Suche,
+dieselben ersten Finalisten, nur die Prüfwerte unterscheiden sich. Dazu versetzte Starts (Indizes, Determinismus mit 1 und
+8 Threads), Stabilitäts-Score an konstruierten Nachbarn, Ausschlussregeln an konstruierten Auswertungen und die
+Schätzung.
+
+Beim Prüfen gefunden und behoben: `AnnualizedPct` warf bei kurzen Läufen mit großem Gewinn einen Überlauf. +400 % in
+8 Tagen sind 10³⁰ % im Jahr, das passt in kein `decimal`, und der ganze Backtest brach ab. Über 10¹⁵ % ist die Kennzahl
+jetzt null, alle anderen Werte sind bitgleich.
+
 ## 7. Rechenaufwand
 
 Gemessen (Release, ARCHITEKTUR §7.2): 30 Tage 1m ≈ 0,22 s, 365 Tage ≈ 1,35 s je Lauf und Kern. `CandleSeries` wird
@@ -197,6 +257,63 @@ geschätzten < 10 s. Successive Halving spart knapp ein Drittel der Rechenzeit: 
   0,9 s Wanduhr je simuliertem Jahr, Warten auf den langsamsten Lauf jedes Batches eingeschlossen.
 - **Parallelität:** Höchstens 16 Läufe gleichzeitig, die Batchgröße begrenzt das.
 
+**Gemessen (O4, 27.10.2026, App, Debug, 31 Threads), Abnahme:** BTCUSDT Long 10x Cross, Marge 100 USDT, 1 Jahr
+27.10.2025–26.10.2026, „Gründlich“, Ziel „Ausgewogen“, mindestens 10 Zyklen. Derselbe Job mit und ohne Walk-Forward.
+
+| | mit Walk-Forward (Job #6) | ohne Walk-Forward (Job #7) |
+|---|---|---|
+| Suche auf | Abschnitt 1–3 (27.10.2025–27.07.2026) | ganzes Jahr |
+| Läufe, Dauer | 1 441 (1 000 Suche + 441 Prüfungen), 2 min 58 s | 1 200 (1 000 + 200), 1 min 41 s |
+| Bester der Suche | 1 MO, Abdeckung 8 %, TP 0,5 %, SL 9 %: +220,74 % auf Abschnitt 1–3, Drawdown 53,97 %, 280 Zyklen | 1 MO, Abdeckung 5 %, TP 0,95 %, SL 9 %: +112,33 %, Drawdown 49,81 %, 64 Zyklen |
+| Prüfungen | 50 versucht, **5 bestanden**. Die 45 übrigen, alle Varianten des Besten, scheitern am Start 16.11.2025 (liquidiert oder weniger als 7 Zyklen). | 50 versucht, **keiner bestanden**. Alle scheitern am Start 14.11.2025 mit weniger als 10 Zyklen. |
+| Rang 1 | 1 MO, Abdeckung 8,5 %, TP 0,5 %, SL 9 %: Abschnitt 1–3 +85,35 %, Drawdown 58,98 %. **Prüfwert 23,82** (Abschnitt 4: +26,55 %, Drawdown 10,29 %). Optimierungswert −166,89, ein versetzter Start verlor stark. | – |
+| Ränge 2–5 | Prüfwert 22,82 / 21,58 / 21,57 / 16,75 (Abschnitt 4: +25,33 / +24,06 / +24,06 / +18,95 %) | – |
+
+Gegenprobe mit normalen Backtests:
+- **Letzte 90 Tage (29.07.–26.10.2026, etwa Abschnitt 4):**
+  - Rang 1 mit Walk-Forward: +27,46 %, Drawdown 10,22 %. Passt zum gespeicherten Prüfwert auf dem genauen Abschnitt
+    (+26,55 %, ab 27.07. 18:00).
+  - Bester ohne Walk-Forward: +82,4 %. Er hat diese Tage aber in seiner Suche gesehen.
+- **Ganzes Jahr, Rang 1 mit Walk-Forward:** wieder +85,35 %. Der Bot stoppt am 03.06.2026 an seinem Stop Loss (letzter
+  Zyklus −90,91 USDT, Aktion „Bot stoppen“). Danach handelt er nicht mehr.
+
+Folgerung:
+- **Die Besten der Suche sind Startglück.** In diesem fallenden Jahr hängen sie stark vom Startzeitpunkt ab: 18–20 Tage
+  später gestartet werden sie liquidiert oder bleiben in der Position stecken. Die versetzten Starts fangen das ab,
+  mit und ohne Walk-Forward.
+- **Was übrig bleibt, ist dieselbe Familie mit kleinen Unterschieden** (Abdeckung 8,5 statt 8 %). Sie verdient im
+  ungesehenen letzten Viertel 19–27 % bei rund 10 % Drawdown. Ihr Schutz ist ein Stop Loss von 9 %: bei 10x etwa −90 %
+  der Marge, danach stoppt der Bot.
+- **Ohne Walk-Forward gibt es keine Prüfung auf ungesehenen Daten.** Die Gegenprobe auf den letzten 90 Tagen (+82 %)
+  überschätzt, denn die Suche kannte diese Tage.
+
+**Gemessen (I4, 27.10.2026), Abnahme:** derselbe Job wie #6 (mit Walk-Forward), aber mit der Einstiegsbedingung
+`rsi(14)@1h < 35` in der Vorlage. Der Optimierer variiert an/aus, Intervall 15m/1h/4h, Periode 7/14/21/28 und Wert
+10–90. Vergleich: Job #6 ohne Bedingung (die Suche ohne Bedingung ist seit I4 unverändert und deterministisch).
+
+| | ohne Bedingung (Job #6) | mit `RSI@… < x` (Job #8) |
+|---|---|---|
+| Läufe, Dauer | 1 441, 2 min 58 s | 1 400, **17 min 04 s** |
+| Bester der Suche (Abschnitt 1–3) | 1 MO, Abdeckung 8 %, TP 0,5 %, SL 9 %: +220,74 %, DD 53,97 %, 280 Zyklen | 5 MOs, Abdeckung 29,9 %, Trailing 1,2/0,95 %, SL aus, **Einstieg `rsi(28)@4h < 30`**: +44,92 %, DD 63,33 %, 10 Zyklen |
+| Prüfungen | 5 von 50 bestanden, Prüfwert bis 23,82 (Abschnitt 4: +26,55 %) | **keiner** von 50 bestanden: alle mit „Start 23.11.2025: weniger als 7 Zyklen“ |
+| Merkmale | – | 12 RSI-Reihen, einmal berechnet, 5,3 MB |
+
+Folgerung:
+- **Die Bedingung lenkt die Suche auf seltene Einstiege.** Sie wurde fast immer eingeschaltet gelassen und auf
+  4h/28/30 verschärft. Dazu kommt eine breite Leiter ohne Stop Loss. Diese Kombination übersteht den Kursrutsch Ende
+  2025 ohne Liquidation, macht aber nur 10 Zyklen in neun Monaten.
+- **Zu wenige Zyklen für die Absicherung.** Ein späterer Start schafft die anteiligen Mindestzyklen (7) nicht mehr.
+  Mit dieser Grenze bleibt die Rangliste leer. Mit weniger Mindestzyklen oder ohne Bedingung bleiben Kandidaten übrig
+  (Job #6).
+- **Rechenzeit ×5,7.** Kandidaten mit Bedingung werden selten früh liquidiert und rechnen ihren ganzen Teil. Ohne
+  Bedingung endeten in diesem Jahr die meisten Läufe nach wenigen Wochen. Die Merkmale selbst kosten fast nichts
+  (einmal 0,4 s).
+
+Die Schätzung im Dialog („Gründlich“ mit Prüfungen: 5–13 min) liegt deutlich über den gemessenen 1:41–2:58 ohne
+Bedingung und unter den 17 min mit Bedingung. Die Spanne nimmt 25 % früh endende Läufe an. Die
+Prüfungen laufen mit 2 × Threads je Batch, nicht mit höchstens 16 Läufen gleichzeitig wie die Kalibrierung. Offen:
+Mit Bedingungen sollte die Schätzung kaum frühe Abbrüche annehmen.
+
 Die Dauer hängt also stark vom Markt ab. Der Dialog zeigt deshalb eine Spanne
 (`OptimizationEfforts.EstimateDuration`):
 - **Oberes Ende:** Alle Läufe rechnen ihren ganzen Teil.
@@ -207,15 +324,14 @@ Nur Desktop; auf Mobilgeräten nicht anbieten.
 
 ## 8. Architektur
 
-**Bots-Bibliothek (rein, getestet; Ordner `CryptoManager.Net.Bots/Optimization`, umgesetzt in O2 außer
-`WalkForwardPlan`):**
+**Bots-Bibliothek (rein, getestet; Ordner `CryptoManager.Net.Bots/Optimization`, umgesetzt in O2, `WalkForwardPlan` in O4):**
 
 | Baustein | Aufgabe |
 |---|---|
 | `ParameterSpace` | aus dem Katalog: optimierbare Felder, Suchbereiche, Kategorien; Vektor ↔ `DcaBotConfig` inkl. abgeleiteter Werte (Basis + Nachkauf = Marge, Schritt aus Abdeckung, aktive Orders ≤ Anzahl, Trailing-Abweichung < Auslöser) und Reparatur auf dem Gitter (§3) |
 | `IOptimizationStrategy` | `Propose(n)` / `Report(ergebnisse)`; Implementierungen: `LatinHypercube` (Stichprobe), `SuccessiveHalvingStrategy`, `EvolutionaryStrategy`, zusammen `DefaultOptimizationStrategy` (§5) |
 | `OptimizationObjective` | `IBacktestScorer` + Grenzen + Strafterme, Ziele aus §4 |
-| `WalkForwardPlan` | Abschnitte und versetzte Starts (über `CandleSeries.Slice`, ohne Kopie) – **O4** |
+| `WalkForwardPlan` | Abschnitte, Prüfabschnitt und versetzte Starts (über `CandleSeries.Slice`, ohne Kopie) – O4, mit `RobustnessSettings`, `RobustScore`, `CandidateRobustness` (Abschnitt 6) |
 | `OptimizationRunner` | `OptimizationJob` → `OptimizationResult` (alle Auswertungen, Rangliste, Pareto-Front); Batch parallel auf einer Serie, abbrechbar, `OptimizationProgress`, Cache, deterministisch |
 | `ParetoFront` | nicht-dominierte Kandidaten (Gewinn gegen Drawdown) |
 | `DeterministicRandom` | eigener Zufallsgenerator mit festem Seed (§5) |
@@ -255,6 +371,41 @@ und ungültige Auswertungen sind im Ergebnis.
 - **Vollständige Läufe:** Sie entstehen erst, wenn ein Kandidat der Rangliste gespeichert oder verglichen wird.
 - **Rangliste:** Sie zeigt 20 verschiedene Ergebnisse (gleiche Kennzahlen = „×n“).
 
+**Umgesetzt (O4):**
+- **Schema 3:** Nur Spalten ergänzt, gespeicherte Jobs bleiben lesbar.
+  - `OptimizationJobs.RobustnessJson` und `MainPart` (Optimierungsteil, z. B. „3/4“).
+  - Je Finalist in `OptimizationCandidates`: `IsFinalist`, `OptimizationScore`, `TestScore`, `TestEvaluationId`,
+    `WorstStartScore`, `NeighborScore`, `Neighbors`, `RobustReason`.
+  - `WholeScore` und `WholeEvaluationId` meinen seitdem den Optimierungsteil.
+- **Auswertungen:** Jede Walk-Forward-, Prüf-, Startversatz- und Nachbar-Auswertung ist eine eigene Zeile in
+  `OptimizationEvaluations`, mit Stufe `WalkForward`/`Test`/`StaggeredStart`/`Neighbor`, Teil und von/bis.
+  `OptimizationSegments` hat Marktmerkmale und „Halten“ für jeden Teil (`WalkForwardPlan.Parts`).
+- **Export `optimization-export-2`:** neue Stufen, Teil-Format „s-e/b“, Spalten `cand.finalist`,
+  `cand.optimizationScore`, `cand.testScore`, `cand.worstStartScore`, `cand.neighborScore`, `cand.neighbors`,
+  `cand.exclusion`.
+- **Dialog:** Abschnitt „Absicherung“ mit Schalter „Walk-Forward: auf ¾ optimieren, auf dem letzten Viertel prüfen“
+  (Vorgabe an). Die versetzten Starts und Nachbarn laufen immer. Die Schätzung enthält die Prüfungen.
+- **Reiter:**
+  - **Streudiagramm** „Netto-Gewinn gegen Drawdown“ (SVG wie die Equity-Kurve): alle Kandidaten des Optimierungsteils,
+    die Pareto-Front verbunden, Finalisten umrandet, die ersten 10 Ränge beschriftet. Ein Klick wählt den Kandidaten:
+    eine Leiste darüber mit Kennzahlen, „Ins Panel übernehmen“, „Als Backtest speichern“ und „Vergleichen“. Das geht
+    auch außerhalb der Rangliste, die Zeile in der Rangliste wird markiert.
+  - **Rangliste:** Spalten „Prüfwert“ (mit Netto und Drawdown im Prüfabschnitt), „Optimierungswert“ (ⓘ: s₀, Nachbarn)
+    und „Score Suche“. Die Kennzahlen-Spalten sagen „(Abschnitt 1–3 von 4)“. Ausgeschiedene Finalisten sind blass und
+    haben ihren Grund.
+- **„Als Backtest speichern“** rechnet weiter den ganzen Zeitraum. Die Warnung „Kennzahlen weichen von der Rangliste
+  ab“ gilt nur noch für Jobs ohne Walk-Forward, denn mit ihm deckt die Rangliste nur Abschnitt 1–3 ab.
+
+**Umgesetzt (28.10.2026, Wünsche nach O4/I4; Details ARCHITEKTUR §7.4 „Nachtrag 2026-10-28“):**
+- **„Ihre Einstellung“:** `OptimizationJob.CompareTemplate` rechnet die Vorlage exakt (Stufe `Template`, außerhalb
+  des Budgets, vor der Suche) auf dem Optimierungsteil und im Prüfabschnitt. Die Rangliste zeigt sie oben angeheftet,
+  das Streudiagramm als gelbes Quadrat. Sie tritt in der Rangliste an, die Suche lernt nicht von ihr.
+- **Schema 4:** `OptimizationCandidates.IsTemplate`.
+- **Beste je MO-Anzahl** und **Filter nach MO-Anzahl** über der Rangliste. Gemeldet wurde: „Es gewinnen immer nur
+  MO = 0“. Gefiltert stehen auch Kandidaten ohne Robustheitsprüfung in der Liste. Nur Finalisten haben Prüf- und
+  Optimierungswert.
+- **Export:** gleiches Format, Stufe `Template` ergänzt (`eval.stage`).
+
 Größe gemessen: 1 000 Auswertungen ergeben einen Export von 2,2 MB CSV bzw. 4,9 MB JSONL.
 
 Größe: ~2 KB je Auswertung → ein Job mit 3 000 Läufen ≈ 6 MB.
@@ -286,8 +437,8 @@ Später kann derselbe Kern auf dem Server oder in einem CLI-Worker laufen (Bots-
 | O1 | Runner: Nur-Kennzahlen-Modus, früher Abbruch; Suchbereiche im Parameterkatalog – **umgesetzt 26.10.2026** |
 | O2 | Optimierer-Kern in Bots (Abschnitt 8) mit Tests: Vektor ↔ Konfiguration, Strategien deterministisch, Cache, Abbruch – **umgesetzt 26.10.2026** |
 | O3 | App: `OptimizationService`, Dialog, Reiter mit Rangliste und „Ins Panel übernehmen“ – **umgesetzt 27.10.2026** |
-| O4 | Robustheit: Walk-Forward, versetzte Starts, Stabilität, Pareto-Ansicht |
-| O5 | Später: Indikator-Bedingungen als Parameter ([RECHERCHE_TradingView-Indikatordaten.md](RECHERCHE_TradingView-Indikatordaten.md)) |
+| O4 | Robustheit: Walk-Forward, versetzte Starts, Stabilität, Pareto-Ansicht – **umgesetzt 27.10.2026** |
+| O5 | Indikator-Bedingungen als Parameter ([RECHERCHE_TradingView-Indikatordaten.md](RECHERCHE_TradingView-Indikatordaten.md)) – **umgesetzt als I4, 27.10.2026** (Abschnitt 3) |
 
 Prompts für die Umsetzung: [CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md](CLAUDE_CODE_PROMPTS_Datenbasis-Optimierer-Indikatoren.md)
 (O1–O4; O5 = I1–I4).

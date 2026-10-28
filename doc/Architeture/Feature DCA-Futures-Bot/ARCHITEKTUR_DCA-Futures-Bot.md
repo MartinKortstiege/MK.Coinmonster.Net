@@ -683,7 +683,7 @@ Data/              BacktestDataStore (backtest.db, §7.1) · BotStore (bots.db: 
 | Lauf | `BacktestRunInfo.DataExchange/DataSymbol` = `"Binance-Archiv"`/Binance-Symbol. Der `RunKey` enthält die Daten über den Fingerprint und die Regeln/Gebühren der gewählten Börse; die Quellen-Felder selbst nicht – Läufe von vor D2 (Felder leer = Börse der Konfiguration) behalten ihren Schlüssel und öffnen wie bisher. |
 | Anzeige | Ergebnis (Annahmen-Zeile) und Vergleich (Zeile „Kurse / Regeln“): „Kurse: Binance BTCUSDT (Archiv) · Regeln/Gebühren: Bybit“, ältere Läufe „Kurse und Regeln: Bitget“ (`BotFormat.DataSource`). Fußzeile: „Kerzen: Binance BTCUSDT (Archiv) bis …“ mit ⓘ (`DcaInfoTexts.BacktestDataSource`). |
 | Chart | Ein Ergebnis wird auf den Kerzen gezeigt, mit denen gerechnet wurde: `PerpChartDataProvider.SetCandleSource(watchlistId, Binance-Perpetual)` liefert für das Symbol (z. B. `Bybit-BTC-USDT`) Binance-REST-Kerzen und -Ticks (gleich den Zip-Daten, D1-Stichprobe); `TradingChartPage.ReloadAsync()` lädt neu, ohne Symbolwechsel und ohne `SymbolChanged` – das Panel bleibt bei Bybit. Ein Streifen über dem Chart sagt „Chart: Kerzen von Binance BTCUSDT – wie im Backtest“. Zurück auf die gewählte Börse, sobald das Overlay wieder die Vorschau zeigt (Konfiguration geändert) oder das Paar wechselt. |
-| Bitget (Chart-Vorschau) | Beide Kerzen-Endpunkte lehnen Abfragen über 90 Tage ab (40017) – die 999-Kerzen-Fenster des Charts auf 4h/1D waren länger. `ExchangePerpMarketDataSource` teilt Bitget-Abfragen in ≤ 89 Tage, `history-candles`-Seiten ebenso; liegt ein Fenster hinter dem Horizont von `candles` (≤15m 30 Tage, 1h 50, 4h 180), wird der immer leere `candles`-Aufruf übersprungen. |
+| Bitget (Chart-Vorschau) | Beide Kerzen-Endpunkte lehnen Abfragen über 90 Tage ab (40017) – die 999-Kerzen-Fenster des Charts auf 4h/1D waren länger. `ExchangePerpMarketDataSource` teilt Bitget-Abfragen in ≤ 89 Tage, `history-candles`-Seiten ebenso; liegt ein Fenster hinter dem Horizont von `candles` (≤15m 30 Tage, 1h 50, 4h 180), wird der immer leere `candles`-Aufruf übersprungen. 6h/12h/1D werden als UTC-Intervalle abgefragt (Nachtrag 28.10.2026 unten). |
 | Live geprüft | Bybit BTCUSDT 3 Jahre: 1 576 800 Binance-Kerzen, Bybit-Gebühren (Taker 0,055 %) und -Regeln (keine Annahmen-Hinweise mehr), Chart zeigt Binance-Kerzen bei Symbol `Bybit-BTC-USDT` (4h-Abdeckung von Binance aktualisiert), nach einer Änderung der Marge wieder 401 Bybit-Kerzen. Bitget NEARUSDT → Binance NEARUSDT (Preisprüfung bestanden). Bitget PEPEUSDT → „gibt es auf Binance nur als 1000PEPEUSDT (anderer Preis-Faktor) – Backtest nicht möglich“, Knopf gesperrt. Alter Bitget-Lauf öffnet unverändert („Kurse und Regeln: Bitget“). Bitget-4h-Chart lädt jetzt 1 201 Kerzen zurück bis April. |
 
 **Nachtrag D3 (2026-10-26): Liquidation auf dem Mark-Preis** (Entscheidung §12.1a; Regeln in §7.2)
@@ -725,7 +725,7 @@ Folgerung:
 | Thema | Umsetzung |
 |---|---|
 | Panel | Bot-Einstellungen, Karte „Nachkauf-Bedingung“ unter „Mittelwertbildende Orders“. Der Schalter legt `rsi(14)@1h < 35` im Modus „Im Buch, solange erfüllt“ an. Darunter Modus („Im Buch, solange erfüllt“ / „Markt nach Level“), Art, Indikator, Intervall, Periode, Vergleich und Wert wie bei den Einstiegsbedingungen. Gemessen: Die Vorschau zeichnet die MOs gepunktet mit „· bedingt“, ohne Bedingung gestrichelt. |
-| Ergebnis | Abschnitt „Nachkauf-Bedingung“ mit „Zurückgehaltene MOs“ und „Verpasste Levels“. Im Vergleich die Zeilen „Nachkauf-Bedingung“ (mit Modus) und „MOs zurückgehalten / verpasst“. „Optimieren“ meldet: „Der Optimierer berücksichtigt Einstiegs- und Nachkauf-Bedingungen noch nicht …“. |
+| Ergebnis | Abschnitt „Nachkauf-Bedingung“ mit „Zurückgehaltene MOs“ und „Verpasste Levels“. Im Vergleich die Zeilen „Nachkauf-Bedingung“ (mit Modus) und „MOs zurückgehalten / verpasst“. „Optimieren“ meldete bis I4: „Der Optimierer berücksichtigt Einstiegs- und Nachkauf-Bedingungen noch nicht …“; seit I4 variiert er ihre Zahlen. |
 | Live geprüft (Bitget BTCUSDT Long, 1 Jahr 27.10.2025–26.10.2026, Binance-Archiv, Standard-Konfiguration Cross, Marge 100 USDT, 5 MOs à 1,5 %) | Siehe Tabelle unten. Der Zeitraum beginnt einen Tag später als bei I2 (Daten jetzt bis 26.10.). Darum hat der Lauf ohne Bedingung andere Zyklen als dort. Je Lauf ~6–9 s. |
 
 | Lauf | Zyklen (gewonnen) | Netto | Zyklus 2 bis zur Liquidation | Max. gebundene Marge | Min. Abstand Liquidation | Gebühren | zurückgehalten / verpasst |
@@ -765,6 +765,17 @@ Folgerung:
 | Nur Desktop | Knopf und Reiter nur auf WinUI und MacCatalyst und nicht unter dem Handy-Breakpoint. |
 | Fußzeile (beim Prüfen gefunden) | Die lange Zeile „Kerzen: …“ schrumpfte die Knöpfe, bis „Backtest“ abgeschnitten war. Jetzt gibt nur der Status nach. In niedrigen Fenstern (631 px) lief die Fußzeile über die Bot-Liste und scrollt jetzt in sich. |
 | Live geprüft | Bitget BTCUSDT Long 10x, 1 Jahr, „Gründlich“ (Binance-Archiv, Bitget-Regeln). 1 000 Läufe, 1 000 gespeicherte Auswertungen mit Lauf, Suche 2 min 53 s auf 31 Threads. Die App blieb bedienbar: keine Long Tasks, keine Lücke über 1 s in 730 Proben bei sichtbarem Fenster. Seite verlassen und wieder geöffnet: Der Job lief weiter. Abbruch („Schnell“) bei 82/200, alle 82 gespeichert, danach Neustart. Rang 1: +308,46 %, Drawdown 50,67 %, 136 Zyklen. Ins Panel übernommen und als Backtest gespeichert, die Kennzahlen sind identisch. „Vergleichen“ von zwei Kandidaten rechnete den fehlenden Lauf. Der Export öffnet in Excel spaltenrichtig, nachdem die erste Version mit „;“ in einem en-US-Excel alles in eine Spalte schrieb. |
+
+**Nachtrag (2026-10-28): Vergleich mit der eigenen Einstellung, Beste je MO-Anzahl, Bitget-Tageskerzen**
+
+| Thema | Umsetzung |
+|---|---|
+| „Ihre Einstellung“ | `OptimizationJob.CompareTemplate` (die App setzt es immer): Der Runner rechnet die Vorlage **genau so, wie sie im Panel stand** (nicht ihren Rasterpunkt), als Stufe `Template`. Gerechnet wird auf dem Optimierungsteil und mit Walk-Forward zusätzlich im Prüfabschnitt. Sie läuft vor der Suche und außerhalb des Budgets, deshalb hat auch ein abgebrochener Job den Vergleich. Die Strategie lernt nie davon (die Suche bleibt gleich, getestet). In der Rangliste tritt sie an wie jeder Kandidat. Wird sie Finalist, laufen ihre Prüfungen mit ihrer eigenen Konfiguration (`CandidateRequest.Config`). Ungültig heißt: kein Lauf, der Grund wird angezeigt. `OptimizationResult.Template`/`TemplateTest`. |
+| `bots.db` Schema 4 | `OptimizationCandidates.IsTemplate`. Beim Speichern der Auswertungen: `WholeEvaluationId` zeigt bei der Vorlage auch dann auf ihren Lauf im Optimierungsteil, wenn er ausgeschlossen wurde; `TestScore`/`TestEvaluationId` zeigen auf den Lauf im Prüfabschnitt. Ältere Jobs haben keine Vorlagen-Zeile (Hinweis im Reiter). |
+| Reiter „Optimierung“ | Oben angeheftete Zeile „Ihre Einstellung“ mit denselben Spalten (Prüfwert, Score, Kennzahlen, „= Vorlage“), Auswahl für „Vergleichen“ und Aktionen. Steht die Vorlage auch in der Rangliste, trägt die Zeile dort ein „Ihre“. Im Streudiagramm ist sie ein gelbes Quadrat, im Fortschritt steht „Ihre Einstellung: Score …“. Als Backtest gespeichert heißt sie „Optimierung #n Ihre Einstellung“. |
+| Beste je MO-Anzahl | Gemeldet: „Es gewinnen immer nur MO = 0“. Neue Tabelle über der Rangliste: je Anzahl MOs (0–15, wie versucht) bewertet/versucht/ausgeschlossen und der Beste. Das ist ein platzierter Finalist, sonst der beste Score der Suche, mit Kennzahlen, erreichter MO-Tiefe, Balken für den Netto-Gewinn und Aktionen. `BotStore.GetOptimizationCountSummaryAsync` (`json_extract(ConfigJson, '$.averaging.count')`, `ROW_NUMBER() OVER (PARTITION BY …)`). |
+| Filter MO-Anzahl | Auswahl über der Rangliste und Klick auf die Anzahl in der Tabelle. Gefiltert zeigt die Rangliste die besten Kandidaten mit dieser Anzahl auf dem Optimierungsteil, platzierte Finalisten zuerst. Auch Kandidaten ohne Robustheitsprüfung erscheinen, nicht nur Finalisten. |
+| Bitget-Tageskerzen (Chart) | Gemeldet: „Tageskerzen werden nicht geladen“. Bitgets 6h-, 12h- und 1D-Kerzen (die einzigen, die SharedApis abfragt) beginnen um Mitternacht UTC+8, also 16:00 UTC. `CandleSeries.Create` lehnte sie als „nicht ausgerichtet“ ab, der Chart blieb leer, und die Preisskala behielt den Bereich des vorigen Symbols („bleibt bei 80000“). `ExchangePerpMarketDataSource` fragt Bitget dafür nativ mit `SixHourUtc`/`TwelfHourUtc`/`OneDayUtc` ab, auch `history-candles`. Geprüft: NEARUSDT 1001 Tageskerzen, 12h und 6h je 241, alle ausgerichtet, ohne Lücke. `backtest.db` Schema 3 löscht nicht ausgerichtete Kerzen samt Coverage ihrer Reihe, sie werden neu geladen. |
 
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
@@ -1058,7 +1069,7 @@ wie Pump/Dump-Schutz und Preisbereich), sonst startet kein neuer Zyklus. Ein lau
 | Gründe | Stabil, ohne Werte: „rsi(14)@1h < 35: erfüllt / nicht erfüllt / Indikator nicht verfügbar“. Das Journal schreibt wie bisher nur, wenn sich die Menge der sperrenden Gates ändert. Mehrere werden mit „ \| “ verbunden, weil Feature-Namen Kommas enthalten. |
 | Nicht verfügbar | Fehlt ein Feature (Aufwärmphase, kein Provider), sperrt die Bedingung. Ohne Daten gibt es keinen Start. |
 | Validator (V01) | Katalog `IndicatorCatalog` (Bots/Features) mit Perioden-Bereichen (RSI 2–100, EMA/DEMA 2–500, MACD 2–50/3–100/2–50, WaveTrend 2–50/2–100) und Schwellen-Bereichen (RSI 0–100, WaveTrend ±200). Kein Versatz in der Konfiguration, höchstens 5 Bedingungen. Eine unbekannte Art ist weiter ein V01-Fehler. |
-| Host-Fähigkeit | `DcaValidationContext.IndicatorsAvailable`: ohne sie sind Indikator-Bedingungen ein V01-Fehler. Die App setzt sie (`BacktestService.ValidationContext`), der Server nicht vor P11 (§8.5). Auch der Optimierer nicht: Er lehnt Vorlagen mit Bedingungen bis I4 ab. |
+| Host-Fähigkeit | `DcaValidationContext.IndicatorsAvailable`: ohne sie sind Indikator-Bedingungen ein V01-Fehler. Die App setzt sie (`BacktestService.ValidationContext`), der Server nicht vor P11 (§8.5). Der Optimierer setzt sie, wenn sein Job die Merkmale mitbringt (I4, PLAN_Bot-Optimierer.md §3); er variiert dann die Zahlen der Bedingungen. |
 | Kanonische Form | `DcaConfigSchema.Deserialize` normalisiert bekannte Bedingungen (Reihenfolge der Schlüssel, Zahlenformat). Zwei Schreibweisen ergeben denselben Config-Hash, Konfigurationen ohne Bedingungen behalten ihren Hash. Export und Import enthalten die Bedingungen. |
 | Engine | `DcaEngine.EngineVersion` 1.1.0. Alle Lauf-Schlüssel ändern sich, gespeicherte Läufe werden für gleiche Eingaben neu gerechnet, nicht „aus Speicher“ gezeigt. |
 | Backtest | `BacktestService` leitet die Features aus der Konfiguration ab (`IndicatorGates.RequiredFeatures`), lädt die Aufwärm-Historie und übergibt den Provider (§9.4). `BacktestMetrics.GateBlocks` zählt je Gate „Start gesperrt durch …“ (Episoden, Dauer; aus GateBlocked/GateOpened des Journals), auch für Pump/Dump und Preisbereich. Ohne Sperre bleibt das Feld null, und alte Kennzahlen-JSON bleiben gleich. |
@@ -1084,8 +1095,271 @@ alles wie vorher.
 | Zähler | Je Zyklus `CycleSummary.AveragingHeldBack` (Levels, die mindestens einmal zurückgehalten wurden) und `AveragingMissed` (davon Levels, die der Kurs erreichte, während zurückgehalten wurde, und die im Zyklus nicht mehr füllten). „Erreicht“ heißt im ersten Modus: das Kerzentief (Long) berührt ein platzierbares Level, während die Orders zurückgezogen sind. Im zweiten Modus: der Schluss liegt dahinter. `BacktestMetrics.HeldBackAveragingOrders`/`MissedAveragingLevels` summieren, inklusive eines am Ende offenen Zyklus. Ohne Bedingung bleiben sie null, die Kennzahlen-JSON alter Läufe bleiben gleich. |
 | Konfiguration | Feldklasse Leiter (Regel 10: gilt ab dem nächsten Zyklus). `[JsonIgnore(WhenWritingNull)]`: Konfigurationen ohne Bedingung behalten ihren Config-Hash (Test mit den Hashes vor I3). Die Bedingung wird kanonisch normalisiert wie §9.5. „Schnelle Einrichtung“ ersetzt die Leiter, lässt die Bedingung aber stehen. |
 | Engine | `DcaEngine.EngineVersion` 1.2.0. Neue Zustandsfelder `LadderLevel.HeldBack`/`ReachedWhileHeldBack` und `DcaCycleState.AveragingWithheld` (ohne Bedingung nie gesetzt, also nicht im Snapshot). |
-| Host | Features über `IndicatorGates.RequiredFeatures` (enthält die Bedingung). V01 ohne `IndicatorsAvailable` („… würde der Bot nie nachkaufen“), ebenso wenn keine MOs konfiguriert sind (Fix „Nachkauf-Bedingung entfernen“). Der Optimierer lehnt Vorlagen mit Nachkauf-Bedingung bis I4 ab. Server: §8.5. |
+| Host | Features über `IndicatorGates.RequiredFeatures` (enthält die Bedingung). V01 ohne `IndicatorsAvailable` („… würde der Bot nie nachkaufen“), ebenso wenn keine MOs konfiguriert sind (Fix „Nachkauf-Bedingung entfernen“). Seit I4 variiert der Optimierer auch ihre Zahlen (an/aus, Intervall, Periode, Wert; ohne MOs entfällt sie). Server: §8.5. |
 | Panel | Karte „Nachkauf-Bedingung“ in Bot-Einstellungen unter „Mittelwertbildende Orders“: Schalter, Modus, Bedingung. Die Felder der Bedingung teilen sich Einstiegs- und Nachkauf-Bedingung (`IndicatorConditionFields`). In der Vorschau sind bedingte MOs gepunktet („MO 1 · 0.0019 · bedingt“ bzw. „· bedingt, Markt“), ohne Bedingung gestrichelt. Ergebnis: Abschnitt „Nachkauf-Bedingung“ (zurückgehaltene MOs, verpasste Levels). Vergleich: Zeilen „Nachkauf-Bedingung“ und „MOs zurückgehalten / verpasst“. |
+
+### 9.7 Konzept (nicht umgesetzt): Impuls-Trailing am Take Profit und Wiedereinstieg nach Rücksetzer (28.10.2026)
+
+**Idee (Anfrage 28.10.2026):** Steigt der Kurs impulsiv, soll der Bot beim Erreichen des TP nicht sofort verkaufen. Er
+wechselt auf einen Trailing-TP und realisiert erst, wenn der Impuls abflacht. Umgekehrt soll er nach einer
+Gewinnmitnahme nicht sofort den nächsten Zyklus starten. Er wartet auf einen Rücksetzer und kauft erst, wenn der Kurs
+danach dreht. Beides ist optional. Ohne die neuen Felder verhält sich der Bot wie heute.
+
+**Abgrenzung zum vorhandenen Trailing-TP (§5.3):** `takeProfit.mode = Trailing` trailt in **jedem** Zyklus ab dem
+Auslöser und schließt immer per Markt (Taker). Das neue Verhalten bleibt beim **regulären Limit-TP** (Maker, kein
+Slippage) und trailt nur, wenn beim Erreichen des TP ein Impuls läuft. Mit `act = tp` lässt sich das alte Verhalten
+annähern, aber dann ohne Impuls-Unterscheidung, ohne Gewinn-Boden und ohne Ausstieg bei abflachendem Impuls.
+
+#### A. Impuls erkennen
+
+Rein und deterministisch bei jedem 1m-Kerzenschluss, wie die Gates (§5.7):
+
+| Variante | Regel | Bemerkung |
+|---|---|---|
+| Momentum (Vorgabe) | Impuls, wenn `dir · (Close_t / Close_{t−W} − 1) · 100 ≥ X` (Anstieg ≥ X % in W Minuten, Short gespiegelt) | Nutzt das vorhandene `DcaBotState.RecentCloses` (wie der Pump/Dump-Schutz). Braucht keine Indikatoren, läuft daher sofort auch auf dem Server. |
+| Indikator-Bedingung | Eine `IndicatorGateSpec` wie in §9.5, z. B. `rsi(14)@15m > 70` oder `macd(12,26,9).hist@15m > 0` | Gleiche Typen, Prüfung, Features und Optimierer-Slots (I4) wie Einstiegs- und Nachkauf-Bedingung. |
+
+„Impuls flacht ab“ ist dieselbe Messung mit **Hysterese**: Der Impuls endet erst, wenn das Momentum unter `Y < X` fällt
+bzw. die Bedingung nicht mehr erfüllt ist. Sonst würde ein Kurs genau an der Schwelle hin und her schalten.
+
+#### B. Am Take Profit: Limit oder Trailing
+
+Zustand des TP im Zyklus (`DcaCycleState.TakeProfitPhase`):
+
+```
+Resting ──Impuls und Kurs in der Annäherungszone──► Watching ──Kurs ≥ TP──► Riding ──Ausstieg──► Closing
+   ▲                                                   │                      (Trailing ab TP)
+   └─────────────Impuls vorbei, TP noch nicht erreicht◄┘
+```
+
+| Phase | Verhalten |
+|---|---|
+| `Resting` | Wie heute: Limit-TP im Buch (Regel 5). |
+| `Watching` | Läuft ein Impuls und liegt der Kurs in der Annäherungszone (näher als `z` % am TP, Vorgabe die Hälfte des TP-Abstands), wird der Limit-TP storniert. Das ist nötig, weil ein Limit beim Berühren sofort füllen würde. Der TP bleibt nur virtuell bestehen. Endet der Impuls, bevor der TP erreicht ist, wird der Limit-TP neu platziert (nächste Revision). |
+| `Riding` | Der Kurs erreicht den TP. Ab dann läuft die Mechanik des vorhandenen Trailing-TP (`TrailingTakeProfitArmed`/`Extreme`, §5.3) mit Extrem `E` und Abstand `dev`. Zusätzlich gilt: **Boden** = TP-Preis. Der native Positions-Stop (bisher SL) wird auf den Boden gezogen (`SetPositionStop(StopLoss, Boden)`, „SL auf TP-Niveau nachgezogen“). So ist der Mindestgewinn auch dann geschützt, wenn Preisstrom oder Bot ausfallen. Die ungefüllten MOs werden storniert, denn über dem TP gibt es keinen Nachkauf mehr. |
+| Ausstieg | Was zuerst eintritt: (1) Kurs ≤ `E · (1 − dev/100)`, (2) **Impuls abgeflacht** bei Kerzenschluss (Hysterese, siehe A), (3) Boden-Stop an der Börse, (4) maximale Ritt-Dauer `maxRideMinutes`. (1), (2) und (4) schließen per Markt (`ClosePosition`), (3) erledigt die Börse. `CloseReason.ImpulseTrailing` mit Unterscheidung des Auslösers im Journal. |
+
+Optional kann der nachgezogene Stop mitwandern (`max(Boden, E · (1 − dev/100))`). Live dürfen Stop-Änderungen dann nur
+gedrosselt erfolgen: erst ab `n` Ticks Bewegung, höchstens einmal je Kerze (API-Limits).
+
+#### C. Wiedereinstieg nach Rücksetzer
+
+Nur nach einem Schluss mit Gewinn (TP, Trailing, Impuls-Trailing). Nach SL, Liquidation oder Stop gilt wie bisher
+`afterHit`. Neuer Unterzustand von `WaitingForStart`: `ReentryWatch { ExitPrice, Armed, Extreme, Since }`.
+
+```
+Long:  Rücksetzer:  Preis ≤ ExitPrice · (1 − P/100)          → Armed, Extrem = Tief seitdem
+       Drehung:     Armed und Preis ≥ Tief · (1 + R/100)     → Zyklusstart (Regel 1, Gates gelten zusätzlich)
+       Zeitlimit:   nach maxWaitMinutes ohne Start → weiter warten (Vorgabe, entschieden 28.10.) oder normal starten (einstellbar)
+Short gespiegelt.
+```
+
+Die Drehung kann statt `R` auch eine Bedingung nach §9.5 sein (z. B. `IndicatorCross rsi(14)@15m über 40`).
+Einstiegsbedingungen (I2), Pump/Dump-Schutz und Preisbereich gelten weiterhin zusätzlich. Die Basisorder geht beim
+Auslösen zum Markt oder als Limit zum Auslösepreis, wie `baseOrder.orderType`.
+
+#### D. Konfiguration, Engine, Validator
+
+| Thema | Vorschlag |
+|---|---|
+| Konfiguration | `takeProfit.impulse` = `{ detection: { windowMinutes, risePct, fadePct } \| { gate }, approachPct, deviationPct, maxRideMinutes?, trailFloor: bool }` und `reentry` = `{ pullbackPct, reversalPct \| reversalGate, maxWaitMinutes?, onTimeout: Wait (Vorgabe) \| Start }`. Beides optional mit `[JsonIgnore(WhenWritingNull)]`, sodass Config-Hashes und Lauf-Schlüssel alter Konfigurationen gleich bleiben (wie I3). Feldklasse: Risiko (gilt sofort), `reentry` gilt ab dem nächsten Zyklusende. |
+| Validator | `fadePct < risePct`, `0 < deviationPct`, Boden ≥ TP (Long), `reversalPct < pullbackPct`. `takeProfit.mode = Trailing` zusammen mit `impulse` ist V01 (doppelt). Bei einer Indikator-Variante braucht es `IndicatorsAvailable` wie §9.5. |
+| Engine | Neue Zustandsfelder `TakeProfitPhase`, `ImpulseActive` und `ReentryWatch`. Ohne Konfiguration nie gesetzt, also nicht im Snapshot. `EngineVersion` wird erhöht. Journal je Wechsel: „Impuls erkannt (…) – TP wird zum Trailing“, „Impuls abgeflacht – Gewinnmitnahme“, „Rücksetzer 2 % erreicht – warte auf Drehung“, „Drehung +0,5 % – neuer Zyklus“. |
+| Backtest | Impuls bei 1m-Schluss. Trailing und Boden innerhalb der Kerze mit dem Intrabar-Modell (E5), wie der heutige Trailing-TP. Der Boden-Stop füllt im pessimistischen Modus zum schlechteren Kurs von Stop und Kerze. Neue Kennzahlen: Impuls-Ritte, **Mehrgewinn gegenüber dem regulären TP** (Ausstiegspreis − TP-Preis, abzüglich der Taker-Mehrkosten), Wiedereinstiege nach Rücksetzer, mittlere Wartezeit, Zeitlimit-Starts. |
+| Live (Stufe 2) | Impuls auf 1m-Kerzen, Trailing auf `PriceObserved` (WebSocket). Der Boden liegt nativ an der Börse. Nach einem Neustart wird der Stop mit dem Zustand abgeglichen (§8.6). Bitget: Pfade erst live prüfen. |
+| Optimierer | Neue Dimensionen nur, wenn die Vorlage die Funktion nutzt (wie die Bedingungs-Slots in I4): `windowMinutes` 5/15/30/60, `risePct` 0,5–5, `deviationPct` 0,2–3, `pullbackPct` 0,5–10, `reversalPct` 0,2–3, `maxWaitMinutes` aus/1 h/6 h/24 h. Das sind Timing-Parameter, sie neigen besonders zur Überanpassung. Daher nur mit Walk-Forward und Nachbarn (O4). Der Vergleich „Ihre Einstellung“ zeigt den Gewinn gegenüber derselben Konfiguration ohne die Funktion. |
+
+#### E. Pflicht-Tests (bei Umsetzung)
+
+1. Kein Impuls → Limit-TP füllt wie heute (identische Ereignisse und Kennzahlen wie ohne Konfiguration).
+2. Impuls am TP → Limit storniert, Ritt, Ausstieg bei `dev`, Gewinn > regulärer TP, Taker-Gebühr.
+3. Impuls endet vor dem TP → Limit-TP wird neu platziert, nie zwei TP-Orders.
+4. Impuls flacht während des Ritts ab → Ausstieg zum Kerzenschluss.
+5. Kurssturz durch den Boden (Gap) → Boden-Stop, Ausstieg nie unter dem Stop-Preis (abzüglich Slippage).
+6. Wiedereinstieg: kein Rücksetzer → kein Start bis zum Zeitlimit. Rücksetzer und Drehung → Start am Auslösepreis. Short gespiegelt.
+7. Snapshot und Wiederherstellung mitten im Ritt und im `ReentryWatch` ergeben dieselben Kommandos.
+8. Ohne die Felder: Config-Hash und Lauf-Schlüssel unverändert (Test mit Hashes vor der Änderung).
+
+#### F. Risiken und offene Fragen
+
+- **Gebühren und Slippage:** Ein Ritt endet per Markt (Taker statt Maker). In schnellen Märkten ist die Slippage
+  größer. Der Mehrgewinn muss das übersteigen, die Kennzahl oben macht es sichtbar.
+- **Abflachen ≠ Drehen:** Ein zu enges `dev` steigt zu früh aus, ein zu weites gibt viel zurück. Der Boden begrenzt
+  das Risiko nach unten auf „regulärer TP minus Slippage“.
+- **Wiedereinstieg verpasst Rallyes:** Ohne Rücksetzer bleibt der Bot draußen. Mit der Vorgabe „weiter warten“
+  begrenzt nichts diese Opportunitätskosten, die Kennzahl „mittlere Wartezeit“ macht sie sichtbar. Ein Rücksetzer kann
+  auch der Beginn eines Absturzes sein. Die Drehung `R` mildert das, verhindert es aber nicht.
+- **Entschieden (Nutzer, 28.10.2026):**
+  - Impuls-Erkennung: **Momentum** ist die Vorgabe. Die Indikator-Bedingung bleibt als Alternative.
+  - Zeitlimit des Wiedereinstiegs: **weiter warten** (`onTimeout: Wait` ist die Vorgabe). `Start` bleibt wählbar.
+  - MOs beim Ritt: **stornieren**.
+- **Offen:** Boden genau am TP oder „TP minus Puffer“ (erklärt im Chat vom 28.10.2026, Entscheidung steht aus).
+- **Reihenfolge der Umsetzung (Vorschlag):** T1 Engine, Konfiguration, Validator, Szenariotests (B) → T2 Backtest-
+  Kennzahlen, Panel-Karte „Impuls-Trailing am TP“, Ergebnis-Abschnitt → T3 Wiedereinstieg (C) → T4 Optimierer-
+  Dimensionen → T5 Live-Adapter (nach Stufe 2).
+
+### 9.8 Konzept (nicht umgesetzt): TP und SL an VWAP- und POC-Levels, Einstand bei RR 1:1 (28.10.2026)
+
+**Vorlage (Handelsweise des Nutzers, 28.10.2026):**
+- Er handelt mit dem Tages-, Wochen- und Monats-VWAP und mit den Anchored VWAPs vom ATH und vom letzten Tief.
+- Im Aufwärtstrend wartet er, bis ein VWAP durchbrochen ist, möglichst impulsiv. Dann wartet er auf den Retest von oben.
+- In Ranges zeichnet er ein Fixed Range Volume Profile. Dessen POC dient als Ziel oder, wie ein VWAP, als Retest-Level.
+- Jeder Trade braucht ein RR von mindestens 2:1. Der SL liegt unter einem VWAP oder POC und darf nicht zu groß sein.
+
+**Wunsch für den Bot:**
+1. **TP dynamisch** am nächsten VWAP oder POC statt fest x %.
+2. **SL ebenso** an einem Level.
+3. **Bei RR 1:1** wird der SL nachgezogen, sodass die Position nicht mehr in den Verlust gehen kann.
+
+Alles optional. Ohne die neuen Felder rechnet der Bot wie heute mit Prozent-TP/-SL.
+
+#### A. Levels: woher sie kommen
+
+Ein **Level** ist ein Preis aus dem `MarketContext` (Features, §9.4), bewertet bei jedem 1m-Kerzenschluss, ohne Blick
+in die Zukunft.
+
+| Level | Feature | Stand |
+|---|---|---|
+| VWAP Tag / Woche / Monat | `vwap(day\|week\|month)@1m` | gibt es (I1) |
+| Anchored VWAP vom ATH | neu `avwap(ath)@1h`: Anker = höchstes Hoch der verfügbaren Historie | Chart hat ihn (`AllTimeHighAnchoredVwap`), aber nur über die geladenen Kerzen |
+| Anchored VWAP vom letzten Tief (und Hoch) | neu `avwap(swinglow,2)@1h` / `avwap(swinghigh,2)@1h`: Anker = letztes bestätigtes Zickzack-Tief (Gegenbewegung ≥ 2 %) | Chart hat ihn (`SwingAnchoredVwap`), aber **rückblickend**: Die Linie beginnt am Pivot, der erst später feststeht. Der Bot darf den Wert erst ab der **Bestätigungskerze** kennen (gerechnet ab dem Pivot). Im Chart sieht die Linie deshalb früher aus als im Bot. |
+| POC Vortag / Vorwoche (zuerst), Vormonat (später) | neu `poc(day\|week\|month)`: Volumenprofil der abgeschlossenen Periode, POC = Preisstufe mit dem meisten Volumen | neu, Tag und Woche zuerst (entschieden 28.10.2026) |
+| POC der letzten Range (später) | neu `poc(swing,2)`: Profil zwischen den beiden letzten bestätigten Zickzack-Pivots (die zuletzt abgeschlossene Schwankung) | neu, automatischer Ersatz für das von Hand gezogene FRVP, nach Tag/Woche |
+
+**Volumenprofil (neu, in `CryptoManager.Net.Indicators`, damit der Chart es auch zeigen kann):**
+- Rechnung: Jede 1m-Kerze verteilt ihr Volumen gleichmäßig über ihre Spanne Low–High, auf Preisstufen der Breite
+  `max(Tick, Spanne/200)`. POC ist die Stufe mit dem meisten Volumen. Bei Gleichstand gilt die Stufe näher am Schluss.
+- Wahlweise auch VAH/VAL, die Grenzen der 70-%-Value-Area.
+- Deterministisch, eigene `IndicatorFeatures.Version`.
+
+**Clustering:** Levels, die näher als `k` % beieinander liegen (z. B. Tages-VWAP ≈ POC), werden zu einer **Zone**
+zusammengefasst. Maßgeblich ist der Rand der Zone, der dem Kurs zugewandt ist. Das verhindert, dass TP oder SL
+zwischen zwei fast gleichen Levels springen.
+
+Welche Level-Familien zählen, ist Konfiguration (Häkchen je Familie), z. B. nur Wochen- und Monats-VWAP plus POCs.
+
+#### B. TP am nächsten Level
+
+Long, Short gespiegelt. `A` = aktueller Durchschnittspreis, `SL` = aktueller Stop.
+
+```
+Kandidaten:  Levels L mit  A · (1 + minTp/100) ≤ L ≤ A · (1 + maxTp/100)     (minTp deckt Gebühren + Mindestgewinn)
+TP:          das nächste L, das RR = (L − A) / (A − SL) ≥ RRmin erfüllt (Vorgabe RRmin = 2), minus Puffer b_tp
+             (der Limit-TP liegt knapp VOR dem Level, damit er füllt, bevor der Kurs dort abprallt)
+Kein Level:  einstellbar (entschieden 28.10.2026): fester TP in % wie heute  |  kein Zyklusstart (siehe C);  rrMin einstellbar
+```
+
+| Thema | Regel |
+|---|---|
+| Neu berechnen | Bei jedem 1m-Schluss, denn VWAPs wandern, sowie nach jeder MO-Füllung, weil `A` sinkt. Der Limit-TP wird nur versetzt, wenn er sich um ≥ `n` Ticks bzw. 0,05 % ändert, höchstens einmal je Kerze (API-Limits live). |
+| Sprünge | Der Tages-VWAP setzt um 00:00 UTC neu an und springt. Ein TP folgt einem Level höchstens `j` % je Kerze, oder er wird eingefroren, sobald der Kurs näher als `z` % daran ist. So vermeidet der Bot, einem davonlaufenden TP hinterherzujagen. |
+| Mit §9.7 | Läuft am Level-TP ein Impuls, greift das Impuls-Trailing. Der Boden ist dann das Level selbst. Die beiden Konzepte ergänzen sich. |
+
+#### C. SL am Level und Einstieg nur bei RR ≥ 2:1
+
+```
+SL-Kandidaten: Levels unter dem Einstieg (Long), SL = Level · (1 − b_sl/100)   („unter VWAP oder POC“)
+Gewählt:       das nächste Level hinter der Leiter (siehe unten), mit
+               Abstand zu A_max ≤ maxSl %   („nicht zu groß“)   und   vor der Liquidation (V05 wie heute)
+Startprüfung:  ein neuer Zyklus startet nur, wenn mit nur der Basis (A = P₀, ungünstigster Fall)
+               RR = (TP − P₀) / (P₀ − SL) ≥ RRmin.   Sonst: Gate „RR zu klein“ (wie die Gates in §5.7, journaliert)
+Danach:        der SL wandert nur in Gewinnrichtung (nie weiter weg, auch wenn das Level fällt)
+```
+
+**DCA-Leiter und Level-SL:** Hier stoßen DCA und der Einzel-Trade zusammen. Heute muss der SL hinter der letzten MO
+liegen (V05). Bei 7,5 % Abdeckung ist er also groß. Zwei Wege, **beide wählbar** (entschieden 28.10.2026, Vorgabe
+„Leiter fest“):
+
+| Weg | Verhalten | Folge |
+|---|---|---|
+| **Leiter fest** | Die Abdeckung bleibt wie konfiguriert. Der SL nimmt das erste Level hinter der letzten MO. Liegt keines innerhalb `maxSl`, gibt es keinen Start bzw. den Fallback. | Klassischer DCA, aber der SL ist oft groß und das RR damit klein, sodass seltener gestartet wird. |
+| **Leiter bis zum Level** | Die Abdeckung wird je Zyklus an das SL-Level angepasst: `C = Abstand(P₀, SL-Level) − Puffer`. Die MOs liegen in der Zone über der Unterstützung, der SL darunter. Der Schritt folgt aus §5.2 (`s = C / Σ m_s^j`), Validierung V02/V04 beim Zyklusstart. | Entspricht der Handelsweise am ehesten: nachkaufen nur bis zur Unterstützung. Die Leiter ist je Zyklus verschieden, Vorschau und Optimierer müssen das zeigen. |
+
+#### D. Einstand bei RR 1:1, dann nachziehen (entschieden 28.10.2026)
+
+```
+Auslöser:    Kurs ≥ A + RR_be · (A − SL)        (Vorgabe RR_be = 1,0, einstellbar; Long, Short gespiegelt)
+Einstand:    BE = A · (1 + Gebühren + b_be/100)  („Einstand plus kleiner Puffer“: auch ein Stop-Ausstieg ist kein Verlust)
+Neuer SL:    liegt ein brauchbares Level zwischen Einstieg und aktuellem Kurs → SL knapp unter dieses Level
+               (unter mehreren: das höchste; „brauchbar“ = über BE und mindestens minGap % unter dem Kurs,
+                damit der Stop nicht sofort auslöst)
+             sonst → SL = BE
+Weiter:      dieselbe Regel bei jedem 1m-Schluss; der SL steigt nur, nie zurück (Vorschlag, siehe H)
+Dazu:        ungefüllte MOs stornieren (sie lägen hinter dem neuen SL - Regel aus §5.1)
+             nativer Positions-Stop an der Börse nachgezogen (SetPositionStop(StopLoss, …)),
+             Journal „SL unter Wochen-VWAP 2,48 (RR 1:1)“ bzw. „SL auf Einstand (RR 1:1, kein Level dazwischen)“
+Am TP:       das Impuls-Trailing aus §9.7 bleibt bestehen - läuft am TP ein Impuls, reitet der Bot weiter und
+             realisiert erst, wenn der Impuls abflacht
+```
+
+Der Einstand bezieht sich auf `A` zum Zeitpunkt des Auslösers. Da danach keine MOs mehr füllen, bleibt `A` fest.
+
+#### E. Einstieg wie in der Handelsweise (optional, eigene Stufe)
+
+Die Einstiegsbedingungen (I2, §9.5) decken einen Teil schon ab: Trend über `PriceVsIndicator` (Kurs über dem
+Wochen-/Monats-VWAP) und den Durchbruch über `IndicatorCross` (Kurs kreuzt einen VWAP). Neu bräuchte es die Art
+**`LevelRetest`**:
+
+```
+Durchbruch innerhalb der letzten N Kerzen:  Schluss kreuzt L von unten, optional impulsiv (Momentum ≥ X % in W Minuten, §9.7 A)
+Retest:                                     danach berührt ein Tief L · (1 + z/100) von oben, und die Kerze schließt über L
+→ Gate offen (Zyklusstart, zusammen mit der RR-Prüfung aus C)
+```
+
+#### F. Konfiguration, Engine, Daten, Optimierer
+
+| Thema | Vorschlag |
+|---|---|
+| Konfiguration | `levels` = `{ families: [vwapDay, vwapWeek, vwapMonth, avwapAth, avwapSwingLow, avwapSwingHigh, pocDay, pocWeek, pocMonth, pocSwing], swingPct, clusterPct }`. `takeProfit.mode = Level` mit `{ minPct, maxPct, bufferPct, rrMin, fallback: Percent \| NoStart }`, `stopLoss.mode = Level` mit `{ bufferPct, maxPct, ladder: Fixed \| ToLevel }`, `stopLoss.breakEven` = `{ triggerRr, bufferPct, minGapPct }` (Regel D: unter das höchste brauchbare Level zwischen Einstieg und Kurs, sonst Einstand plus Puffer). Alles optional mit `[JsonIgnore(WhenWritingNull)]`, die Config-Hashes alter Konfigurationen bleiben gleich. |
+| Engine | Die Level-Auflösung ist rein: `MarketContext` + Zustand → TP/SL-Preis. Neue Zustandsfelder: gewähltes TP- und SL-Level (Name, Preis), `BreakEvenDone`. `EngineVersion` wird erhöht. Journal „TP am Wochen-VWAP 2,61 (RR 2,3)“, „Start gesperrt: RR 1,4 < 2“. |
+| Daten | VWAP Tag/Woche/Monat gibt es. Der ATH-Anker braucht die Historie seit dem ATH. Gerechnet wird auf 1h-Kerzen aus dem Binance-Archiv (Monatsdateien), nicht auf Jahren von 1m-Kerzen. Liegt das ATH vor dem Archivbeginn, gilt das höchste Hoch im Archiv, mit Hinweis. POCs brauchen die Vorperiode (Warmup wie §9.4). |
+| Vorschau und Chart | Die Kandidaten-Levels sind dünne Linien. Gewählter TP und SL sind beschriftet („TP · Wochen-VWAP · RR 2,3“). Die Leiter wird bei „Leiter bis zum Level“ je nach aktuellem Level gezeigt. POC-Linien sind ein neues Overlay. |
+| Kennzahlen | Je Zyklus das TP- und SL-Level und das RR beim Start. Dazu „Start gesperrt: RR zu klein“ (wie `GateBlocks`), wie oft der Einstand ausgelöst wurde, Ausstiege auf Einstand (Nullrunden) und die Trefferquote je Level-Familie. Daran sieht man, welche Levels tatsächlich tragen. |
+| Optimierer | Neue Dimensionen nur bei aktivierter Funktion, wie die Bedingungs-Slots (I4): Familien an/aus, `bufferPct`, `rrMin` 1,5–3, `triggerRr` 0,7–1,5, `maxPct` des SL, `swingPct`. Nur mit Walk-Forward und Nachbarn (O4). „Ihre Einstellung“ zeigt den Vergleich mit Prozent-TP/-SL. |
+| Validator | `minTp` deckt die Gebühren, `rrMin > 0`, `0 < bufferPct`, `maxSl` vor der Liquidation. `takeProfit.mode = Level` braucht `levels` und `IndicatorsAvailable` (wie §9.5). |
+
+#### G. Pflicht-Tests (bei Umsetzung)
+
+1. Ohne die Felder: identische Ereignisse, Kennzahlen, Config-Hashes und Lauf-Schlüssel.
+2. TP am nächsten Level über `A` mit RR ≥ 2, Puffer davor. Nach einer MO-Füllung sinkt `A`, der TP wird neu gewählt.
+3. Kein Level mit RR ≥ 2 → kein Start (Journal) bzw. Fallback-TP.
+4. Wanderndes Level: TP-Versatz gedrosselt, kein Hinterherjagen beim Tages-VWAP-Sprung um 00:00 UTC.
+5. SL unter dem Level, nie weiter weg. „Leiter bis zum Level“ legt die MOs über das Level und besteht V02/V04.
+6. RR 1:1 mit einem Level zwischen Einstieg und Kurs → SL knapp darunter. Ohne brauchbares Level → SL auf Einstand
+   plus Puffer. In beiden Fällen sind die MOs storniert, und ein Stop-Ausstieg danach ist ≥ 0 nach Gebühren. Ein Level
+   näher als `minGap` am Kurs wird übergangen. Der SL steigt nur.
+7. Anchored VWAP vom Swing-Tief erst ab der Bestätigungskerze (kein Blick zurück). POC einer Periode erst nach ihrem Ende.
+8. Snapshot und Wiederherstellung nach dem Einstand ergeben dieselben Kommandos.
+
+#### H. Risiken und offene Fragen
+
+- **Einstand zu früh:** Ein Einstand bei RR 1:1 wird oft vom Rauschen ausgestoppt, bevor das Ziel kommt. Der
+  Auslöser ist deshalb einstellbar, und die Kennzahl „Ausstiege auf Einstand“ zeigt den Preis dafür.
+- **Wandernde Levels:** VWAPs bewegen sich, ein TP am VWAP ist ein bewegliches Ziel. Drosselung und Einfrieren (B)
+  begrenzen das.
+- **DCA wird zum Level-Bot:** Mit „Leiter bis zum Level“ und Einstand ist das eher ein Swing-Trade mit
+  Nachkauf-Zone als klassischer DCA. Das ist gewollt, sollte aber in Vorschau und Ergebnis klar erkennbar sein.
+- **FRVP von Hand vs. automatisch:** Eine von Hand gezogene Range ist weder backtest- noch optimierbar. Der
+  automatische Ersatz (Vorperiode, letzte Schwankung) trifft nicht immer die Range, die der Nutzer sehen würde.
+- **Entschieden (Nutzer, 28.10.2026):**
+  1. **POC-Ranges:** Start mit den automatischen Ranges **Tag und Woche** (`poc(day)`, `poc(week)`, jeweils die
+     abgeschlossene Vorperiode). POC Vormonat und POC der letzten Schwankung (`poc(swing,…)`) kommen später.
+     Von Hand gezogene Ranges vorerst nicht.
+  2. **Leiter:** „Leiter bis zum Level“ ist eine **wählbare Option** (`stopLoss.ladder: Fixed | ToLevel`). Die Vorgabe
+     bleibt die feste Leiter wie heute.
+  3. **RR und kein Level:** `rrMin` ist **einstellbar** (Vorgabe 2). „Kein Zyklusstart“ ist **einstellbar**, ebenso
+     der Ersatz durch Prozent-TP/-SL (`fallback: NoStart | Percent`).
+  4. **Nach dem Einstand:** Liegt ein Level zwischen Einstieg und aktuellem Kurs, kommt der SL unter dieses Level. Ohne
+     brauchbares Level dazwischen gilt Einstand plus kleiner Puffer. Das Impuls-Trailing am TP (§9.7) bleibt bestehen
+     (Regel in D).
+- **Noch zu bestätigen:** Gilt die Regel aus 4. auch weiter, wenn der Kurs nach dem Einstand weitere Levels
+  überschreitet, sodass der SL jeweils unter das nächste Level nachrückt, nie zurück? D nimmt das als Vorschlag an.
+  Offen sind außerdem die Werte für `minGap` (Vorschlag 0,3 %) und `b_be` (Vorschlag 0,1 %).
+- **Reihenfolge der Umsetzung (Vorschlag):** L1 Volumenprofil, `poc(day)`/`poc(week)` und Anchored-VWAP-Features
+  ohne Rückblick (Indicators, Brücke, Tests) → L2 Level-TP mit Startprüfung RR (Engine, Validator, Szenariotests) →
+  L3 Level-SL und Einstand mit Level-Regel → L4 Panel, Vorschau-Levels, Kennzahlen → L5 Option „Leiter bis zum Level“ →
+  L6 Gate `LevelRetest` → L7 Optimierer-Dimensionen → später POC Monat und Schwankung. L2/L3 lassen sich mit den
+  vorhandenen VWAPs schon vor L1 umsetzen.
 
 ## 10. Risiken & Festlegungen
 

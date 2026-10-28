@@ -16,6 +16,13 @@
 				<div><span class="opt-muted">Fest:</span> @Template.Exchange @Template.Symbol · Marge @BotFormat.Money(Template.InitialMargin) USDT · @Template.MarginMode</div>
 				<div><span class="opt-muted">Kerzen:</span> @DataSourceLabel</div>
 				<div><span class="opt-muted">Annahmen:</span> @AssumptionsLabel</div>
+				@if (CryptoManager.Net.Bots.Optimization.ParameterSpace.ConditionsText(Template) is { Length: > 0 } conditions)
+				{
+					<div>
+						<span class="opt-muted">Bedingungen:</span> @conditions
+						<span class="opt-muted">- variiert werden an/aus, Intervall (15m/1h/4h), Periode und Wert; Art, Indikator und Vergleich bleiben.</span>
+					</div>
+				}
 			</div>
 
 			<div class="opt-label">Zeitraum</div>
@@ -62,6 +69,17 @@
 				}
 			</div>
 
+			<div class="opt-label">Absicherung <InfoTip Text="@DcaInfoTexts.OptimizeRobustness" /></div>
+			<div class="opt-switch">
+				<MudSwitch T="bool" @bind-Value="_walkForward" Color="Color.Info" Label="Walk-Forward: auf ¾ optimieren, auf dem letzten Viertel prüfen" />
+			</div>
+			<div class="opt-muted">
+				@(_walkForward
+					? "Die besten 10 werden auf dem letzten Viertel geprüft, das die Suche nie gesehen hat - die Rangliste sortiert nach diesem Prüfwert."
+					: "Die besten 10 werden über den ganzen Zeitraum bewertet - ohne Prüfung auf ungesehenen Daten.")
+				Dazu je 4 versetzte Starts und alle Nachbarn (±1 Schritt je Parameter).
+			</div>
+
 			<div class="opt-label">Ziel <InfoTip Text="@DcaInfoTexts.OptimizeGoal" /></div>
 			<ChoiceButtons T="OptimizationGoal" Options="Goals" Value="_goal" ValueChanged="@(g => _goal = g)" />
 			@if (_goal == OptimizationGoal.MinDrawdown)
@@ -90,7 +108,11 @@
 @code {
 	/// <summary>What the user chose - the page turns it into an <see cref="Services.Bots.OptimizationRequest"/>.</summary>
 	public sealed record Choice(TradeDirection Direction, decimal Leverage, BacktestPeriod Period, OptimizationGoal Goal, OptimizationLimits Limits,
-		OptimizationEffort Effort);
+		OptimizationEffort Effort, bool WalkForward = true)
+	{
+		/// <summary>O4's checks of the finalists - always on, walk-forward as chosen.</summary>
+		public RobustnessSettings Robustness => new() { WalkForward = WalkForward };
+	}
 
 	private static readonly IReadOnlyList<(TradeDirection Value, string Label)> Directions = [(TradeDirection.Long, "Long"), (TradeDirection.Short, "Short")];
 
@@ -137,6 +159,7 @@
 	private decimal? _maxDrawdownPct;
 	private decimal? _minLiquidationDistancePct;
 	private int _minCycles = 10;
+	private bool _walkForward = true;
 
 	private DateTime From => _period.Resolve(DataEnd).From;
 
@@ -157,13 +180,14 @@
 			_maxDrawdownPct = last.Limits.MaxDrawdownPct;
 			_minLiquidationDistancePct = last.Limits.MinLiquidationDistancePct;
 			_minCycles = last.Limits.MinCycles;
+			_walkForward = last.WalkForward;
 		}
 	}
 
 	/// <summary>A range: liquidated candidates end early, how many there are depends on the market.</summary>
 	private string Estimate(OptimizationEffort effort)
 	{
-		var (min, max) = OptimizationEfforts.EstimateDuration(OptimizationEfforts.Budget(effort), Days, Threads);
+		var (min, max) = OptimizationEfforts.EstimateDuration(OptimizationEfforts.Budget(effort), Days, Threads, new RobustnessSettings { WalkForward = _walkForward });
 		return BotFormat.ApproximateRange(min, max);
 	}
 
@@ -176,6 +200,6 @@
 			MinCycles = Math.Max(0, _minCycles),
 			MinNetProfitPct = _goal == OptimizationGoal.MinDrawdown ? _minNetProfitPct : 0m
 		};
-		MudDialog.Close(DialogResult.Ok(new Choice(_direction, Math.Clamp(_leverage, 1m, MaxLeverage), _period, _goal, limits, _effort)));
+		MudDialog.Close(DialogResult.Ok(new Choice(_direction, Math.Clamp(_leverage, 1m, MaxLeverage), _period, _goal, limits, _effort, _walkForward)));
 	}
 }

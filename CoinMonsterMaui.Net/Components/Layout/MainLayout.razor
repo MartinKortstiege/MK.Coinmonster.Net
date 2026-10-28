@@ -29,12 +29,12 @@
 	@* Bottom status bar, styled like CryptoManager.Net.UI's own footer (fixed, dark, thin border-top, right
 	   at the bottom of the viewport). Left side shows whatever TradingChartPage is currently doing in the
 	   background (relayed through AppStatusService since MainLayout isn't a parent/child of TradingChartPage -
-	   that lives several components deep inside @Body, hosted by Home.razor). About/Help on the right are
-	   placeholders only for now - not yet wired to real pages, on explicit request to defer that. *@
+	   that lives several components deep inside @Body, hosted by Home.razor). About on the right is a placeholder
+	   for now; Help opens the user guide (Pages/Help.razor). *@
 	<div style="position:fixed;left:0;right:0;bottom:0;height:30px;background:#161a1c;border-top:1px solid #333;display:flex;align-items:center;z-index:10000;font-size:12px;color:#aaa;">
 		<div style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 12px;">@StatusService.Status</div>
 		<div style="flex-shrink:0;padding:0 10px;border-left:1px solid #333;opacity:0.5;">About</div>
-		<div style="flex-shrink:0;padding:0 10px;border-left:1px solid #333;opacity:0.5;">Help</div>
+		<a href="help" style="flex-shrink:0;padding:0 10px;border-left:1px solid #333;color:#aaa;text-decoration:none;">Help</a>
 	</div>
 </MudLayout>
 

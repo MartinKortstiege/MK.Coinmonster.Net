@@ -52,10 +52,20 @@ namespace CoinMonsterMaui.Net.Data
         IReadOnlyList<string> Notices,
         long DurationMs,
         DateTime CreatedAt,
-        DateTime? FinishedAt);
+        DateTime? FinishedAt)
+    {
+        /// <summary>O4: the robustness checks; null for jobs without them (all jobs before schema 3).</summary>
+        public RobustnessSettings? Robustness { get; init; }
 
-    /// <summary>A candidate of a job with its whole-period evaluation (the ranking).</summary>
-    /// <param name="Metrics">Of the whole period; null if it never got there.</param>
+        /// <summary>The part the search optimized on - the whole period, or with walk-forward its training sections.</summary>
+        public PeriodPart MainPart { get; init; } = PeriodPart.Whole;
+
+        public WalkForwardPlan Plan => WalkForwardPlan.For(Robustness);
+    }
+
+    /// <summary>A candidate of a job with its evaluation on the optimization part (the ranking).</summary>
+    /// <param name="Score">Its score on the optimization part (column WholeScore - the whole period before O4).</param>
+    /// <param name="Metrics">Of the optimization part; null if it never got there.</param>
     /// <param name="BacktestRunId">The full backtest stored for it ("Als Backtest speichern", "Vergleichen").</param>
     public sealed record StoredOptimizationCandidate(
         long Id,
@@ -74,7 +84,39 @@ namespace CoinMonsterMaui.Net.Data
         /// <summary>Candidates of the ranking with exactly these figures, this one included - they differ only in settings
         /// that never acted in the period (e.g. a pump/dump protection that never triggered).</summary>
         public int Equivalents { get; init; } = 1;
+
+        /// <summary>O4: its checks if it was a finalist.</summary>
+        public FinalistSummary? Finalist { get; init; }
+
+        /// <summary>O4: its run on the walk-forward test section.</summary>
+        public BacktestMetrics? TestMetrics { get; init; }
+
+        /// <summary>The job's template itself - the panel's setting at the start, evaluated exactly (stage Template).</summary>
+        public bool IsTemplate { get; init; }
+
+        /// <summary>Why its evaluation on the optimization part was excluded or invalid (then <see cref="Score"/> is null).</summary>
+        public string? ExclusionReason { get; init; }
+
+        /// <summary>Its score on the walk-forward test section - a finalist's (also in <see cref="Finalist"/>) or the template's.</summary>
+        public decimal? TestScore { get; init; }
+
+        /// <summary>Why its run on the test section is beyond the limits; null when it passed or there was none.</summary>
+        public string? TestExclusionReason { get; init; }
     }
+
+    /// <summary>One point of the profit/drawdown scatter (O4): a candidate's figures on the optimization part.</summary>
+    public sealed record OptimizationScatterPoint(long CandidateId, double NetProfitPct, double MaxDrawdownPct, bool IsPareto, int? Rank, bool IsFinalist)
+    {
+        public bool IsTemplate { get; init; }
+    }
+
+    /// <summary>The candidates of a job with one number of averaging orders ("Beste je MO-Anzahl").</summary>
+    /// <param name="Candidates">Configurations tried with that number, in any stage.</param>
+    /// <param name="Scored">Of them scored on the optimization part.</param>
+    /// <param name="Excluded">Of them excluded by their last evaluation (limits, liquidation, too few cycles).</param>
+    /// <param name="Best">The best of them: a ranked finalist if there is one, else the best search score on the optimization
+    /// part; null if none was scored.</param>
+    public sealed record OptimizationCountSummary(int AveragingCount, int Candidates, int Scored, int Excluded, StoredOptimizationCandidate? Best);
 
     public sealed partial class BotStore
     {
@@ -106,6 +148,32 @@ namespace CoinMonsterMaui.Net.Data
             "  FromTime INTEGER NOT NULL, ToTime INTEGER NOT NULL, Candles INTEGER NOT NULL, TrendPct TEXT NOT NULL, VolatilityPct TEXT NOT NULL, " +
             "  RangePct TEXT NOT NULL, FundingSumPct TEXT NULL, HoldMetricsJson TEXT NULL, UNIQUE (JobId, Part));";
 
+        /// <summary>
+        /// Schema 3 (O4): the job's robustness settings and optimization part ("WholeScore"/"WholeEvaluationId" of a
+        /// candidate now mean that part - the whole period without walk-forward, as before), and per finalist the
+        /// results of its checks. Its walk-forward, test, staggered-start and neighbour evaluations are ordinary rows of
+        /// OptimizationEvaluations (stage and part tell them apart).
+        /// </summary>
+        private const string OptimizationRobustnessSchemaSql =
+            "ALTER TABLE OptimizationJobs ADD COLUMN RobustnessJson TEXT NULL;" +
+            "ALTER TABLE OptimizationJobs ADD COLUMN MainPart TEXT NOT NULL DEFAULT '1';" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN IsFinalist INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN OptimizationScore TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TestScore TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TestEvaluationId INTEGER NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN WorstStartScore TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN NeighborScore TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN Neighbors INTEGER NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN RobustReason TEXT NULL;";
+
+        /// <summary>
+        /// Schema 4: the candidate that is the job's template (<see cref="OptimizationStage.Template"/>, marked as its
+        /// evaluations are stored). Its WholeEvaluationId points at its evaluation on the optimization part also when that
+        /// was excluded, TestScore/TestEvaluationId at its test section run - without it being a finalist.
+        /// </summary>
+        private const string OptimizationTemplateSchemaSql =
+            "ALTER TABLE OptimizationCandidates ADD COLUMN IsTemplate INTEGER NOT NULL DEFAULT 0;";
+
         private static JsonSerializerOptions Json => DcaConfigSchema.SerializerOptions;
 
         /// <summary>Creates the job row (status Running) with everything needed to reproduce it.</summary>
@@ -118,10 +186,10 @@ namespace CoinMonsterMaui.Net.Data
             cmd.CommandText =
                 "INSERT INTO OptimizationJobs (Name, Exchange, Symbol, Direction, TemplateJson, TemplateHash, SchemaVersion, DataExchange, DataSymbol, " +
                 "  FromTime, ToTime, Candles, SettingsJson, RulesJson, SearchSpaceJson, Goal, LimitsJson, ObjectiveVersion, Effort, Budget, Strategy, Seed, " +
-                "  BatchSize, Threads, EngineVersion, ScorerVersion, DataFingerprint, Status, NoticesJson, CreatedAt) " +
+                "  BatchSize, Threads, EngineVersion, ScorerVersion, DataFingerprint, Status, NoticesJson, CreatedAt, RobustnessJson, MainPart) " +
                 "VALUES ($name, $exchange, $symbol, $direction, $template, $hash, $schema, $dataExchange, $dataSymbol, $from, $to, $candles, $settings, " +
                 "  $rules, $space, $goal, $limits, $objective, $effort, $budget, $strategy, $seed, $batch, $threads, $engine, $scorer, $fingerprint, " +
-                "  $status, $notices, $now); SELECT last_insert_rowid();";
+                "  $status, $notices, $now, $robustness, $mainPart); SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$name", name);
             cmd.Parameters.AddWithValue("$exchange", template.Exchange);
             cmd.Parameters.AddWithValue("$symbol", template.Symbol);
@@ -136,10 +204,12 @@ namespace CoinMonsterMaui.Net.Data
             cmd.Parameters.AddWithValue("$candles", job.Candles.Count);
             cmd.Parameters.AddWithValue("$settings", BacktestResultSerializer.SerializeSettings(job.Settings));
             cmd.Parameters.AddWithValue("$rules", JsonSerializer.Serialize(job.Rules, Json));
-            cmd.Parameters.AddWithValue("$space", JsonSerializer.Serialize(ParameterSpace.SearchDimensions.Select(d => new { d.Path, d.Values }), Json));
+            cmd.Parameters.AddWithValue("$space", JsonSerializer.Serialize(ParameterSpace.DimensionsOf(template).Select(d => new { d.Path, d.Values }), Json));
             cmd.Parameters.AddWithValue("$goal", job.Objective.Goal.ToString());
             cmd.Parameters.AddWithValue("$limits", JsonSerializer.Serialize(job.Objective.Limits, Json));
-            cmd.Parameters.AddWithValue("$objective", job.Objective.Version);
+            cmd.Parameters.AddWithValue("$objective", job.ScoringVersion);
+            cmd.Parameters.AddWithValue("$robustness", job.Robustness == null ? DBNull.Value : JsonSerializer.Serialize(job.Robustness, Json));
+            cmd.Parameters.AddWithValue("$mainPart", job.Plan.Main.ToString());
             cmd.Parameters.AddWithValue("$effort", effort.ToString());
             cmd.Parameters.AddWithValue("$budget", job.Budget);
             cmd.Parameters.AddWithValue("$strategy", strategy);
@@ -185,11 +255,11 @@ namespace CoinMonsterMaui.Net.Data
 
         /// <summary>
         /// One batch of the optimizer in ONE transaction (O3: storing must not slow the job down): its candidates
-        /// (created on their first evaluation, their latest status and whole-period score kept current) and every
-        /// evaluation with all metrics.
+        /// (created on their first evaluation, their latest status and their score on the optimization part kept
+        /// current) and every evaluation with all metrics and its [From, To).
         /// </summary>
-        /// <param name="ranges">[From, To) of each part of the period the batch evaluated on.</param>
-        public Task InsertOptimizationBatchAsync(long jobId, IReadOnlyList<CandidateEvaluation> evaluations, IReadOnlyDictionary<PeriodPart, (DateTime From, DateTime To)> ranges)
+        /// <param name="mainPart">The job's optimization part (<see cref="WalkForwardPlan.Main"/>).</param>
+        public Task InsertOptimizationBatchAsync(long jobId, IReadOnlyList<CandidateEvaluation> evaluations, PeriodPart mainPart)
             => Task.Run(async () =>
             {
                 if (evaluations.Count == 0)
@@ -203,9 +273,12 @@ namespace CoinMonsterMaui.Net.Data
                 candidate.Transaction = transaction;
                 candidate.CommandText =
                     "INSERT INTO OptimizationCandidates (JobId, ConfigHash, ConfigJson, VectorJson, ParametersJson, Status, Reason, IssueCodes, LastPart, " +
-                    "  WholeScore, WholeEvaluationId) VALUES ($job, $hash, $config, $vector, $parameters, $status, $reason, $issues, $part, $wholeScore, $wholeId) " +
+                    "  WholeScore, WholeEvaluationId, IsTemplate, TestScore, TestEvaluationId) " +
+                    "VALUES ($job, $hash, $config, $vector, $parameters, $status, $reason, $issues, $part, $wholeScore, $wholeId, $template, $testScore, $testId) " +
                     "ON CONFLICT (JobId, ConfigHash) DO UPDATE SET Status = excluded.Status, Reason = excluded.Reason, LastPart = excluded.LastPart, " +
-                    "  WholeScore = COALESCE(excluded.WholeScore, WholeScore), WholeEvaluationId = COALESCE(excluded.WholeEvaluationId, WholeEvaluationId) " +
+                    "  WholeScore = COALESCE(excluded.WholeScore, WholeScore), WholeEvaluationId = COALESCE(excluded.WholeEvaluationId, WholeEvaluationId), " +
+                    "  IsTemplate = MAX(IsTemplate, excluded.IsTemplate), TestScore = COALESCE(excluded.TestScore, TestScore), " +
+                    "  TestEvaluationId = COALESCE(excluded.TestEvaluationId, TestEvaluationId) " +
                     "RETURNING Id";
                 var evaluation = connection.CreateCommand();
                 evaluation.Transaction = transaction;
@@ -216,7 +289,11 @@ namespace CoinMonsterMaui.Net.Data
 
                 foreach (var e in evaluations)
                 {
-                    var whole = e.Part.IsWhole && e.Status == CandidateStatus.Evaluated;
+                    var whole = e.Part == mainPart && e.Status == CandidateStatus.Evaluated;
+                    // The template's own runs: its evaluation on the optimization part counts whatever its status (the
+                    // comparison shows why it was excluded), the other one is its test section run.
+                    var template = e.Stage == OptimizationStage.Template;
+                    var templateTest = template && e.Part != mainPart;
                     candidate.Parameters.Clear();
                     candidate.Parameters.AddWithValue("$job", jobId);
                     candidate.Parameters.AddWithValue("$hash", e.ConfigHash);
@@ -229,10 +306,13 @@ namespace CoinMonsterMaui.Net.Data
                     candidate.Parameters.AddWithValue("$issues", string.Join(' ', e.IssueCodes));
                     candidate.Parameters.AddWithValue("$part", e.Part.ToString());
                     candidate.Parameters.AddWithValue("$wholeScore", whole ? NullableText(e.Score) : DBNull.Value);
-                    candidate.Parameters.AddWithValue("$wholeId", whole ? e.Id : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$wholeId", whole || (template && !templateTest) ? e.Id : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$template", template ? 1 : 0);
+                    candidate.Parameters.AddWithValue("$testScore", templateTest ? NullableText(e.Score) : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$testId", templateTest ? e.Id : DBNull.Value);
                     var candidateId = (long)(await candidate.ExecuteScalarAsync())!;
 
-                    var (from, to) = ranges[e.Part];
+                    var (from, to) = (e.From, e.To);
                     evaluation.Parameters.Clear();
                     evaluation.Parameters.AddWithValue("$job", jobId);
                     evaluation.Parameters.AddWithValue("$candidate", candidateId);
@@ -269,7 +349,8 @@ namespace CoinMonsterMaui.Net.Data
             await cmd.ExecuteNonQueryAsync();
         });
 
-        /// <summary>The job's end: ranks and Pareto membership of the ranking, final figures and status.</summary>
+        /// <summary>The job's end: ranks, Pareto membership (all candidates of the optimization part), the finalists'
+        /// checks (O4), final figures and status.</summary>
         public Task FinishOptimizationJobAsync(long jobId, OptimizationJobStatus status, OptimizationResult? result, string? error, long durationMs)
             => Task.Run(async () =>
             {
@@ -277,18 +358,47 @@ namespace CoinMonsterMaui.Net.Data
                 using var transaction = connection.BeginTransaction();
                 if (result != null)
                 {
-                    var front = result.ParetoFront.Select(e => e.ConfigHash).ToHashSet(StringComparer.Ordinal);
+                    var pareto = connection.CreateCommand();
+                    pareto.Transaction = transaction;
+                    pareto.CommandText = "UPDATE OptimizationCandidates SET IsPareto = 1 WHERE JobId = $job AND ConfigHash = $hash";
+                    foreach (var member in result.ParetoFront)
+                    {
+                        pareto.Parameters.Clear();
+                        pareto.Parameters.AddWithValue("$job", jobId);
+                        pareto.Parameters.AddWithValue("$hash", member.ConfigHash);
+                        await pareto.ExecuteNonQueryAsync();
+                    }
+
                     var rank = connection.CreateCommand();
                     rank.Transaction = transaction;
-                    rank.CommandText = "UPDATE OptimizationCandidates SET Rank = $rank, IsPareto = $pareto WHERE JobId = $job AND ConfigHash = $hash";
+                    rank.CommandText = "UPDATE OptimizationCandidates SET Rank = $rank WHERE JobId = $job AND ConfigHash = $hash";
                     for (var i = 0; i < result.Ranking.Count; i++)
                     {
                         rank.Parameters.Clear();
                         rank.Parameters.AddWithValue("$rank", i + 1);
-                        rank.Parameters.AddWithValue("$pareto", front.Contains(result.Ranking[i].ConfigHash) ? 1 : 0);
                         rank.Parameters.AddWithValue("$job", jobId);
                         rank.Parameters.AddWithValue("$hash", result.Ranking[i].ConfigHash);
                         await rank.ExecuteNonQueryAsync();
+                    }
+
+                    var finalist = connection.CreateCommand();
+                    finalist.Transaction = transaction;
+                    finalist.CommandText =
+                        "UPDATE OptimizationCandidates SET IsFinalist = 1, OptimizationScore = $optimization, TestScore = $test, TestEvaluationId = $testId, " +
+                        "  WorstStartScore = $worst, NeighborScore = $neighbor, Neighbors = $neighbors, RobustReason = $reason WHERE JobId = $job AND ConfigHash = $hash";
+                    foreach (var f in result.Finalists)
+                    {
+                        finalist.Parameters.Clear();
+                        finalist.Parameters.AddWithValue("$optimization", NullableText(f.OptimizationScore));
+                        finalist.Parameters.AddWithValue("$test", NullableText(f.TestScore));
+                        finalist.Parameters.AddWithValue("$testId", f.Test is { } test ? test.Id : DBNull.Value);
+                        finalist.Parameters.AddWithValue("$worst", NullableText(f.WorstStartScore));
+                        finalist.Parameters.AddWithValue("$neighbor", NullableText(f.NeighborScore));
+                        finalist.Parameters.AddWithValue("$neighbors", f.Neighbors.Count);
+                        finalist.Parameters.AddWithValue("$reason", (object?)f.ExclusionReason ?? DBNull.Value);
+                        finalist.Parameters.AddWithValue("$job", jobId);
+                        finalist.Parameters.AddWithValue("$hash", f.Main.ConfigHash);
+                        await finalist.ExecuteNonQueryAsync();
                     }
                 }
 
@@ -335,58 +445,190 @@ namespace CoinMonsterMaui.Net.Data
         });
 
         /// <summary>
-        /// The best candidates of a job on the whole period - by rank once the job is done, by score while it runs (same
-        /// order: ties go to the earlier evaluation). Candidates with exactly the same figures as a better one are
+        /// The best candidates of a job on its optimization part - by rank once the job is done, by score while it runs
+        /// (same order: ties go to the earlier evaluation). Candidates with exactly the same figures as a better one are
         /// counted there (<see cref="StoredOptimizationCandidate.Equivalents"/>) instead of filling the list - seen live:
-        /// 20 times the same result, differing only in a pump/dump protection that never triggered.
+        /// 20 times the same result, differing only in a pump/dump protection that never triggered. Once a job has
+        /// finalists (O4), the list is the finalists - ranked ones, then the excluded with their reason.
         /// </summary>
         /// <param name="limit">Distinct results returned.</param>
-        public Task<IReadOnlyList<StoredOptimizationCandidate>> GetOptimizationRankingAsync(long jobId, int limit) => Task.Run<IReadOnlyList<StoredOptimizationCandidate>>(async () =>
+        /// <param name="averagingCount">Only candidates with this number of averaging orders - then the best of them on the
+        /// optimization part, ranked finalists first, not only the finalists (they are mostly of one number).</param>
+        public Task<IReadOnlyList<StoredOptimizationCandidate>> GetOptimizationRankingAsync(long jobId, int limit, int? averagingCount = null)
+            => Task.Run<IReadOnlyList<StoredOptimizationCandidate>>(async () =>
         {
             using var connection = await OpenConnectionAsync();
             var cmd = connection.CreateCommand();
-            cmd.CommandText =
-                "SELECT c.Id, c.JobId, c.Rank, c.WholeScore, c.IsPareto, c.ConfigJson, c.ConfigHash, e.MetricsJson, c.Status, c.Reason, c.IssueCodes, " +
-                "  c.BacktestRunId FROM OptimizationCandidates c " +
-                "LEFT JOIN OptimizationEvaluations e ON e.JobId = c.JobId AND e.EvaluationId = c.WholeEvaluationId " +
-                "WHERE c.JobId = $job AND c.WholeScore IS NOT NULL " +
-                "ORDER BY c.Rank IS NULL, c.Rank, CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId";
+            cmd.CommandText = $"{CandidateSelect} WHERE c.JobId = $job AND c.WholeScore IS NOT NULL " +
+                              (averagingCount != null
+                                  ? $"AND {AveragingCountSql} = $count ORDER BY c.Rank IS NULL, c.Rank, "
+                                  : "ORDER BY c.Rank IS NULL, c.Rank, c.IsFinalist DESC, ") +
+                              "CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId";
             cmd.Parameters.AddWithValue("$job", jobId);
+            if (averagingCount is { } count)
+            {
+                cmd.Parameters.AddWithValue("$count", count);
+            }
+
             var list = new List<StoredOptimizationCandidate>();
             var byResult = new Dictionary<string, int>(StringComparer.Ordinal);
+            bool? finalists = averagingCount != null ? false : null;
             using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                var metricsJson = reader.IsDBNull(7) ? string.Empty : reader.GetString(7);
+                var candidate = ReadCandidate(reader, out var metricsJson);
+                finalists ??= candidate.Finalist != null; // finalists come first
                 if (byResult.TryGetValue(metricsJson, out var index))
                 {
                     list[index] = list[index] with { Equivalents = list[index].Equivalents + 1 };
                     continue;
                 }
 
-                if (list.Count >= limit)
+                if (list.Count >= limit || (finalists == true && candidate.Finalist == null))
                 {
                     continue; // only counting the equivalents of those listed
                 }
 
                 byResult[metricsJson] = list.Count;
-                list.Add(new StoredOptimizationCandidate(
-                    Id: reader.GetInt64(0),
-                    JobId: reader.GetInt64(1),
-                    Rank: reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    Score: ReadNullableDecimal(reader, 3),
-                    IsPareto: reader.GetInt64(4) != 0,
-                    Config: DcaConfigSchema.Deserialize(reader.GetString(5)),
-                    ConfigHash: reader.GetString(6),
-                    Metrics: metricsJson.Length == 0 ? null : BacktestResultSerializer.DeserializeMetrics(metricsJson),
-                    Status: Enum.Parse<CandidateStatus>(reader.GetString(8)),
-                    Reason: reader.IsDBNull(9) ? null : reader.GetString(9),
-                    IssueCodes: SplitCodes(reader.GetString(10)),
-                    BacktestRunId: reader.IsDBNull(11) ? null : reader.GetInt64(11)));
+                list.Add(candidate);
             }
 
             return list;
         });
+
+        public Task<StoredOptimizationCandidate?> GetOptimizationCandidateAsync(long candidateId) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"{CandidateSelect} WHERE c.Id = $id";
+            cmd.Parameters.AddWithValue("$id", candidateId);
+            using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadCandidate(reader, out _) : null;
+        });
+
+        /// <summary>The job's template with its own evaluations ("Ihre Einstellung"); null for jobs stored before schema 4
+        /// and while it is still running its first batch.</summary>
+        public Task<StoredOptimizationCandidate?> GetOptimizationTemplateAsync(long jobId) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"{CandidateSelect} WHERE c.JobId = $job AND c.IsTemplate = 1 LIMIT 1";
+            cmd.Parameters.AddWithValue("$job", jobId);
+            using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadCandidate(reader, out _) : null;
+        });
+
+        /// <summary>Per number of averaging orders: how many were tried, scored and excluded, and the best on the
+        /// optimization part - to see what the depth of the ladder does, also where the ranking holds only one number.</summary>
+        public Task<IReadOnlyList<OptimizationCountSummary>> GetOptimizationCountSummaryAsync(long jobId) => Task.Run<IReadOnlyList<OptimizationCountSummary>>(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var counts = connection.CreateCommand();
+            counts.CommandText =
+                $"SELECT {AveragingCountSql} AS n, COUNT(*), SUM(c.WholeScore IS NOT NULL), SUM(c.Status = 'Excluded') " +
+                "FROM OptimizationCandidates c WHERE c.JobId = $job GROUP BY n ORDER BY n";
+            counts.Parameters.AddWithValue("$job", jobId);
+            var rows = new List<(int Count, int Candidates, int Scored, int Excluded)>();
+            using (var reader = await counts.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    if (!reader.IsDBNull(0))
+                    {
+                        rows.Add((reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3)));
+                    }
+                }
+            }
+
+            // The best of each number: ranked finalists first (as the filtered ranking), then by the search's score.
+            var best = connection.CreateCommand();
+            best.CommandText =
+                $"{CandidateSelect} WHERE c.Id IN (SELECT Id FROM (SELECT c.Id, ROW_NUMBER() OVER (PARTITION BY {AveragingCountSql} " +
+                "  ORDER BY c.Rank IS NULL, c.Rank, CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId) AS position " +
+                "  FROM OptimizationCandidates c WHERE c.JobId = $job AND c.WholeScore IS NOT NULL) WHERE position = 1)";
+            best.Parameters.AddWithValue("$job", jobId);
+            var bestByCount = new Dictionary<int, StoredOptimizationCandidate>();
+            using (var reader = await best.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var candidate = ReadCandidate(reader, out _);
+                    bestByCount[candidate.Config.Averaging.Count] = candidate;
+                }
+            }
+
+            return rows.Select(r => new OptimizationCountSummary(r.Count, r.Candidates, r.Scored, r.Excluded, bestByCount.GetValueOrDefault(r.Count))).ToList();
+        });
+
+        /// <summary>A candidate's number of averaging orders, from its stored configuration.</summary>
+        private const string AveragingCountSql = "json_extract(c.ConfigJson, '$.averaging.count')";
+
+        /// <summary>Profit and drawdown of every candidate scored on the job's optimization part - the scatter (O4).</summary>
+        public Task<IReadOnlyList<OptimizationScatterPoint>> GetOptimizationScatterAsync(long jobId) => Task.Run<IReadOnlyList<OptimizationScatterPoint>>(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                "SELECT c.Id, json_extract(e.MetricsJson, '$.netProfitPct'), json_extract(e.MetricsJson, '$.maxDrawdownPct'), c.IsPareto, c.Rank, c.IsFinalist, " +
+                "  c.IsTemplate " +
+                "FROM OptimizationCandidates c JOIN OptimizationEvaluations e ON e.JobId = c.JobId AND e.EvaluationId = c.WholeEvaluationId " +
+                "WHERE c.JobId = $job AND c.WholeScore IS NOT NULL ORDER BY c.WholeEvaluationId";
+            cmd.Parameters.AddWithValue("$job", jobId);
+            var points = new List<OptimizationScatterPoint>();
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                if (reader.IsDBNull(1) || reader.IsDBNull(2))
+                {
+                    continue;
+                }
+
+                points.Add(new OptimizationScatterPoint(reader.GetInt64(0), reader.GetDouble(1), reader.GetDouble(2), reader.GetInt64(3) != 0,
+                    reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.GetInt64(5) != 0) { IsTemplate = reader.GetInt64(6) != 0 });
+            }
+
+            return points;
+        });
+
+        private const string CandidateSelect =
+            "SELECT c.Id, c.JobId, c.Rank, c.WholeScore, c.IsPareto, c.ConfigJson, c.ConfigHash, e.MetricsJson, c.Status, c.Reason, c.IssueCodes, " +
+            "  c.BacktestRunId, c.IsFinalist, c.OptimizationScore, c.TestScore, c.WorstStartScore, c.NeighborScore, c.Neighbors, c.RobustReason, t.MetricsJson, " +
+            "  c.IsTemplate, e.Reason, t.Reason " +
+            "FROM OptimizationCandidates c " +
+            "LEFT JOIN OptimizationEvaluations e ON e.JobId = c.JobId AND e.EvaluationId = c.WholeEvaluationId " +
+            "LEFT JOIN OptimizationEvaluations t ON t.JobId = c.JobId AND t.EvaluationId = c.TestEvaluationId";
+
+        private static StoredOptimizationCandidate ReadCandidate(SqliteDataReader reader, out string metricsJson)
+        {
+            metricsJson = reader.IsDBNull(7) ? string.Empty : reader.GetString(7);
+            return new StoredOptimizationCandidate(
+                Id: reader.GetInt64(0),
+                JobId: reader.GetInt64(1),
+                Rank: reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                Score: ReadNullableDecimal(reader, 3),
+                IsPareto: reader.GetInt64(4) != 0,
+                Config: DcaConfigSchema.Deserialize(reader.GetString(5)),
+                ConfigHash: reader.GetString(6),
+                Metrics: metricsJson.Length == 0 ? null : BacktestResultSerializer.DeserializeMetrics(metricsJson),
+                Status: Enum.Parse<CandidateStatus>(reader.GetString(8)),
+                Reason: reader.IsDBNull(9) ? null : reader.GetString(9),
+                IssueCodes: SplitCodes(reader.GetString(10)),
+                BacktestRunId: reader.IsDBNull(11) ? null : reader.GetInt64(11))
+            {
+                Finalist = reader.GetInt64(12) != 0 ? ReadFinalist(reader, 13) : null,
+                TestMetrics = reader.IsDBNull(19) ? null : BacktestResultSerializer.DeserializeMetrics(reader.GetString(19)),
+                TestScore = ReadNullableDecimal(reader, 14),
+                IsTemplate = reader.GetInt64(20) != 0,
+                ExclusionReason = reader.IsDBNull(21) ? null : reader.GetString(21),
+                TestExclusionReason = reader.IsDBNull(22) ? null : reader.GetString(22)
+            };
+        }
+
+        /// <summary>OptimizationScore, TestScore, WorstStartScore, NeighborScore, Neighbors, RobustReason from <paramref name="first"/> on.</summary>
+        private static FinalistSummary ReadFinalist(SqliteDataReader reader, int first)
+            => new(ReadNullableDecimal(reader, first), ReadNullableDecimal(reader, first + 1), ReadNullableDecimal(reader, first + 2),
+                ReadNullableDecimal(reader, first + 3), reader.IsDBNull(first + 4) ? 0 : reader.GetInt32(first + 4),
+                reader.IsDBNull(first + 5) ? null : reader.GetString(first + 5));
 
         public Task SetOptimizationCandidateRunAsync(long candidateId, long backtestRunId) => Task.Run(async () =>
         {
@@ -455,7 +697,8 @@ namespace CoinMonsterMaui.Net.Data
             var cmd = connection.CreateCommand();
             cmd.CommandText =
                 "SELECT e.JobId, e.EvaluationId, e.Stage, e.Part, e.FromTime, e.ToTime, e.Status, e.Score, e.Reason, e.RunKey, e.MetricsJson, e.DurationMs, " +
-                "  c.ConfigHash, c.ConfigJson, c.VectorJson, c.IssueCodes, c.Rank, c.IsPareto, c.WholeEvaluationId " +
+                "  c.ConfigHash, c.ConfigJson, c.VectorJson, c.IssueCodes, c.Rank, c.IsPareto, c.WholeEvaluationId, c.IsFinalist, c.OptimizationScore, " +
+                "  c.TestScore, c.WorstStartScore, c.NeighborScore, c.Neighbors, c.RobustReason " +
                 "FROM OptimizationEvaluations e JOIN OptimizationCandidates c ON c.Id = e.CandidateId" +
                 (jobId != null ? " WHERE e.JobId = $job" : string.Empty) + " ORDER BY e.JobId, e.EvaluationId";
             if (jobId != null)
@@ -504,7 +747,8 @@ namespace CoinMonsterMaui.Net.Data
                         IssueCodes = SplitCodes(reader.GetString(15)),
                         Rank = isRanked && !reader.IsDBNull(16) ? reader.GetInt32(16) : null,
                         OnParetoFront = isRanked && reader.GetInt64(17) != 0,
-                        Segment = segments.GetValueOrDefault((job.Id, part))
+                        Segment = segments.GetValueOrDefault((job.Id, part)),
+                        Finalist = reader.GetInt64(19) != 0 ? ReadFinalist(reader, 20) : null
                     });
                 }
             }
@@ -517,7 +761,7 @@ namespace CoinMonsterMaui.Net.Data
         private const string JobColumns =
             "Id, Name, TemplateJson, DataExchange, DataSymbol, FromTime, ToTime, Candles, SettingsJson, RulesJson, Goal, LimitsJson, ObjectiveVersion, " +
             "Effort, Budget, Strategy, Seed, Threads, EngineVersion, DataFingerprint, Status, Runs, Evaluations, BestScore, Error, NoticesJson, DurationMs, " +
-            "CreatedAt, FinishedAt";
+            "CreatedAt, FinishedAt, RobustnessJson, MainPart";
 
         private static StoredOptimizationJob ReadJob(SqliteDataReader reader)
             => new(
@@ -549,7 +793,11 @@ namespace CoinMonsterMaui.Net.Data
                 Notices: JsonSerializer.Deserialize<string[]>(reader.GetString(25), Json) ?? [],
                 DurationMs: reader.GetInt64(26),
                 CreatedAt: FromUnix(reader.GetInt64(27)),
-                FinishedAt: reader.IsDBNull(28) ? null : FromUnix(reader.GetInt64(28)));
+                FinishedAt: reader.IsDBNull(28) ? null : FromUnix(reader.GetInt64(28)))
+            {
+                Robustness = reader.IsDBNull(29) ? null : JsonSerializer.Deserialize<RobustnessSettings>(reader.GetString(29), Json),
+                MainPart = ParsePart(reader.GetString(30))
+            };
 
         private static OptimizationExportJob ToExportJob(StoredOptimizationJob job) => new()
         {
@@ -578,13 +826,7 @@ namespace CoinMonsterMaui.Net.Data
 
         private static string? ArchiveExchangeOf(string dataExchange) => BacktestDataStore.ArchiveExchangeOf(dataExchange);
 
-        private static PeriodPart ParsePart(string text)
-        {
-            var slash = text.IndexOf('/');
-            return slash < 0
-                ? PeriodPart.Whole
-                : new PeriodPart(int.Parse(text[..slash], CultureInfo.InvariantCulture), int.Parse(text[(slash + 1)..], CultureInfo.InvariantCulture));
-        }
+        private static PeriodPart ParsePart(string text) => PeriodPart.Parse(text);
 
         private static IReadOnlyList<string> SplitCodes(string codes) => codes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 

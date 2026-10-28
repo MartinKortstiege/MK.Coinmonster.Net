@@ -94,34 +94,57 @@ public sealed class ParameterSpace
     private readonly ConcurrentDictionary<ParameterVector, DcaBotConfig> _configs = new();
 
     private ParameterSpace(DcaBotConfig template, decimal referencePrice, SymbolTradingRules rules, DcaValidationContext context,
-        IReadOnlyList<SearchDimension> dimensions)
+        IReadOnlyList<ConditionSlot> conditions)
     {
         _template = template;
         _referencePrice = referencePrice;
         _rules = rules;
         _context = context;
-        Dimensions = dimensions;
-        _dimensionIndex = dimensions.Select((d, i) => (d.Path, i)).ToDictionary(x => x.Path, x => x.i, StringComparer.Ordinal);
+        Conditions = conditions;
+        Dimensions = SearchDimensions.Concat(conditions.SelectMany(c => c.Dimensions)).ToList();
+        _dimensionIndex = Dimensions.Select((d, i) => (d.Path, i)).ToDictionary(x => x.Path, x => x.i, StringComparer.Ordinal);
     }
 
     /// <param name="referencePrice">The price the ladders are planned and validated at - the first open of the
     /// optimization period (also for its shortened stages, so a candidate stays the same configuration).</param>
     /// <param name="crossAccountEquity">Equity behind a cross position (the backtest's account equity), null = the
     /// initial margin.</param>
-    public static ParameterSpace Create(DcaBotConfig template, decimal referencePrice, SymbolTradingRules rules, decimal? crossAccountEquity = null)
+    /// <param name="indicatorsAvailable">The job feeds indicator features (I4) - without, the template's conditions are
+    /// V01 errors and no candidate can run.</param>
+    public static ParameterSpace Create(DcaBotConfig template, decimal referencePrice, SymbolTradingRules rules, decimal? crossAccountEquity = null,
+        bool indicatorsAvailable = false)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(referencePrice, 0m);
 
-        var context = DcaValidationContext.Default with { CrossAccountEquity = template.MarginMode == MarginMode.Cross ? crossAccountEquity : null };
-        return new ParameterSpace(template, referencePrice, rules, context, SearchDimensions);
+        var context = DcaValidationContext.Default with
+        {
+            CrossAccountEquity = template.MarginMode == MarginMode.Cross ? crossAccountEquity : null,
+            IndicatorsAvailable = indicatorsAvailable
+        };
+        return new ParameterSpace(template, referencePrice, rules, context, ConditionSlot.Of(template));
     }
 
-    /// <summary>The dimensions of every space - they only depend on the catalog, in its order.</summary>
+    /// <summary>The dimensions every space has - they only depend on the catalog, in its order. A template's indicator
+    /// conditions add theirs after them (I4, <see cref="Conditions"/>).</summary>
     public static IReadOnlyList<SearchDimension> SearchDimensions { get; } = CreateDimensions();
 
+    /// <summary>All dimensions of a space over <paramref name="template"/>: <see cref="SearchDimensions"/>, then its
+    /// conditions' (I4) - known without prices, e.g. to store with a job.</summary>
+    public static IReadOnlyList<SearchDimension> DimensionsOf(DcaBotConfig template)
+        => SearchDimensions.Concat(ConditionSlot.Of(template).SelectMany(c => c.Dimensions)).ToList();
+
+    /// <summary>Every indicator feature a candidate of a space over <paramref name="template"/> can read (I4): the job
+    /// computes them once and shares them between all candidates. Empty without conditions.</summary>
+    public static IReadOnlyList<Features.FeatureDefinition> FeatureUniverse(DcaBotConfig template)
+        => ConditionSlot.Of(template).SelectMany(c => c.FeatureUniverse()).Distinct().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+
     public IReadOnlyList<SearchDimension> Dimensions { get; }
+
+    /// <summary>I4: the template's indicator conditions whose numbers the space varies (dimensions after the
+    /// catalog's).</summary>
+    public IReadOnlyList<ConditionSlot> Conditions { get; }
 
     private static IReadOnlyList<SearchDimension> CreateDimensions()
     {
@@ -176,7 +199,10 @@ public sealed class ParameterSpace
     public string ConfigHash(ParameterVector vector) => DcaConfigSchema.ComputeHash(ToConfig(vector));
 
     /// <summary>The validator's verdict on a vector's configuration at the space's reference price.</summary>
-    public DcaEvaluation Validate(ParameterVector vector) => DcaConfigValidator.Evaluate(ToConfig(vector), _referencePrice, _rules, _context);
+    public DcaEvaluation Validate(ParameterVector vector) => Validate(ToConfig(vector));
+
+    /// <summary>The same verdict on any configuration - e.g. the exact template, which is not repaired.</summary>
+    public DcaEvaluation Validate(DcaBotConfig config) => DcaConfigValidator.Evaluate(config, _referencePrice, _rules, _context);
 
     /// <summary>The grid indices nearest to a configuration - for a configuration made by <see cref="ToConfig"/>,
     /// <c>ToConfig(FromConfig(c))</c> is <c>c</c> again. Fields without effect map to their defaults' indices.</summary>
@@ -210,11 +236,107 @@ public sealed class ParameterSpace
                 "risk.pumpDump.thresholdPct" => Nearest(dimension, config.Risk.PumpDump.Enabled ? config.Risk.PumpDump.ThresholdPct : DefaultOf(dimension)),
                 "risk.pumpDump.cooldownMinutes" => Nearest(dimension, config.Risk.PumpDump.Enabled ? config.Risk.PumpDump.CooldownMinutes : DefaultOf(dimension)),
                 "cycleCooldownSeconds" => Nearest(dimension, config.CycleCooldownSeconds),
-                _ => throw new InvalidOperationException($"No mapping for search dimension '{dimension.Path}'.")
+                _ => -1 // a condition's (below)
             };
         }
 
+        var offset = SearchDimensions.Count;
+        foreach (var (slot, spec) in Conditions.Zip(ConditionsOf(config)))
+        {
+            slot.IndicesOf(spec).CopyTo(indices, offset);
+            offset += slot.Dimensions.Count;
+        }
+
         return new ParameterVector(indices);
+    }
+
+    /// <summary>The configuration's condition for each slot (null = off): its entry conditions are matched to the
+    /// entry slots in order, by structure.</summary>
+    private IEnumerable<Gates.IndicatorGateSpec?> ConditionsOf(DcaBotConfig config)
+    {
+        var entries = config.EntryGates.Select(g => Gates.IndicatorGates.TryParse(g, out _)).ToList();
+        var next = 0;
+        foreach (var slot in Conditions)
+        {
+            if (slot.EntryIndex == null)
+            {
+                yield return config.Averaging.Condition is { } condition && Gates.IndicatorGates.TryParse(condition.Gate, out _) is { } averaging
+                                                                         && slot.Matches(averaging)
+                    ? averaging
+                    : null;
+                continue;
+            }
+
+            if (next < entries.Count && entries[next] is { } spec && slot.Matches(spec))
+            {
+                next++;
+                yield return spec;
+            }
+            else
+            {
+                yield return null;
+            }
+        }
+    }
+
+    /// <summary>The template's conditions with the vector's numbers (I4): entry conditions in their order, switched-off
+    /// ones left out; an entry gate the space doesn't vary stays as it is.</summary>
+    private DcaBotConfig WithConditions(DcaBotConfig config, ParameterVector vector)
+    {
+        if (Conditions.Count == 0)
+        {
+            return config;
+        }
+
+        var chosen = new Dictionary<ConditionSlot, Gates.IndicatorGateSpec?>();
+        var offset = SearchDimensions.Count;
+        foreach (var slot in Conditions)
+        {
+            chosen[slot] = slot.Build(vector.Indices.Skip(offset).Take(slot.Dimensions.Count).ToArray());
+            offset += slot.Dimensions.Count;
+        }
+
+        var gates = new List<EntryGateDefinition>();
+        for (var i = 0; i < _template.EntryGates.Count; i++)
+        {
+            if (Conditions.FirstOrDefault(c => c.EntryIndex == i) is not { } slot)
+            {
+                gates.Add(_template.EntryGates[i]);
+            }
+            else if (chosen[slot] is { } spec)
+            {
+                gates.Add(spec.ToDefinition());
+            }
+        }
+
+        // Without averaging orders the averaging condition has no effect (and would be V01) - left out, like other fields
+        // without effect.
+        var averaging = config.Averaging.Count == 0
+            ? null
+            : Conditions.FirstOrDefault(c => c.EntryIndex == null) is { } averagingSlot
+                ? chosen[averagingSlot] is { } condition ? _template.Averaging.Condition! with { Gate = condition.ToDefinition() } : null
+                : config.Averaging.Condition;
+        return config with { EntryGates = gates, Averaging = config.Averaging with { Condition = averaging } };
+    }
+
+    /// <summary>The readable conditions of a configuration - "Einstieg: rsi(14)@1h &lt; 35 · Nachkauf: …" (I4); empty
+    /// without any.</summary>
+    public static string ConditionsText(DcaBotConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var parts = new List<string>();
+        var entries = config.EntryGates.Select(g => Gates.IndicatorGates.TryParse(g, out _)?.Text ?? g.Kind).ToList();
+        if (entries.Count > 0)
+        {
+            parts.Add("Einstieg: " + string.Join(" + ", entries));
+        }
+
+        if (config.Averaging.Condition is { } condition)
+        {
+            parts.Add("Nachkauf: " + (Gates.IndicatorGates.TryParse(condition.Gate, out _)?.Text ?? condition.Gate.Kind));
+        }
+
+        return string.Join(" · ", parts);
     }
 
     /// <summary>
@@ -256,12 +378,40 @@ public sealed class ParameterSpace
     }
 
     /// <summary>The dimensions in which <paramref name="to"/> differs from <paramref name="from"/>, in dimension order
-    /// - "Abweichung zur Vorlage" of the ranking.</summary>
+    /// - "Abweichung zur Vorlage" of the ranking. Changed conditions (I4) come last, as text.</summary>
     public static IReadOnlyList<ParameterChange> Changes(DcaBotConfig from, DcaBotConfig to)
-        => EffectiveValues(from).Zip(EffectiveValues(to))
+    {
+        var changes = EffectiveValues(from).Zip(EffectiveValues(to))
             .Where(pair => !Equals(pair.First.Value, pair.Second.Value))
             .Select(pair => new ParameterChange(pair.First.Dimension, pair.First.Value, pair.Second.Value))
             .ToList();
+        var fromEntries = Texts(from.EntryGates);
+        var toEntries = Texts(to.EntryGates);
+        if (fromEntries != toEntries)
+        {
+            changes.Add(new ParameterChange(EntryConditionsDimension, fromEntries, toEntries));
+        }
+
+        var fromAveraging = from.Averaging.Condition is { } a ? Texts([a.Gate]) : null;
+        var toAveraging = to.Averaging.Condition is { } b ? Texts([b.Gate]) : null;
+        if (fromAveraging != toAveraging)
+        {
+            changes.Add(new ParameterChange(AveragingConditionDimension, fromAveraging, toAveraging));
+        }
+
+        return changes;
+
+        static string? Texts(IReadOnlyList<EntryGateDefinition> gates)
+            => gates.Count == 0 ? null : string.Join(" + ", gates.Select(g => Gates.IndicatorGates.TryParse(g, out _)?.Text ?? g.Kind));
+    }
+
+    /// <summary>The entry conditions as one value of <see cref="Changes"/> (text; null = none).</summary>
+    public static SearchDimension EntryConditionsDimension { get; } = new(new ParameterDescriptor("entryGates", "Einstiegsbedingungen", ParameterKind.Enum,
+        null, null, null, null, null, FieldClass.Ladder, true, "Indikator-Bedingungen für den Zyklusstart (I2)."), []);
+
+    /// <summary>The averaging condition as one value of <see cref="Changes"/> (text; null = none).</summary>
+    public static SearchDimension AveragingConditionDimension { get; } = new(new ParameterDescriptor("averaging.condition", "Nachkauf-Bedingung", ParameterKind.Enum,
+        null, null, null, null, null, FieldClass.Ladder, true, "Indikator-Bedingung für die Nachkäufe (I3)."), []);
 
     // ================================================================================== repair
 
@@ -426,6 +576,9 @@ public sealed class ParameterSpace
         int PumpDumpCooldownMinutes,
         int CycleCooldownSeconds)
     {
+        /// <summary>The vector it came from - its conditions' part (I4) is applied as it is; the repair never touches it.</summary>
+        public ParameterVector Vector { get; init; } = null!;
+
         public static Choice From(ParameterSpace space, ParameterVector v) => new(
             (int)space.Number(v, "averaging.count"),
             space.Number(v, DcaParameterCatalog.BaseSharePath),
@@ -443,7 +596,7 @@ public sealed class ParameterSpace
             (int)space.Number(v, "risk.pumpDump.windowMinutes"),
             space.Number(v, "risk.pumpDump.thresholdPct"),
             (int)space.Number(v, "risk.pumpDump.cooldownMinutes"),
-            (int)space.Number(v, "cycleCooldownSeconds"));
+            (int)space.Number(v, "cycleCooldownSeconds")) { Vector = v };
 
         public DcaBotConfig Materialize(ParameterSpace space)
         {
@@ -491,7 +644,7 @@ public sealed class ParameterSpace
                     CooldownMinutes = (int)DefaultValue("risk.pumpDump.cooldownMinutes")
                 };
 
-            return template with
+            return space.WithConditions(template with
             {
                 BaseOrder = template.BaseOrder with { Margin = baseMargin },
                 Averaging = averaging,
@@ -499,7 +652,7 @@ public sealed class ParameterSpace
                 StopLoss = stopLoss,
                 Risk = template.Risk with { PumpDump = pumpDump },
                 CycleCooldownSeconds = CycleCooldownSeconds
-            };
+            }, Vector);
         }
 
         private static decimal LargestDeviationBelow(ParameterSpace space, decimal activation)

@@ -101,6 +101,7 @@ MudSelect/MudAutocomplete lists open in a popover outside the panel: pick an ent
 | `launch [exe]` | refuses if any instance runs or the server is down; starts the exe with CDP on 9333, waits for chart ready |
 | `wait-idle [ms]` | waits until no loading overlay ("Lade …") is shown in the chart |
 | `ss [file.png]` | screenshot in device pixels |
+| `ss-at <w> <h> <file.png> [selector]` | screenshot as if the page were w×h CSS px (scale 1), optionally cut to one element; `0 0` = window size (cut only, device pixels). The native window stays - see Gotchas |
 | `eval "<js>"` | evaluates in the page (promises awaited), prints JSON |
 | `click <text>` | clicks the visible button/element with that text (exact first, then prefix; case-insensitive) |
 | `symbol <NAME>` | clicks the watchlist row (display name, e.g. `BTCUSDT`), waits until loaded |
@@ -138,7 +139,7 @@ dotnet test ../CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csp
 dotnet test ../CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj
 ```
 
-303, 36 and 58 tests pass (2026-10-27, after I3). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
+326, 36 and 62 tests pass (2026-10-28, after the template comparison). CoinMonsterMaui itself has no test project - testable logic lives in `CryptoManager.Net.Bots`
 (DCA engine, backtest, optimizer, panel editor, assumptions, config export) and `CryptoManager.Net.Charts` (overlay diff/layout,
 order calculator).
 
@@ -229,6 +230,18 @@ order calculator).
   - 1 year "Gründlich" took ~3 min on 31 threads. Jobs stay in `bots.db`; delete test jobs via the bin icon only if
     the user agrees.
   - Delete test exports from Downloads afterwards.
+  - O4: the dialog's walk-forward switch is `.mud-dialog .opt-switch input` (checked by default; `.click()` it).
+    While the checks run, `.opt-progress` reads "Prüfe die Finalisten …" and the runs exceed the budget.
+  - The job select in the tab is the first `.opt-toolbar .mud-input-control`; open it like the exchange select (see
+    below) and pick `.mud-popover-open .mud-list-item` starting with "#6 ". After a backtest the list switches to
+    "Ergebnis", so click `.botlist-tab` "Optimierung" first.
+  - Scatter points are `.opt-scatter circle` with a `<title>` ("… Rang 1 …"). A Blazor `@onclick` on SVG needs
+    `circle.dispatchEvent(new MouseEvent('click', {bubbles: true}))`. The pick shows in `.opt-focused`, its ranking
+    row gets `.opt-row-focused`.
+  - The export menu is the toolbar's second button (`.opt-toolbar button`[1]). Its entries are `<p>` elements in
+    `.mud-popover-open`.
+  - Dragging the list handle far up lets the DCA panel's header show over the list (existing layout, not a bug of
+    the tab).
 - **Entry conditions (I2)**:
   - Open the section with
     `eval "[...document.querySelectorAll('.dca-panel button')].find(b => b.innerText.includes('Manuelle Anpassung')).click()"`,
@@ -247,6 +260,16 @@ order calculator).
   - Price lines are canvas-only, but LWC 5 lists them: per series `s.priceLines().map(l => l.options())` (series via
     the live panes, as in the driver's `LIVE_CHART`). `lineStyle` 0 = solid, 1 = dotted, 2 = dashed. Conditional MOs
     are 1 with the title suffix "· bedingt".
+- **Documentation screenshots (`ss-at`)** - used for the help page (`Pages/Help.razor`, images in `wwwroot/help/`,
+  footer link "Help"):
+  - The emulated size lives only in the CDP session of that one command; the page snaps back afterwards.
+  - Panel cut: `ss-at 1600 1500 file.png .dca-panel`. List: `.botlist`. Dialogs: `.mud-dialog`. Price pane:
+    `"[id^=tcp-chart-] table tr:first-child"`.
+  - A resize resets the chart's zoom (more width = more bars). For a zoomed chart use `ss-at 0 0 …`.
+  - The panel sections are an accordion: click only the wanted `.dca-section`, or the formerly open one opens again.
+  - With the assumptions card open, its buttons come first in `.dca-footer button`. Use `.dca-footer-card button`
+    for [calendar, assumptions, Backtest].
+  - A literal `@` in Razor text (e.g. `rsi(14)@1h`) must be written `@@`.
 - **Hidden/locked window**: timers throttle to 1/s and then 1/min, and `ss` hangs (CDP waits for a frame). Seen when
   the screen locked during a long job. Measure responsiveness only while `document.visibilityState` is "visible".
 - **Excel and CSV**: Excel splits a double-clicked CSV by the system list separator (en-US here: ","). Close a test

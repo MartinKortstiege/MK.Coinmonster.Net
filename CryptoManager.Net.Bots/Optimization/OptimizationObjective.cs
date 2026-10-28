@@ -116,21 +116,82 @@ public sealed class OptimizationObjective
     }
 }
 
-/// <summary>The first <see cref="Numerator"/>/<see cref="Denominator"/> of the optimization period - the shortened
-/// stages of successive halving (PLAN §5). Integer arithmetic, so a third of 43 200 candles is exactly 14 400.</summary>
-public readonly record struct PeriodPart(int Numerator, int Denominator)
+/// <summary>
+/// [<see cref="Start"/>/<see cref="Denominator"/>, <see cref="End"/>/<see cref="Denominator"/>) of the optimization
+/// period: the shortened stages of successive halving (prefixes, PLAN §5) and, since O4, the walk-forward sections,
+/// the test section and the staggered starts (<see cref="WalkForwardPlan"/>). Integer arithmetic, so a third of 43 200
+/// candles is exactly 14 400, and two neighbouring parts share their boundary candle index - never a gap or an overlap.
+/// Kept reduced (3/12 = 1/4), so equal parts are equal values.
+/// </summary>
+public readonly record struct PeriodPart
 {
+    /// <summary>The first <paramref name="numerator"/>/<paramref name="denominator"/> of the period.</summary>
+    public PeriodPart(int numerator, int denominator) : this(0, numerator, denominator)
+    {
+    }
+
+    private PeriodPart(int start, int end, int denominator)
+    {
+        if (denominator <= 0 || start < 0 || end <= start || end > denominator)
+        {
+            throw new ArgumentOutOfRangeException(nameof(denominator), $"[{start}, {end}) of {denominator} is not a part of a period.");
+        }
+
+        var divisor = Gcd(Gcd(start, end), denominator);
+        Start = start / divisor;
+        End = end / divisor;
+        Denominator = denominator / divisor;
+    }
+
     public static PeriodPart Whole { get; } = new(1, 1);
 
-    public bool IsWhole => Numerator == Denominator;
+    /// <summary>[start/denominator, end/denominator) of the period.</summary>
+    public static PeriodPart Range(int start, int end, int denominator) => new(start, end, denominator);
 
-    public decimal Fraction => (decimal)Numerator / Denominator;
+    public int Start { get; }
 
-    /// <summary>The part of <paramref name="total"/>, rounded up (at least 1 of a positive total).</summary>
-    public int Scale(int total) => (total * Numerator + Denominator - 1) / Denominator;
+    public int End { get; }
 
-    /// <summary>This part of a period's candles - the first <see cref="Scale"/> of them, no copy.</summary>
-    public CandleSeries Of(CandleSeries candles) => IsWhole ? candles : candles.Slice(0, Scale(candles.Count));
+    public int Denominator { get; }
+
+    public bool IsWhole => Start == 0 && End == Denominator;
+
+    /// <summary>Starts with the period (successive halving's parts, the walk-forward training).</summary>
+    public bool IsPrefix => Start == 0;
+
+    /// <summary>Its length as a share of the period.</summary>
+    public decimal Fraction => (decimal)(End - Start) / Denominator;
+
+    /// <summary>Its length's share of <paramref name="total"/>, rounded up (at least 1 of a positive total) - e.g. the
+    /// minimum cycles on a third of the period.</summary>
+    public int Scale(int total) => (int)(((long)total * (End - Start) + Denominator - 1) / Denominator);
+
+    /// <summary>The first <paramref name="numerator"/>/<paramref name="denominator"/> of this part (a prefix of a
+    /// prefix: successive halving on the walk-forward training).</summary>
+    public PeriodPart PrefixOf(int numerator, int denominator)
+    {
+        if (!IsPrefix)
+        {
+            throw new InvalidOperationException($"{this} doesn't start with the period.");
+        }
+
+        return new PeriodPart(0, End * numerator, Denominator * denominator);
+    }
+
+    /// <summary>This part of a period's candles - no copy. The boundary index of a fraction is rounded up.</summary>
+    public CandleSeries Of(CandleSeries candles)
+    {
+        if (IsWhole)
+        {
+            return candles;
+        }
+
+        var (from, to) = Indices(candles.Count);
+        return candles.Slice(from, to - from);
+    }
+
+    /// <summary>[from, to) candle indices of this part in a series of <paramref name="count"/> candles.</summary>
+    public (int From, int To) Indices(int count) => (Boundary(count, Start), Boundary(count, End));
 
     /// <summary>[From, To) of this part of the candles; null without candles.</summary>
     public (DateTime From, DateTime To)? RangeOf(CandleSeries candles)
@@ -139,14 +200,50 @@ public readonly record struct PeriodPart(int Numerator, int Denominator)
         return part.Count == 0 ? null : (part.FirstOpenTime!.Value, part.LastOpenTime!.Value + part.Interval);
     }
 
-    /// <summary>The candles opening before <paramref name="end"/> - mark prices cut at a part's end.</summary>
-    public static CandleSeries Until(CandleSeries candles, DateTime end)
+    /// <summary>The candles opening in [<paramref name="from"/>, <paramref name="to"/>) - mark prices cut to a part.</summary>
+    public static CandleSeries Between(CandleSeries candles, DateTime from, DateTime to)
     {
-        var index = candles.IndexOf(end);
-        return candles.Slice(0, index >= 0 ? index : ~index);
+        var start = candles.IndexOf(from);
+        var end = candles.IndexOf(to);
+        start = start >= 0 ? start : ~start;
+        end = end >= 0 ? end : ~end;
+        return candles.Slice(start, Math.Max(0, end - start));
     }
 
-    public static IReadOnlyList<FundingPoint>? FundingUntil(IReadOnlyList<FundingPoint>? funding, DateTime end) => funding?.Where(f => f.Time < end).ToList();
+    /// <summary>The funding settled in [<paramref name="from"/>, <paramref name="to"/>).</summary>
+    public static IReadOnlyList<FundingPoint>? FundingBetween(IReadOnlyList<FundingPoint>? funding, DateTime from, DateTime to)
+        => funding?.Where(f => f.Time >= from && f.Time < to).ToList();
 
-    public override string ToString() => IsWhole ? "1" : $"{Numerator}/{Denominator}";
+    /// <summary>"1" (whole), "1/3" (a prefix - the form stored before O4) or "3-4/4" (the last quarter).</summary>
+    public override string ToString() => IsWhole ? "1" : IsPrefix ? $"{End}/{Denominator}" : $"{Start}-{End}/{Denominator}";
+
+    /// <summary>Reads <see cref="ToString"/>'s forms.</summary>
+    public static PeriodPart Parse(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (text == "1")
+        {
+            return Whole;
+        }
+
+        var slash = text.IndexOf('/');
+        var dash = text.IndexOf('-');
+        var denominator = int.Parse(text[(slash + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+        return dash < 0
+            ? new PeriodPart(0, int.Parse(text[..slash], System.Globalization.CultureInfo.InvariantCulture), denominator)
+            : new PeriodPart(int.Parse(text[..dash], System.Globalization.CultureInfo.InvariantCulture),
+                int.Parse(text[(dash + 1)..slash], System.Globalization.CultureInfo.InvariantCulture), denominator);
+    }
+
+    private int Boundary(int count, int numerator) => (int)(((long)count * numerator + Denominator - 1) / Denominator);
+
+    private static int Gcd(int a, int b)
+    {
+        while (b != 0)
+        {
+            (a, b) = (b, a % b);
+        }
+
+        return a;
+    }
 }
