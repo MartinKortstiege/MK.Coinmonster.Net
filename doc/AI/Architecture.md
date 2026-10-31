@@ -1,9 +1,13 @@
 # CryptoManager.Net — Technical Architecture
 
-> **Doc version: 2026.8.10.1559** (matches the app's own `<Version>`/`<AssemblyVersion>` at the time this was
+> **Doc version: 2026.10.28.1146** (matches the app's own `<Version>`/`<AssemblyVersion>` at the time this was
 > written — see `ReleaseBuild.Runtime.ps1`). Update this line whenever this document is revised for a new
-> release, so it stays traceable to the code state it describes. This file exists so the app's architecture
+> release, so it stays traceable to the code state it describes. The server/UI sections were last revised in
+> detail at 2026.8.10.1559; later releases mainly added the Charts, Order-Panel and DCA-bot sections. This file exists so the app's architecture
 > can be handed to an AI assistant (e.g. for planning a new feature) without uploading the whole solution.
+>
+> **Operating status:** beta live since 2026-09-01 on the user's laptop **LaptopMK** (mainly Copytrading),
+> not on Azure - see `doc/Production-Readiness.md`.
 >
 > **Branding note**: the solution/namespace/repo are still `CryptoManager.Net` everywhere in code, but
 > user-facing UI text was renamed to **"CoinMonster.Net"** (page titles, app-bar label, footer, email
@@ -709,7 +713,11 @@ ARCHITEKTUR §9.5) - follow them for a new one:
 ## Deployment / versioning
 
 - Version scheme: `Year.Month.Day.HourMinute` (e.g. `2026.8.10.1559`), stamped into the `Server`, `UI`, and
-  `Database` `.csproj` files together by `ReleaseBuild.Runtime.ps1`.
+  `Database` `.csproj` files together by `ReleaseBuild.Runtime.ps1`. A release covers three apps - web server,
+  web UI and the standalone `CoinMonsterMaui.Net` app. The MAUI app gets the same number as
+  `<ApplicationDisplayVersion>` (and `<ApplicationVersion>` + 1) via the `release-commit` skill
+  (`.claude/skills/release-commit/SKILL.md`); `ReleaseBuild.Runtime.ps1` only builds/deploys Server and UI and
+  does not touch the MAUI project.
 - `ReleaseBuild.Runtime.ps1`: bumps version (unless `-NoNewVersion`, which reuses whatever's already in the
   Server `.csproj`) → Release-builds Server+UI as a fail-fast sanity gate → runs
   `UpdateDatabase.Runtime.ps1` (unless `-SkipDatabase`) → `DeployServer.Runtime.ps1` →
@@ -718,5 +726,5 @@ ARCHITEKTUR §9.5) - follow them for a new one:
 - Migrations also auto-apply on server startup via `MigrationManager` (a hosted service), independent of the
   release script.
 - Two known deployment targets: this machine's own local **Runtime** instance (safe to redeploy/inspect
-  freely) and a separate real-money **LaptopMK** Runtime instance (never touched directly — the user always
-  performs those deploys themselves).
+  freely) and a separate real-money **LaptopMK** Runtime instance - the beta live system since 2026-09-01
+  (never touched directly — the user always performs those deploys themselves).

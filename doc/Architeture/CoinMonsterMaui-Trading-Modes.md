@@ -1,7 +1,18 @@
 # CoinMonsterMaui.Net: Standalone- vs. Server-Trading-Modus
 
-> Analyse-Stand: 2026-09-12. Noch nicht umgesetzt - dieses Dokument hält die Architektur-Entscheidung und den
-> nötigen Umbau fest, bevor implementiert wird.
+> Analyse-Stand: 2026-09-12. **Umsetzungsstand 2026-10-31: teilweise umgesetzt, nicht getestet.**
+>
+> | Punkt | Stand im Code |
+> |---|---|
+> | 1. `ITradingClient` | Umgesetzt: `CryptoManager.Net.Trading.Abstractions/ITradingClient.cs`, `DirectExchangeTradingClient`, `ServerTradingClient` |
+> | 2. Auth & sichere Speicherung | Umgesetzt: `Auth/SecureStorageAuthStore.cs`, `Auth/StandaloneApiKeyStore.cs` |
+> | 3. `ConnectionMode` in `AppConfiguration` | Umgesetzt, Auswahl auf der Seite `Account`; `MauiProgram` wählt den Client bei jedem Resolve neu |
+> | 4. Marktdaten-Abstraktion (Standalone) | Offen: Bid/Ask im Order-Panel sind nur aus dem letzten Preis geschätzt, keine Tick-/Lot-Regeln je Symbol |
+> | 5. Copytrading-/Signal-Dialoge auslagern | Offen |
+> | 6. Trading-UI | Teilweise: Order-Panel mit Risikoregeln vorhanden. Im Standalone-Modus ruft „Senden“ `PlaceFuturesOrderAsync` auf (echte Order). Im Server-Modus sind Futures-Orders gesperrt (`SupportsFuturesOrders = false`), weil der Server nur Spot-Orders eröffnen kann. Anzeige von offenen Orders/Positionen fehlt. |
+>
+> **Bisher wurde aus dem Order-Panel keine echte Order getestet.** Vor dem ersten Einsatz im Standalone-Modus
+> mit einem Testnet-Key oder einem minimalen Betrag prüfen.
 
 ## Anforderung
 

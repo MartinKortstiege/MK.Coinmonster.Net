@@ -94,7 +94,7 @@ Warte danach auf mein OK.
 
 ## Prompt D1 — Binance-Zip-Dateien als einzige Kerzenquelle, Zeitraum bis 5 Jahre
 
-Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.1 „Nachtrag D1“ und SMOKETEST_Backtestdaten.md.
+Umgesetzt 26.10.2026 (committet); Ergebnis in ARCHITEKTUR §7.1 „Nachtrag D1“ und SMOKETEST_Backtestdaten.md.
 
 ```
 Kontext: Repository CryptoManager.Net, D0 ist besprochen. Lies die Tabelle „Entscheidungen
@@ -170,7 +170,7 @@ alle Tests grün.
 
 ## Prompt D2 — Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse
 
-Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag D2“ und SMOKETEST_Backtestdaten.md.
+Umgesetzt 26.10.2026 (committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag D2“ und SMOKETEST_Backtestdaten.md.
 
 ```
 Kontext: Repository CryptoManager.Net, D1 ist umgesetzt. Lies die Tabelle
@@ -226,7 +226,7 @@ Lauf von vor D2 öffnet sich wie bisher.
 
 ## Prompt D3 — Liquidation auf dem Mark-Preis
 
-Umgesetzt 26.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.2 und §7.4 „Nachtrag D3“ und SMOKETEST_Backtestdaten.md.
+Umgesetzt 26.10.2026 (committet); Ergebnis in ARCHITEKTUR §7.2 und §7.4 „Nachtrag D3“ und SMOKETEST_Backtestdaten.md.
 
 ```
 Kontext: Repository CryptoManager.Net, D1 und D2 sind umgesetzt. Entschieden am
@@ -265,7 +265,7 @@ notiert; alle Tests grün.
 
 ## Prompt O1 — Schnellerer Runner und Suchbereiche
 
-Umgesetzt 26.10.2026 (nicht committet); Messwerte in PLAN_Bot-Optimierer.md §7, Suchbereiche in §3.
+Umgesetzt 26.10.2026 (committet); Messwerte in PLAN_Bot-Optimierer.md §7, Suchbereiche in §3.
 
 ```
 Kontext: Repository CryptoManager.Net, D1–D3 sind umgesetzt. Lies PLAN_Bot-
@@ -297,7 +297,7 @@ Lauf-Schlüssel, gleiche Ergebnisse).
 
 ## Prompt O2 — Optimierer-Kern
 
-Umgesetzt 26.10.2026 (nicht committet); Ergebnis in PLAN_Bot-Optimierer.md §3–§5, §7 (Laufzeit) und §8.
+Umgesetzt 26.10.2026 (committet); Ergebnis in PLAN_Bot-Optimierer.md §3–§5, §7 (Laufzeit) und §8.
 
 ```
 Kontext: Repository CryptoManager.Net, O1 ist umgesetzt. Lies PLAN_Bot-Optimierer.md §3–§6
@@ -341,7 +341,7 @@ Test-Output.
 
 ## Prompt O3 — App: Optimieren-Dialog, Fortschritt, Rangliste
 
-Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag O3“, PLAN_Bot-Optimierer.md §5, §7 und §8.
+Umgesetzt 27.10.2026 (committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag O3“, PLAN_Bot-Optimierer.md §5, §7 und §8.
 
 ```
 Kontext: Repository CryptoManager.Net, O2 ist umgesetzt. Lies PLAN_Bot-Optimierer.md §2 und
@@ -388,7 +388,7 @@ Läufe; der Export öffnet sich in einem Tabellenprogramm.
 
 ## Prompt O4 — Robustheit gegen Überanpassung
 
-Umgesetzt 27.10.2026 (nicht committet); Walk-Forward verankert mit Prüfabschnitt (entschieden 27.10.); Ergebnis in
+Umgesetzt 27.10.2026 (committet); Walk-Forward verankert mit Prüfabschnitt (entschieden 27.10.); Ergebnis in
 PLAN_Bot-Optimierer.md §6 „Umgesetzt (O4)“, §7 (Abnahme) und §8.
 
 ```
@@ -421,7 +421,7 @@ Top-Kandidaten und ihrer Prüfwerte in PLAN_Bot-Optimierer.md notiert.
 
 ## Prompt I1 — Indikatoren von der Chart-Bibliothek trennen und dem Bot bereitstellen
 
-Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §2.1, §9.3 Punkt 4 und §9.4.
+Umgesetzt 27.10.2026 (committet); Ergebnis in ARCHITEKTUR §2.1, §9.3 Punkt 4 und §9.4.
 
 ```
 Kontext: Repository CryptoManager.Net, D1 ist umgesetzt. Entschieden am 26.10.2026: Die
@@ -480,7 +480,7 @@ vorher. Noch keine Bot-UI – die kommt mit I2.
 
 ## Prompt I2 — Einstiegsbedingungen mit Indikatoren
 
-Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag I2“, §8.5 und §9.5.
+Umgesetzt 27.10.2026 (committet); Ergebnis in ARCHITEKTUR §7.4 „Nachtrag I2“, §8.5 und §9.5.
 
 ```
 Kontext: Repository CryptoManager.Net, I1 ist umgesetzt. Lies ARCHITEKTUR §5.7 (E7) und §9,
@@ -524,7 +524,7 @@ Gewinn verglichen und in ARCHITEKTUR §7.4 notiert.
 
 ## Prompt I3 — Bedingte Nachkauf-Orders
 
-Umgesetzt 27.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §6.3 Regel 12, §6.4 S18–S21, §7.4 „Nachtrag I3“, §8.5 und §9.6.
+Umgesetzt 27.10.2026 (committet); Ergebnis in ARCHITEKTUR §6.3 Regel 12, §6.4 S18–S21, §7.4 „Nachtrag I3“, §8.5 und §9.6.
 
 ```
 Kontext: Repository CryptoManager.Net, I2 ist umgesetzt. Lies ARCHITEKTUR §5 und §6 sowie
@@ -559,7 +559,7 @@ Unterschiede in ARCHITEKTUR §7.4 notiert.
 
 ## Prompt I4 — Indikator-Bedingungen im Optimierer
 
-Umgesetzt 27.10.2026 (nicht committet); Ergebnis in PLAN_Bot-Optimierer.md §3 „Umgesetzt (I4 = O5)“ und §7 (Abnahme).
+Umgesetzt 27.10.2026 (committet); Ergebnis in PLAN_Bot-Optimierer.md §3 „Umgesetzt (I4 = O5)“ und §7 (Abnahme).
 
 ```
 Kontext: Repository CryptoManager.Net, O2–O4 und I2 (bei Bedarf I3) sind umgesetzt. Lies

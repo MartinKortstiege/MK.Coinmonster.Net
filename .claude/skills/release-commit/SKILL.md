@@ -1,6 +1,6 @@
 ---
 name: release-commit
-description: Cuts a "Release:" commit for this repo (CryptoManager.Net) - unifies the Server/Database/UI project versions to one fresh timestamp, verifies user-facing docs are current and version-stamped, writes a commit message listing every feature/bugfix since the last release, and pushes it. Use when the user asks for a "release commit" / "Release Version setzen" / to cut a release.
+description: Cuts a "Release:" commit for this repo (CryptoManager.Net) - unifies the Server/Database/Web-UI project versions and the CoinMonsterMaui.Net app version to one fresh timestamp, verifies user-facing docs are current and version-stamped, writes a commit message listing every feature/bugfix since the last release, and pushes it. Use when the user asks for a "release commit" / "Release Version setzen" / to cut a release.
 ---
 
 # Release-Commit erstellen
@@ -29,23 +29,31 @@ bumpen, siehe [[version-bump-before-commit]]).
    die laufende Konversation. Jeden Commit kurz auf seinen eigentlichen Nutzen für den Endnutzer verdichten
    (ein bis zwei Zeilen, nicht die komplette Commit-Message kopieren).
 3. **Betroffene Nutzer-Dokumentation prüfen/aktualisieren**: siehe [[trading-docs]] (prüft alle gepflegten
-   Benutzerhandbücher, aktuell `doc/Copytrading-Benutzerhandbuch.md` und `doc/Signal-Trading-Benutzerhandbuch.md`,
-   gegen den aktuellen Code und aktualisiert bei Bedarf inkl. Versionsstempel). Ein Release darf nicht raus,
-   während eine zugehörige Doku veraltet ist.
+   Benutzerhandbücher, aktuell `doc/Copytrading-Benutzerhandbuch.md`, `doc/Signal-Trading-Benutzerhandbuch.md`
+   und `doc/Futures-Benutzerhandbuch.md`, gegen den aktuellen Code und aktualisiert bei Bedarf inkl.
+   Versionsstempel). Ein Release darf nicht raus, während eine zugehörige Doku veraltet ist.
 4. **Eine gemeinsame Versionsnummer wählen**: `date +"%Y.%-m.%-d.%H%M"` (Format `Year.Month.Day.HourMinute`,
-   Repo-Konvention). Muss neuer sein als jede der drei aktuell eingetragenen Versionen.
-5. **Alle drei Projekt-Versionen auf diese eine Nummer vereinheitlichen** (unabhängig davon, welches Projekt
+   Repo-Konvention). Muss neuer sein als jede der aktuell eingetragenen Versionen.
+5. **Alle Projekt-Versionen auf diese eine Nummer vereinheitlichen** (unabhängig davon, welches Projekt
    seit dem letzten Release tatsächlich Änderungen hatte - das ist der Unterschied zum normalen
-   Einzel-Commit-Bump):
+   Einzel-Commit-Bump). Ein Release umfasst drei Anwendungen: Webserver, Web-UI und die Standalone-App
+   CoinMonsterMaui.Net.
    - `CryptoManager.Net.Server/CryptoManager.Net/CryptoManager.Net.csproj` (`<Version>`/`<AssemblyVersion>`)
    - `CryptoManager.Net.Server/CryptoManager.Net.Database/CryptoManager.Net.Database.csproj`
    - `CryptoManager.Net.UI/CryptoManager.Net.UI.csproj`
+   - `CoinMonsterMaui.Net/CoinMonsterMaui.Net.csproj`: `<ApplicationDisplayVersion>` auf dieselbe Nummer setzen
+     und `<ApplicationVersion>` um 1 erhöhen. `ApplicationVersion` muss eine ganze Zahl bleiben (Android
+     `versionCode`, Maximum 2 100 000 000) - die Zeitstempel-Nummer passt dort nicht. Hinweis: iOS/macOS
+     akzeptieren als `ApplicationDisplayVersion` höchstens drei Zahlen; solange die App nur für Windows und
+     Android gebaut wird, ist das ohne Belang.
+   Die Bibliotheken der App (`CryptoManager.Net.Bots`, `.Bots.Indicators`, `.Indicators`, `.Trading`,
+   `.Charts`) haben kein eigenes Versionsschema und werden nicht versioniert.
 6. **Versionsstempel in allen gepflegten Benutzerhandbüchern auf dieselbe neue Nummer setzen** (der
    `> **Stand:** Server-Version X, UI-Version Y`-Kopf jeder Datei aus der [[trading-docs]]-Tabelle - beide
    Felder auf die neue, jetzt vereinheitlichte Versionsnummer, unabhängig davon, ob der jeweilige Themenbereich
    seit dem letzten Release inhaltlich geändert wurde).
-7. **Bauen** (`dotnet build` für Server- und UI-Projekt) - reine Versionsnummern-Änderungen sollten nie
-   fehlschlagen, aber vor einem Release-Commit trotzdem verifizieren.
+7. **Bauen** (`dotnet build` für Server-, Web-UI- und das Windows-Ziel des MAUI-Projekts) - reine
+   Versionsnummern-Änderungen sollten nie fehlschlagen, aber vor einem Release-Commit trotzdem verifizieren.
 8. **Committen** mit einer Message dieser Form:
    ```
    Release: <Version>

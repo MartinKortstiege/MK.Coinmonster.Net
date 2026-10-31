@@ -42,8 +42,9 @@ Y0 ─► Y1 ─► Y2 ─► Y3 ─► Y4 ─► Y5 ─► Y6 ─► Y7 ─► 
   der Live-Adapter zusätzlich braucht (nachgeführte Stops, Drosselung), wird in ARCHITEKTUR §8 notiert.
 
 **Regeln für jede Session** – wie in den bisherigen Prompt-Dateien, zusätzlich:
-- **Nicht committen**, der User committet selbst (Release-Commits über den Skill `release-commit`). Die betroffenen
-  Projekte (Bots, Bots.Indicators, Indicators, Trading, CoinMonsterMaui) haben kein Versionsschema.
+- **Nicht committen**, der User committet selbst (Release-Commits über den Skill `release-commit`). Die Bibliotheken
+  (Bots, Bots.Indicators, Indicators, Trading) haben kein Versionsschema. CoinMonsterMaui.Net bekommt seine
+  Versionsnummer beim Release-Commit (gleiche Nummer wie Server und Web-UI, siehe Skill `release-commit`).
 - Jede Änderung **live in der App prüfen** (Skill `run-coinmonstermaui`). `AppSettings.json` vorher sichern und danach
   zurückspielen. Nie eine Order im TRADE-Panel absenden, nie einen Server starten. Testläufe bleiben in `bots.db`,
   dem User melden, nicht löschen.
@@ -130,7 +131,7 @@ Warte danach auf mein OK.
 
 ## Prompt Y1 — Grundlage: Dynamik-Bausteine schaltbar, Modus „Statisch“/„Dynamisch“
 
-Umgesetzt 28.10.2026 (nicht committet); Ergebnis in ARCHITEKTUR §4.2 und doc/AI/Architecture.md („How to add a
+Umgesetzt 28.10.2026 (committet); Ergebnis in ARCHITEKTUR §4.2 und doc/AI/Architecture.md („How to add a
 dynamics block“).
 - `DynamicsSettings` und `DcaDynamics` (Effective, ToStatic, IsDynamic, ActiveBlocks, RunHash) sind gebaut, die Liste
   `Blocks` ist noch leer.
@@ -196,7 +197,7 @@ Lauf kommt „aus Speicher“, ebenso ein Lauf mit ausgeschaltetem Hauptschalter
 
 ## Prompt Y2 — Impuls-Trailing am Take Profit
 
-Umgesetzt 28.10.2026 (nicht committet). Ergebnis in ARCHITEKTUR §9.7 G (Felder, Engine, Abweichungen), §8.5
+Umgesetzt 28.10.2026 (committet). Ergebnis in ARCHITEKTUR §9.7 G (Felder, Engine, Abweichungen), §8.5
 (Live-Adapter) und §7.4 „Nachtrag Y2“ (Panel, Messungen).
 - Baustein `dynamics.impulseTrailing`, Engine 1.3.0. Alle Lauf-Schlüssel ändern sich damit, alte Läufe gelten als
   „ältere Version“.
