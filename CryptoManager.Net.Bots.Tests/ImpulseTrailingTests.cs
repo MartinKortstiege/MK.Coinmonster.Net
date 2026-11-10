@@ -263,7 +263,11 @@ public class ImpulseTrailingTests
     {
         var leaves = DcaConfigSchema.FlattenToLeaves(TestData.Tv1() with
         {
-            Dynamics = new DynamicsSettings { ImpulseTrailing = new ImpulseTrailingSettings(), Reentry = new ReentrySettings() }
+            Dynamics = new DynamicsSettings
+            {
+                ImpulseTrailing = new ImpulseTrailingSettings(), Reentry = new ReentrySettings(), LevelTakeProfit = new LevelTakeProfitSettings(),
+                LevelStopLoss = new LevelStopLossSettings()
+            }
         });
         foreach (var descriptor in DcaParameterCatalog.Dynamics)
         {
@@ -280,7 +284,9 @@ public class ImpulseTrailingTests
         }
 
         var conditions = new[] { "dynamics.impulseTrailing.condition", "dynamics.reentry.reversalCondition" };
-        var fields = leaves.Keys.Where(k => k.StartsWith("dynamics.", StringComparison.Ordinal) && !conditions.Contains(k));
+        var fields = leaves.Keys.Where(k => k.StartsWith("dynamics.", StringComparison.Ordinal) && !conditions.Contains(k)
+                                            && !k.StartsWith("dynamics.levelTakeProfit.families", StringComparison.Ordinal)
+                                            && !k.StartsWith("dynamics.levelStopLoss.families", StringComparison.Ordinal));
         Assert.That(fields, Is.EquivalentTo(DcaParameterCatalog.Dynamics.Select(d => d.Path)), "every field of the blocks has a descriptor");
     }
 

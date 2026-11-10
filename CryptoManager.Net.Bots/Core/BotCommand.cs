@@ -103,7 +103,10 @@ public enum BotJournalEventType
     ReentryArmed,
 
     /// <summary>DCA-18: reversal (or time limit with a normal start, or block switched off) - the next cycle may start.</summary>
-    ReentryReleased
+    ReentryReleased,
+
+    /// <summary>DCA-22: the break-even was reached - the stop moved to break-even or behind a level, the MOs are cancelled.</summary>
+    BreakEvenSet
 }
 
 /// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data
@@ -174,4 +177,20 @@ public sealed record CycleSummary(
     /// with its fee) - the "Mehrgewinn", negative when the ride gave back more than it won; null without a ride.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? ImpulseExtraPnl { get; init; }
+
+    /// <summary>DCA-21: the level family of the take profit at the close; null with the percentage TP.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Features.LevelFamily? TakeProfitLevel { get; init; }
+
+    /// <summary>DCA-21: reward/risk of the level TP when the position opened; null with the percentage TP.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? StartRr { get; init; }
+
+    /// <summary>DCA-22: the level family of the stop loss before the break-even; null with the percentage stop.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Features.LevelFamily? StopLossLevel { get; init; }
+
+    /// <summary>DCA-22: the break-even was reached in this cycle.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BreakEven { get; init; }
 }

@@ -30,6 +30,8 @@ public static class BacktestRunner
         var result = simulation.Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
         var metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation);
         metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation);
+        metrics = DcaDynamics.LevelTakeProfit(config) == null ? metrics : WithLevelTakeProfit(metrics, simulation.Cycles);
+        metrics = DcaDynamics.LevelStopLoss(config) == null ? metrics : WithLevelStopLoss(metrics, simulation.Cycles);
         return result with
         {
             Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
@@ -51,6 +53,23 @@ public static class BacktestRunner
             ReentryWaitingSince = final.Reentry?.Since
         };
     }
+
+    /// <summary>DCA-21: hit rate per level family, cycles with the percentage TP, average RR at the start.</summary>
+    private static BacktestMetrics WithLevelTakeProfit(BacktestMetrics metrics, CycleStatistics cycles) => metrics with
+    {
+        LevelTakeProfits = cycles.LevelHits(),
+        PercentTakeProfitCycles = cycles.PercentTakeProfitCycles,
+        AverageStartRr = cycles.StartRrCount > 0 ? Math.Round(cycles.StartRrSum / cycles.StartRrCount, 2, MidpointRounding.AwayFromZero) : null
+    };
+
+    /// <summary>DCA-22: stops per level family, break-evens and the exits on the raised stop.</summary>
+    private static BacktestMetrics WithLevelStopLoss(BacktestMetrics metrics, CycleStatistics cycles) => metrics with
+    {
+        StopLossLevels = cycles.StopLevelHits(),
+        BreakEvens = cycles.BreakEvens,
+        BreakEvenExits = cycles.BreakEvenExits,
+        BreakEvenExitPnl = cycles.BreakEvenExitPnl
+    };
 
     /// <summary>DCA-17: rides (one still open at the end included), their extra profit and exits.</summary>
     private static BacktestMetrics WithImpulseTrailing(BacktestMetrics metrics, BacktestSimulation<DcaBotState> simulation)
@@ -138,6 +157,28 @@ internal sealed class CycleStatistics
 
     public int ImpulseExitsOf(ImpulseExit exit) => _impulseExits.GetValueOrDefault(exit);
 
+    private readonly SortedDictionary<Features.LevelFamily, (int Cycles, int Hits)> _levelHits = [];
+
+    public int PercentTakeProfitCycles { get; private set; }
+
+    public decimal StartRrSum { get; private set; }
+
+    public int StartRrCount { get; private set; }
+
+    /// <summary>Per level family in enum order; empty when no cycle closed with a level TP.</summary>
+    public IReadOnlyList<LevelHitStatistic> LevelHits() => _levelHits.Select(p => new LevelHitStatistic(p.Key, p.Value.Cycles, p.Value.Hits)).ToList();
+
+    private readonly SortedDictionary<Features.LevelFamily, (int Cycles, int Hits)> _stopLevelHits = [];
+
+    public int BreakEvens { get; private set; }
+
+    public int BreakEvenExits { get; private set; }
+
+    public decimal BreakEvenExitPnl { get; private set; }
+
+    /// <summary>Per level family of the stop in enum order: cycles and stop-outs.</summary>
+    public IReadOnlyList<LevelHitStatistic> StopLevelHits() => _stopLevelHits.Select(p => new LevelHitStatistic(p.Key, p.Value.Cycles, p.Value.Hits)).ToList();
+
     public void Add(CycleSummary cycle)
     {
         Count++;
@@ -148,6 +189,39 @@ internal sealed class CycleStatistics
             ImpulseRides++;
             ImpulseExtraPnl += cycle.ImpulseExtraPnl ?? 0;
             _impulseExits[exit] = _impulseExits.GetValueOrDefault(exit) + 1;
+        }
+
+        if (cycle.TakeProfitLevel is { } family)
+        {
+            var (cycles, hits) = _levelHits.GetValueOrDefault(family);
+            _levelHits[family] = (cycles + 1, hits + (cycle.Reason is CloseReason.TakeProfit or CloseReason.ImpulseTrailing ? 1 : 0));
+        }
+        else
+        {
+            PercentTakeProfitCycles++;
+        }
+
+        if (cycle.StartRr is { } rr)
+        {
+            StartRrSum += rr;
+            StartRrCount++;
+        }
+
+        var stopped = cycle.Reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss;
+        if (cycle.StopLossLevel is { } stopFamily)
+        {
+            var (stopCycles, stops) = _stopLevelHits.GetValueOrDefault(stopFamily);
+            _stopLevelHits[stopFamily] = (stopCycles + 1, stops + (stopped && !cycle.BreakEven ? 1 : 0));
+        }
+
+        if (cycle.BreakEven)
+        {
+            BreakEvens++;
+            if (stopped)
+            {
+                BreakEvenExits++;
+                BreakEvenExitPnl += cycle.NetPnl;
+            }
         }
         if (cycle.NetPnl > 0)
         {

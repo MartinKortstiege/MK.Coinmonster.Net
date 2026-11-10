@@ -198,6 +198,34 @@ namespace CoinMonsterMaui.Net.Services.Bots
         }
 
         /// <summary>
+        /// DCA-21: the levels of the configuration's level TP as the bot would see them at the close of the newest archived
+        /// candle (the archive ends a day or two back) - for the panel's preview. Null without the block.
+        /// </summary>
+        /// <exception cref="MarketDataException">The market data could not be loaded.</exception>
+        public async Task<(MarketContext Context, DateTime AsOf)?> GetLevelContextAsync(DcaBotConfig config, CancellationToken ct = default)
+        {
+            var features = LevelFeatures(config);
+            if (features.Count == 0)
+            {
+                return null;
+            }
+
+            var to = DateTime.UtcNow;
+            var data = await LoadRunDataAsync(config, new BacktestSettings { FundingMode = FundingMode.Off, LiquidationTrigger = LiquidationTrigger.LastPrice },
+                to.AddDays(-3), to, null, ct, features);
+            var asOf = data.Candles.LastOpenTime!.Value.AddMinutes(1);
+            return data.MarketContext?.GetContext(asOf) is { } context ? (context, asOf) : null;
+        }
+
+        /// <summary>The features of the level TP's and the level SL's families (DCA-21/22).</summary>
+        public static IReadOnlyList<FeatureDefinition> LevelFeatures(DcaBotConfig config)
+            => (DcaDynamics.LevelTakeProfit(config) is { } levelTp ? LevelModel.Features(levelTp.Families, levelTp.SwingPct) : [])
+                .Concat(DcaDynamics.LevelStopLoss(config) is { } levelSl ? LevelModel.Features(levelSl.Families, levelSl.SwingPct) : [])
+                .Distinct()
+                .OrderBy(f => f.Name, StringComparer.Ordinal)
+                .ToList();
+
+        /// <summary>
         /// Everything a backtest of the configuration runs on: rules and fees of its exchange, candles, funding and
         /// mark prices of the archive (D2/D3) for [from, to) - loaded the same way for a backtest and an optimization
         /// job (O3), so a candidate's whole-period evaluation and its backtest share the <see cref="BacktestRunKey"/>.

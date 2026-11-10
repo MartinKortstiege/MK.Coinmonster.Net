@@ -170,10 +170,66 @@ public static class DcaParameterCatalog
         Integer("dynamics.reentry.maxWaitMinutes", "Zeitlimit Wiedereinstieg", "min", 1, 43200, 1440, FieldClass.Ladder, optimizable: true,
             "Nach dieser Zeit ohne Rücksetzer und Drehung startet der Bot trotzdem normal. Aus = er wartet, so lange es dauert.", optional: true),
         Enum<ReentryTimeout>("dynamics.reentry.onTimeout", "Nach dem Zeitlimit", ReentryTimeout.Wait, FieldClass.Ladder, optimizable: false,
-            "Weiter warten (Vorgabe) oder nach dem Zeitlimit normal starten.")
+            "Weiter warten (Vorgabe) oder nach dem Zeitlimit normal starten."),
+        Bool("dynamics.levelTakeProfit.enabled", "TP am Level", true, FieldClass.Ladder, optimizable: true,
+            "Der Take Profit liegt knapp vor dem nächsten Level (VWAP, POC, Anchored VWAP) über dem Durchschnittspreis (Short: darunter), " +
+            "das ein Chance/Risiko von mindestens „Mindest-RR“ zum Stop Loss bietet. Er wird bei jedem Kerzenschluss und nach jeder MO neu bestimmt."),
+        Integer("dynamics.levelTakeProfit.swingPct", "Schwankung Swing-VWAP", "%", 1, 20, 2, FieldClass.Ladder, optimizable: false,
+            "Mindestbewegung, mit der ein Zickzack-Tief oder -Hoch als Anker der Swing-VWAPs bestätigt ist."),
+        Number("dynamics.levelTakeProfit.clusterPct", "Zone", "%", 0m, 5m, 0.05m, 0.2m, FieldClass.Ladder, optimizable: false,
+            "Levels, die näher als dieser Abstand beieinander liegen, zählen als eine Zone; maßgeblich ist ihr dem Kurs zugewandter Rand."),
+        Number("dynamics.levelTakeProfit.minPct", "Mindestabstand TP", "%", 0.01m, 50m, 0.01m, 0.5m, FieldClass.Ladder, optimizable: false,
+            "Der Take Profit liegt mindestens so weit vom Durchschnittspreis entfernt – deckt die Gebühren und einen Mindestgewinn."),
+        Number("dynamics.levelTakeProfit.maxPct", "Höchstabstand TP", "%", 0.1m, 100m, 0.1m, 10m, FieldClass.Ladder, optimizable: false,
+            "Levels weiter weg als dieser Abstand vom Durchschnittspreis zählen nicht."),
+        Number("dynamics.levelTakeProfit.bufferPct", "Puffer vor dem Level", "%", 0m, 5m, 0.01m, 0.1m, FieldClass.Ladder, optimizable: true,
+            "Der Limit-TP liegt so weit vor dem Level, damit er füllt, bevor der Kurs dort abprallt.") with { Search = new(0m, 0.5m, 0.05m) },
+        Number("dynamics.levelTakeProfit.rrMin", "Mindest-RR", null, 0.1m, 20m, 0.05m, 2m, FieldClass.Ladder, optimizable: true,
+            "Chance/Risiko mindestens: (TP − Durchschnitt) / (Durchschnitt − Stop Loss). Ohne solches Level startet kein Zyklus " +
+            "(oder der Prozent-TP gilt, je nach „Ohne Level“).") with { Search = new(1.5m, 3m, 0.25m) },
+        Enum<LevelFallback>("dynamics.levelTakeProfit.fallback", "Ohne Level", LevelFallback.NoStart, FieldClass.Ladder, optimizable: false,
+            "Kein Start (Vorgabe): ein Zyklus startet nur mit einem Level, das das Mindest-RR bietet. Prozent-TP: dann gilt der Take Profit in Prozent."),
+        Number("dynamics.levelTakeProfit.minMovePct", "Mindest-Versatz", "%", 0m, 5m, 0.01m, 0.05m, FieldClass.Ladder, optimizable: false,
+            "Der TP wird erst versetzt, wenn er sich um mindestens diesen Wert ändert (schont die API-Limits live)."),
+        Number("dynamics.levelTakeProfit.maxStepPct", "Max. Versatz je Kerze", "%", 0.01m, 20m, 0.01m, 0.5m, FieldClass.Ladder, optimizable: false,
+            "Vom Kurs weg folgt der TP seinem Level höchstens so weit je Kerze – z. B. beim Sprung des Tages-VWAP um 00:00 UTC."),
+        Number("dynamics.levelTakeProfit.freezePct", "Einfrieren ab", "%", 0m, 10m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: false,
+            "Ist der Kurs näher als dieser Abstand am TP, bleibt der TP stehen – kein Hinterherjagen."),
+        Bool("dynamics.levelStopLoss.enabled", "SL am Level und Einstand", true, FieldClass.Ladder, optimizable: true,
+            "Der Stop Loss liegt knapp hinter dem nächsten Level hinter der Leiter (Long: unter der letzten MO), höchstens „Höchstabstand“ " +
+            "vom max. gewichteten Durchschnitt und vor der Liquidation. Er rückt nur in Gewinnrichtung. Ab dem Einstands-Auslöser geht er " +
+            "auf Einstand oder unter das höchste Level zwischen Einstieg und Kurs."),
+        Integer("dynamics.levelStopLoss.swingPct", "Schwankung Swing-VWAP (SL)", "%", 1, 20, 2, FieldClass.Ladder, optimizable: false,
+            "Mindestbewegung, mit der ein Zickzack-Tief oder -Hoch als Anker der Swing-VWAPs bestätigt ist."),
+        Number("dynamics.levelStopLoss.clusterPct", "Zone (SL)", "%", 0m, 5m, 0.05m, 0.2m, FieldClass.Ladder, optimizable: false,
+            "Levels, die näher als dieser Abstand beieinander liegen, zählen als eine Zone; maßgeblich ist ihr dem Kurs zugewandter Rand."),
+        Number("dynamics.levelStopLoss.bufferPct", "Puffer hinter dem Level", "%", 0m, 5m, 0.01m, 0.2m, FieldClass.Ladder, optimizable: true,
+            "Der Stop liegt so weit hinter dem Level (Long: darunter), damit ein kurzes Antesten ihn nicht auslöst.") with { Search = new(0.1m, 1m, 0.1m) },
+        Number("dynamics.levelStopLoss.maxPct", "Höchstabstand SL", "%", 0.1m, 50m, 0.1m, 10m, FieldClass.Ladder, optimizable: true,
+            "Der Stop liegt höchstens so weit vom max. gewichteten Durchschnitt entfernt („nicht zu groß“).") with { Search = new(4m, 20m, 1m) },
+        Enum<LevelFallback>("dynamics.levelStopLoss.fallback", "Ohne SL-Level", LevelFallback.NoStart, FieldClass.Ladder, optimizable: false,
+            "Kein Start (Vorgabe): ohne Level hinter der Leiter startet kein Zyklus. Prozent-SL: dann gilt der Stop Loss in Prozent."),
+        Bool("dynamics.levelStopLoss.breakEven.enabled", "Einstand", true, FieldClass.Ladder, optimizable: false,
+            "Ab dem Auslöser kommt der Stop auf Einstand (plus Gebühren und Puffer) oder unter das höchste Level zwischen Einstieg und Kurs."),
+        Number("dynamics.levelStopLoss.breakEven.triggerRr", "Einstand ab RR", null, 0.1m, 10m, 0.05m, 1m, FieldClass.Ladder, optimizable: true,
+            "Der Einstand greift, sobald der Kurs Durchschnitt + RR × Risiko erreicht (1 = so weit im Gewinn, wie der Stop entfernt ist).")
+            with { Search = new(0.7m, 1.5m, 0.1m) },
+        Number("dynamics.levelStopLoss.breakEven.bufferPct", "Einstands-Puffer", "%", 0m, 5m, 0.01m, 0.1m, FieldClass.Ladder, optimizable: false,
+            "Der Einstand liegt so weit über dem Durchschnitt plus Gebühren – auch ein Stop-Ausstieg mit Slippage ist kein Verlust."),
+        Number("dynamics.levelStopLoss.breakEven.minGapPct", "Mindestabstand zum Kurs", "%", 0m, 10m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: true,
+            "Ein Level näher am Kurs als dieser Abstand nimmt den Stop nicht – er würde sofort auslösen.") with { Search = new(0.1m, 1m, 0.1m) }
     ];
 
-    private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.Concat(Dynamics).ToDictionary(d => d.Path, StringComparer.Ordinal);
+    /// <summary>Y6: one on/off dimension per level family of "TP am Level" (no config field of its own - the families are a
+    /// list); the optimizer switches the template's families on and off.</summary>
+    public static IReadOnlyList<ParameterDescriptor> LevelFamilies { get; } = Features.LevelModel.All
+        .Select(f => Bool(LevelFamilyPath(f), Features.LevelModel.DisplayName(f), false, FieldClass.Ladder, optimizable: true,
+            $"TP am Level: {Features.LevelModel.DisplayName(f)} zählt als Level."))
+        .ToList();
+
+    public static string LevelFamilyPath(Features.LevelFamily family) => $"dynamics.levelTakeProfit.family.{System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(family.ToString())}";
+
+    private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.Concat(Dynamics).Concat(LevelFamilies).ToDictionary(d => d.Path, StringComparer.Ordinal);
 
     public static ParameterDescriptor? Find(string path) => ByPath.GetValueOrDefault(path);
 

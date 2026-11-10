@@ -282,13 +282,30 @@ public static class IndicatorGates
     /// the conditions of acting dynamics blocks (<see cref="DynamicsFeatures"/>) - what the host has to compute. A
     /// switched-off block needs nothing (its features would otherwise enter the run key).</summary>
     public static IReadOnlyList<FeatureDefinition> RequiredFeatures(DcaBotConfig config)
-        => Features(config.EntryGates
+        => WithLevels(Features(config.EntryGates
             .Concat(config.Averaging.Condition is { } condition ? [condition.Gate] : [])
-            .Concat(DynamicsConditions(config)));
+            .Concat(DynamicsConditions(config))), config);
 
-    /// <summary>The features of the acting dynamics blocks' conditions - the impulse (DCA-17) and the reversal (DCA-18).
-    /// The optimizer doesn't search them (yet), but its candidates read them, so a job computes them too.</summary>
-    public static IReadOnlyList<FeatureDefinition> DynamicsFeatures(DcaBotConfig config) => Features(DynamicsConditions(config));
+    /// <summary>The features of the acting dynamics blocks - the impulse's (DCA-17) and the reversal's (DCA-18) conditions
+    /// and the levels of the level TP (DCA-21). The optimizer doesn't search the conditions (yet), but its candidates read
+    /// them, so a job computes them too.</summary>
+    public static IReadOnlyList<FeatureDefinition> DynamicsFeatures(DcaBotConfig config) => WithLevels(Features(DynamicsConditions(config)), config);
+
+    private static IReadOnlyList<FeatureDefinition> WithLevels(IReadOnlyList<FeatureDefinition> features, DcaBotConfig config)
+    {
+        var levels = new List<FeatureDefinition>();
+        if (DcaDynamics.LevelTakeProfit(config) is { } levelTp)
+        {
+            levels.AddRange(LevelModel.Features(levelTp.Families, levelTp.SwingPct));
+        }
+
+        if (DcaDynamics.LevelStopLoss(config) is { } levelSl)
+        {
+            levels.AddRange(LevelModel.Features(levelSl.Families, levelSl.SwingPct));
+        }
+
+        return levels.Count == 0 ? features : features.Concat(levels).Distinct().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+    }
 
     private static IEnumerable<EntryGateDefinition> DynamicsConditions(DcaBotConfig config)
         => (DcaDynamics.ImpulseTrailing(config)?.Condition is { } impulse ? [impulse] : Array.Empty<EntryGateDefinition>())

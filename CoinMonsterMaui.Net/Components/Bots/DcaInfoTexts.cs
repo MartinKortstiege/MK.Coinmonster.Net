@@ -134,6 +134,26 @@ namespace CoinMonsterMaui.Net.Components.Bots
                                               "(Short: vom höchsten gefallen). Indikator-Bedingung: Drehung, sobald die Bedingung nach dem " +
                                               "Rücksetzer bei Kerzenschluss erfüllt ist (z. B. RSI über 40).";
 
+        public const string LevelTakeProfit = "Der Take Profit liegt knapp vor dem nächsten gewählten Level (VWAP, POC, Anchored VWAP) über dem " +
+                                              "Durchschnittspreis (Short: darunter), das ein Chance/Risiko (RR) von mindestens „Mindest-RR“ zum " +
+                                              "Stop Loss bietet. Er wird bei jedem Kerzenschluss und nach jeder MO neu bestimmt und gedrosselt " +
+                                              "versetzt. Ein Zyklus startet nur, wenn es mit der Basisorder allein ein solches Level gibt " +
+                                              "(sonst „Start gesperrt durch RR zu klein“) – oder mit dem Prozent-TP, je nach „Ohne Level“. " +
+                                              "Braucht den Stop Loss und den regulären TP.";
+
+        public const string LevelFallback = "Kein Start: ohne Level mit dem Mindest-RR startet kein Zyklus (Vorgabe). Prozent-TP: der Zyklus " +
+                                            "startet trotzdem, mit dem Take Profit in Prozent.";
+
+        public const string LevelStopLoss = "Der Stop Loss liegt knapp hinter dem nächsten gewählten Level hinter der Leiter (Long: unter der " +
+                                            "letzten MO), höchstens „Höchstabstand“ vom max. gewichteten Durchschnitt und vor der Liquidation. " +
+                                            "Er rückt nur in Gewinnrichtung. Mit Einstand: Erreicht der Kurs RR „Einstand ab RR“, kommt der " +
+                                            "Stop unter das höchste Level zwischen Einstieg und Kurs, sonst auf Einstand (Durchschnitt plus " +
+                                            "Gebühren und Puffer); die offenen MOs entfallen, danach zieht er bei jedem Kerzenschluss nach. " +
+                                            "Braucht den Stop Loss „Regulär“ – sein Prozentwert gilt, wenn kein Level passt (je nach „Ohne SL-Level“).";
+
+        public const string LevelStopFallback = "Kein Start: ohne Level hinter der Leiter startet kein Zyklus (Vorgabe). Prozent-SL: der " +
+                                                "Zyklus startet mit dem Stop Loss in Prozent.";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

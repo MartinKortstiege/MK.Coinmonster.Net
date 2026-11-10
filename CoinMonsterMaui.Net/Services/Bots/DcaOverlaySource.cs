@@ -16,6 +16,10 @@ namespace CoinMonsterMaui.Net.Services.Bots
         Live
     }
 
+    /// <summary>DCA-21: the levels as the bot sees them for the preview - the context of the last archived candle; null
+    /// context while it loads.</summary>
+    public sealed record LevelPreview(LevelTakeProfitSettings? TakeProfit, LevelStopLossSettings? StopLoss, CryptoManager.Net.Bots.Market.MarketContext? Context);
+
     /// <summary>
     /// Translates a DCA plan into chart overlay records (story DCA-6, AK 1): base order, every averaging order
     /// ("MO n · Menge"), take profit, stop loss and the estimated liquidation with all orders filled. The chart only
@@ -39,11 +43,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// while it holds.</param>
         /// <param name="impulseTrailing">DCA-17 acts: the TP's label says it may become a ride.</param>
         /// <param name="reentryPullbackPct">DCA-18 acts: after the TP the bot waits for this pullback - drawn as a line.</param>
+        /// <param name="levels">DCA-21 acts: the candidate levels as thin lines, the TP at the chosen one.</param>
         public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null, bool impulseTrailing = false,
-            decimal? reentryPullbackPct = null)
+            decimal? reentryPullbackPct = null, LevelPreview? levels = null)
         {
             Mode = DcaOverlayMode.Preview;
-            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition, impulseTrailing, reentryPullbackPct));
+            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition, impulseTrailing, reentryPullbackPct, levels));
         }
 
         /// <summary>Backtest result (story DCA-6 AK 2): a marker per fill and, per cycle, time-bounded segments for the
@@ -60,10 +65,15 @@ namespace CoinMonsterMaui.Net.Services.Bots
         public static ChartOverlay BuildResult(string chartSymbol, BacktestResult result, DcaBotConfig config)
         {
             var segments = new List<OverlaySegment>();
+            // DCA-21: a level TP moved with its level at every candle - the fills don't tell where; only the TP marker shows it.
+            var percentTakeProfit = DcaDynamics.LevelTakeProfit(config) == null;
             foreach (var (level, index) in BacktestCycleLevels.Compute(result, config).Select((l, i) => (l, i)))
             {
                 segments.Add(new OverlaySegment($"avg-{index}", level.From, level.To, level.AveragePrice, TradingColors.Entry, OverlayLineStyle.Solid, null));
-                segments.Add(new OverlaySegment($"tp-{index}", level.From, level.To, level.TakeProfitPrice, TradingColors.Up, OverlayLineStyle.Dashed, null));
+                if (percentTakeProfit)
+                {
+                    segments.Add(new OverlaySegment($"tp-{index}", level.From, level.To, level.TakeProfitPrice, TradingColors.Up, OverlayLineStyle.Dashed, null));
+                }
             }
 
             segments.AddRange(ReentryWaits(result, config));
@@ -119,7 +129,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
         }
 
         public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null, bool impulseTrailing = false,
-            decimal? reentryPullbackPct = null)
+            decimal? reentryPullbackPct = null, LevelPreview? levels = null)
         {
             var lines = new List<OverlayPriceLine>();
             var baseOrder = plan.BaseOrder;
@@ -141,8 +151,16 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             // The TP after the base order is the one that applies when the cycle starts; it moves with every fill.
-            lines.Add(new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
-                $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}{(impulseTrailing ? " · Impuls-Trailing möglich" : "")}", AxisLabel: true));
+            var ride = impulseTrailing ? " · Impuls-Trailing möglich" : "";
+            if (levels != null)
+            {
+                lines.AddRange(LevelLines(plan, levels, ride));
+            }
+            else
+            {
+                lines.Add(new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
+                    $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}{ride}", AxisLabel: true));
+            }
 
             if (reentryPullbackPct is { } pullback)
             {
@@ -152,7 +170,7 @@ namespace CoinMonsterMaui.Net.Services.Bots
                     OverlayLineStyle.Dotted, $"Nach dem TP: Wiedereinstieg erst nach Rücksetzer {pullback.ToString("0.##", Display)} %", AxisLabel: false));
             }
 
-            if (plan.StopLossPrice is { } stopLoss)
+            if (plan.StopLossPrice is { } stopLoss && levels?.StopLoss == null)
             {
                 lines.Add(new OverlayPriceLine("dca-sl", stopLoss, TradingColors.Down, OverlayLineStyle.Dashed,
                     "Stop Loss", AxisLabel: true));
@@ -165,6 +183,81 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             return new ChartOverlay(lines, [], []) { Symbol = chartSymbol };
+        }
+
+        /// <summary>DCA-21/22: the candidate levels (thin, dotted), the stop at the level behind the ladder („SL · Wochen-VWAP“)
+        /// with the break-even trigger, and the TP at the level the start check would choose - with the base order alone, as
+        /// the bot decides („TP · Wochen-VWAP · RR 2.3“).</summary>
+        private static IEnumerable<OverlayPriceLine> LevelLines(DcaPlan plan, LevelPreview levels, string ride)
+        {
+            var baseOrder = plan.BaseOrder;
+            if (levels.Context is not { } context)
+            {
+                yield return new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
+                    $"Take Profit · Levels werden geladen …{ride}", AxisLabel: true);
+                yield break;
+            }
+
+            var families = (levels.TakeProfit?.Families ?? []).Concat(levels.StopLoss?.Families ?? []).Distinct().ToList();
+            var swing = levels.TakeProfit?.SwingPct ?? levels.StopLoss!.SwingPct;
+            foreach (var level in CryptoManager.Net.Bots.Features.LevelModel.From(context, families, swing))
+            {
+                yield return new OverlayPriceLine($"dca-level-{level.Name}", (decimal)level.Price, TradingColors.Neutral, OverlayLineStyle.Dotted,
+                    CryptoManager.Net.Bots.Features.LevelModel.DisplayName(level.Family), AxisLabel: false);
+            }
+
+            var stopLoss = baseOrder.StopLossPriceAfter;
+            if (levels.StopLoss is { } stopSettings)
+            {
+                var stop = LevelStopLoss.Select(stopSettings, plan.Direction, context, plan.LastOrder.Price, plan.MaxWeightedAveragePrice,
+                    plan.LastOrder.LiquidationPrice, 0m);
+                if (stop != null)
+                {
+                    stopLoss = stop.Price;
+                    yield return new OverlayPriceLine("dca-sl", stop.Price, TradingColors.Down, OverlayLineStyle.Dashed, $"SL · {stop.Text}", AxisLabel: true);
+                    if (stopSettings.BreakEven is { Enabled: true } breakEven)
+                    {
+                        var trigger = baseOrder.Price + breakEven.TriggerRr * (baseOrder.Price - stop.Price);
+                        yield return new OverlayPriceLine("dca-break-even", trigger, TradingColors.Neutral, OverlayLineStyle.Dotted,
+                            $"Einstand ab RR {breakEven.TriggerRr.ToString("0.##", Display)} (nur Basis)", AxisLabel: false);
+                    }
+                }
+                else if (stopSettings.Fallback == LevelFallback.NoStart)
+                {
+                    stopLoss = null;
+                    yield return new OverlayPriceLine("dca-sl", plan.LastOrder.Price, TradingColors.Down, OverlayLineStyle.Dashed,
+                        $"Kein SL-Level hinter der Leiter – kein Start", AxisLabel: false);
+                }
+                else if (stopLoss is { } percent)
+                {
+                    yield return new OverlayPriceLine("dca-sl", percent, TradingColors.Down, OverlayLineStyle.Dashed, "Stop Loss in Prozent · kein SL-Level", AxisLabel: true);
+                }
+            }
+
+            if (levels.TakeProfit is not { } settings)
+            {
+                yield return new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
+                    $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}{ride}", AxisLabel: true);
+                yield break;
+            }
+
+            var rrMin = settings.RrMin.ToString("0.##", Display);
+            var target = stopLoss is { } risk
+                ? LevelTakeProfit.Select(settings, plan.Direction, context, baseOrder.Price, risk, baseOrder.Price, 0m)
+                : null;
+            if (target != null)
+            {
+                yield return new OverlayPriceLine("dca-tp", target.Price, TradingColors.Up, OverlayLineStyle.Dashed,
+                    $"TP · {CryptoManager.Net.Bots.Features.LevelModel.DisplayName(target.Family)} · RR {target.Rr.ToString("0.0", Display)}{ride}",
+                    AxisLabel: true);
+            }
+            else
+            {
+                yield return new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
+                    settings.Fallback == LevelFallback.NoStart
+                        ? $"Kein Level mit RR ≥ {rrMin} – kein Start"
+                        : $"Take Profit in Prozent · kein Level mit RR ≥ {rrMin}{ride}", AxisLabel: true);
+            }
         }
 
         private void Publish(ChartOverlay overlay)

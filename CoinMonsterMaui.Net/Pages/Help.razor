@@ -245,9 +245,9 @@
 					<b>Statisch</b> arbeitet der Bot wie in 3.1 bis 3.4 beschrieben: TP und SL in festen Prozent. <b>Dynamisch</b>
 					heißt: Mindestens ein Baustein ist eingeschaltet. Jeder Baustein hat einen eigenen Schalter. „Statisch“ schaltet
 					alle ab, ihre Einstellungen bleiben erhalten. So rechnen Sie dieselbe Konfiguration mit und ohne Bausteine.
-					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind zwei Bausteine: das Impuls-Trailing am
-					TP und der Wiedereinstieg nach Rücksetzer (weiter unten). Beide lassen sich kombinieren. Weitere Bausteine (TP und
-					SL an Kurs-Levels) sind geplant.
+					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind vier Bausteine: das Impuls-Trailing am
+					TP, der Wiedereinstieg nach Rücksetzer, der TP am Level und der SL am Level mit Einstand (weiter unten). Sie lassen
+					sich kombinieren. Weitere Bausteine (Leiter bis zum Level, Level-Retest) sind geplant.
 				</p>
 				<h4>Impuls-Trailing am TP</h4>
 				<p>
@@ -361,6 +361,97 @@
 			verschob der Wiedereinstieg bei BTCUSDT die Liquidation vom 04.11. auf den 20.11.2025, weil der Bot nicht direkt
 			nach dem TP in den Absturz kaufte. Ein Rücksetzer kann auch der Beginn eines Absturzes sein; die Drehung mildert
 			das, verhindert es aber nicht. Vergleichen Sie immer mit „Statisch“.
+		</div>
+
+		<h4 id="tp-level">TP am Level</h4>
+		<p>
+			Statt fest x % über dem Durchschnittspreis liegt der Take Profit knapp vor dem nächsten <b>Level</b> darüber (Short:
+			darunter): Tages-, Wochen- oder Monats-VWAP, POC Vortag oder Vorwoche, Anchored VWAP vom ATH oder vom letzten Swing.
+			Welche Levels zählen, wählen Sie mit den Häkchen. Ein Level kommt nur in Frage, wenn es ein <b>Chance/Risiko (RR)</b>
+			von mindestens „Mindest-RR“ bietet: RR = (TP − Durchschnitt) / (Durchschnitt − Stop Loss). Der Baustein braucht
+			deshalb den Stop Loss und Take Profit „Regulär“; fehlt etwas, bietet das Panel den passenden Knopf an.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels</td><td>Die Level-Familien, die als Ziel zählen (Wochen-VWAP, Monats-VWAP, POC Vortag, POC Vorwoche).</td></tr>
+				<tr><td>Mindest-RR</td><td>Chance/Risiko, das ein Level mindestens bieten muss (2).</td></tr>
+				<tr><td>Ohne Level: kein Start / Prozent-TP</td><td><b>Kein Start</b> (Vorgabe): Ein Zyklus startet nur, wenn es mit der Basisorder allein ein solches Level gibt; sonst steht im Ergebnis „Start gesperrt durch RR zu klein“. <b>Prozent-TP:</b> Der Zyklus startet trotzdem, mit dem Take Profit in Prozent.</td></tr>
+				<tr><td>Puffer vor dem Level, %</td><td>So weit vor dem Level liegt der Limit-TP, damit er füllt, bevor der Kurs dort abprallt (0,1).</td></tr>
+				<tr><td>Mindest- / Höchstabstand TP, %</td><td>Der TP liegt mindestens so weit vom Durchschnitt entfernt, dass Gebühren und ein kleiner Gewinn gedeckt sind (0,5); Levels weiter weg als der Höchstabstand zählen nicht (10).</td></tr>
+				<tr><td>Zone, %</td><td>Levels näher beieinander als dieser Abstand zählen als eine Zone; maßgeblich ist ihr Rand zum Kurs hin (0,2).</td></tr>
+				<tr><td>Max. Versatz je Kerze, %</td><td>Vom Kurs weg folgt der TP seinem Level höchstens so weit je Minute, z. B. beim Sprung des Tages-VWAP um 00:00 UTC (0,5). Zum Kurs hin folgt er sofort.</td></tr>
+				<tr><td>Einfrieren ab, % vor dem TP</td><td>Ist der Kurs näher am TP, bleibt der TP stehen – der Bot jagt dem Level nicht hinterher (0,3).</td></tr>
+				<tr><td>Mindest-Versatz, %</td><td>Kleinere Änderungen versetzen den TP nicht (0,05; schont live die API-Limits).</td></tr>
+			</tbody>
+		</table>
+		<p>
+			Der Bot bestimmt den TP bei jedem Kerzenschluss und nach jeder MO neu. Nach einer MO sinkt der Durchschnitt, das RR
+			steigt, und ein näheres Level kann zum Ziel werden. Findet er während des Zyklus kein Level mehr, bleibt der TP, wo er
+			ist. Mit dem Impuls-Trailing gilt: Läuft am Level-TP ein Impuls, reitet der Bot weiter; der Boden-Stop liegt dann
+			unter dem Level selbst. Die Chart-Vorschau zeigt die Levels gepunktet und den TP beschriftet, z. B. „TP · Wochen-VWAP ·
+			RR 2.3“ – mit den Werten der letzten Archiv-Kerze (gestern).
+		</p>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis bei 80 000, Stop Loss 76 000 (Risiko 4 000), Wochen-VWAP 87 700, Monats-VWAP 90 000.
+			Der TP am Wochen-VWAP läge bei 87 612 (RR 1,9 – zu klein), am Monats-VWAP bei 89 910 (RR 2,5): Der Zyklus startet mit
+			dem TP 89 910. Füllt die erste MO bei 78 800, sinkt der Durchschnitt auf 79 520; jetzt bietet der Wochen-VWAP RR 2,0,
+			und der TP rückt auf 87 612.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>TP am Level</b> je Level-Familie die Zyklen und Treffer (am TP geschlossen), die
+			Zyklen mit Prozent-TP und das mittlere RR beim Start. Die Zyklen-Liste nennt das Level hinter dem Grund
+			(„TP · Wochen-VWAP“).
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Bei einer DCA-Leiter liegt der Stop Loss weit weg, das RR ist mit der Basisorder allein deshalb
+			oft klein – mit „Kein Start“ startet der Bot dann selten. Prüfen Sie unter „Start gesperrt durch“, wie lange „RR zu
+			klein“ sperrte, und vergleichen Sie mit „Statisch“.
+		</div>
+
+		<h4 id="sl-level">SL am Level und Einstand</h4>
+		<p>
+			Der Stop Loss liegt nicht mehr fest x % unter dem Durchschnitt, sondern knapp <b>hinter dem nächsten Level hinter der
+			Leiter</b> (Long: unter der letzten MO), „unter VWAP oder POC“. Er darf höchstens „Höchstabstand“ vom max. gewichteten
+			Durchschnitt entfernt und muss vor der Liquidation liegen. Steigt das Level, rückt der Stop mit, fällt es, bleibt er
+			stehen – er wandert nur in Gewinnrichtung. Der Baustein braucht den Stop Loss „Regulär“; dessen Prozentwert gilt,
+			wenn kein Level passt und „Ohne SL-Level: Prozent-SL“ gewählt ist. Mit „TP am Level“ rechnet das RR mit diesem Stop.
+		</p>
+		<p>
+			<b>Einstand:</b> Erreicht der Kurs RR „Einstand ab RR“ (Vorgabe 1: so weit im Gewinn, wie der Stop entfernt war),
+			kommt der Stop unter das höchste Level zwischen Einstieg und Kurs, das mindestens „Mindestabstand zum Kurs“
+			entfernt ist. Gibt es keines, kommt er auf den <b>Einstand</b>: Durchschnitt plus Gebühren plus Einstands-Puffer –
+			ein Ausstieg dort ist kein Verlust. Die noch offenen MOs entfallen. Danach zieht der Bot den Stop bei jedem
+			Kerzenschluss unter das nächste höhere Level nach, nie zurück. Der Stop liegt immer an der Börse.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels für den Stop</td><td>Die Level-Familien, hinter die der Stop darf (Wochen-VWAP, Monats-VWAP, POC Vortag, POC Vorwoche).</td></tr>
+				<tr><td>Puffer hinter dem Level, %</td><td>So weit liegt der Stop hinter dem Level, damit ein kurzes Antesten ihn nicht auslöst (0,2).</td></tr>
+				<tr><td>Höchstabstand SL, %</td><td>Weiter weg vom max. gewichteten Durchschnitt darf der Stop nicht liegen (10).</td></tr>
+				<tr><td>Ohne SL-Level: kein Start / Prozent-SL</td><td><b>Kein Start</b> (Vorgabe): ohne Level hinter der Leiter startet kein Zyklus („Start gesperrt durch Kein SL-Level“). <b>Prozent-SL:</b> der Stop Loss in Prozent gilt.</td></tr>
+				<tr><td>Einstand ab RR</td><td>Ab diesem Chance/Risiko greift der Einstand (1).</td></tr>
+				<tr><td>Einstands-Puffer, %</td><td>So weit liegt der Einstand über Durchschnitt plus Gebühren (0,1).</td></tr>
+				<tr><td>Mindestabstand zum Kurs, %</td><td>Näher am Kurs nimmt ein Level den Stop nicht – er würde sofort auslösen (0,3).</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis 80 000, letzte MO bei 75 632, Wochen-VWAP 74 000: Stop 73 852 (0,2 % darunter). Risiko
+			6 148 – bei 86 148 ist RR 1 erreicht. Liegt kein Level dazwischen, kommt der Stop auf den Einstand 80 140 (80 000
+			plus 0,02 % Einstiegs-, 0,055 % Ausstiegsgebühr und 0,1 % Puffer); die MOs entfallen. Steigt der Kurs auf 90 000 und
+			der Monats-VWAP liegt bei 88 000, zieht der Stop auf 87 824 nach.
+		</div>
+		<p>
+			Die Chart-Vorschau zeigt den Stop beschriftet („SL · Wochen-VWAP“) und gepunktet die Einstands-Schwelle mit der Basis
+			allein. Im Ergebnis zeigt der Abschnitt <b>SL am Level und Einstand</b> je Familie, wie oft der Stop dahinter lag und
+			ausgestoppt wurde, wie oft der Einstand ausgelöst wurde und die Ausstiege darauf mit ihrem Ergebnis. Die
+			Zyklen-Liste markiert Zyklen mit Einstand.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Ein Einstand bei RR 1 wird oft vom Rauschen ausgestoppt, bevor das Ziel kommt. Mit fester Leiter
+			liegt der Stop hinter der letzten MO – bei breiter Abdeckung ist er groß und das RR klein. Vergleichen Sie mit
+			„Statisch“ und probieren Sie „Einstand ab RR“ 1,2 bis 1,5.
 		</div>
 
 		<h3 id="risiko">3.6 Risikomanagement</h3>
@@ -716,6 +807,8 @@
 				<tr><td>Volumenprofil</td><td>Verteilung des gehandelten Volumens über die Preise einer Periode (je Kerze gleichmäßig von Tief bis Hoch, 200 Stufen).</td></tr>
 				<tr><td>POC</td><td>Point of Control – die Preisstufe mit dem meisten Volumen im Volumenprofil.</td></tr>
 				<tr><td>Anchored VWAP</td><td>Volumengewichteter Durchschnittspreis ab einem Anker (ATH, Swing-Tief oder -Hoch) statt ab Tages-/Wochenbeginn.</td></tr>
+				<tr><td>RR (Chance/Risiko)</td><td>Abstand zum Take Profit geteilt durch den Abstand zum Stop Loss, jeweils vom Durchschnittspreis.</td></tr>
+				<tr><td>Einstand</td><td>Stop auf Durchschnittspreis plus Gebühren und kleinem Puffer – ein Ausstieg dort ist kein Verlust.</td></tr>
 			</tbody>
 		</table>
 		<p class="help-small help-footer">Stand dieser Anleitung: 10.11.2026.</p>
@@ -744,6 +837,8 @@
 		("einstieg", "3.3 Einstiegsbedingungen", 2),
 		("tp-sl", "3.4 Take Profit & Stop Loss", 2),
 		("dynamik", "3.5 Dynamik", 2),
+		("tp-level", "TP am Level", 2),
+		("sl-level", "SL am Level und Einstand", 2),
 		("risiko", "3.6 Risikomanagement", 2),
 		("pruefung", "3.7 Hinweise und Fehler", 2),
 		("wirkung", "3.8 Faustregeln", 2),

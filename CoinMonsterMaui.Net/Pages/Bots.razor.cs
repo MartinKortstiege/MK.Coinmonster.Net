@@ -72,6 +72,66 @@ namespace CoinMonsterMaui.Net.Pages
         /// <summary>The run drawn in the chart, as long as the overlay shows a result instead of the preview.</summary>
         private StoredBacktestRun? _resultOverlayRun;
 
+        /// <summary>DCA-21: the levels last loaded for the preview, by pair, families and swing size.</summary>
+        private (string Key, MarketContext? Context)? _levelContext;
+
+        private string? _levelContextLoading;
+
+        /// <summary>The preview's levels for a configuration with the level TP: loaded once per pair, families, swing size and
+        /// hour in the background (the archive's last candle), then the overlay is drawn again.</summary>
+        private LevelPreview? LevelPreviewFor(DcaBotConfig config)
+        {
+            var levelTp = DcaDynamics.LevelTakeProfit(config);
+            var levelSl = DcaDynamics.LevelStopLoss(config);
+            if (levelTp == null && levelSl == null)
+            {
+                return null;
+            }
+
+            var key = $"{config.Exchange}|{config.Symbol}|{string.Join(",", BacktestService.LevelFeatures(config).Select(f => f.Name))}|{DateTime.UtcNow:yyyyMMddHH}";
+            if (_levelContext is { } loaded && loaded.Key == key)
+            {
+                return new LevelPreview(levelTp, levelSl, loaded.Context);
+            }
+
+            if (_levelContextLoading != key)
+            {
+                _levelContextLoading = key;
+                _ = LoadLevelContextAsync(config, key);
+            }
+
+            return new LevelPreview(levelTp, levelSl, null);
+        }
+
+        private async Task LoadLevelContextAsync(DcaBotConfig config, string key)
+        {
+            MarketContext? context = null;
+            string? error = null;
+            try
+            {
+                context = (await Backtests.GetLevelContextAsync(config))?.Context;
+            }
+            catch (MarketDataException ex)
+            {
+                error = ex.Message;
+            }
+
+            await InvokeAsync(() =>
+            {
+                if (error != null)
+                {
+                    Snackbar.Add($"Levels für die Vorschau nicht geladen: {error}", Severity.Warning);
+                }
+
+                if (_levelContextLoading == key)
+                {
+                    _levelContext = (key, context);
+                    _levelContextLoading = null;
+                    RedrawOverlay();
+                }
+            });
+        }
+
         /// <summary>The saved configuration the panel was loaded from (or last saved as) - "Speichern" overwrites it.</summary>
         private StoredBotConfig? _loadedConfig;
 
@@ -388,7 +448,7 @@ namespace CoinMonsterMaui.Net.Pages
 
             _resultOverlayRun = null;
             Overlay.ShowPreview(_chartSymbol, _editor.Plan, _editor.Config.Averaging.Condition, DcaDynamics.ImpulseTrailing(_editor.Config) != null,
-                DcaDynamics.Reentry(_editor.Config)?.PullbackPct);
+                DcaDynamics.Reentry(_editor.Config)?.PullbackPct, LevelPreviewFor(_editor.Config));
 
             // The preview belongs to the pair's own exchange - back from a result's Binance candles.
             if (_chartCandleSource != null)

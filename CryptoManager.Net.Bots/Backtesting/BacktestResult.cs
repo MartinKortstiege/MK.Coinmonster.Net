@@ -175,7 +175,42 @@ public sealed record BacktestMetrics
     /// <summary>At the end of the data the bot still waited for its reentry, since then; null otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? ReentryWaitingSince { get; init; }
+
+    /// <summary>"TP am Level" (DCA-21): per level family the closed cycles whose take profit sat there at the end and how
+    /// many of them closed at it ("Trefferquote"); null for configurations without the block (as all the level figures).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LevelHitStatistic>? LevelTakeProfits { get; init; }
+
+    /// <summary>Closed cycles that ran with the percentage take profit (no level when the position opened and after).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? PercentTakeProfitCycles { get; init; }
+
+    /// <summary>"Ø RR beim Start" over the closed cycles that opened with a level; null when none did.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? AverageStartRr { get; init; }
+
+    /// <summary>"SL am Level" (DCA-22): per level family the closed cycles whose stop sat behind it before the break-even and
+    /// how many of them were stopped out (<see cref="LevelHitStatistic.Hits"/>); null without the block (as all its figures).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LevelHitStatistic>? StopLossLevels { get; init; }
+
+    /// <summary>"Einstand ausgelöst": closed cycles that reached the break-even.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? BreakEvens { get; init; }
+
+    /// <summary>"Ausstiege auf Einstand": of those, closed by the stop (break-even or a level above it).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? BreakEvenExits { get; init; }
+
+    /// <summary>"Gesicherter Gewinn": the net result of the exits on the raised stop (≥ 0 per exit without funding).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? BreakEvenExitPnl { get; init; }
 }
+
+/// <param name="Family">The level family of the take profit at the cycle's close.</param>
+/// <param name="Cycles">Closed cycles with their TP at such a level.</param>
+/// <param name="Hits">Of these, closed at the TP (limit fill or impulse ride).</param>
+public sealed record LevelHitStatistic(Features.LevelFamily Family, int Cycles, int Hits);
 
 /// <summary>Finished impulse rides per exit trigger (DCA-17).</summary>
 public sealed record ImpulseExitCounts(int Pullback, int Fade, int Floor, int MaxDuration);

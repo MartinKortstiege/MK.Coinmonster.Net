@@ -279,6 +279,26 @@ public sealed record DcaCycleState
     /// <summary>DCA-17: what ended the ride - set with the close.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImpulseExit? RideExit { get; init; }
+
+    /// <summary>DCA-21: the level the take profit sits at; null with the percentage TP.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelTarget? TakeProfitLevel { get; init; }
+
+    /// <summary>DCA-21: the level and RR chosen when the position opened; null when it opened with the percentage TP.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelTarget? StartLevel { get; init; }
+
+    /// <summary>DCA-22: the level the stop loss sits behind before the break-even; null with the percentage stop.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelStop? StopLossLevel { get; init; }
+
+    /// <summary>DCA-22: the break-even price, set when it was reached; null before.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? BreakEvenPrice { get; init; }
+
+    /// <summary>DCA-22: after the break-even, the level the stop was moved behind; null = at the break-even.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelStop? TrailLevel { get; init; }
 }
 
 /// <summary>The take profit with impulse trailing (DCA-17, ARCHITEKTUR §9.7 B).</summary>

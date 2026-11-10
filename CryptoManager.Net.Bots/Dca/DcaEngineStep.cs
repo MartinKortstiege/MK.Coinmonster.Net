@@ -42,6 +42,12 @@ internal sealed class DcaEngineStep
 
     private DcaCycleState? Cycle => State.Cycle;
 
+    /// <summary>DCA-21: the take profit at a level; null when off.</summary>
+    private LevelTakeProfitSettings? LevelTp => Config.Dynamics?.LevelTakeProfit;
+
+    /// <summary>DCA-22: the stop loss at a level with break-even; null when off.</summary>
+    private LevelStopLossSettings? LevelSl => Config.Dynamics?.LevelStopLoss;
+
     public void Handle(BotEvent evt)
     {
         switch (evt)
@@ -238,6 +244,12 @@ internal sealed class DcaEngineStep
         State = State with { LastPrice = e.Candle.Close, RecentCloses = closes, LastMarketContext = e.MarketContext };
         EvaluateGates();
         ApplyAveragingCondition(e.Candle);
+        UpdateLevelStopLoss(e.Candle.Close);
+        if (UpdateLevelTakeProfit(start: false))
+        {
+            RefreshTakeProfit();
+        }
+
         ApplyImpulse(e.Candle.Close);
 
         if (Cycle is { Phase: CyclePhase.BaseOrderPending, BaseRetryPending: true } && State.Status is BotStatus.Running or BotStatus.Paused)
@@ -611,6 +623,14 @@ internal sealed class DcaEngineStep
         var context = new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext);
         var decisions = gates.Select(g => g.Evaluate(context)).ToList();
 
+        // DCA-21/22: only when everything else lets the bot start - the checks plan the ladder.
+        if ((LevelTp is { Fallback: LevelFallback.NoStart } || LevelSl is { Fallback: LevelFallback.NoStart }) && Cycle == null
+            && State.Status == BotStatus.Running && State.Reentry == null
+            && decisions.All(d => d.Status == GateStatus.Open) && !(State.Gates.BlockedUntil is { } cooldown && _now < cooldown))
+        {
+            decisions.AddRange(StartLevelDecisions());
+        }
+
         var gateState = State.Gates;
         foreach (var decision in decisions)
         {
@@ -652,6 +672,69 @@ internal sealed class DcaEngineStep
 
         State = State with { Gates = gateState };
         return blockingText == null;
+    }
+
+    /// <summary>The gate name of the level TP's start check (DCA-21) - as "Start gesperrt durch" shows it.</summary>
+    internal const string RrGateName = "RR zu klein";
+
+    /// <summary>The gate name of the level SL's start check (DCA-22).</summary>
+    internal const string StopLevelGateName = "Kein SL-Level";
+
+    /// <summary>
+    /// DCA-21/22, §9.8 C, with the base order alone (A = P₀, the worst case) and the ladder a start at the price would get:
+    /// a level behind the ladder for the stop (else "Kein SL-Level"), and a level giving RR ≥ rrMin against that stop (else
+    /// "RR zu klein"). Only the blocks with the fallback "kein Start" decide. Reasons carry no values (journaled on change).
+    /// </summary>
+    private IEnumerable<GateDecision> StartLevelDecisions()
+    {
+        var price = State.LastPrice ?? 0;
+        var plan = price > 0 ? TryPlan(Config, price) : null;
+        var stopLoss = Config.StopLoss.Enabled ? plan?.Orders[0].StopLossPriceAfter : null;
+        if (LevelSl is { } levelSl)
+        {
+            var level = plan == null ? null : PlannedLevelStop(levelSl, plan);
+            if (level != null)
+            {
+                stopLoss = level.Price;
+            }
+
+            if (levelSl.Fallback == LevelFallback.NoStart)
+            {
+                if (level == null)
+                {
+                    yield return GateDecision.Blocked(StopLevelGateName,
+                        $"{StopLevelGateName}: kein Level hinter der Leiter innerhalb {F(levelSl.MaxPct)} % und vor der Liquidation");
+                    yield break;
+                }
+
+                yield return GateDecision.Open(StopLevelGateName, $"{StopLevelGateName}: Level hinter der Leiter");
+            }
+        }
+
+        if (LevelTp is { Fallback: LevelFallback.NoStart } levelTp)
+        {
+            yield return stopLoss is { } stop && LevelTakeProfit.Select(levelTp, Direction, State.LastMarketContext, price, stop, price, Rules.TickSize) != null
+                ? GateDecision.Open(RrGateName, $"{RrGateName}: Level mit RR ≥ {F(levelTp.RrMin)}")
+                : GateDecision.Blocked(RrGateName, $"{RrGateName}: kein Level mit RR ≥ {F(levelTp.RrMin)}");
+        }
+    }
+
+    /// <summary>DCA-22: the level stop of a ladder - behind its last order, near its max. weighted average, before its
+    /// liquidation.</summary>
+    private LevelStop? PlannedLevelStop(LevelStopLossSettings levelSl, DcaPlan plan)
+        => LevelStopLoss.Select(levelSl, Direction, State.LastMarketContext, plan.LastOrder.Price, plan.MaxWeightedAveragePrice,
+            plan.LastOrder.LiquidationPrice, Rules.TickSize);
+
+    private DcaPlan? TryPlan(DcaBotConfig config, decimal price)
+    {
+        try
+        {
+            return DcaPlanner.Plan(config, price, Rules);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
     }
 
     private int RequiredHistoryMinutes()
@@ -801,7 +884,25 @@ internal sealed class DcaEngineStep
 
         if (Config.StopLoss.Enabled)
         {
-            SetStopLoss(RegularStopLossPrice());
+            var levelStop = LevelSl is { } levelSl
+                ? LevelStopLoss.Select(levelSl, Direction, State.LastMarketContext, plan.LastOrder.Price, maxWeightedAverage, plan.LastOrder.LiquidationPrice,
+                    Rules.TickSize)
+                : null;
+            if (levelStop != null)
+            {
+                UpdateCycle(c => c with { StopLossLevel = levelStop });
+                SetStopLoss(levelStop.Price, $"unter {levelStop.Text}");
+            }
+            else
+            {
+                if (LevelSl != null)
+                {
+                    Journal(JournalLevel.Info, BotJournalEventType.StopLossUpdated,
+                        "Kein Level hinter der Leiter – Stop Loss in Prozent wie ohne „SL am Level“.");
+                }
+
+                SetStopLoss(RegularStopLossPrice());
+            }
         }
 
         // I3: the first ladder follows the averaging condition as known at the last candle close.
@@ -816,6 +917,7 @@ internal sealed class DcaEngineStep
             MaintainAveragingOrders();
         }
 
+        UpdateLevelTakeProfit(start: true);
         RefreshTakeProfit();
     }
 
@@ -844,6 +946,7 @@ internal sealed class DcaEngineStep
             else if (Cycle.Phase == CyclePhase.InPosition)
             {
                 // A late fill of a base remainder that was already being cancelled.
+                UpdateLevelTakeProfit(start: false);
                 RefreshTakeProfit();
                 RefreshStopLossAfterAveraging();
             }
@@ -865,12 +968,26 @@ internal sealed class DcaEngineStep
             return;
         }
 
-        RefreshTakeProfit();
-        RefreshStopLossAfterAveraging();
+        RefreshTakeProfitAfterFill();
         if (completely)
         {
             MaintainAveragingOrders();
         }
+    }
+
+    /// <summary>Rule 4. With a level TP (DCA-21) the stop moves first - the TP's RR counts against the new stop.</summary>
+    private void RefreshTakeProfitAfterFill()
+    {
+        if (LevelTp == null)
+        {
+            RefreshTakeProfit();
+            RefreshStopLossAfterAveraging();
+            return;
+        }
+
+        RefreshStopLossAfterAveraging();
+        UpdateLevelTakeProfit(start: false);
+        RefreshTakeProfit();
     }
 
     private void OnExitFill(BotOrderState order, decimal delta, decimal fillPrice, bool completely)
@@ -1164,7 +1281,8 @@ internal sealed class DcaEngineStep
 
         var tp = Config.TakeProfit;
         var reference = DcaPriceRules.TakeProfitReference(tp, cycle.AveragePrice, cycle.AnchorPrice ?? cycle.AveragePrice);
-        var price = DcaPriceRules.TakeProfitPrice(Direction, reference, DcaPriceRules.TakeProfitPct(tp), Rules.TickSize);
+        var level = LevelTp != null ? cycle.TakeProfitLevel : null;
+        var price = level?.Price ?? DcaPriceRules.TakeProfitPrice(Direction, reference, DcaPriceRules.TakeProfitPct(tp), Rules.TickSize);
         var quantity = cycle.PositionQuantity;
         // DCA-17: while an impulse is watched or ridden the TP is only virtual - a limit would fill at the first touch.
         var resting = cycle.TakeProfitPhase == TakeProfitPhase.Resting;
@@ -1209,9 +1327,69 @@ internal sealed class DcaEngineStep
         if (previous != price)
         {
             Journal(JournalLevel.Info, BotJournalEventType.TakeProfitUpdated,
-                tp.Mode == TakeProfitMode.Trailing ? $"Trailing Take Profit aktiviert sich ab {F(price)}." : $"Take Profit bei {F(price)}.",
+                tp.Mode == TakeProfitMode.Trailing ? $"Trailing Take Profit aktiviert sich ab {F(price)}."
+                : level != null ? $"Take Profit bei {F(price)} ({level.Text})."
+                : $"Take Profit bei {F(price)}.",
                 ("previous", previous), ("price", price), ("quantity", quantity));
         }
+    }
+
+    /// <summary>
+    /// DCA-21, §9.8 B: chooses the take profit's level for the current average and stop - at the base fill, every candle
+    /// close and every fill, only while the TP rests (watched or ridden it stays). A level found moves the TP throttled;
+    /// none found keeps the level TP there is, else the percentage TP stays (with the fallback "kein Start" the start
+    /// check made sure there was one - a level can still vanish until the base fills).
+    /// </summary>
+    /// <param name="start">The base order just filled: the level becomes the cycle's start level.</param>
+    /// <returns>The TP's level or price changed.</returns>
+    private bool UpdateLevelTakeProfit(bool start)
+    {
+        if (LevelTp is not { } levelTp || Cycle is not { Phase: CyclePhase.InPosition, TakeProfitPhase: TakeProfitPhase.Resting } cycle
+                                        || cycle.PositionQuantity <= 0 || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped)
+        {
+            return false;
+        }
+
+        var average = cycle.AveragePrice;
+        var price = State.LastPrice ?? average;
+        var target = cycle.StopLossPrice is { } stop
+            ? LevelTakeProfit.Select(levelTp, Direction, State.LastMarketContext, average, stop, price, Rules.TickSize)
+            : null;
+        var current = cycle.TakeProfitLevel;
+        var next = current;
+        if (target != null)
+        {
+            if (current == null)
+            {
+                next = target;
+            }
+            else
+            {
+                var moved = LevelTakeProfit.Throttle(levelTp, Direction, current.Price, target.Price, price, Rules.TickSize);
+                next = moved == current.Price ? current
+                    : moved == target.Price ? target
+                    : target with { Price = moved, Rr = LevelTakeProfit.Rr(Direction, moved, average, cycle.StopLossPrice!.Value) };
+            }
+        }
+        else if (start)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.TakeProfitUpdated,
+                $"Kein Level mit RR ≥ {F(levelTp.RrMin)} – Take Profit in Prozent wie ohne „TP am Level“.");
+        }
+
+        if (start)
+        {
+            UpdateCycle(c => c with { TakeProfitLevel = next, StartLevel = next });
+            return true;
+        }
+
+        if (next == current)
+        {
+            return false;
+        }
+
+        UpdateCycle(c => c with { TakeProfitLevel = next });
+        return true;
     }
 
     private void UpdateTrailingTakeProfit(decimal price)
@@ -1418,7 +1596,13 @@ internal sealed class DcaEngineStep
             SetLevelStatus(index, LadderLevelStatus.Skipped);
         }
 
-        var floor = DcaPriceRules.StopLossPrice(Direction, tp, impulse.FloorBufferPct, Rules.TickSize);
+        // DCA-21: with a level TP the floor is the level itself (minus the buffer), never beyond the TP.
+        var floor = DcaPriceRules.StopLossPrice(Direction, cycle.TakeProfitLevel?.LevelPrice ?? tp, impulse.FloorBufferPct, Rules.TickSize);
+        if (Dir * (floor - tp) > 0)
+        {
+            floor = tp;
+        }
+
         if (Cycle!.StopLossPrice is { } current && Dir * (current - floor) > 0)
         {
             floor = current;
@@ -1625,7 +1809,8 @@ internal sealed class DcaEngineStep
         return DcaPriceRules.StopLossPrice(Direction, reference, Config.StopLoss.Pct, Rules.TickSize);
     }
 
-    private void SetStopLoss(decimal price)
+    /// <param name="why">DCA-22: the level ("unter Wochen-VWAP") or the break-even - in the journal after the price.</param>
+    private void SetStopLoss(decimal price, string? why = null)
     {
         var previous = Cycle!.StopLossPrice;
         if (previous == price)
@@ -1635,7 +1820,94 @@ internal sealed class DcaEngineStep
 
         Emit(new SetPositionStop(PositionStopKind.StopLoss, price));
         UpdateCycle(c => c with { StopLossPrice = price });
-        Journal(JournalLevel.Info, BotJournalEventType.StopLossUpdated, $"Stop Loss bei {F(price)}.", ("previous", previous), ("price", price));
+        Journal(JournalLevel.Info, BotJournalEventType.StopLossUpdated, why == null ? $"Stop Loss bei {F(price)}." : $"Stop Loss bei {F(price)} ({why}).",
+            ("previous", previous), ("price", price));
+    }
+
+    /// <summary>DCA-22: the stop follows a level or the break-even - the percentage rules don't move it.</summary>
+    private bool StopLossAtLevel => LevelSl != null && Cycle is { } cycle && (cycle.StopLossLevel != null || cycle.BreakEvenPrice != null);
+
+    /// <summary>
+    /// DCA-22, §9.8 C/D, at every candle close while the TP is not ridden: before the break-even the stop follows its level
+    /// when that moved in the profit direction (still behind the ladder); at RR triggerRr it goes behind the highest usable
+    /// level between break-even and price, else to the break-even - the open MOs are cancelled; after that the same rule at
+    /// every close. Never back.
+    /// </summary>
+    private void UpdateLevelStopLoss(decimal close)
+    {
+        if (LevelSl is not { } levelSl || Cycle is not { Phase: CyclePhase.InPosition, StopLossPrice: { } current } cycle || cycle.PositionQuantity <= 0
+            || cycle.TakeProfitPhase == TakeProfitPhase.Riding || State.Status is BotStatus.Error or BotStatus.Stopping or BotStatus.Stopped)
+        {
+            return;
+        }
+
+        var context = State.LastMarketContext;
+        if (cycle.BreakEvenPrice is { } breakEven)
+        {
+            if (LevelStopLoss.Trail(levelSl, Direction, context, breakEven, close, Rules.TickSize) is { } trail && Dir * (trail.Price - current) > 0)
+            {
+                UpdateCycle(c => c with { TrailLevel = trail });
+                SetStopLoss(trail.Price, $"nachgezogen unter {trail.Text}");
+            }
+
+            return;
+        }
+
+        var average = cycle.AveragePrice;
+        if (levelSl.BreakEven is { Enabled: true } settings && LevelStopLoss.BreakEvenReached(settings, Direction, average, current, close))
+        {
+            var entryFees = cycle.PositionNotional > 0 ? cycle.Fees / cycle.PositionNotional : 0;
+            var price = LevelStopLoss.BreakEvenPrice(settings, Direction, average, entryFees, Rules.TakerFeeRate, Rules.TickSize);
+            // A break-even closer to the price than the minimum gap would stop out at once - wait for more distance.
+            if (Dir * (close * (1 - Dir * settings.MinGapPct / 100) - price) >= 0)
+            {
+                SetBreakEven(levelSl, price, close);
+                return;
+            }
+        }
+
+        if (cycle.StopLossLevel != null
+            && LevelStopLoss.Select(levelSl, Direction, context, cycle.Ladder.LastOrDefault()?.Price ?? cycle.AnchorPrice ?? average,
+                cycle.MaxWeightedAveragePrice ?? average, null, Rules.TickSize) is { } moved
+            && Dir * (moved.Price - current) > 0)
+        {
+            UpdateCycle(c => c with { StopLossLevel = moved });
+            SetStopLoss(moved.Price, $"unter {moved.Text}");
+        }
+    }
+
+    private void SetBreakEven(LevelStopLossSettings levelSl, decimal breakEven, decimal close)
+    {
+        var trail = LevelStopLoss.Trail(levelSl, Direction, State.LastMarketContext, breakEven, close, Rules.TickSize);
+        var stop = trail?.Price ?? breakEven;
+        var dropped = DropOpenAveragingOrders();
+        UpdateCycle(c => c with { BreakEvenPrice = breakEven, TrailLevel = trail });
+        var rr = F(levelSl.BreakEven.TriggerRr);
+        Journal(JournalLevel.Info, BotJournalEventType.BreakEvenSet,
+            (trail != null ? $"SL unter {trail.Text} {F(stop)} (RR {rr}:1)." : $"SL auf Einstand {F(stop)} (RR {rr}:1, kein Level dazwischen).")
+            + (dropped.Count > 0 ? $" MO {string.Join(", ", dropped)} entfallen." : string.Empty),
+            ("breakEven", breakEven), ("stopLoss", stop), ("price", close), ("levels", string.Join(",", dropped)));
+        if (Dir * (stop - Cycle!.StopLossPrice!.Value) > 0)
+        {
+            SetStopLoss(stop, trail != null ? $"unter {trail.Text}" : "Einstand");
+        }
+    }
+
+    /// <summary>Cancels the averaging orders not filled yet and skips their levels for good; the indices dropped.</summary>
+    private List<int> DropOpenAveragingOrders()
+    {
+        var dropped = Cycle!.Ladder.Where(l => l.Status is LadderLevelStatus.Pending or LadderLevelStatus.Placed).Select(l => l.Index).ToList();
+        foreach (var index in dropped)
+        {
+            foreach (var order in Cycle!.Orders.Where(o => o.Ref.Role == OrderRole.Averaging && o.Ref.Index == index && o.IsWorking).ToList())
+            {
+                RequestCancel(order.Ref);
+            }
+
+            SetLevelStatus(index, LadderLevelStatus.Skipped);
+        }
+
+        return dropped;
     }
 
     /// <summary>Rule 4: only a REGULAR stop loss relative to the current average moves with averaging fills (the
@@ -1643,7 +1915,7 @@ internal sealed class DcaEngineStep
     private void RefreshStopLossAfterAveraging()
     {
         var sl = Config.StopLoss;
-        if (sl.Enabled && sl.Mode == StopLossMode.Regular && sl.Reference == StopLossReference.AveragePrice)
+        if (sl.Enabled && sl.Mode == StopLossMode.Regular && sl.Reference == StopLossReference.AveragePrice && !StopLossAtLevel)
         {
             SetStopLoss(RegularStopLossPrice());
         }
@@ -1652,7 +1924,8 @@ internal sealed class DcaEngineStep
     private void RefreshStopLossForConfigChange()
     {
         // DCA-17: during a ride the stop is the floor above the average - a changed stop loss must not pull it back.
-        if (Cycle!.TakeProfitPhase == TakeProfitPhase.Riding)
+        // DCA-22: a stop at a level or the break-even isn't the percentage's either.
+        if (Cycle!.TakeProfitPhase == TakeProfitPhase.Riding || StopLossAtLevel)
         {
             return;
         }
@@ -1891,7 +2164,11 @@ internal sealed class DcaEngineStep
                 AveragingHeldBack = cycle.Ladder.Count(l => l.HeldBack),
                 AveragingMissed = cycle.Ladder.Count(l => l.ReachedWhileHeldBack && l.Status != LadderLevelStatus.Filled),
                 ImpulseExit = cycle.Ride != null ? cycle.RideExit : null,
-                ImpulseExtraPnl = cycle is { Ride: { } ride, RideExit: not null } ? net - RegularTakeProfitNet(cycle, ride) : null
+                ImpulseExtraPnl = cycle is { Ride: { } ride, RideExit: not null } ? net - RegularTakeProfitNet(cycle, ride) : null,
+                TakeProfitLevel = cycle.TakeProfitLevel?.Family,
+                StartRr = cycle.StartLevel?.Rr,
+                StopLossLevel = cycle.StopLossLevel?.Family,
+                BreakEven = cycle.BreakEvenPrice != null
             };
             Emit(new CycleClosed(summary));
             Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,

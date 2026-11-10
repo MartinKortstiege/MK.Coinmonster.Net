@@ -16,21 +16,25 @@ public sealed class DynamicsSlot
 {
     private const string ImpulsePath = "dynamics.impulseTrailing";
     private const string ReentryPath = "dynamics.reentry";
+    private const string LevelTpPath = "dynamics.levelTakeProfit";
+    private const string LevelSlPath = "dynamics.levelStopLoss";
 
     private readonly Func<DynamicsSettings, DynamicsSettings> _templateOn;
     private readonly Func<DynamicsSettings, DynamicsSettings> _templateOff;
     private readonly IReadOnlyList<Field> _fields;
+    private readonly IReadOnlyList<Toggle> _toggles;
     private readonly Func<DynamicsSettings, DynamicsSettings> _repair;
 
     private DynamicsSlot(DynamicsBlock block, string path, Func<DynamicsSettings, DynamicsSettings> templateOn, Func<DynamicsSettings, DynamicsSettings> templateOff,
-        IReadOnlyList<Field> fields, Func<DynamicsSettings, DynamicsSettings>? repair = null)
+        IReadOnlyList<Field> fields, Func<DynamicsSettings, DynamicsSettings>? repair = null, IReadOnlyList<Toggle>? toggles = null)
     {
         Block = block;
         _templateOn = templateOn;
         _templateOff = templateOff;
         _fields = fields;
+        _toggles = toggles ?? [];
         _repair = repair ?? (d => d);
-        Dimensions = [new SearchDimension(DcaParameterCatalog.Get($"{path}.enabled"), [false, true]), .. fields.Select(f => f.Dimension)];
+        Dimensions = [new SearchDimension(DcaParameterCatalog.Get($"{path}.enabled"), [false, true]), .. fields.Select(f => f.Dimension), .. _toggles.Select(t => t.Dimension)];
     }
 
     public DynamicsBlock Block { get; }
@@ -58,6 +62,16 @@ public sealed class DynamicsSlot
             slots.Add(Reentry(reentry));
         }
 
+        if (dynamics.LevelTakeProfit is { } levelTp)
+        {
+            slots.Add(LevelTakeProfit(levelTp));
+        }
+
+        if (dynamics.LevelStopLoss is { } levelSl)
+        {
+            slots.Add(LevelStopLoss(levelSl));
+        }
+
         return slots;
     }
 
@@ -73,6 +87,11 @@ public sealed class DynamicsSlot
         for (var i = 0; i < _fields.Count; i++)
         {
             result = _fields[i].Set(result, (decimal)_fields[i].Dimension.Values[indices[i + 1]]);
+        }
+
+        for (var i = 0; i < _toggles.Count; i++)
+        {
+            result = _toggles[i].Set(result, (bool)_toggles[i].Dimension.Values[indices[1 + _fields.Count + i]]);
         }
 
         return _repair(result);
@@ -91,6 +110,11 @@ public sealed class DynamicsSlot
             indices[i + 1] = Nearest(_fields[i].Dimension, _fields[i].Get(source));
         }
 
+        for (var i = 0; i < _toggles.Count; i++)
+        {
+            indices[1 + _fields.Count + i] = _toggles[i].Get(source) ? 1 : 0;
+        }
+
         return indices;
     }
 
@@ -100,8 +124,11 @@ public sealed class DynamicsSlot
         .. new[]
         {
             $"{ImpulsePath}.enabled", $"{ImpulsePath}.windowMinutes", $"{ImpulsePath}.risePct", $"{ImpulsePath}.deviationPct",
-            $"{ReentryPath}.enabled", $"{ReentryPath}.pullbackPct", $"{ReentryPath}.reversalPct", $"{ReentryPath}.maxWaitMinutes"
-        }.Select(path => new SearchDimension(DcaParameterCatalog.Get(path), []))
+            $"{ReentryPath}.enabled", $"{ReentryPath}.pullbackPct", $"{ReentryPath}.reversalPct", $"{ReentryPath}.maxWaitMinutes",
+            $"{LevelTpPath}.enabled", $"{LevelTpPath}.bufferPct", $"{LevelTpPath}.rrMin"
+        }.Concat(Features.LevelModel.All.Select(DcaParameterCatalog.LevelFamilyPath))
+        .Concat([$"{LevelSlPath}.enabled", $"{LevelSlPath}.bufferPct", $"{LevelSlPath}.maxPct", $"{LevelSlPath}.breakEven.triggerRr", $"{LevelSlPath}.breakEven.minGapPct"])
+        .Select(path => new SearchDimension(DcaParameterCatalog.Get(path), []))
     ];
 
     /// <summary>
@@ -116,6 +143,9 @@ public sealed class DynamicsSlot
         var impulse = dynamics?.ImpulseTrailing;
         var momentum = impulse is { Condition: null };
         var reentry = dynamics?.Reentry;
+        var levelTp = dynamics?.LevelTakeProfit;
+        var levelSl = dynamics?.LevelStopLoss;
+        var breakEven = levelSl?.BreakEven is { Enabled: true } be ? be : null;
         object?[] values =
         [
             impulse != null,
@@ -125,7 +155,16 @@ public sealed class DynamicsSlot
             reentry != null,
             reentry?.PullbackPct,
             reentry is { ReversalCondition: null } ? reentry.ReversalPct : null,
-            reentry != null ? (decimal)(reentry.MaxWaitMinutes ?? 0) : null
+            reentry != null ? (decimal)(reentry.MaxWaitMinutes ?? 0) : null,
+            levelTp != null,
+            levelTp?.BufferPct,
+            levelTp?.RrMin,
+            .. Features.LevelModel.All.Select(f => levelTp != null ? (object)levelTp.Families.Contains(f) : null),
+            levelSl != null,
+            levelSl?.BufferPct,
+            levelSl?.MaxPct,
+            breakEven?.TriggerRr,
+            breakEven?.MinGapPct
         ];
         return ValueDimensions.Select((d, i) => new ParameterValue(d, values[i])).ToList();
     }
@@ -179,6 +218,64 @@ public sealed class DynamicsSlot
             d => reversal == null ? d : BelowPullback(d, reversal.Dimension));
     }
 
+    /// <summary>Y6: buffer and RR on their grids; each of the template's level families on or off (at least one stays on -
+    /// otherwise the template's first). Families the template doesn't use are not tried.</summary>
+    private static DynamicsSlot LevelTakeProfit(LevelTakeProfitSettings template)
+    {
+        var fields = new List<Field>
+        {
+            new(Dimension($"{LevelTpPath}.bufferPct", null, template.BufferPct),
+                d => d.LevelTakeProfit!.BufferPct, (d, v) => d with { LevelTakeProfit = d.LevelTakeProfit! with { BufferPct = v } }),
+            new(Dimension($"{LevelTpPath}.rrMin", null, template.RrMin),
+                d => d.LevelTakeProfit!.RrMin, (d, v) => d with { LevelTakeProfit = d.LevelTakeProfit! with { RrMin = v } })
+        };
+
+        var families = template.Families.Distinct().ToList();
+        var toggles = families.Count < 2
+            ? []
+            : families.Select(f => new Toggle(new SearchDimension(DcaParameterCatalog.Get(DcaParameterCatalog.LevelFamilyPath(f)), [false, true]),
+                d => d.LevelTakeProfit!.Families.Contains(f),
+                (d, on) => d with { LevelTakeProfit = d.LevelTakeProfit! with { Families = WithFamily(d.LevelTakeProfit.Families, f, on) } })).ToList();
+
+        return new DynamicsSlot(DcaDynamics.Blocks.Single(b => b.Key == DcaDynamics.LevelTakeProfitKey), LevelTpPath,
+            d => d with { LevelTakeProfit = template with { Enabled = true } },
+            d => d with { LevelTakeProfit = template with { Enabled = false } },
+            fields,
+            d => d.LevelTakeProfit!.Families.Count > 0 ? d : d with { LevelTakeProfit = d.LevelTakeProfit with { Families = [families[0]] } },
+            toggles);
+    }
+
+    /// <summary>Y7: buffer and maximum distance of the stop; with the break-even its trigger and minimum gap.</summary>
+    private static DynamicsSlot LevelStopLoss(LevelStopLossSettings template)
+    {
+        var fields = new List<Field>
+        {
+            new(Dimension($"{LevelSlPath}.bufferPct", null, template.BufferPct),
+                d => d.LevelStopLoss!.BufferPct, (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { BufferPct = v } }),
+            new(Dimension($"{LevelSlPath}.maxPct", null, template.MaxPct),
+                d => d.LevelStopLoss!.MaxPct, (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { MaxPct = v } })
+        };
+
+        if (template.BreakEven.Enabled)
+        {
+            fields.Add(new Field(Dimension($"{LevelSlPath}.breakEven.triggerRr", null, template.BreakEven.TriggerRr),
+                d => d.LevelStopLoss!.BreakEven.TriggerRr,
+                (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { BreakEven = d.LevelStopLoss.BreakEven with { TriggerRr = v } } }));
+            fields.Add(new Field(Dimension($"{LevelSlPath}.breakEven.minGapPct", null, template.BreakEven.MinGapPct),
+                d => d.LevelStopLoss!.BreakEven.MinGapPct,
+                (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { BreakEven = d.LevelStopLoss.BreakEven with { MinGapPct = v } } }));
+        }
+
+        return new DynamicsSlot(DcaDynamics.Blocks.Single(b => b.Key == DcaDynamics.LevelStopLossKey), LevelSlPath,
+            d => d with { LevelStopLoss = template with { Enabled = true } },
+            d => d with { LevelStopLoss = template with { Enabled = false } },
+            fields);
+    }
+
+    /// <summary>The families with <paramref name="family"/> on or off, in the panel's (enum) order.</summary>
+    private static IReadOnlyList<Features.LevelFamily> WithFamily(IReadOnlyList<Features.LevelFamily> families, Features.LevelFamily family, bool on)
+        => Features.LevelModel.All.Where(f => f == family ? on : families.Contains(f)).ToList();
+
     /// <summary>The reversal has to stay below the pullback (V01): else the largest one on the grid below it.</summary>
     private static DynamicsSettings BelowPullback(DynamicsSettings dynamics, SearchDimension reversals)
     {
@@ -215,4 +312,6 @@ public sealed class DynamicsSlot
     }
 
     private sealed record Field(SearchDimension Dimension, Func<DynamicsSettings, decimal> Get, Func<DynamicsSettings, decimal, DynamicsSettings> Set);
+
+    private sealed record Toggle(SearchDimension Dimension, Func<DynamicsSettings, bool> Get, Func<DynamicsSettings, bool, DynamicsSettings> Set);
 }

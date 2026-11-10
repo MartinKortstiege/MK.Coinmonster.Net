@@ -26,8 +26,10 @@ public sealed class DcaEngine : IBotEngine<DcaBotState>
     /// placed again, or bought at market once a level is reached. 1.3.0 (DCA-17): impulse trailing at the take profit -
     /// TP off the book during an impulse near it, the ride from the TP with a floor stop, exits by pullback, fade, floor,
     /// max. duration (<see cref="CloseReason.ImpulseTrailing"/>). 1.4.0 (DCA-18): reentry after a pullback - after a
-    /// profit the next start waits for pullback and reversal (<see cref="DcaBotState.Reentry"/>).</remarks>
-    public const string EngineVersion = "1.4.0";
+    /// profit the next start waits for pullback and reversal (<see cref="DcaBotState.Reentry"/>). 1.5.0 (DCA-21): take
+    /// profit at a level with the RR start check (gate "RR zu klein"). 1.6.0 (DCA-22): stop loss at a level (gate "Kein
+    /// SL-Level") and break-even with the stop following levels.</remarks>
+    public const string EngineVersion = "1.6.0";
 
     /// <summary>Separator of several blocking gate names in the gate state and the journal's "gates" field.</summary>
     public const string GateSeparator = " | ";

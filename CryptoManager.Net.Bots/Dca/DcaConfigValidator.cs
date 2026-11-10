@@ -124,6 +124,8 @@ public static class DcaConfigValidator
         CheckAveragingCondition(config, context, issues);        // V01 (I3)
         CheckImpulseTrailing(config, context, issues);           // V01 (DCA-17)
         CheckReentry(config, context, issues);                   // V01 (DCA-18)
+        CheckLevelTakeProfit(config, rules, context, issues);    // V01 (DCA-21)
+        CheckLevelStopLoss(config, plan, context, issues);       // V01 (DCA-22)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -133,7 +135,11 @@ public static class DcaConfigValidator
         if (plan != null)
         {
             CheckLiquidation(config, plan, rules, context, issues);  // V04
-            CheckStopLoss(config, plan, rules, issues);              // V05
+            // DCA-22: a level stop is chosen at the cycle start, before the liquidation - V05 only for the percentage fallback.
+            if (config.Dynamics?.LevelStopLoss is not { Fallback: LevelFallback.NoStart })
+            {
+                CheckStopLoss(config, plan, rules, issues);          // V05
+            }
         }
 
         CheckPriceRange(config, plan, issues);                   // V06
@@ -346,6 +352,112 @@ public static class DcaConfigValidator
         {
             issues.Add(Error("V01",
                 $"Wiedereinstieg: Die Drehung ({Format(reentry.ReversalPct)} %) muss kleiner sein als der Rücksetzer ({Format(reentry.PullbackPct)} %) – sonst läge der Einstieg über dem Verkaufspreis."));
+        }
+    }
+
+    // ---- V01 (DCA-21): take profit at a level ----
+
+    private static void CheckLevelTakeProfit(DcaBotConfig config, SymbolTradingRules rules, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Dynamics?.LevelTakeProfit is not { } levelTp)
+        {
+            return;
+        }
+
+        if (levelTp.Families.Count == 0)
+        {
+            issues.Add(Error("V01", "TP am Level: Mindestens eine Level-Familie muss gewählt sein."));
+        }
+
+        if (!config.StopLoss.Enabled)
+        {
+            issues.Add(Error("V01", "TP am Level braucht den Stop Loss – das RR rechnet mit dem Abstand zum Stop (Gewinn / Risiko).",
+                Fix("Stop Loss einschalten", c => c with { StopLoss = c.StopLoss with { Enabled = true } })));
+        }
+
+        if (config.TakeProfit.Mode == TakeProfitMode.Trailing)
+        {
+            issues.Add(Error("V01", "TP am Level braucht den regulären Take Profit – der Trailing Take Profit hat ein eigenes Ziel.",
+                Fix("Take Profit auf Regulär stellen", c => c with
+                {
+                    TakeProfit = c.TakeProfit with { Mode = TakeProfitMode.Regular, TrailingActivationPct = null, TrailingDeviationPct = null }
+                })));
+        }
+
+        if (levelTp.MinPct >= levelTp.MaxPct)
+        {
+            issues.Add(Error("V01", $"TP am Level: Der Mindestabstand ({Format(levelTp.MinPct)} %) muss kleiner sein als der Höchstabstand ({Format(levelTp.MaxPct)} %)."));
+        }
+
+        var entryRate = config.BaseOrder.OrderType == DcaOrderType.Limit ? rules.MakerFeeRate : rules.TakerFeeRate;
+        var exitRate = config.TakeProfit.OrderType == DcaOrderType.Limit ? rules.MakerFeeRate : rules.TakerFeeRate;
+        var roundTripFeePct = (entryRate + exitRate) * 100;
+        if (levelTp.MinPct <= roundTripFeePct)
+        {
+            var minimum = DecimalRounding.FloorToStep(roundTripFeePct, 0.01m) + 0.01m;
+            issues.Add(Error("V01",
+                $"TP am Level: Der Mindestabstand ({Format(levelTp.MinPct)} %) deckt die Gebühren für Ein- und Ausstieg ({Format(roundTripFeePct)} %) nicht.",
+                Fix($"Mindestabstand auf {Format(minimum)} % setzen", c => c with
+                {
+                    Dynamics = c.Dynamics! with { LevelTakeProfit = c.Dynamics.LevelTakeProfit! with { MinPct = minimum } }
+                })));
+        }
+
+        if (!context.IndicatorsAvailable)
+        {
+            issues.Add(Error("V01", "TP am Level wird hier noch nicht unterstützt – ohne Indikator-Daten gibt es keine Levels."));
+        }
+    }
+
+    // ---- V01 (DCA-22): stop loss at a level and break-even ----
+
+    private static void CheckLevelStopLoss(DcaBotConfig config, DcaPlan? plan, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Dynamics?.LevelStopLoss is not { } levelSl)
+        {
+            return;
+        }
+
+        if (levelSl.Families.Count == 0)
+        {
+            issues.Add(Error("V01", "SL am Level: Mindestens eine Level-Familie muss gewählt sein."));
+        }
+
+        if (!config.StopLoss.Enabled || config.StopLoss.Mode != StopLossMode.Regular)
+        {
+            issues.Add(Error("V01", "SL am Level braucht den Stop Loss „Regulär“ – sein Prozentwert gilt, wenn kein Level passt.",
+                Fix("Stop Loss regulär einschalten", c => c with { StopLoss = c.StopLoss with { Enabled = true, Mode = StopLossMode.Regular } })));
+        }
+
+        if (levelSl.BufferPct <= 0)
+        {
+            issues.Add(Error("V01", "SL am Level: Der Puffer hinter dem Level muss größer als 0 sein – sonst löst der Stop am Level selbst aus."));
+        }
+
+        if (levelSl.BreakEven is { Enabled: true } breakEven && breakEven.TriggerRr <= 0)
+        {
+            issues.Add(Error("V01", "SL am Level: Der Einstand braucht einen Auslöser über RR 0."));
+        }
+
+        var isLong = config.Direction == TradeDirection.Long;
+        if (plan is { LastOrder.LiquidationPrice: { } liquidation })
+        {
+            var farthest = plan.MaxWeightedAveragePrice * (1 - (isLong ? 1 : -1) * levelSl.MaxPct / 100);
+            if (isLong ? farthest <= liquidation : farthest >= liquidation)
+            {
+                var limit = Math.Floor(Math.Abs(plan.MaxWeightedAveragePrice - liquidation) / plan.MaxWeightedAveragePrice * 1000) / 10 - 0.1m;
+                issues.Add(Warning("V01",
+                    $"SL am Level: Der Höchstabstand ({Format(levelSl.MaxPct)} %) reicht hinter die Liquidation – Levels dahinter zählen nicht.",
+                    Fix($"Höchstabstand auf {Format(limit)} % setzen", c => c with
+                    {
+                        Dynamics = c.Dynamics! with { LevelStopLoss = c.Dynamics.LevelStopLoss! with { MaxPct = limit } }
+                    })));
+            }
+        }
+
+        if (!context.IndicatorsAvailable)
+        {
+            issues.Add(Error("V01", "SL am Level wird hier noch nicht unterstützt – ohne Indikator-Daten gibt es keine Levels."));
         }
     }
 

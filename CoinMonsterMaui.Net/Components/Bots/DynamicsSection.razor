@@ -1,3 +1,4 @@
+@using CryptoManager.Net.Bots.Features
 @* "Dynamik" (DCA-16/DCA-17): the main switch Statisch/Dynamisch and one card per building block - each switchable,
    switched-off blocks keep their settings (DcaDynamics.Effective leaves them out of every run). *@
 <div class="dca-card">
@@ -112,12 +113,151 @@
 	}
 </div>
 
+<div class="dca-card dca-level-tp" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.LevelTakeProfit" /> TP am Level</span>
+		<MudSwitch T="bool" Value="@(LevelTp is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelTakeProfit.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (LevelTp is { Enabled: true } levelTp)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@levelTp.Families.Contains(family)" ValueChanged="@(on => SetFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (levelTp.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelTakeProfit?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.rrMin" Title="Mindest-RR"
+						Get="c => c.Dynamics?.LevelTakeProfit?.RrMin" Disabled="!MainOn" />
+		<ChoiceButtons T="LevelFallback" Options="Fallbacks" Value="levelTp.Fallback" ValueChanged="SetFallbackAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.LevelFallback" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.bufferPct" Title="Puffer vor dem Level, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.BufferPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.minPct" Title="Mindestabstand TP, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MinPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.maxPct" Title="Höchstabstand TP, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MaxPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.clusterPct" Title="Zone, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.ClusterPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.maxStepPct" Title="Max. Versatz je Kerze, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MaxStepPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.freezePct" Title="Einfrieren ab, % vor dem TP"
+						Get="c => c.Dynamics?.LevelTakeProfit?.FreezePct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.minMovePct" Title="Mindest-Versatz, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MinMovePct" Disabled="!MainOn" />
+
+		@foreach (var error in LevelErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card dca-level-sl" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.LevelStopLoss" /> SL am Level und Einstand</span>
+		<MudSwitch T="bool" Value="@(LevelSl is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelStopLoss.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (LevelSl is { Enabled: true } levelSl)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels für den Stop</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@levelSl.Families.Contains(family)" ValueChanged="@(on => SetStopFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (levelSl.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.bufferPct" Title="Puffer hinter dem Level, %"
+						Get="c => c.Dynamics?.LevelStopLoss?.BufferPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.maxPct" Title="Höchstabstand SL, % vom max. Durchschnitt"
+						Get="c => c.Dynamics?.LevelStopLoss?.MaxPct" Disabled="!MainOn" />
+		<ChoiceButtons T="LevelFallback" Options="StopFallbacks" Value="levelSl.Fallback" ValueChanged="SetStopFallbackAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.LevelStopFallback" />
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.levelStopLoss.breakEven.enabled" /> Einstand</span>
+			<MudSwitch T="bool" Value="@levelSl.BreakEven.Enabled" ValueChanged="@(on => SetEnabledAsync("dynamics.levelStopLoss.breakEven.enabled", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (levelSl.BreakEven.Enabled)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.triggerRr" Title="Einstand ab RR"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.TriggerRr" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.bufferPct" Title="Einstands-Puffer, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.BufferPct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.minGapPct" Title="Mindestabstand zum Kurs, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.MinGapPct" Disabled="!MainOn" />
+		}
+
+		@foreach (var error in StopLevelErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
 @code {
 	private static readonly IReadOnlyList<(bool Value, string Label)> Modes = [(false, "Statisch"), (true, "Dynamisch")];
 
 	private static readonly IReadOnlyList<(bool Value, string Label)> Detections = [(false, "Momentum"), (true, "Indikator-Bedingung")];
 
 	private static readonly IReadOnlyList<(bool Value, string Label)> Reversals = [(false, "Prozent"), (true, "Indikator-Bedingung")];
+
+	private static readonly IReadOnlyList<(LevelFallback Value, string Label)> Fallbacks = [(LevelFallback.NoStart, "Ohne Level: kein Start"), (LevelFallback.Percent, "Ohne Level: Prozent-TP")];
+
+	private LevelTakeProfitSettings? LevelTp => Config.Dynamics?.LevelTakeProfit;
+
+	/// <summary>The validator's V01 messages about the level take profit.</summary>
+	private IEnumerable<string> LevelErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("TP am Level", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetLevelFamily(family, on);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetFallbackAsync(LevelFallback fallback)
+	{
+		Editor.SetLevelFallback(fallback);
+		await Changed.InvokeAsync();
+	}
+
+	private static readonly IReadOnlyList<(LevelFallback Value, string Label)> StopFallbacks = [(LevelFallback.NoStart, "Ohne SL-Level: kein Start"), (LevelFallback.Percent, "Ohne SL-Level: Prozent-SL")];
+
+	private LevelStopLossSettings? LevelSl => Config.Dynamics?.LevelStopLoss;
+
+	/// <summary>The validator's V01 messages about the level stop loss.</summary>
+	private IEnumerable<string> StopLevelErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("SL am Level", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetStopFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetStopLevelFamily(family, on);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetStopFallbackAsync(LevelFallback fallback)
+	{
+		Editor.SetStopLevelFallback(fallback);
+		await Changed.InvokeAsync();
+	}
 
 	[Parameter, EditorRequired]
 	public DcaConfigEditor Editor { get; set; } = null!;

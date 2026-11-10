@@ -150,6 +150,60 @@
 				}
 			</div>
 		}
+		@if (Result.Metrics.LevelTakeProfits is { } levelHits)
+		{
+			@* DCA-21: which levels carried the take profit. *@
+			<div class="result-benchmark result-level-tp">
+				<div class="result-benchmark-title">
+					<span>TP am Level</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, deren Take Profit am Ende dort lag, und wie viele davon am TP schlossen (Trefferquote). Prozent-TP: Zyklen ohne Level. Ø RR beim Start: Chance/Risiko des Level-TP, als die Position eröffnet wurde. Wie oft das RR den Start sperrte, steht unter „Start gesperrt durch RR zu klein“." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var hit in levelHits)
+				{
+					<div class="result-gate-block">
+						<span>@CryptoManager.Net.Bots.Features.LevelModel.DisplayName(hit.Family)</span>
+						<span class="result-muted">@hit.Hits / @hit.Cycles Treffer (@((hit.Cycles > 0 ? 100m * hit.Hits / hit.Cycles : 0).ToString("0", BotFormat.Culture)) %)</span>
+					</div>
+				}
+				<div class="result-gate-block">
+					<span>Zyklen mit Prozent-TP</span>
+					<span class="result-muted">@(Result.Metrics.PercentTakeProfitCycles ?? 0)</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ø RR beim Start</span>
+					<span class="result-muted">@(Result.Metrics.AverageStartRr is { } rr ? rr.ToString("0.0", BotFormat.Culture) : "–")</span>
+				</div>
+			</div>
+		}
+		@if (Result.Metrics.BreakEvens is { } breakEvens)
+		{
+			@* DCA-22: where the stops sat and what the break-even secured. *@
+			<div class="result-benchmark result-level-sl">
+				<div class="result-benchmark-title">
+					<span>SL am Level und Einstand</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, deren Stop vor dem Einstand dahinter lag, und wie viele dort ausgestoppt wurden. Einstand ausgelöst: Zyklen, die RR „Einstand ab RR“ erreichten. Ausstiege auf Einstand: davon am nachgezogenen Stop geschlossen, mit ihrem Ergebnis (gesicherter Gewinn)." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var stop in Result.Metrics.StopLossLevels ?? [])
+				{
+					<div class="result-gate-block">
+						<span>SL unter @CryptoManager.Net.Bots.Features.LevelModel.DisplayName(stop.Family)</span>
+						<span class="result-muted">@stop.Hits von @stop.Cycles ausgestoppt</span>
+					</div>
+				}
+				<div class="result-gate-block">
+					<span>Einstand ausgelöst</span>
+					<span class="result-muted">@breakEvens</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ausstiege auf Einstand</span>
+					<span class="result-muted">@(Result.Metrics.BreakEvenExits ?? 0) · @BotFormat.SignedMoney(Result.Metrics.BreakEvenExitPnl ?? 0) USDT</span>
+				</div>
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">
@@ -469,9 +523,13 @@
 		_ => "Extern"
 	};
 
-	/// <summary>DCA-17: the ride's exit after the reason ("Impuls-Ritt · Rücklauf").</summary>
+	/// <summary>DCA-17: the ride's exit after the reason ("Impuls-Ritt · Rücklauf"); DCA-21: the TP's level ("TP · Wochen-VWAP").</summary>
 	private static string ReasonLabel(CycleSummary cycle)
-		=> cycle.ImpulseExit is { } exit ? $"{ReasonLabel(cycle.Reason)} · {ImpulseExitLabel(exit)}" : ReasonLabel(cycle.Reason);
+	{
+		var label = cycle.ImpulseExit is { } exit ? $"{ReasonLabel(cycle.Reason)} · {ImpulseExitLabel(exit)}" : ReasonLabel(cycle.Reason);
+		label = cycle.TakeProfitLevel is { } level ? $"{label} · {CryptoManager.Net.Bots.Features.LevelModel.DisplayName(level)}" : label;
+		return cycle.BreakEven ? $"{label} · Einstand" : label;
+	}
 
 	public static string ImpulseExitLabel(ImpulseExit exit) => exit switch
 	{

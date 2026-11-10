@@ -852,6 +852,62 @@ Preisskala des Charts reichte dadurch bis 100 000. Ursache: Ein Tick des alten A
 erst, nachdem `TradingChartPage` die Live-Kerze für SUI neu aufgesetzt hatte. Jetzt trägt jedes Abo eine Generation;
 Ticks eines älteren Abos und Ticks, solange das Abo nicht zum gezeigten Symbol/Intervall gehört, werden verworfen.
 
+**Nachtrag Y6 (2026-11-10): TP am Level, Abnahme BTCUSDT 1 Jahr**
+
+Panel, Vorschau und Ergebnis siehe §9.8 J; UI-Test `e2e/maui/04-level-tp-y6.spec.ts`. Die Abnahme rechnet die
+Varianten mit `AcceptanceY6Tests` ([Explicit], Bots.Indicators.Tests) auf den Archivdaten der App-`backtest.db` – dieselbe
+Engine, dieselben Daten wie ein Backtest in der App. Entschieden 10.11.: ein **engerer Stop Loss** (Standard-SL mit
+Leiter: das Risiko mit der Basis allein ist so groß, dass kein Level RR 2 erreicht).
+
+Lauf: BTCUSDT 10.11.2025–09.11.2026, „Mittelfristig“ 1000 USDT, 2x Cross, Long, **SL 3 % vom aktuellen Durchschnitt,
+nach SL neuer Zyklus**, Funding historisch, Liquidation am Mark-Preis. Levels: Wochen-/Monats-VWAP, POC Vortag/Vorwoche,
+Mindest-RR 2, sonst Vorgaben.
+
+| Variante | Netto | Max. DD | Zyklen | gewonnen | SL | RR zu klein | Ø RR Start | Prozent-TP-Zyklen | Treffer je Familie | Impuls-Ritte |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Prozent-TP (1,2 %) | −51,91 % | 66,43 % | 459 | 364 | 95 | – | – | – | – | – |
+| Prozent-TP + Impuls | −54,57 % | 69,52 % | 455 | 360 | 95 | – | – | – | – | 14 |
+| Level-TP, ohne Level kein Start | −8,51 % | 28,71 % | 36 | 14 | 22 | 21 Episoden, 246 Tage | 2,46 | 3 | Woche 3/7, Monat 4/13, POC Tag 1/4, POC Woche 3/9 | – |
+| Level-TP, kein Start + Impuls | −8,78 % | 28,71 % | 36 | 14 | 22 | 21 Episoden, 246 Tage | 2,46 | 3 | wie oben | 1 |
+| Level-TP, ohne Level Prozent-TP | −39,85 % | 59,11 % | 292 | 218 | 74 | – | 2,51 | 263 | Woche 3/7, Monat 3/9, POC Tag 1/4, POC Woche 3/9 | – |
+| Level-TP, Prozent-TP + Impuls | −36,23 % | 55,94 % | 284 | 212 | 72 | – | 2,48 | 255 | Woche 3/7, Monat 2/8, POC Tag 1/4, POC Woche 4/10 | 9 |
+
+Bewertung: Mit 3 % SL und 1,2 % TP verliert der Prozent-TP im fallenden Jahr deutlich (95 Stops). Der Level-TP mit
+„kein Start“ startet nur 36-mal – 246 Tage sperrte „RR zu klein“ –, trifft sein Level in 11 von 33 Zyklen (33 %) und
+verliert bei RR ≈ 2,5 wenig (−8,5 %, DD 28,7 %). Am besten trug der Monats-VWAP (4/13) und der POC Vorwoche (3/9), am
+schwächsten der POC Vortag (1/4). Mit „Prozent-TP“ als Ersatz bestimmen die Prozent-Zyklen das Ergebnis. Das
+Impuls-Trailing ändert am Level-TP fast nichts (1 bzw. 9 Ritte). „Prozent-TP-Zyklen 3“ bei „kein Start“: das Level war
+zwischen Startprüfung und Basis-Fill weg (Journal, TP in Prozent). Ein gewinnbringendes Setup ist das nicht – es zeigt,
+dass der Level-TP ohne Level-SL (Y7) vor allem Starts aussortiert.
+
+**Nachtrag Y7 (2026-11-10): SL am Level und Einstand, Abnahme BTCUSDT 1 Jahr**
+
+Panel, Vorschau und Ergebnis siehe §9.8 K; UI-Test `e2e/maui/05-level-sl-y7.spec.ts`. Gerechnet mit
+`AcceptanceY6Tests.LevelStopAndBreakEven_AgainstStatic_BtcUsdt_OneYear` ([Explicit]) auf den Archivdaten der App.
+
+Lauf: BTCUSDT 10.11.2025–09.11.2026, 1000 USDT, 2x Cross, Long, nach SL neuer Zyklus, Funding historisch, Liquidation
+am Mark-Preis. Statisch: SL 3 % vom aktuellen Durchschnitt. Level-SL: Vorgaben (ohne Level kein Start), Einstand ab RR 1.
+
+| Leiter | Variante | Netto | Max. DD | Zyklen | gewonnen | SL | Start gesperrt | Einstand / Ausstiege darauf / Ergebnis |
+|---|---|---|---|---|---|---|---|---|
+| Mittelfristig | Statisch | −51,91 % | 66,43 % | 459 | 364 | 95 | – | – |
+| Mittelfristig | Statisch ohne SL | −49,24 % | 74,98 % | 2 | 2 | 0 | – | – |
+| Mittelfristig | SL am Level + Einstand (Prozent-TP) | **+18,72 %** | 17,15 % | 75 | 69 | 6 | Kein SL-Level 254 T | 0 / 0 / 0 |
+| Mittelfristig | TP + SL am Level + Einstand (auch mit Impuls, Einstand ab RR 1,5) | 0 | 0 | 0 | 0 | 0 | Kein SL-Level 328 T, RR zu klein 36 T | – |
+| Kurzfristig | Statisch | −100 % (liquidiert) | 100 % | 521 | 431 | 89 | – | – |
+| Kurzfristig | Statisch ohne SL | −51,93 % | 77,79 % | 3 | 3 | 0 | – | – |
+| Kurzfristig | SL am Level + Einstand (Prozent-TP) | −39,87 % | 48,73 % | 297 | 252 | 45 | Kein SL-Level 199 T | 0 / 0 / 0 |
+| Kurzfristig | TP + SL am Level + Einstand (± Impuls identisch) | +11,67 % | 7,04 % | 4 | 4 | 2 | Kein SL-Level 253 T, RR zu klein 109 T | 4 / 2 / +6,47 USDT |
+| Kurzfristig | dieselbe, Einstand ab RR 1,5 | +30,39 % | 6,09 % | 3 | 3 | 1 | Kein SL-Level 252 T, RR zu klein 108 T | 1 / 1 / +76,10 USDT |
+
+Bewertung: Der Level-SL wirkt vor allem als **Startfilter** – mit der Leiter „Mittelfristig“ startet der Bot nur, wenn
+hinter der Leiter innerhalb von 10 % ein Level liegt; das sperrte 254 Tage und drehte das Jahr von −52 % auf +18,7 %
+(DD 17 %). Mit der kurzen Leiter liegt der SL näher, er wird öfter getroffen (45 SL) – der Filter allein reicht dort
+nicht. TP und SL am Level zusammen starten mit „Mittelfristig“ nie (der SL hinter der langen Leiter macht das RR
+zu klein) – das löst erst Y8 (Leiter bis zum Level). Mit „Kurzfristig“ entsteht das gewünschte Einzel-Trade-Bild
+(RR ≈ 2,5 beim Start, Einstand greift), aber mit 3–4 Zyklen im Jahr ist die Stichprobe zu klein für eine Aussage;
+Einstand ab RR 1,5 statt 1 wirkte hier besser. Prüfen über mehrere Paare und Walk-Forward (Optimierer, Y4).
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -919,6 +975,10 @@ Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`,
 | `SymbolRules` + `MaxLeverage`, `MaintenanceMarginRate?` | V03/V04 serverseitig; Bybit nativ (Instrument-Info/Risk-Limit) |
 | `GetMarginModeAsync(base, quote)` (nur lesen) | V12. Auf Bybit-UTA ist der Margin-Modus **kontoweit**, deshalb stellt der Bot ihn nicht um, sondern prüft nur. |
 | `GetOrderByClientOrderIdAsync(base, quote, clientOrderId)` | Outbox-Wiederanlauf ohne Scan aller offenen Orders |
+
+**SL am Level und Einstand (Y7):** Die Engine verschiebt den Stop Loss während des Zyklus (Level folgt, Einstand bei
+RR 1:1, Nachziehen) und meldet jede Änderung als `SetPositionStop(StopLoss, …)`. Der Adapter muss den nativen
+Positions-Stop an der Börse jedes Mal nachziehen (`SetPositionTpSlAsync`), sonst schützt im Live-Betrieb nur der alte Stop.
 
 **One-Way-Handhabung:** `positionSide = null`, TP/SL mit `SharedPositionMode.OneWay`. Hinweis: EquityGuard/SignalGuard übergeben auch bei One-Way die `PositionSide`, was auf Bybit abgelehnt werden kann. Für Bots nicht übernehmen; das bestehende Verhalten separat prüfen.
 
@@ -1543,6 +1603,77 @@ Retest:                                     danach berührt ein Tief L · (1 + z
   „Kurs über poc(day)@1h“ und „Kurs über avwap(ath)@1h“ – 1h-Archiv geladen, beide Bedingungen unter „Start gesperrt
   durch“, ATH-Hinweis im Ergebnis. Der Vergleich der POC-Linien mit TradingView (Stichprobe) steht noch aus.
 
+#### J. Umsetzung TP am Level (Y6, DCA-21, 10.11.2026, Engine 1.5.0)
+
+- **Konfiguration:** `dynamics.levelTakeProfit` (`LevelTakeProfitSettings`): `families` (Liste aus `LevelFamily`, je
+  Feature eine Familie: `VwapDay|VwapWeek|VwapMonth|PocDay|PocWeek|AvwapAth|AvwapSwingLow|AvwapSwingHigh`; Vorgabe
+  Woche/Monat-VWAP und POC Tag/Woche), `swingPct` 2, `clusterPct` 0,2, `minPct` 0,5, `maxPct` 10, `bufferPct` 0,1,
+  `rrMin` 2, `fallback` `NoStart|Percent` (Vorgabe `NoStart`), Drosselung `minMovePct` 0,05, `maxStepPct` 0,5 je Kerze,
+  `freezePct` 0,3. Baustein `levelTakeProfit` in `DcaDynamics.Blocks`; ohne Block bleiben JSON, Hashes und Lauf-Schlüssel
+  gleich (Test G1).
+- **Auswahl** (`Dca/LevelTakeProfit.cs`, rein): Levels des `MarketContext` → Zonen (`LevelModel.Cluster`), in
+  Handelsrichtung die nächste Zone jenseits des Kurses; TP = Rand · (1 − Puffer), gerundet zum Kurs hin; zulässig, wenn
+  der TP jenseits des Kurses, ≥ `minPct` und das Level ≤ `maxPct` vom Durchschnitt liegt und RR = (TP − A) / (A − SL)
+  ≥ `rrMin`. **Das RR rechnet mit dem Stop Loss des Zyklus** – der Baustein verlangt deshalb den Stop Loss und den
+  regulären TP (V01, mit Knopf); `minPct` muss die Gebühren decken (V01, mit Knopf).
+- **Engine:** Neu bestimmt nach dem Basis-Fill (`StartLevel`), bei jedem 1m-Schluss und nach jeder Füllung (der Stop
+  rückt zuerst nach), nur solange der TP ruht (beim Impuls beobachtet/geritten bleibt er). `Throttle`: eingefroren, wenn
+  der Kurs näher als `freezePct` am TP ist; vom Kurs weg höchstens `maxStepPct` je Schritt; kleiner als `minMovePct` = kein
+  Versatz; zum Kurs hin sofort. Kein Level mehr → der TP bleibt; kein Level beim Basis-Fill → Prozent-TP (Journal).
+  Startprüfung in `EvaluateGates` als zusätzliche Entscheidung **„RR zu klein“** (nur wenn alle anderen Gates offen sind,
+  mit dem geplanten SL der Basisorder allein) – erscheint in `GateBlocks`. Mit Impuls-Trailing liegt der Boden unter dem
+  Level selbst (nie über dem TP). Journal „Take Profit bei 89910 (Monats-VWAP, RR 2.5).“
+- **Kennzahlen:** je Zyklus `CycleSummary.TakeProfitLevel` und `StartRr`; in den Metriken `LevelTakeProfits` (Zyklen und
+  Treffer je Familie), `PercentTakeProfitCycles`, `AverageStartRr`.
+- **Panel/Chart:** Karte „TP am Level“ (Häkchen je Familie, Mindest-RR, „Ohne Level: kein Start / Prozent-TP“, Puffer,
+  Abstände, Drosselung). Vorschau: Levels als dünne Linien, TP beschriftet („TP · Wochen-VWAP · RR 2.3“ bzw. „Kein
+  Level mit RR ≥ 2 – kein Start“) – Werte der letzten Archiv-Kerze (`BacktestService.GetLevelContextAsync`, je Paar,
+  Familien und Stunde einmal geladen). Im Backtest-Ergebnis entfallen die TP-Segmente (der TP wanderte je Kerze), die
+  Zyklen-Liste nennt das Level.
+- **Optimierer:** `DynamicsSlot` für den Baustein: an/aus, `bufferPct` 0–0,5, `rrMin` 1,5–3 und je Familie der Vorlage
+  an/aus (mindestens eine bleibt an; Deskriptoren `DcaParameterCatalog.LevelFamilies`).
+- **Tests:** `LevelTakeProfitTests` (G1–G4: ohne Block identisch; TP vor dem nächsten Level mit RR ≥ 2, nach der MO das
+  nähere; kein Level → kein Start bzw. Prozent-TP; Sprung gedrosselt, Einfrieren, Mindest-Versatz; Short gespiegelt;
+  Validator; Optimierer; Trefferquote im Backtest). MAUI `e2e/maui/04-level-tp-y6.spec.ts`.
+- **Beobachtung (10.11.):** Mit der Leiter „Mittelfristig“ und dem Stop Loss 5 % unter dem max. gewichteten Durchschnitt
+  ist das Risiko mit der Basis allein so groß, dass kein Level RR 2 erreicht – 30 Tage BTCUSDT: 6 Zyklen, alle mit
+  Prozent-TP (Ersatz „Prozent-TP“). Das ist der in C beschriebene Konflikt DCA ↔ Level-SL; Y7 (SL am Level) und Y8
+  (Leiter bis zum Level) lösen ihn. Abnahme über 1 Jahr mit engerem Stop Loss (3 % vom aktuellen Durchschnitt): §7.4,
+  Nachtrag Y6.
+
+#### K. Umsetzung SL am Level und Einstand (Y7, DCA-22, 10.11.2026, Engine 1.6.0)
+
+- **Konfiguration:** `dynamics.levelStopLoss` (`LevelStopLossSettings`: `enabled`, `families` – Vorgabe wie beim TP
+  Wochen-/Monats-VWAP, POC Vortag/Vorwoche –, `swingPct`, `clusterPct` 0,2, `bufferPct` 0,2, `maxPct` 10, `fallback`
+  `NoStart | Percent`, Vorgabe `NoStart`) mit `breakEven` (`BreakEvenSettings`: `enabled`, `triggerRr` 1, `bufferPct` 0,1,
+  `minGapPct` 0,3). Nur „Leiter fest“ (C); „Leiter bis zum Level“ folgt mit Y8. Alles optional, alte Config-Hashes bleiben.
+- **Rechenkern:** `Dca/LevelStopLoss.cs` (rein). `Select`: die nächste Level-Zone hinter der letzten MO, Stop `bufferPct`
+  hinter ihrer Kante, höchstens `maxPct` vom max. gewichteten Durchschnitt und vor der Liquidation. `BreakEvenReached`:
+  Kurs ≥ A + `triggerRr` · (A − SL). `BreakEvenPrice`: A plus bezahlte Einstiegsgebühren, Ausstiegsgebühr und Puffer – ein
+  Stop dort endet nicht im Minus. `Trail`: das höchste Level zwischen Einstand und Kurs (mindestens `minGapPct` darunter),
+  sonst bleibt der Einstand.
+- **Engine:** Startprüfung `StartLevelDecisions` – Gate **„Kein SL-Level“** (kein Level innerhalb `maxPct` hinter der
+  Leiter, bei `fallback = NoStart`) und, mit TP am Level, „RR zu klein“ gegen den Level-SL statt den Prozent-SL. Beim
+  Basis-Fill wird der Level-SL gesetzt (oder mit Journal der Prozent-SL). Bei jedem 1m-Schluss vor dem TP-Update
+  (`UpdateLevelStopLoss`): vor dem Einstand folgt der SL dem Level nur in Gewinnrichtung; erreicht der Kurs RR 1:1,
+  storniert `SetBreakEven` die offenen MOs und setzt den SL auf den Einstand bzw. unter das brauchbare Level (Journal
+  „SL auf Einstand X (RR 1:1, kein Level dazwischen). MO 1, 2, 3 entfallen.“ / „SL unter Wochen-VWAP X (RR 1:1).“);
+  danach zieht er nur nach. Nachkäufe und Config-Wechsel rechnen den SL nicht mehr in Prozent neu. Während eines
+  Impuls-Ritts ruht der Baustein. Zustand: `StopLossLevel`, `BreakEvenPrice`, `TrailLevel` im Zyklus.
+- **Validator:** Familien gewählt, regulärer SL an (mit Fix), `bufferPct > 0`, `triggerRr > 0`, `maxPct` vor der
+  Liquidation (Warnung mit Fix), `IndicatorsAvailable`. V05 entfällt bei `fallback = NoStart`.
+- **Kennzahlen:** je Zyklus `StopLossLevel` und `BreakEven`; in den Metriken `StopLossLevels` (Zyklen und Ausstopps je
+  Familie), `BreakEvens`, `BreakEvenExits`, `BreakEvenExitPnl`.
+- **Panel/Chart:** Karte „SL am Level und Einstand“ (Familien, Ohne Level, Puffer, max. Abstand, Einstand an/aus,
+  Auslöser-RR, Puffer, Mindestabstand). Vorschau: „SL · Wochen-VWAP“, „Einstand ab RR 1 (nur Basis)“ bzw. „Kein
+  SL-Level hinter der Leiter – kein Start“. Ergebnis: Abschnitt SL am Level, Ausstiegsgrund „· Einstand“. Hilfe `#sl-level`.
+- **Optimierer:** `DynamicsSlot.LevelStopLoss`: an/aus, Familien, `bufferPct`, `maxPct`, `triggerRr` 0,7–1,5, `minGapPct`.
+- **Live (Stufe 2):** Jede SL-Änderung ist ein `SetPositionStop` – der Server muss den nativen Positions-Stop an der
+  Börse nachziehen (§8.4), auch beim Einstand.
+- **Tests:** `LevelStopLossTests` (G5/G6: SL hinter der Leiter, nur in Gewinnrichtung; Einstand bei RR 1 storniert die
+  MOs, Stop unter das höchste brauchbare Level, nicht zu nah am Kurs; Startprüfung, RR gegen den Level-SL; Validator;
+  Optimierer; Backtest). MAUI `e2e/maui/05-level-sl-y7.spec.ts`. Abnahme §7.4, Nachtrag Y7.
+
 ## 10. Risiken & Festlegungen
 
 | Thema | Festlegung |
@@ -1570,7 +1701,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung, erledigt 10.11.) → Y7 (SL am Level, Einstand, erledigt 10.11.) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

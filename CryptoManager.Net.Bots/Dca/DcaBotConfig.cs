@@ -283,6 +283,14 @@ public sealed record DynamicsSettings
     /// <summary>"Wiedereinstieg nach Rücksetzer" (DCA-18); null = not configured.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReentrySettings? Reentry { get; init; }
+
+    /// <summary>"TP am Level" (DCA-21); null = not configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelTakeProfitSettings? LevelTakeProfit { get; init; }
+
+    /// <summary>"SL am Level und Einstand" (DCA-22); null = not configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelStopLossSettings? LevelStopLoss { get; init; }
 }
 
 /// <summary>
@@ -357,4 +365,106 @@ public sealed record ReentrySettings
     public int? MaxWaitMinutes { get; init; }
 
     public ReentryTimeout OnTimeout { get; init; } = ReentryTimeout.Wait;
+}
+
+/// <summary>What the bot does when no level gives the take profit (DCA-21).</summary>
+public enum LevelFallback
+{
+    /// <summary>No cycle starts (gate "RR zu klein") - decided 2026-10-28 as the default.</summary>
+    NoStart,
+
+    /// <summary>The percentage take profit as without the block.</summary>
+    Percent
+}
+
+/// <summary>
+/// "TP am Level" (DCA-21, ARCHITEKTUR §9.8 B/C): the take profit sits just before the nearest level (VWAP, POC, anchored
+/// VWAP) beyond the average price whose reward/risk to the stop loss reaches <see cref="RrMin"/>; re-chosen at every
+/// candle close and after every averaging fill, moved throttled. A cycle starts only when such a level exists for the base
+/// order alone - or, with <see cref="LevelFallback.Percent"/>, with the percentage TP. Needs the stop loss (the risk).
+/// </summary>
+public sealed record LevelTakeProfitSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The level families that count (ticks in the panel).</summary>
+    public IReadOnlyList<Features.LevelFamily> Families { get; init; } =
+        [Features.LevelFamily.VwapWeek, Features.LevelFamily.VwapMonth, Features.LevelFamily.PocDay, Features.LevelFamily.PocWeek];
+
+    /// <summary>Swing size of the swing-anchored VWAPs.</summary>
+    public int SwingPct { get; init; } = Features.LevelModel.DefaultSwingPct;
+
+    /// <summary>Levels closer than this are one zone; its edge facing the price counts.</summary>
+    public decimal ClusterPct { get; init; } = 0.2m;
+
+    /// <summary>The TP lies at least this far beyond the average price - fees and a minimum profit.</summary>
+    public decimal MinPct { get; init; } = 0.5m;
+
+    /// <summary>Levels further away than this don't count.</summary>
+    public decimal MaxPct { get; init; } = 10m;
+
+    /// <summary>The limit TP lies this far before the level, so it fills before the price bounces off.</summary>
+    public decimal BufferPct { get; init; } = 0.1m;
+
+    /// <summary>Minimum reward/risk: (TP − A) / (A − SL).</summary>
+    public decimal RrMin { get; init; } = 2m;
+
+    public LevelFallback Fallback { get; init; } = LevelFallback.NoStart;
+
+    /// <summary>The TP is moved only by at least this much (API limits live).</summary>
+    public decimal MinMovePct { get; init; } = 0.05m;
+
+    /// <summary>Away from the price the TP follows its level by at most this much per candle (no chasing a jumping level).</summary>
+    public decimal MaxStepPct { get; init; } = 0.5m;
+
+    /// <summary>Once the price is this close to the TP it stays where it is.</summary>
+    public decimal FreezePct { get; init; } = 0.3m;
+}
+
+/// <summary>
+/// "SL am Level und Einstand" (DCA-22, ARCHITEKTUR §9.8 C/D): the stop loss sits just behind the nearest level behind the
+/// ladder (Long: under the last averaging order), at most <see cref="MaxPct"/> from the max. weighted average and before
+/// the liquidation; it only ever moves in the profit direction. At <see cref="BreakEvenSettings.TriggerRr"/> it goes to
+/// break-even or just behind the highest usable level between entry and price. Needs the regular stop loss switched on
+/// (its percentage is the fallback).
+/// </summary>
+public sealed record LevelStopLossSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The level families that count (ticks in the panel).</summary>
+    public IReadOnlyList<Features.LevelFamily> Families { get; init; } =
+        [Features.LevelFamily.VwapWeek, Features.LevelFamily.VwapMonth, Features.LevelFamily.PocDay, Features.LevelFamily.PocWeek];
+
+    public int SwingPct { get; init; } = Features.LevelModel.DefaultSwingPct;
+
+    public decimal ClusterPct { get; init; } = 0.2m;
+
+    /// <summary>The stop lies this far behind the level ("unter VWAP oder POC").</summary>
+    public decimal BufferPct { get; init; } = 0.2m;
+
+    /// <summary>The stop lies at most this far from the max. weighted average ("nicht zu groß").</summary>
+    public decimal MaxPct { get; init; } = 10m;
+
+    /// <summary>No level behind the ladder: no start (default) or the percentage stop loss.</summary>
+    public LevelFallback Fallback { get; init; } = LevelFallback.NoStart;
+
+    public BreakEvenSettings BreakEven { get; init; } = new();
+}
+
+/// <summary>"Einstand" (DCA-22, §9.8 D, decided 2026-10-28): at RR <see cref="TriggerRr"/> the stop goes behind the highest
+/// usable level between break-even and price, else to break-even plus fees and buffer; then at every candle close the
+/// same rule, never back.</summary>
+public sealed record BreakEvenSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The price reached A + triggerRr · (A − SL) (Long).</summary>
+    public decimal TriggerRr { get; init; } = 1m;
+
+    /// <summary>Break-even = average plus the fees plus this much - a stop exit there is no loss.</summary>
+    public decimal BufferPct { get; init; } = 0.1m;
+
+    /// <summary>A level closer to the price than this doesn't take the stop (it would trigger at once).</summary>
+    public decimal MinGapPct { get; init; } = 0.3m;
 }

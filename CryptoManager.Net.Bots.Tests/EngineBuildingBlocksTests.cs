@@ -134,5 +134,5 @@ public class EngineSerializationTests
 
     [Test]
     public void EngineVersion_IsSet()
-        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.4.0"), "DCA-18: reentry after a pullback");
+        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.6.0"), "DCA-22: stop loss at a level and break-even");
 }

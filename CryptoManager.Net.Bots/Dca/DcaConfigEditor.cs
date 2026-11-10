@@ -200,10 +200,47 @@ public sealed class DcaConfigEditor
                 MaxWaitMinutes = enabled ? r.MaxWaitMinutes ?? (int)CatalogDefault("dynamics.reentry.maxWaitMinutes") : null,
                 OnTimeout = enabled ? ReentryTimeout.Start : ReentryTimeout.Wait
             }),
+            "dynamics.levelTakeProfit.enabled" => WithLevelTakeProfit(c, l => l with { Enabled = enabled }),
+            "dynamics.levelStopLoss.enabled" => WithLevelStopLoss(c, l => l with { Enabled = enabled }),
+            "dynamics.levelStopLoss.breakEven.enabled" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { Enabled = enabled } }),
             _ => throw new ArgumentException($"'{path}' is not a switchable field.", nameof(path))
         };
 
         Commit(updated);
+    }
+
+    /// <summary>DCA-21: a level family ticked or unticked (kept in the panel's order).</summary>
+    public void SetLevelFamily(Features.LevelFamily family, bool on)
+        => Commit(WithLevelTakeProfit(Config, l => l with
+        {
+            Families = Features.LevelModel.All.Where(f => f == family ? on : l.Families.Contains(f)).ToList()
+        }));
+
+    /// <summary>DCA-21: what happens without a level.</summary>
+    public void SetLevelFallback(LevelFallback fallback) => Commit(WithLevelTakeProfit(Config, l => l with { Fallback = fallback }));
+
+    /// <summary>The level take profit block changed - created with its defaults (and the dynamics frame) on first use.</summary>
+    private static DcaBotConfig WithLevelTakeProfit(DcaBotConfig c, Func<LevelTakeProfitSettings, LevelTakeProfitSettings> change)
+    {
+        var dynamics = c.Dynamics ?? new DynamicsSettings();
+        return c with { Dynamics = dynamics with { LevelTakeProfit = change(dynamics.LevelTakeProfit ?? new LevelTakeProfitSettings()) } };
+    }
+
+    /// <summary>DCA-22: a level family of the stop ticked or unticked (kept in the panel's order).</summary>
+    public void SetStopLevelFamily(Features.LevelFamily family, bool on)
+        => Commit(WithLevelStopLoss(Config, l => l with
+        {
+            Families = Features.LevelModel.All.Where(f => f == family ? on : l.Families.Contains(f)).ToList()
+        }));
+
+    /// <summary>DCA-22: what happens without a level behind the ladder.</summary>
+    public void SetStopLevelFallback(LevelFallback fallback) => Commit(WithLevelStopLoss(Config, l => l with { Fallback = fallback }));
+
+    /// <summary>The level stop loss block changed - created with its defaults (and the dynamics frame) on first use.</summary>
+    private static DcaBotConfig WithLevelStopLoss(DcaBotConfig c, Func<LevelStopLossSettings, LevelStopLossSettings> change)
+    {
+        var dynamics = c.Dynamics ?? new DynamicsSettings();
+        return c with { Dynamics = dynamics with { LevelStopLoss = change(dynamics.LevelStopLoss ?? new LevelStopLossSettings()) } };
     }
 
     /// <summary>DCA-17: the impulse condition, readable; null with the momentum rule (or when it can't be read).</summary>
@@ -413,6 +450,22 @@ public sealed class DcaConfigEditor
             "dynamics.reentry.pullbackPct" => WithReentry(c, r => r with { PullbackPct = v }),
             "dynamics.reentry.reversalPct" => WithReentry(c, r => r with { ReversalPct = v }),
             "dynamics.reentry.maxWaitMinutes" => WithReentry(c, r => r with { MaxWaitMinutes = (int)v }),
+            "dynamics.levelTakeProfit.swingPct" => WithLevelTakeProfit(c, l => l with { SwingPct = (int)v }),
+            "dynamics.levelTakeProfit.clusterPct" => WithLevelTakeProfit(c, l => l with { ClusterPct = v }),
+            "dynamics.levelTakeProfit.minPct" => WithLevelTakeProfit(c, l => l with { MinPct = v }),
+            "dynamics.levelTakeProfit.maxPct" => WithLevelTakeProfit(c, l => l with { MaxPct = v }),
+            "dynamics.levelTakeProfit.bufferPct" => WithLevelTakeProfit(c, l => l with { BufferPct = v }),
+            "dynamics.levelTakeProfit.rrMin" => WithLevelTakeProfit(c, l => l with { RrMin = v }),
+            "dynamics.levelTakeProfit.minMovePct" => WithLevelTakeProfit(c, l => l with { MinMovePct = v }),
+            "dynamics.levelTakeProfit.maxStepPct" => WithLevelTakeProfit(c, l => l with { MaxStepPct = v }),
+            "dynamics.levelTakeProfit.freezePct" => WithLevelTakeProfit(c, l => l with { FreezePct = v }),
+            "dynamics.levelStopLoss.swingPct" => WithLevelStopLoss(c, l => l with { SwingPct = (int)v }),
+            "dynamics.levelStopLoss.clusterPct" => WithLevelStopLoss(c, l => l with { ClusterPct = v }),
+            "dynamics.levelStopLoss.bufferPct" => WithLevelStopLoss(c, l => l with { BufferPct = v }),
+            "dynamics.levelStopLoss.maxPct" => WithLevelStopLoss(c, l => l with { MaxPct = v }),
+            "dynamics.levelStopLoss.breakEven.triggerRr" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { TriggerRr = v } }),
+            "dynamics.levelStopLoss.breakEven.bufferPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { BufferPct = v } }),
+            "dynamics.levelStopLoss.breakEven.minGapPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { MinGapPct = v } }),
             _ => throw new ArgumentException($"'{path}' is not an editable numeric field.", nameof(path))
         };
     }

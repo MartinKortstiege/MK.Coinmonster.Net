@@ -432,6 +432,16 @@ Schalter werden zurückgestellt) und Bedingungen auf POC/Anchored VWAP im Panel 
 läuft dazu ein 30-Tage-Backtest BTCUSDT mit „Kurs über poc(day)@1h“ und „Kurs über avwap(ath)@1h“ (lädt beim ersten
 Mal die 1h-Archivdateien, wird nicht gespeichert).
 
+**Y6 (DCA-21):** `e2e/maui/04-level-tp-y6.spec.ts` schaltet im Panel „TP am Level“ ein, wendet die Korrekturen an (Stop
+Loss, regulärer TP), prüft die Häkchen und die Vorschau (Level-Linien, beschrifteter TP) und schaltet den Baustein
+wieder ab. Mit `-Acceptance` dazu ein 30-Tage-Backtest mit „Ohne Level: Prozent-TP“ und dem Ergebnisabschnitt.
+
+**Y7 (DCA-22):** `e2e/maui/05-level-sl-y7.spec.ts` schaltet im Panel „SL am Level“ und „Einstand“ ein, wendet die
+Korrekturen an, prüft die Karte und die Vorschau („SL · …“ bzw. „Kein SL-Level hinter der Leiter – kein Start“) und
+schaltet den Baustein wieder ab. Schalter und Korrekturen klicken die Specs 04/05 per `expect.poll` (direkt nach
+„Dynamisch“ sind die Schalter kurz gesperrt, und eine Korrektur kann beim Neuzeichnen verschwinden). Die Jahresabnahme
+läuft als [Explicit]-Test `AcceptanceY6Tests.LevelStopAndBreakEven_AgainstStatic_BtcUsdt_OneYear` auf der App-`backtest.db`.
+
 ### 7.3 Auslöser in Azure DevOps
 
 - Bei **Azure Repos** wird die Auslösung durch einen PR nicht im YAML (`pr:`) festgelegt, sondern als

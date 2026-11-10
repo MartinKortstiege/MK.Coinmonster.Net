@@ -186,18 +186,18 @@ public class LevelFeatureTests
             ["rsi(14)@1m"] = 55
         });
 
-        var levels = LevelModel.From(context, [LevelFamily.Vwap, LevelFamily.Poc]);
+        var levels = LevelModel.From(context, [LevelFamily.VwapDay, LevelFamily.VwapWeek, LevelFamily.VwapMonth, LevelFamily.PocDay, LevelFamily.PocWeek]);
         Assert.That(levels.Select(l => l.Name), Is.EqualTo(new[] { "vwap(week)@1m", "poc(day)@1m", "vwap(day)@1m" }),
             "month VWAP and week POC not available, ATH family not chosen");
-        Assert.That(levels[1].Family, Is.EqualTo(LevelFamily.Poc));
-        Assert.That(LevelModel.Features([LevelFamily.AvwapSwing], 3).Select(f => f.Name),
+        Assert.That(levels[1].Family, Is.EqualTo(LevelFamily.PocDay));
+        Assert.That(LevelModel.Features([LevelFamily.AvwapSwingLow, LevelFamily.AvwapSwingHigh], 3).Select(f => f.Name),
             Is.EqualTo(new[] { "avwap(swinglow,3)@1m", "avwap(swinghigh,3)@1m" }));
     }
 
     [Test]
     public void Cluster_MergesWithinClusterPctOfTheZonesFirstLevel_TheEdgeFacingThePriceCounts()
     {
-        Level L(string name, double price) => new(LevelFamily.Vwap, name, price);
+        Level L(string name, double price) => new(LevelFamily.VwapDay, name, price);
         var zones = LevelModel.Cluster([L("e", 104), L("a", 100), L("b", 100.4), L("c", 100.9), L("d", 101.2)], clusterPct: 1);
 
         Assert.That(zones.Select(z => (z.Low, z.High)), Is.EqualTo(new[] { (100.0, 100.9), (101.2, 101.2), (104.0, 104.0) }),
@@ -206,6 +206,8 @@ public class LevelFeatureTests
         Assert.That(zones[0].EdgeFacing(102), Is.EqualTo(100.9), "support below: its upper edge");
         Assert.That(zones[0].EdgeFacing(95), Is.EqualTo(100), "resistance above: its lower edge");
         Assert.That(zones[0].EdgeFacing(100.5), Is.EqualTo(100.5), "inside the zone");
+        Assert.That(zones[0].EdgeLevel(95).Name, Is.EqualTo("a"));
+        Assert.That(zones[0].EdgeLevel(102).Name, Is.EqualTo("c"));
         Assert.That(LevelModel.Cluster([L("a", 100), L("b", 100.4)], 0), Has.Count.EqualTo(2));
     }
 
