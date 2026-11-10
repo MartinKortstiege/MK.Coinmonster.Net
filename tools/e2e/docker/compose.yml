@@ -1,0 +1,85 @@
+# E2E instance (doc/Testautomatisierung-Empfehlungen.md §5). Start it via tools/e2e/Run-E2E.ps1 only - it sets
+# the per-run secrets E2E_SA_PASSWORD and E2E_JWT_SECRET. Nothing here publishes a port - see compose.keep.yml.
+name: cm-e2e
+
+services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${E2E_SA_PASSWORD:-}
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    mem_limit: 3g
+    cpus: 2
+
+  api:
+    build:
+      context: ../../..
+      dockerfile: tools/e2e/docker/api.Dockerfile
+      additional_contexts:
+        bitunix: ${BITUNIX_NET_PATH:-../../../../Bitunix.Net}
+    environment:
+      ASPNETCORE_ENVIRONMENT: E2E
+      ConnectionStrings__Tracker: Server=sql;Database=CryptoManager-E2E;User Id=sa;Password=${E2E_SA_PASSWORD};TrustServerCertificate=True
+      JwtSecret: ${E2E_JWT_SECRET:-}
+    depends_on:
+      sql:
+        condition: service_healthy
+    mem_limit: 1536m
+    cpus: 2
+
+  web:
+    build:
+      context: ../../..
+      dockerfile: tools/e2e/docker/web.Dockerfile
+    depends_on:
+      - api
+    healthcheck:
+      # Any HTTP answer from the API counts - /system/reliability is 503 until every heartbeat has run once.
+      # 127.0.0.1, not localhost: busybox wget tries ::1 first, nginx listens on IPv4 only.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7401/ && wget -S -O /dev/null http://127.0.0.1:7400/system/reliability 2>&1 | grep -q 'HTTP/'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+    mem_limit: 256m
+    cpus: 0.5
+
+  tests:
+    build:
+      context: ../../..
+      dockerfile: tools/e2e/docker/tests.Dockerfile
+    profiles: ["tests"]
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      - CI=true
+      - E2E_BASE_URL=http://web:7401
+      - E2E_SECURE_ORIGINS=http://web:7401,http://web:7400
+      - E2E_REPORT_DIR=/reports
+      - E2E_DB_SERVER=sql
+      - E2E_DB_NAME=CryptoManager-E2E
+      - E2E_DB_USER=sa
+      - SQLCMDPASSWORD=${E2E_SA_PASSWORD}
+      # Demo keys are passed through from the caller's environment only - never written to a file.
+      - E2E_MASTER_EXCHANGE
+      - E2E_CHILD_EXCHANGE
+      - Bybit_API_KEY_TEST01_DEMO
+      - Bybit_API_SECRET_TEST01_DEMO
+      - Bybit_API_KEY_TEST02_DEMO
+      - Bybit_API_SECRET_TEST02_DEMO
+      - BITGET_API_KEY_TEST01_DEMO
+      - BITGET_API_SECRET_TEST01_DEMO
+      - BITGET_API_PASSPHRASE_TEST01_DEMO
+    volumes:
+      - ${E2E_REPORT_DIR:-../../../e2e/runs/manual}:/reports
+    shm_size: 1gb
+    mem_limit: 2g
+    cpus: 2

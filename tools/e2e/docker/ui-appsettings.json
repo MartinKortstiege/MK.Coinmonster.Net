@@ -1,0 +1,5 @@
+{
+  "ApiAddress": "http://web:7400/",
+  "WSAddress": "ws://web:7400",
+  "AppInsights": ""
+}

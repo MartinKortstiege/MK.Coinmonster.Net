@@ -1,0 +1,21 @@
+# Build context for tools/e2e/docker (context = repo root). Windows build outputs and local secrets must never
+# reach an image.
+**/bin
+**/obj
+**/node_modules
+**/.vs
+**/.env
+.git
+e2e/.auth
+e2e/test-results
+e2e/playwright-report
+e2e/runs
+temp
+test-results
+data
+imgs
+doc
+infra
+Simulator
+CoinMonsterMaui.Net
+CryptoSeeker.Net

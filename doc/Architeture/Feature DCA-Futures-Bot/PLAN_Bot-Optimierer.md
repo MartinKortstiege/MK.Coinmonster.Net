@@ -115,8 +115,20 @@ Finalist wird nach seinen Prüfungen zusätzlich mit `DcaDynamics.ToStatic` auf 
 Spalten „Statisch“ und „Dynamik-Vorteil“, Karte „Statisch gegen Dynamisch“, Filter nach Variante. Eine Vorlage ohne
 wirkende Bausteine sucht genau wie vorher (Test: gleiche Lauf-Schlüssel).
 
-**Abnahme Y4 (offen):** BTCUSDT 1 Jahr, Walk-Forward, Vorlage mit Impuls-Trailing und Wiedereinstieg - bester statisch
-gegen bester dynamisch und Dynamik-Vorteil der Top 3 hier eintragen.
+**Abnahme Y4 (10.11.2026, automatisiert: `e2e/maui/02-abnahme-y4.spec.ts`, Job #32):** BTCUSDT Long 2x, Marge 1000 USDT,
+Vorlage „Mittelfristig“ mit Impuls-Trailing und Wiedereinstieg, 10.11.2025–09.11.2026, Walk-Forward, Gründlich: 1 404
+Läufe in 5 min 42 s.
+
+| | Ergebnis |
+|---|---|
+| Bester statisch | keiner bewertet: 0 von 109 statischen Kandidaten erreichten den Optimierungsteil. Fast alle schieden im Screening (erstes Viertel) mit „weniger als 3 Zyklen“ aus - die Long-Position blieb im fallenden Markt hängen. Gleich bei nur Impuls-Trailing (0 von 118). |
+| Bester dynamisch | Score Suche 34,09, +47,39 %, Drawdown 24,29 %, 83 Zyklen: 3 MOs, Abdeckung 3,5 %, TP 0,55 %, Impuls-Trailing + Wiedereinstieg. Bewertet: 338 von 554 mit beiden Bausteinen, 52 von 168 nur mit Wiedereinstieg. |
+| Finalisten | Alle 50 schieden in den Prüfungen aus (Liquidation in einem Abschnitt, zu wenige Zyklen im Prüfabschnitt) - keine Rangliste, daher kein Dynamik-Vorteil der Top 3. |
+| Ihre Einstellung | Prüfabschnitt „weniger als 3 Zyklen“. Ihr statischer Zwilling: Prüfwert 6,77, +8,27 %, Drawdown 18,17 % - Dynamik-Vorteil beim Netto −7,2 %. |
+
+Geprüft: Karte, Spalten „Statisch“/„Dynamik-Vorteil“, Filter Statisch/Dynamisch, „Vergleichen“ mit dem Zwilling, keine
+Blazor-Fehler. Lesart: In diesem Jahr hat der Wiedereinstieg den Unterschied gemacht (nur damit kamen Kandidaten durch
+das erste Viertel). Für die Top-3-Werte braucht es einen Zeitraum/Hebel, in dem Finalisten die Prüfungen bestehen.
 
 ## 4. Nebenbedingungen und Bewertung
 
