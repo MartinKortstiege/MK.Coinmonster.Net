@@ -231,8 +231,22 @@
 					</div>
 				}
 
+				@if (IsDynamicJob(job) && _variants.Count > 0)
+				{
+					@VariantCard(job)
+				}
+
 				<div class="opt-ranking-head">
-					<span class="opt-section-title-text">Rangliste@(_countFilter is { } filtered ? $" · nur {CountLabel(filtered)}" : "")</span>
+					<span class="opt-section-title-text">Rangliste@(_countFilter is { } filtered ? $" · nur {CountLabel(filtered)}" : "")@(_variantFilter is { } variantFiltered ? $" · nur {VariantLabel(variantFiltered)}" : "")</span>
+					@if (IsDynamicJob(job))
+					{
+						<MudSelect T="string" Value="@(_variantFilter ?? string.Empty)" ValueChanged="@(v => FilterVariantAsync(v.Length == 0 ? null : v))" Variant="Variant.Outlined"
+								   Margin="Margin.Dense" Dense="true" Class="opt-count-select" ToStringFunc="@(v => string.IsNullOrEmpty(v) ? "Alle Varianten" : VariantLabel(v))">
+							<MudSelectItem T="string" Value="@string.Empty">Alle Varianten</MudSelectItem>
+							<MudSelectItem T="string" Value="@DcaDynamics.StaticVariant">Statisch</MudSelectItem>
+							<MudSelectItem T="string" Value="@DcaDynamics.DynamicVariant">Dynamisch</MudSelectItem>
+						</MudSelect>
+					}
 					@if (_counts.Count > 1)
 					{
 						<MudSelect T="int" Value="@(_countFilter ?? -1)" ValueChanged="@(v => FilterCountAsync(v < 0 ? null : v))" Variant="Variant.Outlined" Margin="Margin.Dense"
@@ -244,15 +258,15 @@
 							}
 						</MudSelect>
 					}
-					@if (_countFilter != null)
+					@if (_countFilter != null || _variantFilter != null)
 					{
-						<span class="opt-muted">die besten mit dieser Anzahl auf dem Optimierungsteil, auch ohne Robustheitsprüfung (Prüf- und Optimierungswert nur für Finalisten)</span>
+						<span class="opt-muted">die besten davon auf dem Optimierungsteil, auch ohne Robustheitsprüfung (Prüf- und Optimierungswert nur für Finalisten)</span>
 					}
 				</div>
 				@if (_ranking.Count == 0)
 				{
-					<div class="opt-muted" style="padding:8px 0;">@(_countFilter is { } none
-						? $"Kein Kandidat mit {CountLabel(none)} auf dem Optimierungsteil bewertet."
+					<div class="opt-muted" style="padding:8px 0;">@(_countFilter != null || _variantFilter != null
+						? "Kein Kandidat mit diesem Filter auf dem Optimierungsteil bewertet."
 						: job.Status switch
 						{
 							OptimizationJobStatus.Running => "Noch kein Kandidat über den ganzen Zeitraum gerechnet …",
@@ -280,6 +294,15 @@
 									</th>
 								}
 								<th style="text-align:right;">@(job.Robustness != null ? "Score Suche" : "Score")</th>
+								@if (IsDynamicJob(job))
+								{
+									<th style="text-align:right;">
+										<MudTooltip Text="@DcaInfoTexts.OptimizeTwin"><span class="opt-changes">Statisch</span></MudTooltip>
+									</th>
+									<th style="text-align:right;">
+										<MudTooltip Text="@DcaInfoTexts.OptimizeAdvantage"><span class="opt-changes">Dynamik-Vorteil</span></MudTooltip>
+									</th>
+								}
 								<th style="text-align:right;">Netto-Gewinn@(PartLabel(job) is { } partLabel ? $" ({partLabel})" : "")</th>
 								<th style="text-align:right;">Max. Drawdown</th>
 								<th style="text-align:right;">Zyklen</th>
@@ -402,6 +425,11 @@
 				@Score(candidate.Score)
 			}
 		</td>
+		@if (IsDynamicJob(job))
+		{
+			<td style="text-align:right;white-space:nowrap;">@TwinCell(job, candidate)</td>
+			<td style="text-align:right;white-space:nowrap;">@AdvantageCell(job, candidate)</td>
+		}
 		@if (m != null)
 		{
 			<td style="text-align:right;" class="@ProfitClass(m.NetProfitPct)">@BotFormat.SignedPercent(m.NetProfitPct)<br /><span class="opt-muted">@BotFormat.SignedMoney(m.NetProfit) USDT</span></td>
@@ -436,6 +464,130 @@
 		</td>
 		<td style="white-space:nowrap;">@CandidateActions(job, candidate)</td>
 	</tr>;
+
+	/// <summary>"Statisch" (DCA-19): the static twin's value and net profit, "statisch" for a static candidate.</summary>
+	private RenderFragment TwinCell(StoredOptimizationJob job, StoredOptimizationCandidate candidate) => @<span>
+		@if (!candidate.IsDynamic)
+		{
+			<MudTooltip Text="Der Kandidat ist selbst statisch - keine Dynamik wirkt."><span class="opt-muted">statisch</span></MudTooltip>
+		}
+		else if (candidate.Twin is { } twin)
+		{
+			<MudTooltip Text="@TwinTooltip(candidate)">
+				<span class="opt-changes">@(twin.Value is { } twinValue ? Score(twinValue) : "ausgeschl.")</span>
+			</MudTooltip>
+			<MudTooltip Text="Mit dem statischen Zwilling vergleichen (beide als volle Backtests über den ganzen Zeitraum)">
+				<MudIconButton Icon="@Icons.Material.Outlined.CompareArrows" Size="Size.Small" Color="Color.Info" Disabled="Busy" OnClick="@(() => CompareWithTwinAsync(job, candidate))" />
+			</MudTooltip>
+			@if (twin.NetProfitPct is { } twinNet)
+			{
+				<br /><span class="opt-muted"><span class="@ProfitClass(twinNet)">@BotFormat.SignedPercent(twinNet)</span>@(twin.MaxDrawdownPct is { } twinDd ? $" · DD {BotFormat.Percent(twinDd)} %" : "")</span>
+			}
+			@if (twin.ExclusionReason is { } twinReason)
+			{
+				<br /><span class="opt-loss" style="font-size:12px;">@twinReason</span>
+			}
+		}
+		else
+		{
+			<MudTooltip Text="@(DcaDynamics.Describe(candidate.Config) + " - ohne Zwilling: Er wird nur für platzierte Finalisten und Ihre Einstellung gerechnet.")">
+				<span class="opt-muted">–</span>
+			</MudTooltip>
+		}
+	</span>;
+
+	/// <summary>"Dynamik-Vorteil" (DCA-19): candidate minus its twin, value and net profit on the same part.</summary>
+	private RenderFragment AdvantageCell(StoredOptimizationJob job, StoredOptimizationCandidate candidate) => @<span>
+		@if (candidate is { IsDynamic: true, Twin: { } twin })
+		{
+			var (value, metrics) = candidate.Compared(IsWalkForward(job));
+			if (value is { } own && twin.Value is { } other)
+			{
+				<span class="@ProfitClass(own - other)">@SignedScore(own - other)</span>
+			}
+			else
+			{
+				<span class="opt-muted">–</span>
+			}
+			if (metrics?.NetProfitPct is { } net && twin.NetProfitPct is { } twinNet)
+			{
+				<br /><span class="opt-muted"><span class="@ProfitClass(net - twinNet)">@BotFormat.SignedPercent(net - twinNet)</span> Netto</span>
+			}
+		}
+		else
+		{
+			<span class="opt-muted">–</span>
+		}
+	</span>;
+
+	/// <summary>"Statisch gegen Dynamisch" (DCA-19): the best of each variant side by side.</summary>
+	private RenderFragment VariantCard(StoredOptimizationJob job) => @<div class="opt-counts">
+		<div class="opt-section-title">
+			<span>Statisch gegen Dynamisch</span>
+			<span class="opt-muted">je Variante der beste Kandidat@(PartLabel(job) is { } variantPart ? $" ({variantPart})" : "") - Klick auf die Variante filtert die Rangliste</span>
+			<InfoTip Text="@DcaInfoTexts.OptimizeVariants" />
+		</div>
+		<MudSimpleTable Dense="true" Hover="true" Style="background:transparent;">
+			<thead>
+				<tr>
+					<th></th>
+					<th>Variante</th>
+					<th style="text-align:right;">Kandidaten</th>
+					<th>Rang</th>
+					@if (IsWalkForward(job))
+					{
+						<th style="text-align:right;">Prüfwert</th>
+					}
+					<th style="text-align:right;">@(job.Robustness != null ? "Score Suche" : "Score")</th>
+					<th style="text-align:right;">Netto-Gewinn</th>
+					<th style="text-align:right;">Max. Drawdown</th>
+					<th style="text-align:right;">Zyklen</th>
+					<th>Konfiguration</th>
+					<th></th>
+				</tr>
+			</thead>
+			<tbody>
+				@foreach (var row in _variants)
+				{
+					var summary = row;
+					var best = summary.Best;
+					var bm = best?.Metrics;
+					<tr class="@(summary.Variant == _variantFilter ? "opt-row-focused" : "")">
+						<td>
+							@if (best != null)
+							{
+								<MudCheckBox T="bool" Value="@_selected.Contains(best.Id)" ValueChanged="@(v => Toggle(best.Id, v))" Dense="true" Size="Size.Small" />
+							}
+						</td>
+						<td>
+							<MudTooltip Text="@(summary.Variant == _variantFilter ? "Filter aufheben" : "Rangliste auf diese Variante filtern")">
+								<span class="opt-link" @onclick="@(() => FilterVariantAsync(summary.Variant == _variantFilter ? null : summary.Variant))">@VariantLabel(summary.Variant)</span>
+							</MudTooltip>
+						</td>
+						<td style="text-align:right;">@summary.Scored.ToString("N0", BotFormat.Culture) / @summary.Candidates.ToString("N0", BotFormat.Culture)</td>
+						@if (best != null && bm != null)
+						{
+							<td>@(best.Rank?.ToString(BotFormat.Culture) ?? "–")</td>
+							@if (IsWalkForward(job))
+							{
+								<td style="text-align:right;">@Score(best.Finalist?.TestScore ?? best.TestScore)</td>
+							}
+							<td style="text-align:right;">@Score(best.Score)</td>
+							<td style="text-align:right;" class="@ProfitClass(bm.NetProfitPct)">@BotFormat.SignedPercent(bm.NetProfitPct)</td>
+							<td style="text-align:right;">@BotFormat.Percent(bm.MaxDrawdownPct) %</td>
+							<td style="text-align:right;">@bm.Cycles</td>
+							<td class="opt-config">@ConfigSummary(best.Config)</td>
+							<td style="white-space:nowrap;">@CandidateActions(job, best)</td>
+						}
+						else
+						{
+							<td colspan="@(IsWalkForward(job) ? 8 : 7)" class="opt-muted">kein Kandidat dieser Variante auf dem Optimierungsteil bewertet</td>
+						}
+					</tr>
+				}
+			</tbody>
+		</MudSimpleTable>
+	</div>;
 
 	/// <summary>"Ins Panel übernehmen" and "Als Backtest speichern" / "Gespeicherten Backtest anzeigen".</summary>
 	private RenderFragment CandidateActions(StoredOptimizationJob job, StoredOptimizationCandidate candidate) => @<span>

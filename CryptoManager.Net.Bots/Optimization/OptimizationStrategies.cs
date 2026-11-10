@@ -31,7 +31,11 @@ public enum OptimizationStage
 
     /// <summary>The template itself, exactly as it was in the panel (not its nearest grid point), on the optimization
     /// part and - with walk-forward - the test section: the user's own setting to compare with, outside the budget.</summary>
-    Template
+    Template,
+
+    /// <summary>DCA-19: a dynamic finalist (or dynamic template) as its static twin (<see cref="DcaDynamics.ToStatic"/>) on
+    /// the same parts as its checks - outside the budget, without neighbours.</summary>
+    StaticTwin
 }
 
 /// <summary>One evaluation a strategy asks for: a candidate on a part of the period.</summary>

@@ -42,7 +42,8 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
         public const string Optimize = "Sucht in vielen Backtests automatisch Einstellungen, mit denen der Bot im Zeitraum gut abschneidet. Fest bleiben Paar, " +
                                        "Börse, Marge, Margin-Modus, Richtung und Hebel; alles andere (Basis-Anteil, Nachkäufe, Abdeckung, Multiplikatoren, " +
-                                       "Take Profit, Stop Loss, Pump/Dump-Schutz, Wartezeit) variiert der Optimierer in seinen Suchbereichen.";
+                                       "Take Profit, Stop Loss, Pump/Dump-Schutz, Wartezeit, wirkende Dynamik-Bausteine an/aus und ihre Zahlen) " +
+                                       "variiert der Optimierer in seinen Suchbereichen.";
 
         public const string OptimizeEffort = "Zahl der Backtests. Die meisten Kandidaten rechnen erst nur auf einem oder zwei Dritteln des Zeitraums " +
                                              "(Successive Halving); nur die besten laufen über den ganzen. Die Dauer ist eine Schätzung für diesen Rechner.";
@@ -76,6 +77,18 @@ namespace CoinMonsterMaui.Net.Components.Bots
                                              "Suche. So sieht man, was die Tiefe der Leiter bringt, auch wenn die Rangliste nur eine Anzahl enthält. Die besten " +
                                              "ohne Rang haben keine Robustheitsprüfung bekommen - für einen Vergleich auf dem ganzen Zeitraum ankreuzen und " +
                                              "„Vergleichen“.";
+
+        public const string OptimizeTwin = "Statischer Zwilling: dieselbe Konfiguration mit Dynamik aus, auf denselben Teilen gerechnet wie die Prüfungen " +
+                                           "des Finalisten (Walk-Forward-Abschnitte, Prüfabschnitt, versetzte Starts) - außerhalb des Budgets. Gezeigt " +
+                                           "werden Prüfwert (ohne Walk-Forward der Score auf dem Optimierungsteil) und Netto-Gewinn dort. Nur für " +
+                                           "dynamische Finalisten und eine dynamische Vorlage; „statisch“ = der Kandidat ist selbst statisch.";
+
+        public const string OptimizeAdvantage = "Was die Dynamik bringt: Kandidat minus statischer Zwilling, beim Prüfwert (ohne Walk-Forward beim Score " +
+                                                "der Suche) und beim Netto-Gewinn auf demselben Teil des Zeitraums. Positiv = dynamisch besser.";
+
+        public const string OptimizeVariants = "Der beste statische gegen den besten dynamischen Kandidaten: ein platzierter Finalist, sonst der beste Score " +
+                                               "der Suche. Die Suche probiert jeden in der Vorlage wirkenden Dynamik-Baustein an und aus und variiert seine " +
+                                               "Zahlen; so enthält sie statische und dynamische Kandidaten.";
 
         public const string EntryConditions = "Ein neuer Zyklus startet erst, wenn alle Bedingungen bei Kerzenschluss erfüllt sind. Indikatoren werden selbst " +
                                               "aus den 1-Minuten-Kerzen berechnet (wie im Chart); ein Wert eines höheren Intervalls gilt erst ab dem " +

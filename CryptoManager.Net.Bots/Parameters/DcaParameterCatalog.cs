@@ -127,40 +127,47 @@ public static class DcaParameterCatalog
             with { Search = new(2m, 30m, 0.5m) }
     ];
 
+    /// <summary>Y4: the impulse windows the optimizer tries (ARCHITEKTUR §9.7 D) - the template's own is added.</summary>
+    public static IReadOnlyList<int> ImpulseWindowChoices { get; } = [5, 15, 30, 60];
+
+    /// <summary>Y4: the reentry time limits the optimizer tries, 0 = none (§9.7 D: aus/1 h/6 h/24 h) - the template's own is added.</summary>
+    public static IReadOnlyList<int> ReentryMaxWaitChoices { get; } = [0, 60, 360, 1440];
+
     /// <summary>
     /// The fields of <see cref="DcaBotConfig.Dynamics"/> (DCA-16 ff.): bounds, defaults and ⓘ texts for panel and
     /// validator. Kept apart from <see cref="All"/>: the block is absent in the default configuration (not null), and
-    /// the optimizer gets its dimensions per block (Y4), not from here.
+    /// the optimizer searches a block only when the template uses it (Y4, <c>DynamicsSlot</c>) - with the ranges here,
+    /// <see cref="ImpulseWindowChoices"/> and <see cref="ReentryMaxWaitChoices"/>.
     /// </summary>
     public static IReadOnlyList<ParameterDescriptor> Dynamics { get; } =
     [
         Bool("dynamics.enabled", "Dynamik", true, FieldClass.Ladder, optimizable: false,
             "Hauptschalter: „Statisch“ rechnet ohne alle Bausteine, ihre Einstellungen bleiben erhalten."),
-        Bool("dynamics.impulseTrailing.enabled", "Impuls-Trailing am TP", true, FieldClass.Ladder, optimizable: false,
+        Bool("dynamics.impulseTrailing.enabled", "Impuls-Trailing am TP", true, FieldClass.Ladder, optimizable: true,
             "Läuft beim Erreichen des TP ein Impuls, folgt der Bot dem Kurs und nimmt den Gewinn erst mit, wenn der Impuls abflacht."),
-        Integer("dynamics.impulseTrailing.windowMinutes", "Impuls-Zeitfenster", "min", 1, 240, 15, FieldClass.Ladder, optimizable: false,
+        Integer("dynamics.impulseTrailing.windowMinutes", "Impuls-Zeitfenster", "min", 1, 240, 15, FieldClass.Ladder, optimizable: true,
             "Über dieses Zeitfenster wird der Anstieg gemessen (Long; Short: der Fall)."),
-        Number("dynamics.impulseTrailing.risePct", "Impuls ab", "%", 0.1m, 50m, 0.1m, 1.5m, FieldClass.Ladder, optimizable: false,
-            "Ein Impuls beginnt, wenn der Kurs im Zeitfenster um mindestens diesen Wert gestiegen ist."),
+        Number("dynamics.impulseTrailing.risePct", "Impuls ab", "%", 0.1m, 50m, 0.1m, 1.5m, FieldClass.Ladder, optimizable: true,
+            "Ein Impuls beginnt, wenn der Kurs im Zeitfenster um mindestens diesen Wert gestiegen ist.") with { Search = new(0.5m, 5m, 0.5m) },
         Number("dynamics.impulseTrailing.fadePct", "Impuls vorbei unter", "%", 0m, 50m, 0.1m, 0.5m, FieldClass.Ladder, optimizable: false,
             "Der Impuls gilt erst als vorbei, wenn der Anstieg im Zeitfenster unter diesen Wert fällt - kleiner als „Impuls ab“, " +
             "damit der Bot an der Schwelle nicht hin und her schaltet."),
         Number("dynamics.impulseTrailing.approachPct", "Annäherungszone", "%", 1m, 100m, 1m, 50m, FieldClass.Ladder, optimizable: false,
             "Ab welchem Anteil des Wegs vom Bezugspreis zum TP ein Impuls den Limit-TP aus dem Buch nimmt (50 = ab halbem Weg)."),
-        Number("dynamics.impulseTrailing.deviationPct", "Rücklauf", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: false,
-            "Fällt der Kurs während des Ritts um diesen Wert unter den besten Kurs seit dem TP, wird die Position geschlossen."),
+        Number("dynamics.impulseTrailing.deviationPct", "Rücklauf", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: true,
+            "Fällt der Kurs während des Ritts um diesen Wert unter den besten Kurs seit dem TP, wird die Position geschlossen.") with { Search = new(0.2m, 3m, 0.2m) },
         Number("dynamics.impulseTrailing.floorBufferPct", "Puffer Boden", "%", 0m, 20m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: false,
             "Der Boden-Stop an der Börse liegt so weit unter dem TP. Er sichert den Gewinn, wenn der Kurs plötzlich einbricht; 0 = genau am TP."),
         Integer("dynamics.impulseTrailing.maxRideMinutes", "Max. Ritt-Dauer", "min", 1, 10080, 240, FieldClass.Ladder, optimizable: false,
             "Spätestens nach dieser Zeit wird die Position geschlossen, auch wenn der Impuls noch läuft.", optional: true),
-        Bool("dynamics.reentry.enabled", "Wiedereinstieg nach Rücksetzer", true, FieldClass.Ladder, optimizable: false,
+        Bool("dynamics.reentry.enabled", "Wiedereinstieg nach Rücksetzer", true, FieldClass.Ladder, optimizable: true,
             "Nach einer Gewinnmitnahme startet der nächste Zyklus erst, wenn der Kurs zurückgesetzt hat und danach wieder dreht."),
-        Number("dynamics.reentry.pullbackPct", "Rücksetzer", "%", 0.1m, 50m, 0.1m, 2m, FieldClass.Ladder, optimizable: false,
-            "So weit muss der Kurs unter den Verkaufspreis fallen (Short: darüber steigen), bevor der Bot bereit ist."),
-        Number("dynamics.reentry.reversalPct", "Drehung", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: false,
+        Number("dynamics.reentry.pullbackPct", "Rücksetzer", "%", 0.1m, 50m, 0.1m, 2m, FieldClass.Ladder, optimizable: true,
+            "So weit muss der Kurs unter den Verkaufspreis fallen (Short: darüber steigen), bevor der Bot bereit ist.") with { Search = new(0.5m, 10m, 0.5m) },
+        Number("dynamics.reentry.reversalPct", "Drehung", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: true,
             "Ist der Bot bereit, startet der neue Zyklus, sobald der Kurs um diesen Wert vom tiefsten Kurs seit dem Rücksetzer " +
-            "wieder gestiegen ist (Short: vom höchsten gefallen). Kleiner als der Rücksetzer."),
-        Integer("dynamics.reentry.maxWaitMinutes", "Zeitlimit Wiedereinstieg", "min", 1, 43200, 1440, FieldClass.Ladder, optimizable: false,
+            "wieder gestiegen ist (Short: vom höchsten gefallen). Kleiner als der Rücksetzer.") with { Search = new(0.2m, 3m, 0.2m) },
+        Integer("dynamics.reentry.maxWaitMinutes", "Zeitlimit Wiedereinstieg", "min", 1, 43200, 1440, FieldClass.Ladder, optimizable: true,
             "Nach dieser Zeit ohne Rücksetzer und Drehung startet der Bot trotzdem normal. Aus = er wartet, so lange es dauert.", optional: true),
         Enum<ReentryTimeout>("dynamics.reentry.onTimeout", "Nach dem Zeitlimit", ReentryTimeout.Wait, FieldClass.Ladder, optimizable: false,
             "Weiter warten (Vorgabe) oder nach dem Zeitlimit normal starten.")

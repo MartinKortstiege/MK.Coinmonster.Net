@@ -57,7 +57,7 @@ public enum OptimizationPhase
     Search,
 
     /// <summary>O4: the finalists' checks (walk-forward sections, test section, staggered starts, neighbours) - on top
-    /// of the budget.</summary>
+    /// of the budget; DCA-19 also the static twins of dynamic finalists.</summary>
     Robustness
 }
 
@@ -163,6 +163,9 @@ public sealed record OptimizationResult(
 
     /// <summary>The template on the walk-forward test section; null without walk-forward or comparison.</summary>
     public CandidateEvaluation? TemplateTest { get; init; }
+
+    /// <summary>DCA-19: a dynamic template's static twin on its parts; null for a static template or without comparison.</summary>
+    public StaticTwin? TemplateTwin { get; init; }
 }
 
 /// <summary>
@@ -218,9 +221,11 @@ public static class OptimizationRunner
         var proposals = 0;
         var cancelled = false;
 
-        // The user's own setting first (outside the budget: the search's runs are counted after it).
+        // The user's own setting first (outside the budget: the search's runs are counted after it). A dynamic template also
+        // as its static twin on the same parts (DCA-19).
         CandidateEvaluation? template = null;
         CandidateEvaluation? templateTest = null;
+        StaticTwin? templateTwin = null;
         if (job.CompareTemplate)
         {
             var vector = space.FromConfig(job.Template);
@@ -230,6 +235,12 @@ public static class OptimizationRunner
                 compare.Add(new CandidateRequest(vector, test, OptimizationStage.Template) { Config = job.Template });
             }
 
+            var ownCount = compare.Count;
+            if (DcaDynamics.IsDynamic(job.Template))
+            {
+                compare.AddRange(StaticTwin.Requests(job.Template, main, plan.Test is { } twinTest ? [twinTest] : [], space));
+            }
+
             if (ct.IsCancellationRequested || RunBatch(compare, OptimizationPhase.Search, () => job.Budget + compare.Count) is not { } compared)
             {
                 cancelled = true;
@@ -237,7 +248,8 @@ public static class OptimizationRunner
             else
             {
                 template = compared[0];
-                templateTest = compared.Length > 1 ? compared[1] : null;
+                templateTest = ownCount > 1 ? compared[1] : null;
+                templateTwin = compared.Length > ownCount ? StaticTwin.Of(compared[ownCount..], plan.Test != null ? 1 : 0, plan.Test != null) : null;
             }
         }
 
@@ -329,6 +341,28 @@ public static class OptimizationRunner
             {
                 finalists = CandidateRobustness.Order(assembled);
                 ranking = finalists.Where(f => f.IsRanked).Select(f => f.Main).ToList();
+
+                // DCA-19: every ranked dynamic finalist as its static twin on the same parts - after the checks, so they
+                // never decide who is a finalist.
+                var dynamic = finalists.Where(f => f.IsRanked && DcaDynamics.IsDynamic(f.Main.Config)).ToList();
+                var twinParts = plan.Sections.Concat(plan.Starts).ToList();
+                var twinRequests = dynamic.Select(f => StaticTwin.Requests(f.Main.Config, f.Main.Part, twinParts, space)).ToList();
+                if (RunChecks(twinRequests.SelectMany(r => r).ToList()) is { } twins)
+                {
+                    var twinsByFinalist = new Dictionary<CandidateRobustness, StaticTwin>();
+                    var offset = 0;
+                    for (var i = 0; i < dynamic.Count; i++)
+                    {
+                        twinsByFinalist[dynamic[i]] = StaticTwin.Of(twins.GetRange(offset, twinRequests[i].Count), plan.Sections.Count, robustness.WalkForward);
+                        offset += twinRequests[i].Count;
+                    }
+
+                    finalists = finalists.Select(f => twinsByFinalist.TryGetValue(f, out var twin) ? f with { Twin = twin } : f).ToList();
+                }
+                else
+                {
+                    cancelled = true; // the finalists stay, without twins
+                }
             }
         }
 
@@ -337,7 +371,8 @@ public static class OptimizationRunner
             Finalists = finalists,
             Plan = plan,
             Template = template,
-            TemplateTest = templateTest
+            TemplateTest = templateTest,
+            TemplateTwin = templateTwin
         };
 
         // The checks' requests in batches as large as the threads allow (no feedback - the result doesn't depend on it).

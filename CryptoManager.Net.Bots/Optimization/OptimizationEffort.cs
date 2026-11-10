@@ -52,19 +52,26 @@ public static class OptimizationEfforts
     /// <c>Min</c>. Runs in flight are the threads, at most a batch; fewer than
     /// <see cref="CalibrationThreads"/> scale linearly. The robustness checks (O4) run their whole parts - the finalists
     /// are the good candidates: <c>Min</c> when the first finalists pass, <c>Max</c> when all
-    /// <see cref="RobustnessSettings.MaxCandidates"/> are tried.
+    /// <see cref="RobustnessSettings.MaxCandidates"/> are tried. With a dynamic template (DCA-19) the static twins come on top.
     /// </summary>
-    public static (TimeSpan Min, TimeSpan Max) EstimateDuration(int budget, double days, int threads, RobustnessSettings? robustness = null)
+    public static (TimeSpan Min, TimeSpan Max) EstimateDuration(int budget, double days, int threads, RobustnessSettings? robustness = null,
+        bool dynamicTemplate = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
         var inFlight = Math.Clamp(threads, 1, OptimizationJob.DefaultBatchSize);
         var perYear = TimeSpan.FromSeconds(WallSecondsPerSimulatedYear * CalibrationThreads / inFlight);
         var years = Math.Max(days, 0) / 365;
         var search = FullRunEquivalents(budget) * MainShare(robustness) * years;
-        var checks = RobustnessRunEquivalents(robustness) * years;
+        var checks = (RobustnessRunEquivalents(robustness) + (dynamicTemplate ? StaticTwinRunEquivalents(robustness) : 0)) * years;
         var replacements = robustness == null ? 0 : (robustness.MaxCandidates - robustness.Finalists) * BasicCheckEquivalents(robustness) * years;
         return (perYear * (search * TypicalShareSimulated + checks), perYear * (search + checks + replacements));
     }
+
+    /// <summary>DCA-19: the static twins at most - every finalist dynamic (its optimization part, sections and staggered
+    /// starts), plus the template's on its optimization part and test section.</summary>
+    public static double StaticTwinRunEquivalents(RobustnessSettings? robustness)
+        => (robustness == null ? 0 : robustness.Finalists * (MainShare(robustness) + BasicCheckEquivalents(robustness)))
+           + MainShare(robustness) + (robustness is { WalkForward: true } r ? 1.0 / r.Sections : 0);
 
     /// <summary>The checks' runs of the finalists that pass, weighted by the part of the period they cover: per finalist
     /// the walk-forward sections (together the whole period), the staggered starts (k/40 shorter each) and

@@ -40,11 +40,13 @@ namespace CoinMonsterMaui.Net.Data
     /// migrations by PRAGMA user_version. Times are unix seconds, decimals invariant TEXT. Schema 2 (O3) adds the
     /// optimizer's tables (<c>BotStore.Optimization.cs</c>), schema 3 (O4) the columns of its robustness checks, schema 4
     /// the mark of the template's own evaluation (comparison with the panel's setting), schema 5 the saved configurations
-    /// rewritten as config schema v2 (DCA-16).</remarks>
+    /// rewritten as config schema v2 (DCA-16), schema 6 variant, dynamics blocks and static twin of optimizer candidates
+    /// (DCA-19).</remarks>
     public sealed partial class BotStore
     {
-        /// <summary>5 (DCA-16): saved configurations as config schema v2 with their new hash (rows rewritten).</summary>
-        public const int CurrentSchemaVersion = 5;
+        /// <summary>6 (DCA-19): per optimizer candidate its variant (static/dynamic), its acting dynamics blocks, whether it is
+        /// a static twin, and per dynamic finalist/template its twin's figures.</summary>
+        public const int CurrentSchemaVersion = 6;
 
         private readonly string _connectionString;
         private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -347,7 +349,7 @@ namespace CoinMonsterMaui.Net.Data
                     throw new InvalidOperationException($"bots.db hat Schema-Version {version}, diese App-Version kennt höchstens {CurrentSchemaVersion}.");
                 }
 
-                // Migration steps, one per schema version - add "if (version < 6) { ... }" for the next change.
+                // Migration steps, one per schema version - add "if (version < 7) { ... }" for the next change.
                 if (version < 1)
                 {
                     using var transaction = connection.BeginTransaction();
@@ -434,6 +436,48 @@ namespace CoinMonsterMaui.Net.Data
                     var bump = connection.CreateCommand();
                     bump.Transaction = transaction;
                     bump.CommandText = "PRAGMA user_version = 5;";
+                    await bump.ExecuteNonQueryAsync();
+                    transaction.Commit();
+                }
+
+                // 6 (DCA-19): the new columns, filled for the stored candidates from their configurations - old jobs can then be
+                // filtered by variant too (they searched with the dynamics fixed as in the template).
+                if (version < 6)
+                {
+                    using var transaction = connection.BeginTransaction();
+                    var alter = connection.CreateCommand();
+                    alter.Transaction = transaction;
+                    alter.CommandText = OptimizationVariantSchemaSql;
+                    await alter.ExecuteNonQueryAsync();
+
+                    var read = connection.CreateCommand();
+                    read.Transaction = transaction;
+                    read.CommandText = "SELECT Id, ConfigJson FROM OptimizationCandidates WHERE ConfigJson LIKE '%\"dynamics\"%'";
+                    var rows = new List<(long Id, string Variant, string Keys)>();
+                    using (var reader = await read.ExecuteReaderAsync())
+                    {
+                        while (await reader.ReadAsync())
+                        {
+                            var config = DcaConfigSchema.Deserialize(reader.GetString(1));
+                            rows.Add((reader.GetInt64(0), DcaDynamics.Variant(config), DcaDynamics.ActiveKeys(config)));
+                        }
+                    }
+
+                    var update = connection.CreateCommand();
+                    update.Transaction = transaction;
+                    update.CommandText = "UPDATE OptimizationCandidates SET Variant = $variant, Dynamics = $keys WHERE Id = $id";
+                    foreach (var (id, variant, keys) in rows)
+                    {
+                        update.Parameters.Clear();
+                        update.Parameters.AddWithValue("$variant", variant);
+                        update.Parameters.AddWithValue("$keys", keys);
+                        update.Parameters.AddWithValue("$id", id);
+                        await update.ExecuteNonQueryAsync();
+                    }
+
+                    var bump = connection.CreateCommand();
+                    bump.Transaction = transaction;
+                    bump.CommandText = "PRAGMA user_version = 6;";
                     await bump.ExecuteNonQueryAsync();
                     transaction.Commit();
                 }

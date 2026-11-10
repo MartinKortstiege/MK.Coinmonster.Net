@@ -99,6 +99,25 @@ als Text, der Export in `p.entryConditions` und `p.averagingCondition`.
 - **Tests:** Geteilte Merkmale liefern dieselben Auswertungen, Scores und Kennzahlen wie ein Provider je Lauf.
   Deterministisch mit 1 und 8 Threads. Eine Sicht liest dieselben Werte wie ihre Quelle.
 
+**Umgesetzt (Y4 = DCA-19, `DynamicsSlot` in `Optimization/DynamicsSearch.cs`, 10.11.2026): Dynamik-Bausteine.** Jeder
+in der Vorlage wirkende Baustein bringt Dimensionen nach denen der Bedingungen mit; ausgeschaltete Bausteine und die
+Bedingungen der Bausteine (Impuls, Drehung) sucht er nicht:
+
+| Baustein | Dimensionen (Werte + der der Vorlage) |
+|---|---|
+| Impuls-Trailing | an/aus, Zeitfenster 5/15/30/60 min, „Impuls ab“ 0,5–5 % (0,5, nur über „Impuls vorbei unter“), Rücklauf 0,2–3 % (0,2); mit Impuls-Bedingung nur an/aus und Rücklauf |
+| Wiedereinstieg | an/aus, Rücksetzer 0,5–10 % (0,5), Drehung 0,2–3 % (0,2; immer unter dem Rücksetzer), Zeitlimit aus/1 h/6 h/24 h; mit Drehungs-Bedingung ohne Drehung |
+
+Ausgeschaltet behält ein Baustein die Zahlen der Vorlage (`enabled: false`), also eine Konfiguration. Damit enthält die
+Suche statische und dynamische Kandidaten (`cand.variant`). **Statischer Zwilling** (§6): Jeder platzierte dynamische
+Finalist wird nach seinen Prüfungen zusätzlich mit `DcaDynamics.ToStatic` auf denselben Teilen gerechnet (Stufe
+`StaticTwin`, außerhalb des Budgets, ohne Nachbarn), eine dynamische Vorlage auf ihren beiden Teilen. Rangliste:
+Spalten „Statisch“ und „Dynamik-Vorteil“, Karte „Statisch gegen Dynamisch“, Filter nach Variante. Eine Vorlage ohne
+wirkende Bausteine sucht genau wie vorher (Test: gleiche Lauf-Schlüssel).
+
+**Abnahme Y4 (offen):** BTCUSDT 1 Jahr, Walk-Forward, Vorlage mit Impuls-Trailing und Wiedereinstieg - bester statisch
+gegen bester dynamisch und Dynamik-Vorteil der Top 3 hier eintragen.
+
 ## 4. Nebenbedingungen und Bewertung
 
 - **Ungültige Kandidaten werden nicht gerechnet:** `DcaConfigValidator` mit Fehlern (V01–V06, z. B. Liquidation vor der

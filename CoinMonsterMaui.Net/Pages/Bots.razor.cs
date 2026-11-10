@@ -634,7 +634,9 @@ namespace CoinMonsterMaui.Net.Pages
             _panelOpen = true; // the footer shows the progress
             var name = candidate.IsTemplate
                 ? $"Optimierung #{job.Id} Ihre Einstellung"
-                : $"Optimierung #{job.Id} Rang {candidate.Rank?.ToString(BotFormat.Culture) ?? "–"}";
+                : candidate.IsTwin && candidate.Rank == null
+                    ? $"Optimierung #{job.Id} statischer Zwilling"
+                    : $"Optimierung #{job.Id} Rang {candidate.Rank?.ToString(BotFormat.Culture) ?? "–"}";
             // I4: with the job's features - over the same history the optimizer read them from.
             var universe = ParameterSpace.FeatureUniverse(job.Template);
             var outcome = await RunWithProgressAsync(candidate.Config, job.Settings, job.From, job.To, null, name, universe.Count > 0 ? universe : null);

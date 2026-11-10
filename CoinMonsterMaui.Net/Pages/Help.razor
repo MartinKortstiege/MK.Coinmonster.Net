@@ -556,10 +556,13 @@
 			Fest bleiben Paar, Börse, Marge, Margin-Modus, Richtung und Hebel. Er variiert Basis-Anteil, Anzahl MOs, Abdeckung,
 			Multiplikatoren, Limit aktiver Orders, Take Profit (regulär oder Trailing), Stop Loss, Pump/Dump-Schutz und Wartezeit.
 			Sind Einstiegs- oder Nachkauf-Bedingungen gesetzt, variiert er auch deren Zahlen: an/aus, Intervall (15m, 1h, 4h),
-			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Die Bausteine der
-			Dynamik (Abschnitt 3.5) variiert er noch nicht, sie bleiben wie im Panel. Ist Impuls-Trailing eingeschaltet, prüft
-			er nur reguläre Take Profits oberhalb des Boden-Puffers. Indikator-Bedingungen der Bausteine (Impuls, Drehung)
-			rechnet er mit. Der Knopf
+			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Wirkt in Ihrer Einstellung
+			ein Baustein der Dynamik (Abschnitt 3.5), probiert er ihn an und aus und variiert seine Zahlen: Impuls-Trailing mit
+			Zeitfenster (5, 15, 30, 60 min), „Impuls ab“ (0,5–5 %) und Rücklauf (0,2–3 %), Wiedereinstieg mit Rücksetzer
+			(0,5–10 %), Drehung (0,2–3 %) und Zeitlimit (aus, 1 h, 6 h, 24 h). Ausgeschaltete Bausteine sucht er nicht, ihre
+			Bedingungen (Impuls, Drehung) bleiben wie im Panel. So enthält die Suche statische und dynamische Kandidaten
+			(Abschnitt 6.2, „Statisch gegen Dynamisch“). Ist Impuls-Trailing an, prüft er nur reguläre Take Profits oberhalb
+			des Boden-Puffers. Der Knopf
 			<b>Optimieren</b> steht in der Fußzeile (nur auf dem Desktop).
 		</p>
 		<h3 id="optimieren-dialog">6.1 Der Dialog</h3>
@@ -597,6 +600,8 @@
 				<tr><td>Prüfwert</td><td>Score im ungesehenen letzten Viertel (nur mit Walk-Forward), darunter Gewinn und Drawdown dort. Danach sortiert die Rangliste. Ausgeschiedene Finalisten zeigen hier den Grund, z. B. „Start 16.11.2025: liquidiert“.</td></tr>
 				<tr><td>Optimierungswert</td><td>Score über die Suche, abgesichert: der schlechteste der versetzten Starts, gemittelt mit den Nachbarn. Ein Plateau behält seinen Wert, eine Spitze zwischen schlechten Nachbarn verliert.</td></tr>
 				<tr><td>Score Suche</td><td>Der Score im eigenen Lauf über den Optimierungsteil.</td></tr>
+				<tr><td>Statisch</td><td>Nur wenn Ihre Einstellung dynamisch ist: der <b>statische Zwilling</b> – dieselbe Konfiguration mit Dynamik aus, auf denselben Teilen gerechnet wie die Prüfungen des Finalisten. Prüfwert (ohne Walk-Forward der Score der Suche) und darunter Netto-Gewinn und Drawdown dort. „statisch“: Der Kandidat ist selbst statisch. Der Tooltip nennt die wirkenden Bausteine, der Pfeil-Knopf vergleicht Kandidat und Zwilling als volle Backtests.</td></tr>
+				<tr><td>Dynamik-Vorteil</td><td>Kandidat minus Zwilling beim Prüfwert und beim Netto-Gewinn. Positiv (grün): Die Dynamik bringt hier etwas.</td></tr>
 				<tr><td>Kennzahlen</td><td>Netto-Gewinn, Drawdown, Zyklen usw. über den Optimierungsteil (mit Walk-Forward: Abschnitt 1–3).</td></tr>
 				<tr><td>Konfiguration, Abweichung zur Vorlage</td><td>Die wichtigsten Werte und die gewählten Bedingungen; was sich gegenüber dem Panel änderte (Tooltip mit allen Änderungen).</td></tr>
 				<tr><td>Aktionen</td><td><b>Ins Panel übernehmen</b>, <b>Als Backtest speichern</b> (voller Lauf über den ganzen Zeitraum, danach im Chart) bzw. <b>Gespeicherten Backtest anzeigen</b>.</td></tr>
@@ -621,6 +626,17 @@
 			<b>„MO-Anzahl“</b> über der Rangliste – filtert die Rangliste auf diese Anzahl. Gefiltert stehen auch Kandidaten ohne
 			Robustheitsprüfung darin; Prüfwert und Optimierungswert haben nur Finalisten. Für einen fairen Vergleich die besten
 			mehrerer Anzahlen ankreuzen und <b>Vergleichen</b> – das rechnet sie über den ganzen Zeitraum.
+		</p>
+		<h4>Statisch gegen Dynamisch</h4>
+		<p>
+			Ist Ihre Einstellung dynamisch, stellt die Karte <b>„Statisch gegen Dynamisch“</b> über der Rangliste den besten
+			statischen und den besten dynamischen Kandidaten nebeneinander – einen platzierten Finalisten, sonst den besten
+			Score der Suche – mit Anzahl (bewertet/versucht), Rang, Prüfwert, Score, Netto-Gewinn, Drawdown und Zyklen. Ein
+			Klick auf die Variante oder die Auswahl <b>„Alle Varianten / Statisch / Dynamisch“</b> filtert die Rangliste; der
+			Filter lässt sich mit dem MO-Filter kombinieren. Die Zeile „Ihre Einstellung“ zeigt ebenfalls ihren Zwilling. Die
+			Zwillinge laufen außerhalb des Budgets, die Schätzung im Dialog rechnet sie ein. Sie entscheiden damit, ob Sie den
+			Bot statisch oder dynamisch laufen lassen: Ist der Dynamik-Vorteil der besten Finalisten klein oder negativ, bringt
+			die Dynamik in diesem Zeitraum nichts.
 		</p>
 		<p>
 			Über die Kästchen wählen Sie 2 bis 5 Kandidaten zum <b>Vergleichen</b>; fehlende Backtests werden dafür gerechnet.

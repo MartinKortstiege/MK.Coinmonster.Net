@@ -23,6 +23,14 @@
 						<span class="opt-muted">- variiert werden an/aus, Intervall (15m/1h/4h), Periode und Wert; Art, Indikator und Vergleich bleiben.</span>
 					</div>
 				}
+				@if (CryptoManager.Net.Bots.Optimization.DynamicsSlot.Of(Template) is { Count: > 0 } blocks)
+				{
+					<div>
+						<span class="opt-muted">Dynamik:</span> @string.Join(", ", blocks.Select(b => b.Block.DisplayName))
+						<span class="opt-muted">- gesucht werden je Baustein an/aus und seine Zahlen (Bedingungen bleiben). Jeder dynamische Finalist und Ihre
+							Einstellung werden zusätzlich als statischer Zwilling gerechnet (Dynamik aus, außerhalb des Budgets).</span>
+					</div>
+				}
 			</div>
 
 			<div class="opt-label">Zeitraum</div>
@@ -187,7 +195,8 @@
 	/// <summary>A range: liquidated candidates end early, how many there are depends on the market.</summary>
 	private string Estimate(OptimizationEffort effort)
 	{
-		var (min, max) = OptimizationEfforts.EstimateDuration(OptimizationEfforts.Budget(effort), Days, Threads, new RobustnessSettings { WalkForward = _walkForward });
+		var (min, max) = OptimizationEfforts.EstimateDuration(OptimizationEfforts.Budget(effort), Days, Threads, new RobustnessSettings { WalkForward = _walkForward },
+			DcaDynamics.IsDynamic(Template));
 		return BotFormat.ApproximateRange(min, max);
 	}
 

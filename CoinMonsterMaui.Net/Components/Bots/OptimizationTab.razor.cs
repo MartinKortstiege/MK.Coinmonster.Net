@@ -38,6 +38,13 @@ namespace CoinMonsterMaui.Net.Components.Bots
         private int? _countFilter;
         private bool _countsOpen = true;
 
+        /// <summary>DCA-19 "Statisch gegen Dynamisch": per variant the best candidate and how many there were.</summary>
+        private IReadOnlyList<OptimizationVariantSummary> _variants = [];
+
+        /// <summary>The ranking only for this variant (<see cref="DcaDynamics.StaticVariant"/>/<see cref="DcaDynamics.DynamicVariant"/>);
+        /// null = both. Combinable with <see cref="_countFilter"/>.</summary>
+        private string? _variantFilter;
+
         /// <summary>The candidate picked in the scatter (O4) - also one outside the ranking.</summary>
         private StoredOptimizationCandidate? _focused;
         private long _selectedJobId;
@@ -115,11 +122,12 @@ namespace CoinMonsterMaui.Net.Components.Bots
             _refreshing = true;
             try
             {
-                _ranking = _selectedJobId > 0 ? await Store.GetOptimizationRankingAsync(_selectedJobId, RankingSize, _countFilter) : [];
+                _ranking = _selectedJobId > 0 ? await Store.GetOptimizationRankingAsync(_selectedJobId, RankingSize, _countFilter, _variantFilter) : [];
                 _scatter = _selectedJobId > 0 ? await Store.GetOptimizationScatterAsync(_selectedJobId) : [];
                 _storedRuns = _selectedJobId > 0 ? await Store.CountOptimizationRunsAsync(_selectedJobId) : 0;
                 _template = _selectedJobId > 0 ? await Store.GetOptimizationTemplateAsync(_selectedJobId) : null;
                 _counts = _selectedJobId > 0 ? await Store.GetOptimizationCountSummaryAsync(_selectedJobId) : [];
+                _variants = _selectedJobId > 0 ? await Store.GetOptimizationVariantSummaryAsync(_selectedJobId) : [];
                 if (_focused is { } focused)
                 {
                     _focused = focused.JobId == _selectedJobId ? _ranking.FirstOrDefault(c => c.Id == focused.Id) ?? await Store.GetOptimizationCandidateAsync(focused.Id) : null;
@@ -165,6 +173,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
             _selected.Clear();
             _focused = null;
             _countFilter = null;
+            _variantFilter = null;
             await LoadRankingAsync();
         }
 
@@ -175,12 +184,38 @@ namespace CoinMonsterMaui.Net.Components.Bots
             await LoadRankingAsync();
         }
 
+        /// <summary>The ranking for one variant (null = both) - also from the card "Statisch gegen Dynamisch".</summary>
+        private async Task FilterVariantAsync(string? variant)
+        {
+            _variantFilter = variant;
+            await LoadRankingAsync();
+        }
+
+        /// <summary>"Vergleichen" for a dynamic candidate and its static twin - both as full backtests over the whole period.</summary>
+        private async Task CompareWithTwinAsync(StoredOptimizationJob job, StoredOptimizationCandidate candidate)
+        {
+            if (candidate.Twin is not { } twin)
+            {
+                return;
+            }
+
+            if (await Store.GetOptimizationCandidateByHashAsync(job.Id, twin.ConfigHash) is not { } twinCandidate)
+            {
+                Snackbar.Add("Der statische Zwilling wurde nicht gefunden.", Severity.Warning);
+                return;
+            }
+
+            await CompareRequested.InvokeAsync(new CandidateSelection(job, [candidate, twinCandidate]));
+            await LoadRankingAsync();
+        }
+
         /// <summary>Everything shown with a checkbox - ranking, template, the best per number of orders and the candidate picked in
         /// the scatter: what "Vergleichen" can take (the dialog orders them by score).</summary>
         private IEnumerable<StoredOptimizationCandidate> SelectableCandidates
             => _ranking
                 .Concat(_template is { } template ? [template] : [])
                 .Concat(_counts.Select(c => c.Best).OfType<StoredOptimizationCandidate>())
+                .Concat(_variants.Select(v => v.Best).OfType<StoredOptimizationCandidate>())
                 .Concat(_focused is { } focused ? [focused] : [])
                 .DistinctBy(c => c.Id);
 
@@ -355,6 +390,20 @@ namespace CoinMonsterMaui.Net.Components.Bots
 
         private static bool IsWalkForward(StoredOptimizationJob job) => job.Robustness is { WalkForward: true };
 
+        /// <summary>DCA-19: the template has acting dynamics blocks - the search has static and dynamic candidates.</summary>
+        private static bool IsDynamicJob(StoredOptimizationJob job) => DcaDynamics.IsDynamic(job.Template);
+
+        private static string VariantLabel(string variant) => variant == DcaDynamics.DynamicVariant ? "Dynamisch" : "Statisch";
+
+        /// <summary>"+1.2" - a difference of scores.</summary>
+        private static string SignedScore(decimal value) => (value > 0 ? "+" : string.Empty) + value.ToString("0.##", BotFormat.Culture);
+
+        /// <summary>The tooltip of the twin's cell: the acting blocks and what the twin is.</summary>
+        private static string TwinTooltip(StoredOptimizationCandidate candidate)
+            => DcaDynamics.Describe(candidate.Config) + (candidate.Twin is { WorstStartScore: { } worst }
+                ? $" · Zwilling: schlechtester Start {Score(worst)}"
+                : string.Empty) + ". " + DcaInfoTexts.OptimizeTwin;
+
         /// <summary>"Abschnitt 1–3 von 4" - what the figures of the search cover with walk-forward; null = the whole period.</summary>
         private static string? PartLabel(StoredOptimizationJob job)
             => job.Robustness is { WalkForward: true } r ? $"Abschnitt 1–{r.Sections - 1} von {r.Sections}" : null;
@@ -418,7 +467,9 @@ namespace CoinMonsterMaui.Net.Components.Bots
             var stopLoss = config.StopLoss.Enabled ? $"SL {BotFormat.Percent(config.StopLoss.Pct)} %" : "SL aus";
             // I4: the chosen conditions ("Einstieg: rsi(21)@4h < 30").
             var conditions = ParameterSpace.ConditionsText(config);
-            return $"{ladder} · {takeProfit} · {stopLoss}" + (conditions.Length > 0 ? $" · {conditions}" : string.Empty);
+            // DCA-19: which dynamics blocks act ("Dynamik: Impuls-Trailing am TP").
+            var dynamics = DcaDynamics.ActiveBlocks(config) is { Count: > 0 } blocks ? " · Dynamik: " + string.Join(", ", blocks.Select(b => b.DisplayName)) : string.Empty;
+            return $"{ladder} · {takeProfit} · {stopLoss}" + (conditions.Length > 0 ? $" · {conditions}" : string.Empty) + dynamics;
         }
 
         private static string ChangesSummary(IReadOnlyList<ParameterChange> changes)
@@ -444,6 +495,14 @@ namespace CoinMonsterMaui.Net.Components.Bots
             "cycleCooldownSeconds" => "Wartezeit",
             "entryGates" => "Einstieg",
             "averaging.condition" => "Nachkauf",
+            "dynamics.impulseTrailing.enabled" => "Impuls",
+            "dynamics.impulseTrailing.windowMinutes" => "Impuls-Fenster",
+            "dynamics.impulseTrailing.risePct" => "Impuls ab",
+            "dynamics.impulseTrailing.deviationPct" => "Rücklauf",
+            "dynamics.reentry.enabled" => "Wiedereinstieg",
+            "dynamics.reentry.pullbackPct" => "Rücksetzer",
+            "dynamics.reentry.reversalPct" => "Drehung",
+            "dynamics.reentry.maxWaitMinutes" => "Zeitlimit",
             _ when dimension.Path.StartsWith("risk.pumpDump", StringComparison.Ordinal) => "Pump/Dump",
             _ => dimension.Descriptor.DisplayName
         };
@@ -452,6 +511,7 @@ namespace CoinMonsterMaui.Net.Components.Bots
         {
             null when dimension.Path is "entryGates" or "averaging.condition" => "keine",
             null => "–",
+            0m when dimension.Path == "dynamics.reentry.maxWaitMinutes" => "aus",
             string text => text,
             bool b => b ? "an" : "aus",
             TakeProfitMode mode => mode == TakeProfitMode.Trailing ? "Trailing" : "Regulär",

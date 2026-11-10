@@ -81,6 +81,16 @@ public static class DcaDynamics
     /// <summary>At least one block acts.</summary>
     public static bool IsDynamic(DcaBotConfig config) => Effective(config).Dynamics != null;
 
+    /// <summary>"static" or "dynamic" - the stored and exported variant of an optimizer candidate (DCA-19).</summary>
+    public static string Variant(DcaBotConfig config) => IsDynamic(config) ? DynamicVariant : StaticVariant;
+
+    public const string StaticVariant = "static";
+
+    public const string DynamicVariant = "dynamic";
+
+    /// <summary>The keys of the blocks that act, space-separated ("impulseTrailing reentry"); empty for a static configuration.</summary>
+    public static string ActiveKeys(DcaBotConfig config) => string.Join(' ', ActiveBlocks(config).Select(b => b.Key));
+
     /// <summary>The blocks that act, in panel order; empty for a static configuration.</summary>
     public static IReadOnlyList<DynamicsBlock> ActiveBlocks(DcaBotConfig config)
         => Effective(config).Dynamics is { } dynamics ? Blocks.Where(b => b.IsActive(dynamics)).ToList() : [];

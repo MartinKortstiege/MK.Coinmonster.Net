@@ -102,6 +102,20 @@ namespace CoinMonsterMaui.Net.Data
 
         /// <summary>Why its run on the test section is beyond the limits; null when it passed or there was none.</summary>
         public string? TestExclusionReason { get; init; }
+
+        /// <summary>DCA-19: it is the static twin of a dynamic finalist or of the dynamic template (stage StaticTwin).</summary>
+        public bool IsTwin { get; init; }
+
+        /// <summary>DCA-19: its static twin's figures - for a dynamic ranked finalist and a dynamic template.</summary>
+        public StaticTwinSummary? Twin { get; init; }
+
+        /// <summary>At least one dynamics block acts (DCA-16).</summary>
+        public bool IsDynamic => DcaDynamics.IsDynamic(Config);
+
+        /// <summary>DCA-19 "Dynamik-Vorteil": what the comparison measures for the candidate itself - its test section with
+        /// walk-forward (the "Prüfwert"), else its optimization part, like its twin's <see cref="StaticTwinSummary.Value"/>.</summary>
+        public (decimal? Value, BacktestMetrics? Metrics) Compared(bool walkForward)
+            => walkForward ? (Finalist?.TestScore ?? TestScore, TestMetrics) : (Score, Metrics);
     }
 
     /// <summary>One point of the profit/drawdown scatter (O4): a candidate's figures on the optimization part.</summary>
@@ -117,6 +131,12 @@ namespace CoinMonsterMaui.Net.Data
     /// <param name="Best">The best of them: a ranked finalist if there is one, else the best search score on the optimization
     /// part; null if none was scored.</param>
     public sealed record OptimizationCountSummary(int AveragingCount, int Candidates, int Scored, int Excluded, StoredOptimizationCandidate? Best);
+
+    /// <summary>The candidates of a job of one variant ("Statisch gegen Dynamisch", DCA-19).</summary>
+    /// <param name="Variant"><see cref="DcaDynamics.StaticVariant"/> or <see cref="DcaDynamics.DynamicVariant"/>.</param>
+    /// <param name="Best">A ranked finalist of that variant if there is one, else the best score of the search on the
+    /// optimization part (not the template's own run); null if none was scored.</param>
+    public sealed record OptimizationVariantSummary(string Variant, int Candidates, int Scored, StoredOptimizationCandidate? Best);
 
     public sealed partial class BotStore
     {
@@ -173,6 +193,23 @@ namespace CoinMonsterMaui.Net.Data
         /// </summary>
         private const string OptimizationTemplateSchemaSql =
             "ALTER TABLE OptimizationCandidates ADD COLUMN IsTemplate INTEGER NOT NULL DEFAULT 0;";
+
+        /// <summary>
+        /// Schema 6 (DCA-19): a candidate's variant and acting dynamics blocks (filter, card "Statisch gegen Dynamisch",
+        /// export), whether it is a static twin, and on a dynamic finalist or template its twin's figures
+        /// (<see cref="StaticTwinSummary"/>). The twin's own evaluations are ordinary rows (stage StaticTwin) - or, from the
+        /// cache, an equal candidate's (TwinConfigHash finds it).
+        /// </summary>
+        private const string OptimizationVariantSchemaSql =
+            "ALTER TABLE OptimizationCandidates ADD COLUMN Variant TEXT NOT NULL DEFAULT 'static';" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN Dynamics TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN IsTwin INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinValue TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinWorstStartScore TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinNetProfitPct TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinMaxDrawdownPct TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinReason TEXT NULL;" +
+            "ALTER TABLE OptimizationCandidates ADD COLUMN TwinConfigHash TEXT NULL;";
 
         private static JsonSerializerOptions Json => DcaConfigSchema.SerializerOptions;
 
@@ -273,12 +310,13 @@ namespace CoinMonsterMaui.Net.Data
                 candidate.Transaction = transaction;
                 candidate.CommandText =
                     "INSERT INTO OptimizationCandidates (JobId, ConfigHash, ConfigJson, VectorJson, ParametersJson, Status, Reason, IssueCodes, LastPart, " +
-                    "  WholeScore, WholeEvaluationId, IsTemplate, TestScore, TestEvaluationId) " +
-                    "VALUES ($job, $hash, $config, $vector, $parameters, $status, $reason, $issues, $part, $wholeScore, $wholeId, $template, $testScore, $testId) " +
+                    "  WholeScore, WholeEvaluationId, IsTemplate, TestScore, TestEvaluationId, Variant, Dynamics, IsTwin) " +
+                    "VALUES ($job, $hash, $config, $vector, $parameters, $status, $reason, $issues, $part, $wholeScore, $wholeId, $template, $testScore, $testId, " +
+                    "  $variant, $dynamics, $twin) " +
                     "ON CONFLICT (JobId, ConfigHash) DO UPDATE SET Status = excluded.Status, Reason = excluded.Reason, LastPart = excluded.LastPart, " +
                     "  WholeScore = COALESCE(excluded.WholeScore, WholeScore), WholeEvaluationId = COALESCE(excluded.WholeEvaluationId, WholeEvaluationId), " +
                     "  IsTemplate = MAX(IsTemplate, excluded.IsTemplate), TestScore = COALESCE(excluded.TestScore, TestScore), " +
-                    "  TestEvaluationId = COALESCE(excluded.TestEvaluationId, TestEvaluationId) " +
+                    "  TestEvaluationId = COALESCE(excluded.TestEvaluationId, TestEvaluationId), IsTwin = MAX(IsTwin, excluded.IsTwin) " +
                     "RETURNING Id";
                 var evaluation = connection.CreateCommand();
                 evaluation.Transaction = transaction;
@@ -294,6 +332,8 @@ namespace CoinMonsterMaui.Net.Data
                     // comparison shows why it was excluded), the other one is its test section run.
                     var template = e.Stage == OptimizationStage.Template;
                     var templateTest = template && e.Part != mainPart;
+                    // A twin's run on the optimization part counts whatever its status, like the template's ("Vergleichen").
+                    var twinMain = e.Stage == OptimizationStage.StaticTwin && e.Part == mainPart;
                     candidate.Parameters.Clear();
                     candidate.Parameters.AddWithValue("$job", jobId);
                     candidate.Parameters.AddWithValue("$hash", e.ConfigHash);
@@ -306,10 +346,13 @@ namespace CoinMonsterMaui.Net.Data
                     candidate.Parameters.AddWithValue("$issues", string.Join(' ', e.IssueCodes));
                     candidate.Parameters.AddWithValue("$part", e.Part.ToString());
                     candidate.Parameters.AddWithValue("$wholeScore", whole ? NullableText(e.Score) : DBNull.Value);
-                    candidate.Parameters.AddWithValue("$wholeId", whole || (template && !templateTest) ? e.Id : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$wholeId", whole || (template && !templateTest) || twinMain ? e.Id : DBNull.Value);
                     candidate.Parameters.AddWithValue("$template", template ? 1 : 0);
                     candidate.Parameters.AddWithValue("$testScore", templateTest ? NullableText(e.Score) : DBNull.Value);
                     candidate.Parameters.AddWithValue("$testId", templateTest ? e.Id : DBNull.Value);
+                    candidate.Parameters.AddWithValue("$variant", DcaDynamics.Variant(e.Config));
+                    candidate.Parameters.AddWithValue("$dynamics", DcaDynamics.ActiveKeys(e.Config));
+                    candidate.Parameters.AddWithValue("$twin", e.Stage == OptimizationStage.StaticTwin ? 1 : 0);
                     var candidateId = (long)(await candidate.ExecuteScalarAsync())!;
 
                     var (from, to) = (e.From, e.To);
@@ -400,6 +443,32 @@ namespace CoinMonsterMaui.Net.Data
                         finalist.Parameters.AddWithValue("$hash", f.Main.ConfigHash);
                         await finalist.ExecuteNonQueryAsync();
                     }
+
+                    // DCA-19: the static twins' figures on the dynamic finalists and the dynamic template.
+                    var twin = connection.CreateCommand();
+                    twin.Transaction = transaction;
+                    twin.CommandText =
+                        "UPDATE OptimizationCandidates SET TwinValue = $value, TwinWorstStartScore = $worst, TwinNetProfitPct = $net, " +
+                        "  TwinMaxDrawdownPct = $drawdown, TwinReason = $reason, TwinConfigHash = $twinHash WHERE JobId = $job AND ConfigHash = $hash";
+                    var twins = result.Finalists.Where(f => f.Twin != null).Select(f => (f.Main.ConfigHash, f.Twin!.Summary)).ToList();
+                    if (result is { Template: { } ownTemplate, TemplateTwin: { } templateTwin })
+                    {
+                        twins.Add((ownTemplate.ConfigHash, templateTwin.Summary));
+                    }
+
+                    foreach (var (hash, summary) in twins)
+                    {
+                        twin.Parameters.Clear();
+                        twin.Parameters.AddWithValue("$value", NullableText(summary.Value));
+                        twin.Parameters.AddWithValue("$worst", NullableText(summary.WorstStartScore));
+                        twin.Parameters.AddWithValue("$net", NullableText(summary.NetProfitPct));
+                        twin.Parameters.AddWithValue("$drawdown", NullableText(summary.MaxDrawdownPct));
+                        twin.Parameters.AddWithValue("$reason", (object?)summary.ExclusionReason ?? DBNull.Value);
+                        twin.Parameters.AddWithValue("$twinHash", summary.ConfigHash);
+                        twin.Parameters.AddWithValue("$job", jobId);
+                        twin.Parameters.AddWithValue("$hash", hash);
+                        await twin.ExecuteNonQueryAsync();
+                    }
                 }
 
                 var job = connection.CreateCommand();
@@ -454,14 +523,19 @@ namespace CoinMonsterMaui.Net.Data
         /// <param name="limit">Distinct results returned.</param>
         /// <param name="averagingCount">Only candidates with this number of averaging orders - then the best of them on the
         /// optimization part, ranked finalists first, not only the finalists (they are mostly of one number).</param>
-        public Task<IReadOnlyList<StoredOptimizationCandidate>> GetOptimizationRankingAsync(long jobId, int limit, int? averagingCount = null)
+        /// <param name="variant">DCA-19: only static or only dynamic candidates (<see cref="DcaDynamics.Variant"/>) - like
+        /// <paramref name="averagingCount"/>, combinable with it.</param>
+        public Task<IReadOnlyList<StoredOptimizationCandidate>> GetOptimizationRankingAsync(long jobId, int limit, int? averagingCount = null, string? variant = null)
             => Task.Run<IReadOnlyList<StoredOptimizationCandidate>>(async () =>
         {
             using var connection = await OpenConnectionAsync();
             var cmd = connection.CreateCommand();
+            var filtered = averagingCount != null || variant != null;
             cmd.CommandText = $"{CandidateSelect} WHERE c.JobId = $job AND c.WholeScore IS NOT NULL " +
-                              (averagingCount != null
-                                  ? $"AND {AveragingCountSql} = $count ORDER BY c.Rank IS NULL, c.Rank, "
+                              (averagingCount != null ? $"AND {AveragingCountSql} = $count " : string.Empty) +
+                              (variant != null ? "AND c.Variant = $variant " : string.Empty) +
+                              (filtered
+                                  ? "ORDER BY c.Rank IS NULL, c.Rank, "
                                   : "ORDER BY c.Rank IS NULL, c.Rank, c.IsFinalist DESC, ") +
                               "CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId";
             cmd.Parameters.AddWithValue("$job", jobId);
@@ -470,9 +544,14 @@ namespace CoinMonsterMaui.Net.Data
                 cmd.Parameters.AddWithValue("$count", count);
             }
 
+            if (variant != null)
+            {
+                cmd.Parameters.AddWithValue("$variant", variant);
+            }
+
             var list = new List<StoredOptimizationCandidate>();
             var byResult = new Dictionary<string, int>(StringComparer.Ordinal);
-            bool? finalists = averagingCount != null ? false : null;
+            bool? finalists = filtered ? false : null;
             using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -516,6 +595,58 @@ namespace CoinMonsterMaui.Net.Data
             cmd.Parameters.AddWithValue("$job", jobId);
             using var reader = await cmd.ExecuteReaderAsync();
             return await reader.ReadAsync() ? ReadCandidate(reader, out _) : null;
+        });
+
+        /// <summary>A candidate of a job by its configuration - the static twin of a dynamic one (DCA-19, "Vergleichen").</summary>
+        public Task<StoredOptimizationCandidate?> GetOptimizationCandidateByHashAsync(long jobId, string configHash) => Task.Run(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var cmd = connection.CreateCommand();
+            cmd.CommandText = $"{CandidateSelect} WHERE c.JobId = $job AND c.ConfigHash = $hash LIMIT 1";
+            cmd.Parameters.AddWithValue("$job", jobId);
+            cmd.Parameters.AddWithValue("$hash", configHash);
+            using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadCandidate(reader, out _) : null;
+        });
+
+        /// <summary>"Statisch gegen Dynamisch" (DCA-19): per variant how many were tried and scored, and the best - a ranked
+        /// finalist first, else the best score of the search on the optimization part (the template's own run doesn't count,
+        /// unless it is ranked). Only the variants that occur, static first.</summary>
+        public Task<IReadOnlyList<OptimizationVariantSummary>> GetOptimizationVariantSummaryAsync(long jobId) => Task.Run<IReadOnlyList<OptimizationVariantSummary>>(async () =>
+        {
+            using var connection = await OpenConnectionAsync();
+            var counts = connection.CreateCommand();
+            counts.CommandText = "SELECT c.Variant, COUNT(*), SUM(c.WholeScore IS NOT NULL) FROM OptimizationCandidates c WHERE c.JobId = $job GROUP BY c.Variant";
+            counts.Parameters.AddWithValue("$job", jobId);
+            var rows = new List<(string Variant, int Candidates, int Scored)>();
+            using (var reader = await counts.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    rows.Add((reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2)));
+                }
+            }
+
+            var best = connection.CreateCommand();
+            best.CommandText =
+                $"{CandidateSelect} WHERE c.Id IN (SELECT Id FROM (SELECT c.Id, ROW_NUMBER() OVER (PARTITION BY c.Variant " +
+                "  ORDER BY c.Rank IS NULL, c.Rank, CAST(c.WholeScore AS REAL) DESC, c.WholeEvaluationId) AS position " +
+                "  FROM OptimizationCandidates c WHERE c.JobId = $job AND c.WholeScore IS NOT NULL AND (c.IsTemplate = 0 OR c.Rank IS NOT NULL)) " +
+                "  WHERE position = 1)";
+            best.Parameters.AddWithValue("$job", jobId);
+            var bestByVariant = new Dictionary<string, StoredOptimizationCandidate>(StringComparer.Ordinal);
+            using (var reader = await best.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var candidate = ReadCandidate(reader, out _);
+                    bestByVariant[DcaDynamics.Variant(candidate.Config)] = candidate;
+                }
+            }
+
+            return rows.OrderBy(r => r.Variant == DcaDynamics.StaticVariant ? 0 : 1)
+                .Select(r => new OptimizationVariantSummary(r.Variant, r.Candidates, r.Scored, bestByVariant.GetValueOrDefault(r.Variant)))
+                .ToList();
         });
 
         /// <summary>Per number of averaging orders: how many were tried, scored and excluded, and the best on the
@@ -593,7 +724,8 @@ namespace CoinMonsterMaui.Net.Data
         private const string CandidateSelect =
             "SELECT c.Id, c.JobId, c.Rank, c.WholeScore, c.IsPareto, c.ConfigJson, c.ConfigHash, e.MetricsJson, c.Status, c.Reason, c.IssueCodes, " +
             "  c.BacktestRunId, c.IsFinalist, c.OptimizationScore, c.TestScore, c.WorstStartScore, c.NeighborScore, c.Neighbors, c.RobustReason, t.MetricsJson, " +
-            "  c.IsTemplate, e.Reason, t.Reason " +
+            "  c.IsTemplate, e.Reason, t.Reason, c.IsTwin, c.TwinValue, c.TwinWorstStartScore, c.TwinNetProfitPct, c.TwinMaxDrawdownPct, c.TwinReason, " +
+            "  c.TwinConfigHash " +
             "FROM OptimizationCandidates c " +
             "LEFT JOIN OptimizationEvaluations e ON e.JobId = c.JobId AND e.EvaluationId = c.WholeEvaluationId " +
             "LEFT JOIN OptimizationEvaluations t ON t.JobId = c.JobId AND t.EvaluationId = c.TestEvaluationId";
@@ -620,9 +752,19 @@ namespace CoinMonsterMaui.Net.Data
                 TestScore = ReadNullableDecimal(reader, 14),
                 IsTemplate = reader.GetInt64(20) != 0,
                 ExclusionReason = reader.IsDBNull(21) ? null : reader.GetString(21),
-                TestExclusionReason = reader.IsDBNull(22) ? null : reader.GetString(22)
+                TestExclusionReason = reader.IsDBNull(22) ? null : reader.GetString(22),
+                IsTwin = reader.GetInt64(23) != 0,
+                Twin = ReadTwin(reader, 24)
             };
         }
+
+        /// <summary>TwinValue, TwinWorstStartScore, TwinNetProfitPct, TwinMaxDrawdownPct, TwinReason, TwinConfigHash from
+        /// <paramref name="first"/> on; null without a twin.</summary>
+        private static StaticTwinSummary? ReadTwin(SqliteDataReader reader, int first)
+            => reader.IsDBNull(first + 5)
+                ? null
+                : new StaticTwinSummary(ReadNullableDecimal(reader, first), ReadNullableDecimal(reader, first + 1), ReadNullableDecimal(reader, first + 2),
+                    ReadNullableDecimal(reader, first + 3), reader.IsDBNull(first + 4) ? null : reader.GetString(first + 4), reader.GetString(first + 5));
 
         /// <summary>OptimizationScore, TestScore, WorstStartScore, NeighborScore, Neighbors, RobustReason from <paramref name="first"/> on.</summary>
         private static FinalistSummary ReadFinalist(SqliteDataReader reader, int first)
@@ -698,7 +840,8 @@ namespace CoinMonsterMaui.Net.Data
             cmd.CommandText =
                 "SELECT e.JobId, e.EvaluationId, e.Stage, e.Part, e.FromTime, e.ToTime, e.Status, e.Score, e.Reason, e.RunKey, e.MetricsJson, e.DurationMs, " +
                 "  c.ConfigHash, c.ConfigJson, c.VectorJson, c.IssueCodes, c.Rank, c.IsPareto, c.WholeEvaluationId, c.IsFinalist, c.OptimizationScore, " +
-                "  c.TestScore, c.WorstStartScore, c.NeighborScore, c.Neighbors, c.RobustReason " +
+                "  c.TestScore, c.WorstStartScore, c.NeighborScore, c.Neighbors, c.RobustReason, c.TwinValue, c.TwinWorstStartScore, c.TwinNetProfitPct, " +
+                "  c.TwinMaxDrawdownPct, c.TwinReason, c.TwinConfigHash " +
                 "FROM OptimizationEvaluations e JOIN OptimizationCandidates c ON c.Id = e.CandidateId" +
                 (jobId != null ? " WHERE e.JobId = $job" : string.Empty) + " ORDER BY e.JobId, e.EvaluationId";
             if (jobId != null)
@@ -748,7 +891,8 @@ namespace CoinMonsterMaui.Net.Data
                         Rank = isRanked && !reader.IsDBNull(16) ? reader.GetInt32(16) : null,
                         OnParetoFront = isRanked && reader.GetInt64(17) != 0,
                         Segment = segments.GetValueOrDefault((job.Id, part)),
-                        Finalist = reader.GetInt64(19) != 0 ? ReadFinalist(reader, 20) : null
+                        Finalist = reader.GetInt64(19) != 0 ? ReadFinalist(reader, 20) : null,
+                        Twin = ReadTwin(reader, 26)
                     });
                 }
             }

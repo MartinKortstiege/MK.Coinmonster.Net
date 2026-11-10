@@ -630,8 +630,8 @@ candle close while it holds (`MarketAfterLevel`). ARCHITEKTUR §6.3 rule 12 and 
 | Field classes + `DcaBotState.PendingConfig` | `ConfigChangeRequested` applies risk fields at once, ladder fields at the next cycle | switching config variants per market phase |
 | `IPerpMarketDataSource` | `ExchangePerpMarketDataSource` | another data source (e.g. a server-side cache) |
 | `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |
-| `DcaConfigSchema.Upgrades`, store migrations | config schema 2 (Y1: `dynamics`), upgrade 1 → 2; `bots.db` 5, `backtest.db` 3 | new config fields / tables without breaking stored data |
-| `DcaDynamics.Blocks` (DCA-16) | `impulseTrailing` (Y2, DCA-17: TP off the book in an impulse, ride with floor stop, `CloseReason.ImpulseTrailing`), `reentry` (Y3, DCA-18: after a profit the next start waits for pullback and reversal, `DcaBotState.Reentry`) | the dynamic bot's building blocks (Y4–Y9) - each switchable, see below |
+| `DcaConfigSchema.Upgrades`, store migrations | config schema 2 (Y1: `dynamics`), upgrade 1 → 2; `bots.db` 6 (Y4: candidate variant/dynamics/static twin), `backtest.db` 3 | new config fields / tables without breaking stored data |
+| `DcaDynamics.Blocks` (DCA-16) | `impulseTrailing` (Y2, DCA-17: TP off the book in an impulse, ride with floor stop, `CloseReason.ImpulseTrailing`), `reentry` (Y3, DCA-18: after a profit the next start waits for pullback and reversal, `DcaBotState.Reentry`); since Y4 (DCA-19) searched by the optimizer via `DynamicsSlot`, dynamic finalists get a `StaticTwin` | the dynamic bot's building blocks (Y5–Y9) - each switchable, see below |
 
 ### How to add an entry gate (stage 3)
 
@@ -679,8 +679,11 @@ ARCHITEKTUR §9.5) - follow them for a new one:
    (optimizer job) include it, and `IndicatorGates.Normalize` must canonicalize it. A rule that collides with a searched
    dimension needs a mapping in `ParameterSpace.Choice.Materialize` (impulse trailing: regular TP above the floor
    buffer), else those candidates are invalid and use up the budget.
-5. Catalog: the block's fields go into `DcaParameterCatalog.Dynamics` (not `All`, so the optimizer doesn't search
-   them before Y4); panel card in `DynamicsSection.razor`, editor paths in `DcaConfigEditor`.
+5. Catalog: the block's fields go into `DcaParameterCatalog.Dynamics` (not `All`); the searched ones get `Optimizable`
+   and a `Search` range (or a choice list). Optimizer (Y4): add the block to `DynamicsSlot.Of` (on/off + its numbers, a
+   repair for rules between them) and its fields to `DynamicsSlot.EffectiveValues`/`ValueDimensions` (changes, export);
+   the static twin and the UI columns then cover it. Panel card in `DynamicsSection.razor`, editor paths in
+   `DcaConfigEditor`.
 6. Engine: bump `EngineVersion`; a stop that protects profit (floor, break-even) closes with its own `CloseReason`, never
    `StopLoss` (else "Nach Stop Loss: Bot stoppen" would stop the bot after a gain - decided 2026-10-28). The impulse
    ride maps the venue's `PositionChangedExternally(StopLoss)` while `TakeProfitPhase.Riding` to that reason.

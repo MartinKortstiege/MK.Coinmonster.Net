@@ -72,8 +72,8 @@ public sealed class ParameterVector : IEquatable<ParameterVector>
 /// <remarks>
 /// <para><see cref="ToConfig"/> turns grid indices into a configuration and keeps it valid: base + averaging margin =
 /// the template's initial margin, the step follows from the coverage (§5.2, rounded to the 0.01 % input step), active
-/// orders ≤ averaging orders, trailing deviation &lt; activation, with impulse trailing (DCA-17) a regular take profit
-/// above the floor buffer. Fields without effect in the chosen mode are set to
+/// orders ≤ averaging orders, trailing deviation &lt; activation, with impulse trailing (DCA-17) switched on in the
+/// candidate a regular take profit above the floor buffer. Fields without effect in the chosen mode are set to
 /// their defaults (no averaging orders, multipliers with fewer than two, regular take profit, stop loss or pump/dump
 /// protection off), so two vectors
 /// that only differ there give the SAME configuration - and the runner computes it once.</para>
@@ -95,14 +95,15 @@ public sealed class ParameterSpace
     private readonly ConcurrentDictionary<ParameterVector, DcaBotConfig> _configs = new();
 
     private ParameterSpace(DcaBotConfig template, decimal referencePrice, SymbolTradingRules rules, DcaValidationContext context,
-        IReadOnlyList<ConditionSlot> conditions)
+        IReadOnlyList<ConditionSlot> conditions, IReadOnlyList<DynamicsSlot> dynamics)
     {
         _template = template;
         _referencePrice = referencePrice;
         _rules = rules;
         _context = context;
         Conditions = conditions;
-        Dimensions = SearchDimensions.Concat(conditions.SelectMany(c => c.Dimensions)).ToList();
+        Dynamics = dynamics;
+        Dimensions = SearchDimensions.Concat(conditions.SelectMany(c => c.Dimensions)).Concat(dynamics.SelectMany(d => d.Dimensions)).ToList();
         _dimensionIndex = Dimensions.Select((d, i) => (d.Path, i)).ToDictionary(x => x.Path, x => x.i, StringComparer.Ordinal);
     }
 
@@ -124,22 +125,22 @@ public sealed class ParameterSpace
             CrossAccountEquity = template.MarginMode == MarginMode.Cross ? crossAccountEquity : null,
             IndicatorsAvailable = indicatorsAvailable
         };
-        return new ParameterSpace(template, referencePrice, rules, context, ConditionSlot.Of(template));
+        return new ParameterSpace(template, referencePrice, rules, context, ConditionSlot.Of(template), DynamicsSlot.Of(template));
     }
 
     /// <summary>The dimensions every space has - they only depend on the catalog, in its order. A template's indicator
-    /// conditions add theirs after them (I4, <see cref="Conditions"/>).</summary>
+    /// conditions add theirs after them (I4, <see cref="Conditions"/>), then its dynamics blocks (Y4, <see cref="Dynamics"/>).</summary>
     public static IReadOnlyList<SearchDimension> SearchDimensions { get; } = CreateDimensions();
 
     /// <summary>All dimensions of a space over <paramref name="template"/>: <see cref="SearchDimensions"/>, then its
-    /// conditions' (I4) - known without prices, e.g. to store with a job.</summary>
+    /// conditions' (I4) and dynamics blocks' (Y4) - known without prices, e.g. to store with a job.</summary>
     public static IReadOnlyList<SearchDimension> DimensionsOf(DcaBotConfig template)
-        => SearchDimensions.Concat(ConditionSlot.Of(template).SelectMany(c => c.Dimensions)).ToList();
+        => SearchDimensions.Concat(ConditionSlot.Of(template).SelectMany(c => c.Dimensions)).Concat(DynamicsSlot.Of(template).SelectMany(d => d.Dimensions)).ToList();
 
     /// <summary>Every indicator feature a candidate of a space over <paramref name="template"/> can read (I4): the job
     /// computes them once and shares them between all candidates. Empty without conditions. The conditions of dynamics
-    /// blocks stay as in the template (not searched before Y4) but count too - without them such a template's runs found
-    /// no features.</summary>
+    /// blocks stay as in the template (Y4 searches their numbers, not the conditions) but count too - without them such a
+    /// template's runs found no features.</summary>
     public static IReadOnlyList<Features.FeatureDefinition> FeatureUniverse(DcaBotConfig template)
         => ConditionSlot.Of(template).SelectMany(c => c.FeatureUniverse())
             .Concat(Gates.IndicatorGates.DynamicsFeatures(template))
@@ -150,6 +151,10 @@ public sealed class ParameterSpace
     /// <summary>I4: the template's indicator conditions whose numbers the space varies (dimensions after the
     /// catalog's).</summary>
     public IReadOnlyList<ConditionSlot> Conditions { get; }
+
+    /// <summary>Y4 (DCA-19): the dynamics blocks that act in the template - on/off and their numbers (dimensions after the
+    /// conditions'). Empty for a static template: then the space is exactly the one before Y4.</summary>
+    public IReadOnlyList<DynamicsSlot> Dynamics { get; }
 
     private static IReadOnlyList<SearchDimension> CreateDimensions()
     {
@@ -252,7 +257,27 @@ public sealed class ParameterSpace
             offset += slot.Dimensions.Count;
         }
 
+        foreach (var slot in Dynamics)
+        {
+            slot.IndicesOf(config.Dynamics).CopyTo(indices, offset);
+            offset += slot.Dimensions.Count;
+        }
+
         return new ParameterVector(indices);
+    }
+
+    /// <summary>The template's dynamics with the vector's blocks (Y4); the template's own when it has none to search.</summary>
+    private DynamicsSettings? DynamicsOf(ParameterVector vector)
+    {
+        var dynamics = _template.Dynamics;
+        var offset = SearchDimensions.Count + Conditions.Sum(c => c.Dimensions.Count);
+        foreach (var slot in Dynamics)
+        {
+            dynamics = slot.Apply(dynamics!, vector.Indices.Skip(offset).Take(slot.Dimensions.Count).ToArray());
+            offset += slot.Dimensions.Count;
+        }
+
+        return dynamics;
     }
 
     /// <summary>The configuration's condition for each slot (null = off): its entry conditions are matched to the
@@ -383,25 +408,28 @@ public sealed class ParameterSpace
     }
 
     /// <summary>The dimensions in which <paramref name="to"/> differs from <paramref name="from"/>, in dimension order
-    /// - "Abweichung zur Vorlage" of the ranking. Changed conditions (I4) come last, as text.</summary>
+    /// - "Abweichung zur Vorlage" of the ranking. Changed conditions (I4) come next, as text, then the dynamics blocks (Y4).</summary>
     public static IReadOnlyList<ParameterChange> Changes(DcaBotConfig from, DcaBotConfig to)
     {
         var changes = EffectiveValues(from).Zip(EffectiveValues(to))
+            .Concat(DynamicsSlot.EffectiveValues(from).Zip(DynamicsSlot.EffectiveValues(to)))
             .Where(pair => !Equals(pair.First.Value, pair.Second.Value))
             .Select(pair => new ParameterChange(pair.First.Dimension, pair.First.Value, pair.Second.Value))
             .ToList();
+        var dynamicsCount = changes.Count(c => c.Dimension.Path.StartsWith("dynamics.", StringComparison.Ordinal));
+        var conditionsAt = changes.Count - dynamicsCount;
         var fromEntries = Texts(from.EntryGates);
         var toEntries = Texts(to.EntryGates);
         if (fromEntries != toEntries)
         {
-            changes.Add(new ParameterChange(EntryConditionsDimension, fromEntries, toEntries));
+            changes.Insert(conditionsAt++, new ParameterChange(EntryConditionsDimension, fromEntries, toEntries));
         }
 
         var fromAveraging = from.Averaging.Condition is { } a ? Texts([a.Gate]) : null;
         var toAveraging = to.Averaging.Condition is { } b ? Texts([b.Gate]) : null;
         if (fromAveraging != toAveraging)
         {
-            changes.Add(new ParameterChange(AveragingConditionDimension, fromAveraging, toAveraging));
+            changes.Insert(conditionsAt, new ParameterChange(AveragingConditionDimension, fromAveraging, toAveraging));
         }
 
         return changes;
@@ -631,7 +659,9 @@ public sealed class ParameterSpace
 
             // DCA-17: impulse trailing needs the regular take profit above its floor buffer (V01) - a trailing vector
             // becomes the regular one with the same percentage, a percentage at or below the buffer the next one above.
-            var impulse = DcaDynamics.ImpulseTrailing(template);
+            // Y4: only when the candidate has the block switched on.
+            var dynamics = space.DynamicsOf(Vector);
+            var impulse = dynamics is { Enabled: true, ImpulseTrailing: { Enabled: true } chosen } ? chosen : null;
             var takeProfit = TakeProfitMode == TakeProfitMode.Regular || impulse != null
                 ? template.TakeProfit with
                 {
@@ -671,7 +701,8 @@ public sealed class ParameterSpace
                 TakeProfit = takeProfit,
                 StopLoss = stopLoss,
                 Risk = template.Risk with { PumpDump = pumpDump },
-                CycleCooldownSeconds = CycleCooldownSeconds
+                CycleCooldownSeconds = CycleCooldownSeconds,
+                Dynamics = dynamics
             }, Vector);
         }
 

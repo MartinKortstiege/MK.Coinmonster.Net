@@ -17,6 +17,10 @@ public class ParameterSpaceTests
         yield return ("TV-1 10x Isolated", TestData.Tv1());
         yield return ("Short 20x Isolated", TestData.Tv1() with { Direction = TradeDirection.Short, Leverage = 20m });
         yield return ("TV-1 mit Impuls-Trailing", WithImpulse(TestData.Tv1()));
+        yield return ("TV-1 mit Impuls und Wiedereinstieg", TestData.Tv1() with
+        {
+            Dynamics = new DynamicsSettings { ImpulseTrailing = new ImpulseTrailingSettings(), Reentry = new ReentrySettings { MaxWaitMinutes = 120 } }
+        });
     }
 
     private static DcaBotConfig WithImpulse(DcaBotConfig config, decimal floorBufferPct = 0.3m)

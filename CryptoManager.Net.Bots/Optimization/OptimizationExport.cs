@@ -105,6 +105,9 @@ public sealed record OptimizationExportRow
 
     /// <summary>O4: the checks of the candidate if it was a finalist (the same on all its rows).</summary>
     public FinalistSummary? Finalist { get; init; }
+
+    /// <summary>DCA-19: the static twin of a dynamic finalist or template (the same on all its rows).</summary>
+    public StaticTwinSummary? Twin { get; init; }
 }
 
 /// <summary>A column of the export, with what the schema description says about it.</summary>
@@ -122,8 +125,9 @@ public sealed record OptimizationExportColumn(string Name, string Type, string? 
 /// (<see cref="DcaConfigSchema.Deserialize"/>) to the configuration with the row's <c>eval.configHash</c>.</remarks>
 public static class OptimizationExport
 {
-    /// <summary>2 (O4): stages and parts of the robustness checks, <c>cand.*</c> columns.</summary>
-    public const string FormatVersion = "optimization-export-2";
+    /// <summary>3 (DCA-19): stage StaticTwin, <c>cand.variant</c>, <c>cand.dynamics</c>, <c>cand.twin.*</c> and the
+    /// <c>p.dynamics.*</c> columns.</summary>
+    public const string FormatVersion = "optimization-export-3";
 
     /// <summary>RFC 4180. A host may pass the system's list separator instead - spreadsheet programs split by it
     /// (seen live: an en-US Excel put a ';' file into one column).</summary>
@@ -284,7 +288,9 @@ public static class OptimizationExport
                 "Stufe: Screening (1/3 des Optimierungsteils), Narrowing (2/3), Final (ganz), Refinement (Verfeinern, ganz); für Finalisten WalkForward " +
                 "(ein Abschnitt allein), Test (Prüfabschnitt, von der Suche nie gesehen), StaggeredStart (Optimierungsteil später gestartet), Neighbor " +
                 "(Nachbar: ein Parameter einen Schritt daneben); Template = die Vorlage selbst (die Einstellung im Panel beim Start, exakt, nicht auf " +
-                "das Raster gerundet) auf dem Optimierungsteil und dem Prüfabschnitt - zum Vergleich, außerhalb des Budgets", r => r.Stage),
+                "das Raster gerundet) auf dem Optimierungsteil und dem Prüfabschnitt - zum Vergleich, außerhalb des Budgets; StaticTwin = statischer " +
+                "Zwilling eines dynamischen Finalisten bzw. der dynamischen Vorlage (Dynamik aus, sonst gleich) auf denselben Teilen, außerhalb des Budgets",
+                r => r.Stage),
             new("eval.part", "string", null,
                 "Teil des Zeitraums: '1' ganz, 'a/b' die ersten a/b, 's-e/b' von s/b bis e/b (z. B. '3-4/4' = letztes Viertel)", r => r.Part.ToString()),
             new("eval.from", "datetime", null, "Beginn des ausgewerteten Abschnitts", r => r.From),
@@ -305,7 +311,16 @@ public static class OptimizationExport
             new("cand.worstStartScore", "number", null, "s₀: schlechtester Score aus eigenem und versetzten Starts", r => r.Finalist?.WorstStartScore),
             new("cand.neighborScore", "number", null, "Mittel der Nachbar-Werte (je min(Nachbar, s₀))", r => r.Finalist?.NeighborScore),
             new("cand.neighbors", "integer", null, "Gerechnete Nachbar-Konfigurationen", r => r.Finalist?.Neighbors),
-            new("cand.exclusion", "string", null, "Warum der Finalist aus der Rangliste fiel (leer = in der Rangliste)", r => r.Finalist?.ExclusionReason)
+            new("cand.exclusion", "string", null, "Warum der Finalist aus der Rangliste fiel (leer = in der Rangliste)", r => r.Finalist?.ExclusionReason),
+            new("cand.variant", "string", null, "static (keine Dynamik wirkt) oder dynamic (mindestens ein Dynamik-Baustein wirkt)", r => DcaDynamics.Variant(r.Config)),
+            new("cand.dynamics", "string", null, "Wirkende Dynamik-Bausteine, durch Leerzeichen getrennt (impulseTrailing, reentry; leer = statisch)",
+                r => DcaDynamics.ActiveKeys(r.Config)),
+            new("cand.twin.value", "number", null,
+                "Statischer Zwilling (Dynamik aus, sonst gleich): Score im Prüfabschnitt (Walk-Forward), sonst auf dem Optimierungsteil", r => r.Twin?.Value),
+            new("cand.twin.worstStartScore", "number", null, "Statischer Zwilling: schlechtester Score aus eigenem und versetzten Starts", r => r.Twin?.WorstStartScore),
+            new("cand.twin.netProfitPct", "number", "%", "Statischer Zwilling: Netto-Gewinn dort, wo cand.twin.value gemessen ist", r => r.Twin?.NetProfitPct),
+            new("cand.twin.maxDrawdownPct", "number", "%", "Statischer Zwilling: größter Drawdown dort", r => r.Twin?.MaxDrawdownPct),
+            new("cand.twin.exclusion", "string", null, "Statischer Zwilling: warum er dort ausgeschlossen ist (leer = bewertet)", r => r.Twin?.ExclusionReason)
         };
 
         foreach (var dimension in ParameterSpace.SearchDimensions)
@@ -330,6 +345,21 @@ public static class OptimizationExport
         columns.Add(new OptimizationExportColumn("p.averagingCondition", "string", null,
             "Nachkauf-Bedingung als Text mit Modus (leer = keine)",
             r => r.Config.Averaging.Condition is { } c ? $"{Gates.IndicatorGates.TryParse(c.Gate, out _)?.Text ?? c.Gate.Kind} ({c.Mode})" : null));
+
+        // DCA-19: what the dynamics blocks do (empty where a block doesn't act).
+        foreach (var dimension in DynamicsSlot.ValueDimensions)
+        {
+            var descriptor = dimension.Descriptor;
+            var path = dimension.Path;
+            var meaning = $"{descriptor.DisplayName} - {descriptor.InfoText}" + (path.EndsWith(".maxWaitMinutes", StringComparison.Ordinal) ? " 0 = kein Zeitlimit." : string.Empty);
+            columns.Add(new OptimizationExportColumn($"p.{path}", descriptor.Kind switch
+                {
+                    ParameterKind.Boolean => "boolean",
+                    ParameterKind.Integer => "integer",
+                    _ => "number"
+                }, descriptor.Unit, meaning,
+                r => DynamicsSlot.EffectiveValues(r.Config).First(v => v.Dimension.Path == path).Value));
+        }
 
         columns.AddRange(
         [

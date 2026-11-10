@@ -1,3 +1,5 @@
+using CryptoManager.Net.Bots.Dca;
+
 namespace CryptoManager.Net.Bots.Optimization;
 
 /// <summary>
@@ -163,9 +165,77 @@ public sealed record FinalistSummary(
     int Neighbors,
     string? ExclusionReason)
 {
+    /// <summary>DCA-19: its static twin, when it is dynamic.</summary>
+    public StaticTwinSummary? Twin { get; init; }
+
     public static FinalistSummary Of(CandidateRobustness finalist)
-        => new(finalist.OptimizationScore, finalist.TestScore, finalist.WorstStartScore, finalist.NeighborScore, finalist.Neighbors.Count, finalist.ExclusionReason);
+        => new(finalist.OptimizationScore, finalist.TestScore, finalist.WorstStartScore, finalist.NeighborScore, finalist.Neighbors.Count, finalist.ExclusionReason)
+        {
+            Twin = finalist.Twin?.Summary
+        };
 }
+
+/// <summary>
+/// The static twin of a dynamic candidate (DCA-19): <see cref="DcaDynamics.ToStatic"/> of its configuration, run on the
+/// same parts as the candidate - for a finalist its optimization part, walk-forward sections (the last is the test) and
+/// staggered starts; for the template its optimization part and test section. Outside the budget, without neighbours.
+/// </summary>
+/// <param name="Main">On the optimization part.</param>
+/// <param name="Test">On the walk-forward test section; null without walk-forward.</param>
+public sealed record StaticTwin(
+    CandidateEvaluation Main,
+    IReadOnlyList<CandidateEvaluation> Sections,
+    CandidateEvaluation? Test,
+    IReadOnlyList<CandidateEvaluation> Starts)
+{
+    /// <summary>What the comparison uses: the test section with walk-forward (the "Prüfwert"), else the optimization part.</summary>
+    public CandidateEvaluation Compared => Test ?? Main;
+
+    /// <summary>s₀ like a finalist's: the lowest score of its own start and the staggered starts; null if one wasn't scored.</summary>
+    public decimal? WorstStartScore
+        => Starts.Prepend(Main).All(e => e.Status == CandidateStatus.Evaluated) ? Starts.Prepend(Main).Min(e => e.Score) : null;
+
+    public StaticTwinSummary Summary => new(
+        Compared.Status == CandidateStatus.Evaluated ? Compared.Score : null,
+        WorstStartScore,
+        Compared.Metrics?.NetProfitPct,
+        Compared.Metrics?.MaxDrawdownPct,
+        Compared.Status == CandidateStatus.Evaluated ? null : Compared.ExclusionReason ?? "nicht gerechnet",
+        Main.ConfigHash);
+
+    /// <summary>The twin's requests for a candidate (<paramref name="config"/> on <paramref name="main"/>, the optimization
+    /// part): that part first, then <paramref name="parts"/> - all with the static configuration, exactly (not repaired on
+    /// the grid).</summary>
+    public static IReadOnlyList<CandidateRequest> Requests(DcaBotConfig config, PeriodPart main, IEnumerable<PeriodPart> parts, ParameterSpace space)
+    {
+        var twin = DcaDynamics.ToStatic(config);
+        var vector = space.FromConfig(twin);
+        return parts.Prepend(main).Select(part => new CandidateRequest(vector, part, OptimizationStage.StaticTwin) { Config = twin }).ToList();
+    }
+
+    /// <summary>The twin from the results of <see cref="Requests"/>, in their order.</summary>
+    public static StaticTwin Of(IReadOnlyList<CandidateEvaluation> results, int sections, bool walkForward)
+    {
+        var sectionResults = results.Skip(1).Take(sections).ToList();
+        return new StaticTwin(results[0], sectionResults, walkForward ? sectionResults[^1] : null, results.Skip(1 + sections).ToList());
+    }
+}
+
+/// <summary>A static twin in figures (DCA-19) - stored with the dynamic candidate, shown as "Statisch" and
+/// "Dynamik-Vorteil", exported as <c>cand.twin.*</c>.</summary>
+/// <param name="Value">Its score where the comparison is made (<see cref="StaticTwin.Compared"/>); null when excluded there.</param>
+/// <param name="NetProfitPct">Net profit there.</param>
+/// <param name="MaxDrawdownPct">Drawdown there.</param>
+/// <param name="ExclusionReason">Why it is excluded there; null when scored.</param>
+/// <param name="ConfigHash">The twin's configuration (as run on the optimization part - from the cache it may be an equal
+/// search candidate's) - "Vergleichen" finds it by that.</param>
+public sealed record StaticTwinSummary(
+    decimal? Value,
+    decimal? WorstStartScore,
+    decimal? NetProfitPct,
+    decimal? MaxDrawdownPct,
+    string? ExclusionReason,
+    string ConfigHash);
 
 /// <summary>A finalist with the results of its checks (O4) - one row of the robust ranking.</summary>
 /// <param name="Main">Its evaluation on the optimization part (<see cref="WalkForwardPlan.Main"/>).</param>
@@ -192,6 +262,9 @@ public sealed record CandidateRobustness(
     string? ExclusionReason)
 {
     public bool IsRanked => ExclusionReason == null;
+
+    /// <summary>DCA-19: its static twin when it is dynamic and ranked; null otherwise (or when the job was cancelled first).</summary>
+    public StaticTwin? Twin { get; init; }
 
     /// <summary>
     /// The checks of one finalist put together (pure - tested with constructed evaluations):
