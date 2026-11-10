@@ -284,9 +284,26 @@ namespace CoinMonsterMaui.Net.Services.Bots
             IndicatorMarketContextProvider? marketContext = null;
             if (features is { Count: > 0 })
             {
+                // DCA-20: an anchored VWAP reads the whole history in 1h candles - the archive's monthly 1h files since the
+                // symbol's first one (~720 candles each; the same span in 1m would be years of files), daily ones for the
+                // running month.
+                CandleSeries? hours = null;
+                if (features.Any(f => f.NeedsHourlyHistory))
+                {
+                    progress?.Report(new BacktestProgress("Lade 1h-Historie für Anchored VWAP …", null));
+                    await _data.EnsureArchiveRangeAsync(source.Exchange, source.Symbol, BinanceArchiveFormat.ArchiveStart, range.To, dataProgress, ct,
+                        interval: ArchiveInterval.OneHour);
+                    hours = await _data.LoadSeriesAsync(dataExchange, source.Symbol, BinanceArchiveFormat.ArchiveStart, range.To, TimeSpan.FromHours(1), ct);
+                    if (features.Any(f => f.Anchor == AvwapAnchor.Ath) && hours.FirstOpenTime is { } first)
+                    {
+                        notices.Add($"Anchored VWAP ATH: Anker ist das höchste Hoch im {source.Exchange}-Archiv seit {first:dd.MM.yyyy} – ein älteres ATH " +
+                                    "(vor dem Perpetual-Handel) kennt der Bot nicht.");
+                    }
+                }
+
                 progress?.Report(new BacktestProgress("Berechne Indikatoren …", null));
                 // An optimization job's many features (I4) on several threads - the values are the same.
-                marketContext = await Task.Run(() => new IndicatorMarketContextProvider(series, features, parallel: features.Count > 4), ct);
+                marketContext = await Task.Run(() => new IndicatorMarketContextProvider(series, features, parallel: features.Count > 4, hours), ct);
                 notices.AddRange(marketContext.AvailabilityNotices(candles.FirstOpenTime!.Value, range.To));
             }
 

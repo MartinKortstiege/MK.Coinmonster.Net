@@ -189,9 +189,19 @@
 					</tbody>
 				</table>
 				<p>
-					Indikatoren: RSI, EMA, DEMA, MACD (Linie, Signal, Histogramm), VWAP (Tag, Woche, Monat), WaveTrend, Schlusskurs –
+					Indikatoren: RSI, EMA, DEMA, MACD (Linie, Signal, Histogramm), VWAP (Tag, Woche, Monat), WaveTrend, Schlusskurs,
+					POC (Vortag, Vorwoche) und Anchored VWAP (ATH, Swing-Tief, Swing-Hoch) –
 					jeweils mit Intervall (1m bis 1d) und Perioden. Sie werden selbst aus den 1-Minuten-Kerzen berechnet, wie im Chart.
 					Ein Wert eines höheren Intervalls gilt erst ab dem Schluss seiner Kerze – ein 1h-RSI ändert sich nur zur vollen Stunde.
+				</p>
+				<p>
+					<b>Levels:</b> Der <b>POC Vortag/Vorwoche</b> ist der Preis mit dem meisten Volumen des abgeschlossenen Vortags
+					bzw. der Vorwoche – er gilt ab deren Ende, nie aus einer laufenden Periode. Die <b>Anchored VWAPs</b> rechnet der Bot auf
+					1h-Kerzen der ganzen Historie im Archiv: ATH = VWAP seit dem höchsten Hoch (ein älteres ATH vor dem Archiv kennt er
+					nicht, der Backtest weist darauf hin); Swing = VWAP seit dem letzten Zickzack-Tief bzw. -Hoch, das sich um die
+					„Schwankung %“ bewegt hat. Der Bot kennt ein Swing-Tief erst ab der bestätigenden Kerze – der Chart zeichnet die
+					Linie rückblickend schon ab dem Tief. Der Chart rechnet seine POC-Linien aus 1h-Kerzen, der Bot aus 1m-Kerzen;
+					beide können sich deshalb um eine Preisstufe unterscheiden.
 				</p>
 				<p>
 					<b>Wirkung:</b> Bedingungen verzögern Starts, bis die Marktlage passt. Gegen einen fallenden Markt hilft eher
@@ -703,9 +713,12 @@
 				<tr><td>Impuls-Ritt</td><td>Phase nach dem TP, in der der Bot einem Impuls folgt, statt am TP zu verkaufen.</td></tr>
 				<tr><td>Boden-Stop</td><td>Absicherungs-Stop an der Börse während eines Ritts, TP minus Puffer.</td></tr>
 				<tr><td>Rücksetzer / Drehung</td><td>Beim Wiedereinstieg: der Rückgang nach dem Verkauf und der anschließende Anstieg vom Tief, die den nächsten Zyklus starten.</td></tr>
+				<tr><td>Volumenprofil</td><td>Verteilung des gehandelten Volumens über die Preise einer Periode (je Kerze gleichmäßig von Tief bis Hoch, 200 Stufen).</td></tr>
+				<tr><td>POC</td><td>Point of Control – die Preisstufe mit dem meisten Volumen im Volumenprofil.</td></tr>
+				<tr><td>Anchored VWAP</td><td>Volumengewichteter Durchschnittspreis ab einem Anker (ATH, Swing-Tief oder -Hoch) statt ab Tages-/Wochenbeginn.</td></tr>
 			</tbody>
 		</table>
-		<p class="help-small help-footer">Stand dieser Anleitung: 01.11.2026.</p>
+		<p class="help-small help-footer">Stand dieser Anleitung: 10.11.2026.</p>
 	</article>
 </div>
 

@@ -1348,7 +1348,7 @@ Auslösen zum Markt oder als Limit zum Auslösepreis, wie `baseOrder.orderType`.
 | Tests | `StaticVsDynamicOptimizationTests` (14): Dimensionen und Reihenfolge, nicht wirkende Bausteine und Bedingungen, Vorlage als Rasterpunkt, ausgeschalteter Baustein ohne Wirkung, Trailing-TP ohne Impuls, Drehung unter Rücksetzer, Änderungen, gleiche Suche ohne wirkende Bausteine, Zwilling = `ToStatic` auf denselben Teilen, außerhalb des Budgets, 1 und 8 Threads gleich, Export, Katalog-Bereiche. `ParameterSpaceTests` mit einer Vorlage mit beiden Bausteinen (alle Kandidaten gültig, Rundreise stabil). |
 | Abnahme | 10.11.2026 automatisiert (`e2e/maui/02-abnahme-y4.spec.ts`, `Run-E2E.ps1 -Maui -Acceptance`), Ergebnis in PLAN_Bot-Optimierer.md §3: BTCUSDT 1 Jahr, kein statischer Kandidat überstand das erste Viertel, bester dynamischer +47 %; alle Finalisten schieden in den Prüfungen aus. Screenshot Hilfe 6.2. |
 
-### 9.8 Konzept (nicht umgesetzt): TP und SL an VWAP- und POC-Levels, Einstand bei RR 1:1 (28.10.2026)
+### 9.8 Konzept: TP und SL an VWAP- und POC-Levels, Einstand bei RR 1:1 (28.10.2026; Levels umgesetzt in Y5)
 
 **Vorlage (Handelsweise des Nutzers, 28.10.2026):**
 - Er handelt mit dem Tages-, Wochen- und Monats-VWAP und mit den Anchored VWAPs vom ATH und vom letzten Tief.
@@ -1511,6 +1511,38 @@ Retest:                                     danach berührt ein Tief L · (1 + z
   (Mechanik aus Y4). Y6/Y7 lassen sich mit den vorhandenen VWAPs schon vor Y5 umsetzen. POC Monat und Schwankung
   kommen später.
 
+#### I. Umsetzung Levels (Y5, DCA-20, 10.11.2026)
+
+- **Volumenprofil** (`CryptoManager.Net.Indicators/VolumeProfile.cs`): Volumen je Kerze gleichmäßig über Low–High,
+  Stufen `max(Tick, Spanne/200)`; POC = Stufe mit dem meisten Volumen, Gleichstand → Stufe näher am letzten Schluss;
+  Value Area 70 % vom POC aus (jeweils zum Nachbarn mit mehr Volumen, bei Gleichstand nach oben).
+  `LastCompletedPeriodPoc` liefert je Zeitpunkt den POC der zuletzt *abgeschlossenen* Periode; eine Periode, die vor
+  den Daten begann, zählt nicht.
+- **Features:** `poc(day|week)@tf` (aus 1m-Kerzen; Aufwärmen 2 Perioden + Intervall), `avwap(ath)@tf`,
+  `avwap(swinglow|swinghigh,p)@tf` (p 1–50 %, Katalog 1–20, Vorgabe 2). Die Anchored VWAPs rechnen auf 1h-Kerzen der
+  ganzen Archiv-Historie (`FeatureDefinition.NeedsHourlyHistory`); jedes Intervall liest den Wert der letzten
+  abgeschlossenen Stunde. Swing: `IndicatorMath.ConfirmedSwingAnchoredVwap` – Wert erst ab der bestätigenden Kerze
+  (die Chart-Variante `SwingAnchoredVwap` bleibt rückblickend). `IndicatorFeatures.Version` = 2. Der Tick ist den
+  Features nicht bekannt (Stufen = Spanne/200).
+- **Daten:** `ArchiveInterval.OneHour` – Binance-Dateien `klines/<SYM>/1h/<SYM>-1h-YYYY-MM.zip` (Monat), Tagesdateien
+  für den laufenden Monat; ~720 Kerzen je Monatsdatei statt ~43 000 (BTCUSDT seit 2020: 91 Dateien in ~15 s).
+  Gespeichert unter dem Archiv-Schlüssel mit `IntervalSec = 3600`, eigene Abdeckung. Geladen nur, wenn ein Feature
+  sie braucht; die 1h-Reihe geht in die `Identity` (Lauf-Schlüssel) ein. Hinweis im Ergebnis: Das ATH ist das
+  höchste Hoch seit Archivbeginn, ein älteres ATH kennt der Bot nicht.
+- **Level-Modell** (`Bots/Features/LevelModel.cs`, rein): `LevelFamily` (Vwap, Poc, AvwapAth, AvwapSwing),
+  `Level(Family, Name, Price)`, `From(MarketContext, families)`, `Cluster(levels, clusterPct)` → `LevelZone` mit
+  `EdgeFacing(price)`; zusammengefasst wird relativ zum ersten Level der Zone (keine Kette). Noch von keiner Engine-Regel
+  benutzt (Y6).
+- **Chart:** Gruppe „Volumenprofil“ mit „POC - Vortag“ / „POC - Vorwoche“, im Hintergrund aus 1h-Klines (höchstens
+  ~60 Tage). Abweichung zum Bot (1m) höchstens etwa eine Preisstufe.
+- **Journal:** Feature-Werte erscheinen nicht als Zahl im Journal; sichtbar sind die Bedingungen („Start gesperrt
+  durch Kurs über poc(day)@1h“) – die Engine bleibt unverändert.
+- **Tests:** `LevelFeatureTests` (kein Blick in die Zukunft für alle neuen Features, POC/VA an Handbeispielen,
+  Swing erst ab Bestätigung, ATH, Determinismus/Identität, Namen, Level-Clustering, 1h-Archivpfad); MAUI
+  `e2e/maui/03-levels-y5.spec.ts` inkl. Abnahme-Backtest (`@abnahme`). Abnahme 10.11.: 30-Tage-Backtest BTCUSDT mit
+  „Kurs über poc(day)@1h“ und „Kurs über avwap(ath)@1h“ – 1h-Archiv geladen, beide Bedingungen unter „Start gesperrt
+  durch“, ATH-Hinweis im Ergebnis. Der Vergleich der POC-Linien mit TradingView (Stichprobe) steht noch aus.
+
 ## 10. Risiken & Festlegungen
 
 | Thema | Festlegung |
@@ -1538,7 +1570,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

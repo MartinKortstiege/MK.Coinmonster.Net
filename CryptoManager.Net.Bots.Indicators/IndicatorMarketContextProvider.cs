@@ -23,7 +23,9 @@ public sealed class IndicatorMarketContextProvider : IMarketContextProvider, IFe
     /// <param name="minutes">1m candles from before the simulated period (warm-up, <see cref="FeatureDefinition.MaxWarmup"/>)
     /// to its end.</param>
     /// <param name="parallel">Compute the indicators on several threads (a job's many features, I4) - same values.</param>
-    public IndicatorMarketContextProvider(CandleSeries minutes, IEnumerable<FeatureDefinition> definitions, bool parallel = false)
+    /// <param name="hours">DCA-20: 1h candles of the whole history for anchored VWAPs (the archive since its start, up to
+    /// the end of <paramref name="minutes"/>); null = the minutes aggregated.</param>
+    public IndicatorMarketContextProvider(CandleSeries minutes, IEnumerable<FeatureDefinition> definitions, bool parallel = false, CandleSeries? hours = null)
     {
         ArgumentNullException.ThrowIfNull(minutes);
         ArgumentNullException.ThrowIfNull(definitions);
@@ -32,13 +34,14 @@ public sealed class IndicatorMarketContextProvider : IMarketContextProvider, IFe
         var wanted = definitions.Distinct().OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
         var currents = wanted.Select(d => d.Current).Distinct().ToList();
         var computed = parallel
-            ? currents.AsParallel().AsOrdered().Select(d => IndicatorFeatures.Compute(d, minutes)).ToList()
-            : currents.Select(d => IndicatorFeatures.Compute(d, minutes)).ToList();
+            ? currents.AsParallel().AsOrdered().Select(d => IndicatorFeatures.Compute(d, minutes, hours)).ToList()
+            : currents.Select(d => IndicatorFeatures.Compute(d, minutes, hours)).ToList();
         var current = currents.Zip(computed).ToDictionary(p => p.First, p => p.Second);
         _series = wanted.Select(d => d.Lag == 0 ? current[d] : IndicatorFeatures.Lagged(current[d.Current], d)).ToArray();
         _byDefinition = _series.ToDictionary(s => s.Definition);
         Definitions = _series.Select(s => s.Definition).ToList();
-        Identity = $"indicators-v{IndicatorFeatures.Version};{string.Join(',', Definitions.Select(d => d.Name))};{DataFingerprint.Compute(minutes)}";
+        var hourly = hours != null && Definitions.Any(d => d.NeedsHourlyHistory) ? ";1h:" + DataFingerprint.Compute(hours) : string.Empty;
+        Identity = $"indicators-v{IndicatorFeatures.Version};{string.Join(',', Definitions.Select(d => d.Name))};{DataFingerprint.Compute(minutes)}{hourly}";
     }
 
     /// <summary>A view on some of <paramref name="source"/>'s series - nothing computed again.</summary>

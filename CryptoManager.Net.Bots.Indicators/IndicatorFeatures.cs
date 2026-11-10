@@ -46,13 +46,15 @@ public sealed record FeatureSeries(FeatureDefinition Definition, long[] KnownAtU
 public static class IndicatorFeatures
 {
     /// <summary>Version of the calculation - part of a run's key when it uses features. Raise it whenever a value can
-    /// change (a formula, the warm-up, the aggregation).</summary>
-    public const string Version = "1";
+    /// change (a formula, the warm-up, the aggregation). 2 (DCA-20): POC and anchored VWAP.</summary>
+    public const string Version = "2";
 
-    public static FeatureSeries Compute(FeatureDefinition definition, CandleSeries minutes)
+    /// <param name="hours">DCA-20: 1h candles of the whole history for an anchored VWAP (<see cref="FeatureDefinition.NeedsHourlyHistory"/>);
+    /// null = the minutes aggregated (only their span).</param>
+    public static FeatureSeries Compute(FeatureDefinition definition, CandleSeries minutes, CandleSeries? hours = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return definition.Lag == 0 ? ComputeCurrent(definition, minutes) : Lagged(ComputeCurrent(definition.Current, minutes), definition);
+        return definition.Lag == 0 ? ComputeCurrent(definition, minutes, hours) : Lagged(ComputeCurrent(definition.Current, minutes, hours), definition);
     }
 
     /// <summary>The value <c>Lag</c> candles earlier, known at the same candle ends as the current one.</summary>
@@ -74,7 +76,7 @@ public static class IndicatorFeatures
         return new FeatureSeries(definition, current.KnownAtUnix, values);
     }
 
-    private static FeatureSeries ComputeCurrent(FeatureDefinition definition, CandleSeries minutes)
+    private static FeatureSeries ComputeCurrent(FeatureDefinition definition, CandleSeries minutes, CandleSeries? hours)
     {
         var candles = TimeframeAggregator.Aggregate(minutes, definition.Timeframe);
         var count = candles.Count;
@@ -85,6 +87,18 @@ public static class IndicatorFeatures
         {
             knownAt[i] = candles.OpenTimeUnix(i) + seconds;
             close[i] = (double)candles.Close(i);
+        }
+
+        switch (definition.Kind)
+        {
+            case FeatureKind.Poc:
+                return new FeatureSeries(definition, knownAt, LastCompletedPoc(definition, minutes, knownAt));
+            case FeatureKind.AnchoredVwap:
+            {
+                // The value of the last finished hour at each candle end (an hour's value is known from its end on).
+                var hourly = AnchoredVwapHourly(definition, hours ?? TimeframeAggregator.Aggregate(minutes, FeatureTimeframe.H1));
+                return new FeatureSeries(definition, knownAt, knownAt.Select(hourly.ValueAt).ToArray());
+            }
         }
 
         var values = Raw(definition, candles, close);
@@ -111,6 +125,45 @@ public static class IndicatorFeatures
         }
 
         return new FeatureSeries(definition, knownAt, available);
+    }
+
+    /// <summary>POC of the last UTC day/week that had ended at each candle end - from the 1m candles of that period, only
+    /// when the data covers it completely.</summary>
+    private static double?[] LastCompletedPoc(FeatureDefinition definition, CandleSeries minutes, long[] knownAt)
+    {
+        var (times, high, low, volume) = Columns(minutes);
+        var close = new double[minutes.Count];
+        for (var i = 0; i < minutes.Count; i++)
+        {
+            close[i] = (double)minutes.Close(i);
+        }
+
+        var at = knownAt.Select(t => DateTimeOffset.FromUnixTimeSeconds(t).UtcDateTime).ToArray();
+        return VolumeProfile.LastCompletedPeriodPoc(times, high, low, close, volume, ResetPeriod(definition.VwapPeriod!.Value), at);
+    }
+
+    /// <summary>The anchored VWAP per hour, known at each hour's end - over the whole 1h history (the ATH of all of it,
+    /// swing anchors from their confirmation on).</summary>
+    private static FeatureSeries AnchoredVwapHourly(FeatureDefinition definition, CandleSeries hours)
+    {
+        var (_, high, low, volume) = Columns(hours);
+        var count = hours.Count;
+        var close = new double[count];
+        var knownAt = new long[count];
+        var seconds = (long)hours.Interval.TotalSeconds;
+        for (var i = 0; i < count; i++)
+        {
+            close[i] = (double)hours.Close(i);
+            knownAt[i] = hours.OpenTimeUnix(i) + seconds;
+        }
+
+        var values = definition.Anchor switch
+        {
+            AvwapAnchor.Ath => IndicatorMath.AllTimeHighAnchoredVwap(high, low, close, volume),
+            AvwapAnchor.SwingLow => IndicatorMath.ConfirmedSwingAnchoredVwap(high, low, close, volume, definition.Periods[0]).FromLastSwingLow,
+            _ => IndicatorMath.ConfirmedSwingAnchoredVwap(high, low, close, volume, definition.Periods[0]).FromLastSwingHigh
+        };
+        return new FeatureSeries(definition, knownAt, values);
     }
 
     private static double?[] Raw(FeatureDefinition definition, CandleSeries candles, double[] close)

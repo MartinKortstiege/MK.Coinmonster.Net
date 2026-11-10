@@ -28,6 +28,8 @@ public sealed record IndicatorDescriptor(
 
     public VwapPeriod? VwapPeriod { get; init; }
 
+    public AvwapAnchor? Anchor { get; init; }
+
     /// <summary>I4: the periods the optimizer tries - a fixed list, like the presets of the chart (empty = none to vary).</summary>
     public IReadOnlyList<IReadOnlyList<int>> PeriodChoices { get; init; } = [];
 
@@ -35,8 +37,8 @@ public sealed record IndicatorDescriptor(
     /// null for indicators in price units (EMA, MACD, …) - their scale depends on the pair.</summary>
     public Parameters.SearchRange? ThresholdSearch { get; init; }
 
-    /// <summary>Close, EMA, DEMA, VWAP - comparable with the price.</summary>
-    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap;
+    /// <summary>Close, EMA, DEMA, VWAP, POC, anchored VWAP - comparable with the price.</summary>
+    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap or FeatureKind.Poc or FeatureKind.AnchoredVwap;
 
     /// <exception cref="ArgumentException">Wrong number of periods or invalid ones (German message).</exception>
     public FeatureDefinition Create(IReadOnlyList<int> periods, FeatureTimeframe timeframe)
@@ -54,6 +56,10 @@ public sealed record IndicatorDescriptor(
             FeatureKind.Rsi => FeatureDefinition.Rsi(periods[0], timeframe),
             FeatureKind.Macd => FeatureDefinition.Macd(periods[0], periods[1], periods[2], MacdOutput!.Value, timeframe),
             FeatureKind.Vwap => FeatureDefinition.Vwap(VwapPeriod!.Value, timeframe),
+            FeatureKind.Poc => FeatureDefinition.Poc(VwapPeriod!.Value, timeframe),
+            FeatureKind.AnchoredVwap => Anchor == AvwapAnchor.Ath
+                ? FeatureDefinition.AnchoredVwapAth(timeframe)
+                : FeatureDefinition.AnchoredVwapSwing(Anchor!.Value, periods[0], timeframe),
             _ => FeatureDefinition.WaveTrend(periods[0], periods[1], WaveTrendOutput!.Value, timeframe)
         };
     }
@@ -75,6 +81,10 @@ public static class IndicatorCatalog
     private static readonly IReadOnlyList<IReadOnlyList<int>> WaveTrendChoices = [[10, 21], [9, 18], [12, 26]];
 
     private static readonly Parameters.SearchRange WaveTrendThresholds = new(-100m, 100m, 10m);
+
+    private static readonly IndicatorParameter[] Swing = [new("Schwankung %", 1, 20, 2)];
+
+    private static readonly IReadOnlyList<IReadOnlyList<int>> SwingChoices = [[1], [2], [3], [5]];
 
     public static IReadOnlyList<IndicatorDescriptor> All { get; } =
     [
@@ -104,7 +114,20 @@ public static class IndicatorCatalog
             "Signallinie des WaveTrend: Durchschnitt der letzten 4 WT1-Werte.")
             { WaveTrendOutput = Features.WaveTrendOutput.Wt2, PeriodChoices = WaveTrendChoices, ThresholdSearch = WaveTrendThresholds },
         new("close", FeatureKind.Close, "Schlusskurs", [], null, null, 0m,
-            "Schlusskurs der letzten abgeschlossenen Kerze des Intervalls (z. B. Tagesschluss).")
+            "Schlusskurs der letzten abgeschlossenen Kerze des Intervalls (z. B. Tagesschluss)."),
+        new("poc.day", FeatureKind.Poc, "POC Vortag", [], null, null, 0m,
+            "Point of Control des Vortags (UTC): der Preis mit dem meisten Volumen im Volumenprofil seiner 1m-Kerzen. Gilt ab 00:00 UTC des Folgetags.")
+            { VwapPeriod = Features.VwapPeriod.Day },
+        new("poc.week", FeatureKind.Poc, "POC Vorwoche", [], null, null, 0m,
+            "Point of Control der Vorwoche (Montag–Sonntag UTC). Gilt ab Montag 00:00 UTC.") { VwapPeriod = Features.VwapPeriod.Week },
+        new("avwap.ath", FeatureKind.AnchoredVwap, "Anchored VWAP ATH", [], null, null, 0m,
+            "VWAP seit dem höchsten Hoch der ganzen Historie (1h-Kerzen des Binance-Archivs seit seinem Beginn).") { Anchor = AvwapAnchor.Ath },
+        new("avwap.swinglow", FeatureKind.AnchoredVwap, "Anchored VWAP Swing-Tief", Swing, null, null, 0m,
+            "VWAP seit dem letzten Zickzack-Tief, das ein Anstieg um die Schwankung bestätigt hat (1h). Gilt erst ab der Bestätigung - " +
+            "im Chart beginnt die Linie früher, am Tief selbst.") { Anchor = AvwapAnchor.SwingLow, PeriodChoices = SwingChoices },
+        new("avwap.swinghigh", FeatureKind.AnchoredVwap, "Anchored VWAP Swing-Hoch", Swing, null, null, 0m,
+            "VWAP seit dem letzten Zickzack-Hoch, das ein Rückgang um die Schwankung bestätigt hat (1h). Gilt erst ab der Bestätigung.")
+            { Anchor = AvwapAnchor.SwingHigh, PeriodChoices = SwingChoices }
     ];
 
     /// <summary>I4: the intervals the optimizer tries for a condition (the template's own is always added).</summary>
@@ -118,6 +141,8 @@ public static class IndicatorCatalog
         FeatureKind.Macd => Get("macd." + definition.Output),
         FeatureKind.WaveTrend => Get("wavetrend." + definition.Output),
         FeatureKind.Vwap => Get("vwap." + definition.VwapPeriod!.Value.ToString().ToLowerInvariant()),
+        FeatureKind.Poc => Get("poc." + definition.VwapPeriod!.Value.ToString().ToLowerInvariant()),
+        FeatureKind.AnchoredVwap => Get("avwap." + definition.Anchor!.Value.ToString().ToLowerInvariant()),
         _ => Get(definition.Kind.ToString().ToLowerInvariant())
     };
 

@@ -24,4 +24,6 @@ export default defineConfig({
   outputDir: reportDir ? path.join(reportDir, 'test-results') : undefined,
   timeout: 120_000,
   expect: { timeout: 15_000 },
+  // A click on a hidden/covered element would otherwise wait until the test times out - and say nothing.
+  use: { actionTimeout: 30_000 },
 });

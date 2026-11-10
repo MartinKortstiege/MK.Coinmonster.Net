@@ -34,6 +34,10 @@ namespace CryptoManager.Net.Indicators
         public double?[] VwapSwingHigh { get; set; } = [];
         public double?[] VwapSwingLow { get; set; } = [];
 
+        /// <summary>DCA-20: point of control of the previous UTC day/week at each candle (from 1h candles).</summary>
+        public double?[] PocDay { get; set; } = [];
+        public double?[] PocWeek { get; set; } = [];
+
         public int[] CheckRsiRange { get; set; } = [];
         public int[] CheckMacdTrendLast10 { get; set; } = [];
         public int[] CheckMacdTrendChangeDirection { get; set; } = [];

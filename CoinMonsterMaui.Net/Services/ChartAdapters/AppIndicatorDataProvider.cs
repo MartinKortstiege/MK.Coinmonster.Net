@@ -43,6 +43,8 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             ("vwapAth", "VWAP - ATH", ChartPane.Overlay, "#ff8c00", p => p.VwapAllTimeHigh),
             ("vwapSwingHigh", "VWAP - SH", ChartPane.Overlay, "#e91e63", p => p.VwapSwingHigh),
             ("vwapSwingLow", "VWAP - SL", ChartPane.Overlay, "#00bcd4", p => p.VwapSwingLow),
+            ("pocDay", "POC - Vortag", ChartPane.Overlay, "#ff5722", p => p.PocDay),
+            ("pocWeek", "POC - Vorwoche", ChartPane.Overlay, "#9c27b0", p => p.PocWeek),
             ("macdSignal", "MACD Signal", ChartPane.Macd, "#fa0511", p => p.MacdSignal),
             ("macdTrend", "MACD", ChartPane.Macd, "#020afa", p => p.MacdLine),
             ("rsi14", "RSI 14", ChartPane.Rsi, "#fa0511", p => p.Rsi14),
@@ -187,6 +189,7 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             // history are already computed and returned above (fast path unaffected). Whichever VWAP
             // variants need a baseline fetch are backfilled asynchronously - see the method's own comment.
             _ = EnsureBackgroundVwapAsync(symbol, interval, candles, payload, version);
+            _ = EnsureBackgroundPocAsync(symbol, candles, payload, version);
 
             return payload;
         }
@@ -228,6 +231,8 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 VwapAllTimeHigh = IndicatorMath.AllTimeHighAnchoredVwap(candles),
                 VwapSwingHigh = swingHigh,
                 VwapSwingLow = swingLow,
+                PocDay = new double?[candles.Count],
+                PocWeek = new double?[candles.Count],
                 CheckRsiRange = IndicatorChecks.RsiValueInRange(rsi14),
                 CheckMacdTrendLast10 = macdChecks.TrendLast10Candles,
                 CheckMacdTrendChangeDirection = macdChecks.TrendChangeDirection,
@@ -295,6 +300,80 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
             if (anyApplied && version == _computationVersion)
             {
                 DataReady?.Invoke();
+            }
+        }
+
+        /// <summary>Most 1h candles fetched for the POC lines (~60 days) - older candles of a long window get no POC.</summary>
+        private const int PocMaxHours = 1440;
+
+        /// <summary>
+        /// DCA-20: POC of the previous UTC day and week at each candle, from 1h candles fetched in pages of 1000 (whatever
+        /// the display interval). The bot computes its <c>poc(day|week)</c> from 1m candles - bins of the same width over a
+        /// finer split, so the chart's line can be a bin or so off. Candles whose previous period isn't in the fetch keep
+        /// no value.
+        /// </summary>
+        private async Task EnsureBackgroundPocAsync(string symbol, IReadOnlyList<ChartCandle> candles, IndicatorCachePayload payload, int version)
+        {
+            const string label = "POC";
+            var now = candles[^1].OpenTime;
+            var oldest = now.AddHours(-PocMaxHours);
+            var from = IndicatorMath.GetPeriodStart(candles[0].OpenTime, IndicatorMath.VwapResetPeriod.Week).AddDays(-7);
+            if (from < oldest)
+            {
+                from = IndicatorMath.GetPeriodStart(oldest, IndicatorMath.VwapResetPeriod.Week);
+            }
+
+            SetPending(label, true);
+            try
+            {
+                var hours = new List<ApiKline>();
+                var start = from;
+                while (start <= now)
+                {
+                    ApiKline[] page = [];
+                    await _klineService.GetKlinesAsync(
+                        klines => { page = klines.Where(x => x.OpenTime >= start).OrderBy(x => x.OpenTime).ToArray(); return Task.CompletedTask; },
+                        _ => Task.CompletedTask,
+                        symbol,
+                        "1h",
+                        startTime: start,
+                        limit: 1000);
+                    if (version != _computationVersion)
+                    {
+                        return;
+                    }
+
+                    hours.AddRange(page);
+                    if (page.Length < 1000)
+                    {
+                        break;
+                    }
+
+                    start = page[^1].OpenTime.AddHours(1);
+                }
+
+                if (hours.Count == 0)
+                {
+                    return;
+                }
+
+                var openTimes = hours.Select(k => k.OpenTime).ToArray();
+                var high = hours.Select(k => (double)k.HighPrice).ToArray();
+                var low = hours.Select(k => (double)k.LowPrice).ToArray();
+                var close = hours.Select(k => (double)k.ClosePrice).ToArray();
+                var volume = hours.Select(k => (double)k.Volume).ToArray();
+                var at = candles.Select(c => c.OpenTime).ToArray();
+                payload.PocDay = VolumeProfile.LastCompletedPeriodPoc(openTimes, high, low, close, volume, IndicatorMath.VwapResetPeriod.Day, at);
+                payload.PocWeek = VolumeProfile.LastCompletedPeriodPoc(openTimes, high, low, close, volume, IndicatorMath.VwapResetPeriod.Week, at);
+                DataReady?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[AppIndicatorDataProvider] Background POC fetch failed: {ex}");
+            }
+            finally
+            {
+                SetPending(label, false);
             }
         }
 

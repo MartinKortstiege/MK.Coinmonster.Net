@@ -70,7 +70,26 @@ public enum FeatureKind
     Vwap,
 
     /// <summary>LazyBear's open WaveTrend formula (not "Wellenanker", whose source is closed).</summary>
-    WaveTrend
+    WaveTrend,
+
+    /// <summary>DCA-20: point of control of the last completed UTC day/week (volume profile of its 1m candles).</summary>
+    Poc,
+
+    /// <summary>DCA-20: VWAP from an anchor - the all-time high, or the last confirmed zigzag swing low/high (1h candles).</summary>
+    AnchoredVwap
+}
+
+/// <summary>Where an <see cref="FeatureKind.AnchoredVwap"/> starts.</summary>
+public enum AvwapAnchor
+{
+    /// <summary>The highest high of the whole history (the archive since its start).</summary>
+    Ath,
+
+    /// <summary>The last zigzag low confirmed by a rise of p % - known from the confirming candle on, not before.</summary>
+    SwingLow,
+
+    /// <summary>The last zigzag high confirmed by a fall of p %.</summary>
+    SwingHigh
 }
 
 public enum MacdOutput
@@ -117,7 +136,8 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
     public const int MaxPeriod = 500;
     public const int MaxLag = 50;
 
-    private FeatureDefinition(FeatureKind kind, IReadOnlyList<int> periods, VwapPeriod? vwapPeriod, string? output, FeatureTimeframe timeframe, int lag)
+    private FeatureDefinition(FeatureKind kind, IReadOnlyList<int> periods, VwapPeriod? vwapPeriod, string? output, FeatureTimeframe timeframe, int lag,
+        AvwapAnchor? anchor = null)
     {
         Kind = kind;
         Periods = periods;
@@ -125,15 +145,21 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
         Output = output;
         Timeframe = timeframe;
         Lag = lag;
+        Anchor = anchor;
         Name = BuildName();
     }
 
     public FeatureKind Kind { get; }
 
-    /// <summary>EMA/DEMA/RSI: [period]; MACD: [fast, slow, signal]; WaveTrend: [channel, average]; else empty.</summary>
+    /// <summary>EMA/DEMA/RSI: [period]; MACD: [fast, slow, signal]; WaveTrend: [channel, average]; swing anchored VWAP:
+    /// [swing %]; else empty.</summary>
     public IReadOnlyList<int> Periods { get; }
 
+    /// <summary>VWAP: its reset period; POC: the period whose profile counts.</summary>
     public VwapPeriod? VwapPeriod { get; }
+
+    /// <summary>Anchored VWAP: its anchor.</summary>
+    public AvwapAnchor? Anchor { get; }
 
     /// <summary>"line"/"signal"/"hist" (MACD), "wt1"/"wt2" (WaveTrend), else null.</summary>
     public string? Output { get; }
@@ -146,8 +172,12 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
     /// <summary>The stable name, e.g. "rsi(14)@1h" or "rsi(14)@1h[2]".</summary>
     public string Name { get; }
 
-    /// <summary>Price-like values (in the quote currency, comparable with the close): close, EMA, DEMA, VWAP.</summary>
-    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap;
+    /// <summary>Price-like values (in the quote currency, comparable with the close): close, EMA, DEMA, VWAP, POC, anchored VWAP.</summary>
+    public bool IsPriceLike => Kind is FeatureKind.Close or FeatureKind.Ema or FeatureKind.Dema or FeatureKind.Vwap or FeatureKind.Poc or FeatureKind.AnchoredVwap;
+
+    /// <summary>DCA-20: computed on 1h candles of the whole history (anchored VWAP) - the host loads them apart from the
+    /// 1m warm-up (years of 1m candles would be needed otherwise).</summary>
+    public bool NeedsHourlyHistory => Kind == FeatureKind.AnchoredVwap;
 
     /// <summary>The same feature without lag.</summary>
     public FeatureDefinition Current => Lag == 0 ? this : WithLag(0);
@@ -159,7 +189,7 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
             throw new ArgumentOutOfRangeException(nameof(lag), lag, $"Versatz {lag} liegt nicht zwischen 0 und {MaxLag}.");
         }
 
-        return lag == Lag ? this : new FeatureDefinition(Kind, Periods, VwapPeriod, Output, Timeframe, lag);
+        return lag == Lag ? this : new FeatureDefinition(Kind, Periods, VwapPeriod, Output, Timeframe, lag, Anchor);
     }
 
     /// <summary>Candles of <see cref="Timeframe"/> up to and including the evaluated one before a value counts (see
@@ -176,15 +206,22 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
     };
 
     /// <summary>History needed before the first value is wanted: the warm-up candles plus one interval (a first bucket
-    /// cut off by the start of the data); for a VWAP its whole reset period plus the lag and one interval.</summary>
-    public TimeSpan Warmup => Kind == FeatureKind.Vwap
-        ? VwapPeriod switch
-        {
-            Features.VwapPeriod.Day => TimeSpan.FromDays(1),
-            Features.VwapPeriod.Week => TimeSpan.FromDays(7),
-            _ => TimeSpan.FromDays(31)
-        } + Timeframe.Duration() * (Lag + 1)
-        : Timeframe.Duration() * (WarmupCandles + 1);
+    /// cut off by the start of the data); for a VWAP its whole reset period plus the lag and one interval; for a POC the
+    /// whole previous period and the running one; an anchored VWAP reads its own 1h history (<see cref="NeedsHourlyHistory"/>).</summary>
+    public TimeSpan Warmup => Kind switch
+    {
+        FeatureKind.Vwap => PeriodLength(VwapPeriod!.Value) + Timeframe.Duration() * (Lag + 1),
+        FeatureKind.Poc => 2 * PeriodLength(VwapPeriod!.Value) + Timeframe.Duration() * (Lag + 1),
+        FeatureKind.AnchoredVwap => Timeframe.Duration() * (Lag + 1),
+        _ => Timeframe.Duration() * (WarmupCandles + 1)
+    };
+
+    private static TimeSpan PeriodLength(VwapPeriod period) => period switch
+    {
+        Features.VwapPeriod.Day => TimeSpan.FromDays(1),
+        Features.VwapPeriod.Week => TimeSpan.FromDays(7),
+        _ => TimeSpan.FromDays(31)
+    };
 
     /// <summary>The longest <see cref="Warmup"/> of several features (zero for none).</summary>
     public static TimeSpan MaxWarmup(IEnumerable<FeatureDefinition> definitions) => definitions.Select(d => d.Warmup).DefaultIfEmpty(TimeSpan.Zero).Max();
@@ -231,6 +268,28 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
         => new(FeatureKind.WaveTrend, [CheckPeriod(channelLength, 1), CheckPeriod(averageLength, 1)], null, output == WaveTrendOutput.Wt1 ? "wt1" : "wt2",
             timeframe, 0);
 
+    /// <summary>DCA-20: POC of the last completed day or week; a month comes later.</summary>
+    public static FeatureDefinition Poc(VwapPeriod period, FeatureTimeframe timeframe)
+        => period == Features.VwapPeriod.Month
+            ? throw new ArgumentException("POC: nur Tag oder Woche (der Monat folgt später).", nameof(period))
+            : new(FeatureKind.Poc, [], period, null, timeframe, 0);
+
+    /// <summary>DCA-20: VWAP from the all-time high.</summary>
+    public static FeatureDefinition AnchoredVwapAth(FeatureTimeframe timeframe) => new(FeatureKind.AnchoredVwap, [], null, null, timeframe, 0, AvwapAnchor.Ath);
+
+    /// <summary>DCA-20: VWAP from the last zigzag swing low/high confirmed by a move of swingPct %.</summary>
+    public static FeatureDefinition AnchoredVwapSwing(AvwapAnchor anchor, int swingPct, FeatureTimeframe timeframe)
+        => anchor == AvwapAnchor.Ath
+            ? AnchoredVwapAth(timeframe)
+            : new(FeatureKind.AnchoredVwap, [CheckPercent(swingPct)], null, null, timeframe, 0, anchor);
+
+    public const int MaxSwingPct = 50;
+
+    private static int CheckPercent(int swingPct)
+        => swingPct is < 1 or > MaxSwingPct
+            ? throw new ArgumentOutOfRangeException(nameof(swingPct), swingPct, $"Schwankung {swingPct} % liegt nicht zwischen 1 und {MaxSwingPct}.")
+            : swingPct;
+
     // ================================================================================== name
 
     /// <exception cref="FormatException">Not a feature name (German message).</exception>
@@ -271,6 +330,10 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
                 ("macd", 3, "signal") => Macd(Int(args[0]), Int(args[1]), Int(args[2]), MacdOutput.Signal, timeframe),
                 ("macd", 3, "hist") => Macd(Int(args[0]), Int(args[1]), Int(args[2]), MacdOutput.Histogram, timeframe),
                 ("vwap", 1, null) when VwapPeriodOf(args[0]) is { } period => Vwap(period, timeframe),
+                ("poc", 1, null) when VwapPeriodOf(args[0]) is { } period => Poc(period, timeframe),
+                ("avwap", 1, null) when args[0] == "ath" => AnchoredVwapAth(timeframe),
+                ("avwap", 2, null) when args[0] == "swinglow" => AnchoredVwapSwing(AvwapAnchor.SwingLow, Int(args[1]), timeframe),
+                ("avwap", 2, null) when args[0] == "swinghigh" => AnchoredVwapSwing(AvwapAnchor.SwingHigh, Int(args[1]), timeframe),
                 ("wavetrend", 2, "wt1") => WaveTrend(Int(args[0]), Int(args[1]), WaveTrendOutput.Wt1, timeframe),
                 ("wavetrend", 2, "wt2") => WaveTrend(Int(args[0]), Int(args[1]), WaveTrendOutput.Wt2, timeframe),
                 _ => throw new FormatException($"„{name}“: unbekannter Indikator oder falsche Parameter/Ausgabe.")
@@ -304,11 +367,14 @@ public sealed partial class FeatureDefinition : IEquatable<FeatureDefinition>
 
     private string BuildName()
     {
-        var kind = Kind.ToString().ToLowerInvariant();
+        var kind = Kind == FeatureKind.AnchoredVwap ? "avwap" : Kind.ToString().ToLowerInvariant();
         var args = Kind switch
         {
             FeatureKind.Close => string.Empty,
-            FeatureKind.Vwap => $"({VwapPeriod!.Value.ToString().ToLowerInvariant()})",
+            FeatureKind.Vwap or FeatureKind.Poc => $"({VwapPeriod!.Value.ToString().ToLowerInvariant()})",
+            FeatureKind.AnchoredVwap => Anchor == AvwapAnchor.Ath
+                ? "(ath)"
+                : $"({Anchor!.Value.ToString().ToLowerInvariant()},{Periods[0].ToString(CultureInfo.InvariantCulture)})",
             _ => $"({string.Join(',', Periods.Select(p => p.ToString(CultureInfo.InvariantCulture)))})"
         };
         var lag = Lag > 0 ? $"[{Lag.ToString(CultureInfo.InvariantCulture)}]" : string.Empty;

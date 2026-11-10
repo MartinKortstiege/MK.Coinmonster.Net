@@ -416,6 +416,78 @@ namespace CryptoManager.Net.Indicators
         }
 
         /// <summary>
+        /// <see cref="AllTimeHighAnchoredVwap(IReadOnlyList{ChartCandle})"/> over plain columns (DCA-20, the bot's
+        /// <c>avwap(ath)</c>): re-anchored at every new high, so at each candle it is the VWAP since the highest high up to
+        /// that candle - over whatever history is passed in (the whole archive for the bot).
+        /// </summary>
+        public static double?[] AllTimeHighAnchoredVwap(IReadOnlyList<double> high, IReadOnlyList<double> low, IReadOnlyList<double> close,
+            IReadOnlyList<double> volume)
+        {
+            var count = high.Count;
+            if (count == 0)
+            {
+                return [];
+            }
+
+            var anchorIndices = new List<int> { 0 };
+            var runningHigh = high[0];
+            for (var i = 1; i < count; i++)
+            {
+                if (high[i] > runningHigh)
+                {
+                    runningHigh = high[i];
+                    anchorIndices.Add(i);
+                }
+            }
+
+            return FillVwapSegments(count, i => (high[i] + low[i] + close[i]) / 3.0, i => volume[i], anchorIndices, null);
+        }
+
+        /// <summary>
+        /// The swing anchored VWAPs WITHOUT hindsight (DCA-20, the bot's <c>avwap(swinghigh|swinglow,p)</c>): the same
+        /// zigzag pivots as <see cref="SwingAnchoredVwap"/>, but a pivot only counts from the candle that confirms it (the
+        /// move of <paramref name="minSwingPercent"/> away). From there on the value is the VWAP from the pivot to the
+        /// current candle; before the first confirmation it is null. The chart's variant draws the line from the pivot on,
+        /// earlier than a bot could have known it.
+        /// </summary>
+        public static (double?[] FromLastSwingHigh, double?[] FromLastSwingLow) ConfirmedSwingAnchoredVwap(IReadOnlyList<double> high,
+            IReadOnlyList<double> low, IReadOnlyList<double> close, IReadOnlyList<double> volume, double minSwingPercent = 2.0)
+        {
+            var count = high.Count;
+            if (count == 0)
+            {
+                return ([], []);
+            }
+
+            var pivots = FindSwingPivots(count, i => high[i], i => low[i], minSwingPercent);
+            return (Confirmed(pivots.Where(p => p.IsHigh)), Confirmed(pivots.Where(p => !p.IsHigh)));
+
+            double?[] Confirmed(IEnumerable<(int Index, bool IsHigh, int ConfirmedAt)> anchors)
+            {
+                var result = new double?[count];
+                var list = anchors.ToList();
+                for (var a = 0; a < list.Count; a++)
+                {
+                    var (anchor, _, confirmedAt) = list[a];
+                    var until = a + 1 < list.Count ? list[a + 1].ConfirmedAt : count;
+                    var priceVolume = 0.0;
+                    var totalVolume = 0.0;
+                    for (var i = anchor; i < until; i++)
+                    {
+                        priceVolume += (high[i] + low[i] + close[i]) / 3.0 * volume[i];
+                        totalVolume += volume[i];
+                        if (i >= confirmedAt)
+                        {
+                            result[i] = totalVolume > 0 ? priceVolume / totalVolume : null;
+                        }
+                    }
+                }
+
+                return result;
+            }
+        }
+
+        /// <summary>
         /// Two VWAP series, each re-anchored at the last confirmed zigzag swing high/low (a pivot is only
         /// confirmed once price has since moved at least <paramref name="minSwingPercent"/> away from it in
         /// the opposite direction). Candles before the first confirmed pivot are null. Ported from
@@ -430,24 +502,27 @@ namespace CryptoManager.Net.Indicators
                 return ([], []);
             }
 
-            var pivots = FindSwingPivots(candles, minSwingPercent);
+            var pivots = FindSwingPivots(candles.Count, i => (double)candles[i].High, i => (double)candles[i].Low, minSwingPercent);
             var highs = FillVwapSegments(candles, pivots.Where(p => p.IsHigh).Select(p => p.Index).ToArray());
             var lows = FillVwapSegments(candles, pivots.Where(p => !p.IsHigh).Select(p => p.Index).ToArray());
             return (highs, lows);
         }
 
-        private static List<(int Index, bool IsHigh)> FindSwingPivots(IReadOnlyList<ChartCandle> candles, double minSwingPercent)
+        /// <summary>The zigzag pivots: <c>Index</c> the extreme candle, <c>ConfirmedAt</c> the candle whose move of
+        /// <paramref name="minSwingPercent"/> the other way made it a pivot.</summary>
+        private static List<(int Index, bool IsHigh, int ConfirmedAt)> FindSwingPivots(int count, Func<int, double> highAt, Func<int, double> lowAt,
+            double minSwingPercent)
         {
-            var pivots = new List<(int Index, bool IsHigh)>();
+            var pivots = new List<(int Index, bool IsHigh, int ConfirmedAt)>();
             var direction = 0; // 0 = undetermined, 1 = tracking a candidate high, -1 = tracking a candidate low
             var extremeIndex = 0;
-            var extremeHigh = (double)candles[0].High;
-            var extremeLow = (double)candles[0].Low;
+            var extremeHigh = highAt(0);
+            var extremeLow = lowAt(0);
 
-            for (var i = 1; i < candles.Count; i++)
+            for (var i = 1; i < count; i++)
             {
-                var high = (double)candles[i].High;
-                var low = (double)candles[i].Low;
+                var high = highAt(i);
+                var low = lowAt(i);
 
                 if (direction >= 0)
                 {
@@ -461,7 +536,7 @@ namespace CryptoManager.Net.Indicators
 
                     if (extremeHigh > 0 && low <= extremeHigh * (1 - minSwingPercent / 100))
                     {
-                        pivots.Add((extremeIndex, true));
+                        pivots.Add((extremeIndex, true, i));
                         direction = -1;
                         extremeLow = low;
                         extremeIndex = i;
@@ -481,7 +556,7 @@ namespace CryptoManager.Net.Indicators
 
                     if (extremeLow > 0 && high >= extremeLow * (1 + minSwingPercent / 100))
                     {
-                        pivots.Add((extremeIndex, false));
+                        pivots.Add((extremeIndex, false, i));
                         direction = 1;
                         extremeHigh = high;
                         extremeIndex = i;

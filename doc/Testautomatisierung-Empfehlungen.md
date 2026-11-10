@@ -427,6 +427,11 @@ Abnahmen aus, die in die echte `bots.db` schreiben (Optimierungs-Job, Vergleichs
 legt das Skript einmal pro Tag `bots.before-e2e-<Datum>.db` an. `E2E_MAUI_EFFORT=Schnell` verkürzt den Lauf,
 `E2E_MAUI_REUSE_LAST_JOB=1` prüft nur den letzten passenden Job erneut.
 
+**Y5 (DCA-20):** `e2e/maui/03-levels-y5.spec.ts` prüft die Chart-Gruppe „Volumenprofil“ (POC Vortag/Vorwoche, die
+Schalter werden zurückgestellt) und Bedingungen auf POC/Anchored VWAP im Panel (wieder entfernt). Mit `-Acceptance`
+läuft dazu ein 30-Tage-Backtest BTCUSDT mit „Kurs über poc(day)@1h“ und „Kurs über avwap(ath)@1h“ (lädt beim ersten
+Mal die 1h-Archivdateien, wird nicht gespeichert).
+
 ### 7.3 Auslöser in Azure DevOps
 
 - Bei **Azure Repos** wird die Auslösung durch einen PR nicht im YAML (`pr:`) festgelegt, sondern als

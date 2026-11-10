@@ -338,7 +338,7 @@ indicator computation built, and `CryptoSeeker.Net` is a frozen proof-of-concept
 `TradingChartPage` builds its "Indikatoren" menu **dynamically** from whatever `IndicatorSeries`/`CheckSeries`
 the provider actually returns (`RegisterIndicatorEntry`, once per series key first seen) - grouped by a label
 derived from the key's own naming prefix (`GroupLabelFor`: `dema*`→"DEMA", `vwap*`→"VWAP", `macd*`→"MACD",
-`rsi*`→"RSI", anything else→"Weitere"). **A new indicator's key should start with a matching prefix to land
+`rsi*`→"RSI", `poc*`→"Volumenprofil" (Y5: `pocDay`/`pocWeek`, filled in the background from 1h klines), anything else→"Weitere"). **A new indicator's key should start with a matching prefix to land
 in an existing group** - otherwise it's not wrong, just dropped into the catch-all "Weitere" group.
 
 ### How to add a new indicator (in `CoinMonsterMaui.Net` - the realistic target, see above)
@@ -632,6 +632,7 @@ candle close while it holds (`MarketAfterLevel`). ARCHITEKTUR §6.3 rule 12 and 
 | `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |
 | `DcaConfigSchema.Upgrades`, store migrations | config schema 2 (Y1: `dynamics`), upgrade 1 → 2; `bots.db` 6 (Y4: candidate variant/dynamics/static twin), `backtest.db` 3 | new config fields / tables without breaking stored data |
 | `DcaDynamics.Blocks` (DCA-16) | `impulseTrailing` (Y2, DCA-17: TP off the book in an impulse, ride with floor stop, `CloseReason.ImpulseTrailing`), `reentry` (Y3, DCA-18: after a profit the next start waits for pullback and reversal, `DcaBotState.Reentry`); since Y4 (DCA-19) searched by the optimizer via `DynamicsSlot`, dynamic finalists get a `StaticTwin` | the dynamic bot's building blocks (Y5–Y9) - each switchable, see below |
+| Level features + `LevelModel` (Y5, DCA-20) | features `poc(day\|week)` (`VolumeProfile`, last *completed* period, from 1m), `avwap(ath)`, `avwap(swinglow\|swinghigh,p)` (1h candles of the whole archive, `ArchiveInterval.OneHour`, loaded only if a feature `NeedsHourlyHistory`; swing value only from the confirming candle); `Bots/Features/LevelModel.cs`: `LevelFamily`, `Level`, `From(MarketContext, families)`, `Cluster(levels, clusterPct)` → `LevelZone.EdgeFacing` | TP/SL at levels (Y6–Y9) |
 
 ### How to add an entry gate (stage 3)
 

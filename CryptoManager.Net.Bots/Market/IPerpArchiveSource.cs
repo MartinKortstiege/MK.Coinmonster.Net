@@ -15,6 +15,21 @@ public enum ArchivePrice
     Mark
 }
 
+/// <summary>The candle interval of an archive file: 1m for backtests, 1h for the long history of an anchored VWAP (DCA-20).</summary>
+public enum ArchiveInterval
+{
+    OneMinute,
+    OneHour
+}
+
+public static class ArchiveIntervals
+{
+    public static TimeSpan Duration(this ArchiveInterval interval) => interval == ArchiveInterval.OneHour ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(1);
+
+    /// <summary>"1m" or "1h" - the archive's folder and file name part.</summary>
+    public static string Label(this ArchiveInterval interval) => interval == ArchiveInterval.OneHour ? "1h" : "1m";
+}
+
 /// <summary>The period one archive file covers: a whole UTC month or a whole UTC day.</summary>
 public readonly record struct ArchiveFile(ArchiveFileKind Kind, DateTime Start)
 {
@@ -42,14 +57,15 @@ public interface IPerpArchiveSource
     /// of the search for a symbol's first file.</summary>
     DateTime GetArchiveStart(string exchange);
 
-    /// <summary>Whether the 1m candle file exists (a cheap HEAD request).</summary>
-    Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last, CancellationToken ct = default);
+    /// <summary>Whether the candle file exists (a cheap HEAD request).</summary>
+    Task<bool> ExistsAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last, CancellationToken ct = default,
+        ArchiveInterval interval = ArchiveInterval.OneMinute);
 
-    /// <summary>The 1m candles of one file, ascending; null when the file is not (yet) published. Mark price
+    /// <summary>The candles of one file, ascending; null when the file is not (yet) published. Mark price
     /// candles have no volume (0).</summary>
     /// <exception cref="MarketDataException">The file is damaged (checksum) or the archive is unreachable.</exception>
     Task<IReadOnlyList<Candle>?> GetCandlesAsync(string exchange, string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last,
-        CancellationToken ct = default);
+        CancellationToken ct = default, ArchiveInterval interval = ArchiveInterval.OneMinute);
 
     /// <summary>Funding settlements of one UTC month, ascending; null when the month's file is not (yet) published.</summary>
     Task<IReadOnlyList<FundingPoint>?> GetFundingAsync(string exchange, string symbol, DateTime month, CancellationToken ct = default);

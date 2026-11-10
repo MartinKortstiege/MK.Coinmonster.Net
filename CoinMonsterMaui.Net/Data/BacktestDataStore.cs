@@ -156,10 +156,13 @@ namespace CoinMonsterMaui.Net.Data
         /// </summary>
         /// <param name="price">Last price candles under <see cref="ArchiveKey"/>, or mark price candles (D3) under
         /// <see cref="ArchiveMarkKey"/> - same files layout, same time bounds.</param>
+        /// <param name="interval">1m (backtests) or 1h (DCA-20: an anchored VWAP's whole history - ~720 candles per monthly
+        /// file instead of ~43 000); stored next to each other, told apart by the interval.</param>
         /// <exception cref="MarketDataException">The symbol has no archive, or a file is damaged.</exception>
         public Task<DataRangeResult> EnsureArchiveRangeAsync(string exchange, string symbol, DateTime from, DateTime to,
-            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default, ArchivePrice price = ArchivePrice.Last)
-            => Task.Run(() => EnsureArchiveCandlesCoreAsync(exchange, symbol, from, to, price, progress, ct), ct);
+            IProgress<DataLoadProgress>? progress = null, CancellationToken ct = default, ArchivePrice price = ArchivePrice.Last,
+            ArchiveInterval interval = ArchiveInterval.OneMinute)
+            => Task.Run(() => EnsureArchiveCandlesCoreAsync(exchange, symbol, from, to, price, interval, progress, ct), ct);
 
         /// <summary>Funding for archive backtests: whole past months from the archive's monthly files, the rest (there
         /// are no daily funding files) from the exchange's REST history until the month's file appears.</summary>
@@ -447,15 +450,16 @@ namespace CoinMonsterMaui.Net.Data
         }
 
         private async Task<DataRangeResult> EnsureArchiveCandlesCoreAsync(string exchange, string symbol, DateTime from, DateTime to, ArchivePrice price,
-            IProgress<DataLoadProgress>? progress, CancellationToken ct)
+            ArchiveInterval interval, IProgress<DataLoadProgress>? progress, CancellationToken ct)
         {
             var archive = RequireArchive(exchange);
             var end = await GetArchiveEndCoreAsync(exchange, symbol, ct)
                       ?? throw new MarketDataException($"Für {symbol} gibt es keine Dateien im {exchange}-Archiv – kein Backtest möglich.");
             var key = price == ArchivePrice.Mark ? ArchiveMarkKey(exchange) : ArchiveKey(exchange);
-            var stage = price == ArchivePrice.Mark ? $"{exchange}-Mark-Preis" : $"{exchange}-Archiv";
-            const long intervalSec = 60;
-            var requested = AlignedRange(from, to < end ? to : end, DefaultInterval, clampToNow: false);
+            var stage = (price == ArchivePrice.Mark ? $"{exchange}-Mark-Preis" : $"{exchange}-Archiv") + (interval == ArchiveInterval.OneHour ? " (1h)" : string.Empty);
+            var span = interval.Duration();
+            var intervalSec = (long)span.TotalSeconds;
+            var requested = AlignedRange(from, to < end ? to : end, span, clampToNow: false);
             if (!requested.IsEmpty)
             {
                 await _downloadLock.WaitAsync(ct);
@@ -468,10 +472,10 @@ namespace CoinMonsterMaui.Net.Data
                     if (missing.Count > 0 && missing[0].From == requested.From)
                     {
                         progress?.Report(new DataLoadProgress("Listing-Suche", 0, 1));
-                        var startKey = $"{exchange}|{symbol}|{price}";
+                        var startKey = $"{exchange}|{symbol}|{price}|{interval}";
                         if (!_archiveStarts.TryGetValue(startKey, out var firstFile))
                         {
-                            firstFile = await ArchivePlanner.FindFirstAsync(file => archive.ExistsAsync(exchange, symbol, file, price, ct),
+                            firstFile = await ArchivePlanner.FindFirstAsync(file => archive.ExistsAsync(exchange, symbol, file, price, ct, interval),
                                 archive.GetArchiveStart(exchange), end);
                             _archiveStarts[startKey] = firstFile;
                         }
@@ -486,7 +490,7 @@ namespace CoinMonsterMaui.Net.Data
                     }
 
                     var files = ArchivePlanner.PlanFiles(missing, ArchiveFile.Month(DateTime.UtcNow).Start).ToList();
-                    using var downloads = new ArchivePrefetch<IReadOnlyList<Candle>?>(file => archive.GetCandlesAsync(exchange, symbol, file, price, ct));
+                    using var downloads = new ArchivePrefetch<IReadOnlyList<Candle>?>(file => archive.GetCandlesAsync(exchange, symbol, file, price, ct, interval));
                     for (var i = 0; i < files.Count; i++)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -527,8 +531,8 @@ namespace CoinMonsterMaui.Net.Data
             var (count, first) = await CountAsync("SELECT COUNT(*), MIN(OpenTime) FROM PerpCandles " +
                                                   "WHERE Exchange = $exchange AND Symbol = $symbol AND IntervalSec = $interval AND OpenTime >= $from AND OpenTime < $to",
                 key, symbol, intervalSec, requested);
-            var notice = LateStartNotice(requested, first, DefaultInterval, count);
-            if (CoverageCalculator.Floor(to, DefaultInterval) > end)
+            var notice = LateStartNotice(requested, first, span, count);
+            if (CoverageCalculator.Floor(to, span) > end)
             {
                 var endNotice = string.Create(CultureInfo.GetCultureInfo("de-CH"),
                     $"Das {exchange}-Archiv reicht bis {end:dd.MM.yyyy HH:mm} UTC (letzte Tagesdatei) – der Zeitraum endet dort.");

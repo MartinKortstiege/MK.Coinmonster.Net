@@ -707,6 +707,7 @@ public partial class TradingChartPage : IAsyncDisposable
         _ when key.StartsWith("vwap", StringComparison.Ordinal) => "VWAP",
         _ when key.StartsWith("macd", StringComparison.Ordinal) => "MACD",
         _ when key.StartsWith("rsi", StringComparison.Ordinal) => "RSI",
+        _ when key.StartsWith("poc", StringComparison.Ordinal) => "Volumenprofil",
         _ => "Weitere"
     };
 

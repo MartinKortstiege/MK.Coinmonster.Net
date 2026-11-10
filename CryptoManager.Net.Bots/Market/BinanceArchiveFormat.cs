@@ -27,14 +27,15 @@ public static class BinanceArchiveFormat
 
     private const long MicrosecondThreshold = 100_000_000_000_000;
 
-    /// <summary>Path of a 1m candle file relative to https://data.binance.vision/ - "klines" for the last price,
-    /// "markPriceKlines" for the mark price (same layout, volume columns 0).</summary>
-    public static string KlinePath(string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last)
+    /// <summary>Path of a candle file relative to https://data.binance.vision/ - "klines" for the last price,
+    /// "markPriceKlines" for the mark price (same layout, volume columns 0); 1m, or 1h for an anchored VWAP's history.</summary>
+    public static string KlinePath(string symbol, ArchiveFile file, ArchivePrice price = ArchivePrice.Last, ArchiveInterval interval = ArchiveInterval.OneMinute)
     {
         var folder = price == ArchivePrice.Mark ? "markPriceKlines" : "klines";
+        var tf = interval.Label();
         return file.Kind == ArchiveFileKind.Month
-            ? string.Create(CultureInfo.InvariantCulture, $"data/futures/um/monthly/{folder}/{symbol}/1m/{symbol}-1m-{file.Start:yyyy-MM}.zip")
-            : string.Create(CultureInfo.InvariantCulture, $"data/futures/um/daily/{folder}/{symbol}/1m/{symbol}-1m-{file.Start:yyyy-MM-dd}.zip");
+            ? string.Create(CultureInfo.InvariantCulture, $"data/futures/um/monthly/{folder}/{symbol}/{tf}/{symbol}-{tf}-{file.Start:yyyy-MM}.zip")
+            : string.Create(CultureInfo.InvariantCulture, $"data/futures/um/daily/{folder}/{symbol}/{tf}/{symbol}-{tf}-{file.Start:yyyy-MM-dd}.zip");
     }
 
     /// <summary>Path of a month's funding file relative to https://data.binance.vision/.</summary>
