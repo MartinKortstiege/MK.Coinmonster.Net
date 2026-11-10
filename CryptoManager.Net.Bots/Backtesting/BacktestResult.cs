@@ -153,6 +153,28 @@ public sealed record BacktestMetrics
     /// <summary>The finished rides by what ended them; null without impulse trailing.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ImpulseExitCounts? ImpulseExits { get; init; }
+
+    /// <summary>"Wiedereinstiege" (DCA-18): starts after pullback and reversal; null for configurations without reentry
+    /// (as all the reentry figures).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? Reentries { get; init; }
+
+    /// <summary>Starts after the time limit (setting "normal starten").</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ReentryTimeLimitStarts { get; init; }
+
+    /// <summary>"Ø Wartezeit": from the profit close to the release, over the finished waits; null when none finished.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TimeSpan? AverageReentryWait { get; init; }
+
+    /// <summary>"Verpasste Bewegungen": waits in which the price ran on by the pullback's size beyond the exit price
+    /// before any pullback - a wait still open at the end included.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ReentryMissedMoves { get; init; }
+
+    /// <summary>At the end of the data the bot still waited for its reentry, since then; null otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ReentryWaitingSince { get; init; }
 }
 
 /// <summary>Finished impulse rides per exit trigger (DCA-17).</summary>

@@ -193,6 +193,13 @@ public sealed class DcaConfigEditor
             {
                 MaxRideMinutes = enabled ? i.MaxRideMinutes ?? (int)CatalogDefault("dynamics.impulseTrailing.maxRideMinutes") : null
             }),
+            "dynamics.reentry.enabled" => WithReentry(c, r => r with { Enabled = enabled }),
+            // The panel's "Nach Wartezeit normal starten": a time limit only matters with a start after it.
+            "dynamics.reentry.maxWaitMinutes" => WithReentry(c, r => r with
+            {
+                MaxWaitMinutes = enabled ? r.MaxWaitMinutes ?? (int)CatalogDefault("dynamics.reentry.maxWaitMinutes") : null,
+                OnTimeout = enabled ? ReentryTimeout.Start : ReentryTimeout.Wait
+            }),
             _ => throw new ArgumentException($"'{path}' is not a switchable field.", nameof(path))
         };
 
@@ -212,6 +219,21 @@ public sealed class DcaConfigEditor
     {
         var dynamics = c.Dynamics ?? new DynamicsSettings();
         return c with { Dynamics = dynamics with { ImpulseTrailing = change(dynamics.ImpulseTrailing ?? new ImpulseTrailingSettings()) } };
+    }
+
+    /// <summary>DCA-18: the reversal condition, readable; null with the percentage (or when it can't be read).</summary>
+    public Gates.IndicatorGateSpec? ReversalConditionSpec
+        => Config.Dynamics?.Reentry?.ReversalCondition is { } condition ? Gates.IndicatorGates.TryParse(condition, out _) : null;
+
+    /// <summary>DCA-18: the reversal as an indicator condition, or null for the percentage.</summary>
+    public void SetReversalCondition(Gates.IndicatorGateSpec? condition)
+        => Commit(WithReentry(Config, r => r with { ReversalCondition = condition?.ToDefinition() }));
+
+    /// <summary>The reentry block changed - created with its defaults (and the dynamics frame) on first use.</summary>
+    private static DcaBotConfig WithReentry(DcaBotConfig c, Func<ReentrySettings, ReentrySettings> change)
+    {
+        var dynamics = c.Dynamics ?? new DynamicsSettings();
+        return c with { Dynamics = dynamics with { Reentry = change(dynamics.Reentry ?? new ReentrySettings()) } };
     }
 
     /// <summary>Regular ↔ trailing take profit. Trailing gets the catalog defaults for activation/deviation if it
@@ -388,6 +410,9 @@ public sealed class DcaConfigEditor
             "dynamics.impulseTrailing.deviationPct" => WithImpulseTrailing(c, i => i with { DeviationPct = v }),
             "dynamics.impulseTrailing.floorBufferPct" => WithImpulseTrailing(c, i => i with { FloorBufferPct = v }),
             "dynamics.impulseTrailing.maxRideMinutes" => WithImpulseTrailing(c, i => i with { MaxRideMinutes = (int)v }),
+            "dynamics.reentry.pullbackPct" => WithReentry(c, r => r with { PullbackPct = v }),
+            "dynamics.reentry.reversalPct" => WithReentry(c, r => r with { ReversalPct = v }),
+            "dynamics.reentry.maxWaitMinutes" => WithReentry(c, r => r with { MaxWaitMinutes = (int)v }),
             _ => throw new ArgumentException($"'{path}' is not an editable numeric field.", nameof(path))
         };
     }

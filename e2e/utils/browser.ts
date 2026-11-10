@@ -1,4 +1,5 @@
 import { Browser, BrowserContext, Page, chromium } from '@playwright/test';
+import * as path from 'path';
 import { loadState } from './state';
 
 /**
@@ -12,11 +13,20 @@ import { loadState } from './state';
  * iterating/debugging. Fresh-logging-in per file sidesteps that entirely.
  */
 export async function openSharedPage(authenticated: boolean): Promise<{ browser: Browser; context: BrowserContext; page: Page }> {
-  const browser = await chromium.launch();
+  // Docker run: the UI is served as http://web:7401, which Chromium wouldn't treat as a secure context.
+  const secureOrigins = process.env.E2E_SECURE_ORIGINS;
+  // Own launch, so playwright.config's headless/trace/video settings don't apply here - E2E_* env vars do.
+  const reportDir = process.env.E2E_REPORT_DIR;
+  const browser = await chromium.launch({
+    headless: !process.env.E2E_HEADED,
+    slowMo: Number(process.env.E2E_SLOWMO ?? 0),
+    args: secureOrigins ? [`--unsafely-treat-insecure-origin-as-secure=${secureOrigins}`] : [],
+  });
   const context = await browser.newContext({
     baseURL: process.env.E2E_BASE_URL ?? 'https://localhost:7301',
     ignoreHTTPSErrors: true,
     viewport: { width: 1600, height: 900 },
+    recordVideo: reportDir ? { dir: path.join(reportDir, 'videos'), size: { width: 1600, height: 900 } } : undefined,
   });
   const page = await context.newPage();
 

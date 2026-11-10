@@ -8,6 +8,8 @@ import { execFileSync } from 'child_process';
  */
 const DB_SERVER = process.env.E2E_DB_SERVER ?? '.';
 const DB_NAME = process.env.E2E_DB_NAME ?? 'CryptoManager-Runtime';
+// Docker run: SQL login (password via SQLCMDPASSWORD, which sqlcmd reads itself); otherwise Windows auth.
+const DB_USER = process.env.E2E_DB_USER;
 
 /** UserTokenType enum ordinal - see CryptoManager.Net.Database/Models/UserToken.cs (EmailConfirmation=0, PasswordReset=1). Stored as int in SQL. */
 const USER_TOKEN_TYPE_PASSWORD_RESET = 1;
@@ -15,7 +17,8 @@ const USER_TOKEN_TYPE_PASSWORD_RESET = 1;
 function runSqlScalar(query: string): string {
   // -h -1 suppresses the column header/row-count footer, -W trims trailing padding - together they leave
   // just the raw scalar value (plus a trailing newline) on stdout.
-  const args = ['-S', DB_SERVER, '-d', DB_NAME, '-E', '-C', '-h', '-1', '-W', '-Q', query];
+  const auth = DB_USER ? ['-U', DB_USER] : ['-E'];
+  const args = ['-S', DB_SERVER, '-d', DB_NAME, ...auth, '-C', '-h', '-1', '-W', '-Q', query];
   const output = execFileSync('sqlcmd', args, { encoding: 'utf-8' });
   return output.trim();
 }

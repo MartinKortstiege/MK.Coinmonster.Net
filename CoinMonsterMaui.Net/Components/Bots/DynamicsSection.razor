@@ -63,10 +63,61 @@
 	}
 </div>
 
+<div class="dca-card" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.Reentry" /> Wiedereinstieg nach Rücksetzer</span>
+		<MudSwitch T="bool" Value="@(Reentry is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.reentry.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Reentry is { Enabled: true } reentry)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.pullbackPct" Title="@($"Rücksetzer {(Sign > 0 ? "unter" : "über")} dem Verkaufspreis, %")"
+						Get="c => c.Dynamics?.Reentry?.PullbackPct" Disabled="!MainOn" />
+		<ChoiceButtons T="bool" Options="Reversals" Value="@(reentry.ReversalCondition != null)" ValueChanged="SetReversalModeAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.ReentryReversal" />
+		@if (reentry.ReversalCondition == null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.reversalPct" Title="@($"Drehung vom {(Sign > 0 ? "Tief" : "Hoch")}, %")"
+							Get="c => c.Dynamics?.Reentry?.ReversalPct" Disabled="!MainOn" />
+		}
+		else if (Editor.ReversalConditionSpec is { } reversal)
+		{
+			<IndicatorConditionFields Condition="reversal" ConditionChanged="SetReversalConditionAsync" />
+		}
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.reentry.maxWaitMinutes" /> Nach Wartezeit normal starten</span>
+			<MudSwitch T="bool" Value="@StartsAfterTimeLimit(reentry)" ValueChanged="@(on => SetEnabledAsync("dynamics.reentry.maxWaitMinutes", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (StartsAfterTimeLimit(reentry))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.maxWaitMinutes" Title="Wartezeit, min"
+							Get="c => c.Dynamics?.Reentry?.MaxWaitMinutes" Disabled="!MainOn" />
+		}
+
+		@if (Editor.Plan?.BaseOrder.TakeProfitPriceAfter is { } tp)
+		{
+			<div class="dca-leader-row">
+				<span>Rücksetzer-Level nach dem TP</span>
+				<span class="dca-leader"></span>
+				<span>@BotFormat.Price(tp * (1 - Sign * reentry.PullbackPct / 100), TickSize)</span>
+			</div>
+		}
+
+		@foreach (var error in ReentryErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
 @code {
 	private static readonly IReadOnlyList<(bool Value, string Label)> Modes = [(false, "Statisch"), (true, "Dynamisch")];
 
 	private static readonly IReadOnlyList<(bool Value, string Label)> Detections = [(false, "Momentum"), (true, "Indikator-Bedingung")];
+
+	private static readonly IReadOnlyList<(bool Value, string Label)> Reversals = [(false, "Prozent"), (true, "Indikator-Bedingung")];
 
 	[Parameter, EditorRequired]
 	public DcaConfigEditor Editor { get; set; } = null!;
@@ -84,9 +135,25 @@
 
 	private decimal TickSize => Editor.Market?.Rules.TickSize ?? 0.01m;
 
+	private ReentrySettings? Reentry => Config.Dynamics?.Reentry;
+
 	/// <summary>The validator's V01 messages about the impulse trailing.</summary>
 	private IEnumerable<string> ImpulseErrors
 		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Impuls", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	/// <summary>The validator's V01 messages about the reentry.</summary>
+	private IEnumerable<string> ReentryErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Wiedereinstieg", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	/// <summary>A time limit only matters with a normal start after it ("weiter warten" is the default without one).</summary>
+	private static bool StartsAfterTimeLimit(ReentrySettings reentry) => reentry is { MaxWaitMinutes: not null, OnTimeout: ReentryTimeout.Start };
+
+	/// <summary>A reversal condition to start from: Long RSI(14) 15m above 40, Short below 60.</summary>
+	private CryptoManager.Net.Bots.Gates.IndicatorGateSpec DefaultReversal
+		=> new CryptoManager.Net.Bots.Gates.IndicatorThresholdSpec(
+			CryptoManager.Net.Bots.Features.FeatureDefinition.Rsi(14, CryptoManager.Net.Bots.Features.FeatureTimeframe.M15),
+			Sign > 0 ? CryptoManager.Net.Bots.Gates.ComparisonOperator.GreaterThan : CryptoManager.Net.Bots.Gates.ComparisonOperator.LessThan,
+			Sign > 0 ? 40m : 60m);
 
 	private Task SetMainAsync(bool on) => SetEnabledAsync("dynamics.enabled", on);
 
@@ -101,6 +168,14 @@
 	private async Task SetConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition)
 	{
 		Editor.SetImpulseCondition(condition);
+		await Changed.InvokeAsync();
+	}
+
+	private Task SetReversalModeAsync(bool useCondition) => SetReversalConditionAsync(useCondition ? DefaultReversal : null);
+
+	private async Task SetReversalConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition)
+	{
+		Editor.SetReversalCondition(condition);
 		await Changed.InvokeAsync();
 	}
 }

@@ -821,6 +821,37 @@ Die meisten Ritte enden am Boden, der Kurs dreht also direkt nach dem TP. Dazu k
 machen den Baustein fast wirkungslos (11 Ritte, −1,50 USDT). Ob eine Einstellung mehr bringt als statisch, soll der
 Vergleich im Optimierer zeigen (Y4).
 
+**Nachtrag Y3 (2026-11-01): Wiedereinstieg nach Rücksetzer**
+
+| Thema | Umsetzung |
+|---|---|
+| Panel | Karte „Wiedereinstieg nach Rücksetzer“ im Bereich Dynamik: Schalter, „Rücksetzer unter/über dem Verkaufspreis, %“, Drehung Prozent/Indikator-Bedingung (Vorgabe der Bedingung: RSI(14) 15m > 40, Short < 60), „Drehung vom Tief/Hoch, %“, Schalter „Nach Wartezeit normal starten“ mit „Wartezeit, min“ (setzt `maxWaitMinutes` und `onTimeout: Start`; aus = weiter warten), Zeile „Rücksetzer-Level nach dem TP“, V01-Fehler an der Karte. |
+| Vorschau, Ergebnis | Vorschau: gepunktete Linie „Nach dem TP: Wiedereinstieg erst nach Rücksetzer 2 %“ auf TP × (1 − P). Ergebnis: Abschnitt „Wiedereinstieg nach Rücksetzer“ (Wiedereinstiege, Ø Wartezeit, Starts nach dem Zeitlimit, verpasste Bewegungen, „am Ende noch wartend seit“), im Chart je Wartezeit ein gepunktetes Segment „Rücksetzer“ vom Verkauf bis zum nächsten Zyklus. Vergleich: Zeile „Wiedereinstiege / Ø Wartezeit“. |
+| Optimierer (beim Prüfen gefunden, Y2-Lücke) | `ParameterSpace.FeatureUniverse` kannte die Bedingungen der Dynamik-Bausteine nicht. Eine Vorlage mit Impuls-Bedingung hätte ohne Indikator-Daten gerechnet bzw. „Feature … was not computed for this job“ geworfen. Jetzt gehören `IndicatorGates.DynamicsFeatures` (Impuls, Drehung) zum Universum, getestet. |
+| Live geprüft | Bitget, Binance-Archiv, Vorgaben 2 % / 0,5 %, weiter warten. Keine Blazor-Fehler. Ergebnisse unten. |
+
+| Lauf | Netto | Drawdown | Zyklen | Wiedereinstiege | Ø Wartezeit | Zeitlimit-Starts | Verpasst | Ende |
+|---|---|---|---|---|---|---|---|---|
+| BTCUSDT 1 Jahr („BTCUSDT Long 10x 5,5“, 01.11.2025–31.10.2026), statisch | −100 % | 100 % | 2 | – | – | – | – | liquidiert 04.11.2025 |
+| dieselbe, nur Wiedereinstieg | −100 % | 100 % | 5 | 4 | 20 h 50 min | 0 | 1 | liquidiert, Zyklus 5 (ab 13.11.) nach 7 Tagen |
+| dieselbe, Wiedereinstieg + Impuls-Trailing | −100 % | 100 % | 5 | 4 | 20 h 50 min | 0 | 1 | wie oben, 0 Impuls-Ritte |
+| SUIUSDT 90 Tage („SUIUSDT Long 10x 4MO“, 03.08.–31.10.2026), statisch | +355,33 % | 56,41 % | 21 | – | – | – | – | offene Position −251,77 USDT |
+| dieselbe, Wiedereinstieg | +120,70 % | 56,41 % | 4 | 3 | 6 T 3 h | 0 | 4 | wartet seit 18.09.2026 |
+| dieselbe, Wiedereinstieg mit Start nach 24 h | +117,37 % | 65,50 % | 11 | 8 | 11 h 47 min | 3 | 7 | offene Position −225,81 USDT |
+| dieselbe, Drehung als Bedingung RSI(14) 15m > 40 | +171,15 % | 56,41 % | 6 | 5 | 3 T 11 h | 0 | 5 | wartet seit 18.09.2026 |
+
+Bewertung: Bei BTC kaufte der Bot nach dem ersten TP nicht direkt in den Absturz. Zyklus 2 startete erst nach
+Rücksetzer und Drehung und schloss nach 5 MOs mit TP; die Liquidation kam statt am 04.11. erst um den 20.11.2025. Im
+Aufwärtstrend von SUI kostet der Baustein dagegen viel: Der Kurs setzt selten 2 % zurück, der Bot wartet wochenlang
+und verpasst die Bewegung. Mit Zeitlimit startet er wieder öfter, kauft dann aber höher. Wie bei Y2 soll der Vergleich
+im Optimierer (Y4) zeigen, wo eine Einstellung mehr bringt als statisch.
+
+Beim Prüfen gesehen (nicht Teil von Y3, behoben 08.11.2026): Nach dem Laden einer Konfiguration mit anderer Paarung
+(BTCUSDT → SUIUSDT) stand in der letzten SUI-Kerze ein Hoch von 77 983,2 – ein BTC-Kurs aus dem Live-Ticker. Die
+Preisskala des Charts reichte dadurch bis 100 000. Ursache: Ein Tick des alten Abos wartete schon im Dispatcher und lief
+erst, nachdem `TradingChartPage` die Live-Kerze für SUI neu aufgesetzt hatte. Jetzt trägt jedes Abo eine Generation;
+Ticks eines älteren Abos und Ticks, solange das Abo nicht zum gezeigten Symbol/Intervall gehört, werden verworfen.
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -946,6 +977,18 @@ Konventionen: eine Klasse je Datei, `int Id`, Preise/Mengen `[Precision(28,8)]`,
     Boden (`Cycle.StopLossPrice`), nicht der reguläre SL. Beides darf nicht als Abweichung gemeldet oder „repariert“
     werden. Phase, Ritt und bestes Extrem stehen im Snapshot. Nach einem Neustart rechnet der Bot mit dem Extrem von
     vorher weiter. Lag der Kurs in der Pause unter der Rücklauf-Schwelle, schließt das erste `PriceObserved`.
+- **Wiedereinstieg nach Rücksetzer (Y3, §9.7 H):** Die Prozent-Variante braucht keine Indikatoren. Der Live-Pfad muss:
+  - **Preisstrom:** Rücksetzer, Extrem und Drehung prüft die Engine bei jedem `PriceObserved`. Mit dem 2-s-Poll kann
+    ein kurzer Docht unter das Rücksetzer-Level unbemerkt bleiben; im Backtest zählen die Segmentenden der Kerze.
+  - **Zeitlimit:** Es wird nur bei Ereignissen geprüft. Der Runner muss auch ohne Kursbewegung regelmäßig
+    `PriceObserved` liefern (der Poll tut das).
+  - **Snapshot und Neustart:** `DcaBotState.Reentry` (Verkaufspreis, seit, bereit, Extrem) und `ReentryTotals` stehen im
+    Snapshot. Nach einem Neustart wartet der Bot weiter; Kurse aus der Pause sieht er nicht. Ein Rücksetzer in der
+    Pause zählt erst, wenn der Kurs noch unter dem Level liegt.
+  - **Reconciliation:** Während der Wartezeit gibt es weder Position noch Orders. Das ist kein Fehlerzustand und darf
+    keine Warnung „Zyklus fehlt“ auslösen.
+  - **Konfiguration:** Eine Änderung gilt beim Warten sofort (`PendingConfig` zählt), ausgeschaltet startet der Bot
+    gleich normal.
 - **Uhr:** Bybit-Requests nutzen den bestehenden AutoTimestamp-Fix gegen Clock-Drift. Bei neuen Börsen dasselbe prüfen.
 
 ### 8.6 Start, Neustart, Reconciliation
@@ -1161,10 +1204,10 @@ alles wie vorher.
 | Host | Features über `IndicatorGates.RequiredFeatures` (enthält die Bedingung). V01 ohne `IndicatorsAvailable` („… würde der Bot nie nachkaufen“), ebenso wenn keine MOs konfiguriert sind (Fix „Nachkauf-Bedingung entfernen“). Seit I4 variiert der Optimierer auch ihre Zahlen (an/aus, Intervall, Periode, Wert; ohne MOs entfällt sie). Server: §8.5. |
 | Panel | Karte „Nachkauf-Bedingung“ in Bot-Einstellungen unter „Mittelwertbildende Orders“: Schalter, Modus, Bedingung. Die Felder der Bedingung teilen sich Einstiegs- und Nachkauf-Bedingung (`IndicatorConditionFields`). In der Vorschau sind bedingte MOs gepunktet („MO 1 · 0.0019 · bedingt“ bzw. „· bedingt, Markt“), ohne Bedingung gestrichelt. Ergebnis: Abschnitt „Nachkauf-Bedingung“ (zurückgehaltene MOs, verpasste Levels). Vergleich: Zeilen „Nachkauf-Bedingung“ und „MOs zurückgehalten / verpasst“. |
 
-### 9.7 Konzept: Impuls-Trailing am Take Profit (umgesetzt in Y2) und Wiedereinstieg nach Rücksetzer (offen, Y3) (28.10.2026)
+### 9.7 Konzept: Impuls-Trailing am Take Profit (umgesetzt in Y2) und Wiedereinstieg nach Rücksetzer (umgesetzt in Y3) (28.10.2026)
 
-A, B, D und E für das Impuls-Trailing sind mit Y2 umgesetzt. Was davon abweicht und wie die Felder heißen, steht in
-G. C (Wiedereinstieg) folgt mit Y3.
+A, B, D und E für das Impuls-Trailing sind mit Y2 umgesetzt, C mit Y3. Was davon abweicht und wie die Felder heißen,
+steht in G (Impuls-Trailing) und H (Wiedereinstieg).
 
 **Idee (Anfrage 28.10.2026):** Steigt der Kurs impulsiv, soll der Bot beim Erreichen des TP nicht sofort verkaufen. Er
 wechselt auf einen Trailing-TP und realisiert erst, wenn der Impuls abflacht. Umgekehrt soll er nach einer
@@ -1276,6 +1319,19 @@ Auslösen zum Markt oder als Limit zum Auslösepreis, wie `baseOrder.orderType`.
 | Backtest | Der Boden füllt wie jeder Positions-Stop (`SimulatedVenue`) zum Stop-Preis, bei einer Lücke zum Segmentende, jeweils mit Slippage. |
 | Abweichungen von B/D | Kein mitwandernder Boden (B „optional“): Nach oben schützt die Rücklauf-Schwelle, die die Engine selbst prüft. Feldklasse Leiter statt Risiko (`dynamics` → `PendingConfig`): Ein- und Ausschalten und neue Werte greifen ab dem nächsten Zyklus, ein laufender Ritt endet mit seinen Werten. |
 | Tests | `ImpulseTrailingTests` (10): E 1–5 und 8, Short gespiegelt, Validator, Katalog, End-to-End-Backtest. E 7: Jedes Szenario läuft durch `VerifyDeterminismAndSnapshots` (Snapshot und Wiederherstellung nach jedem Ereignis). `ParameterSpaceTests`: Vorlage mit Impuls-Trailing, alle Kandidaten gültig, TP bleibt regulär über dem Puffer. |
+
+#### H. Umsetzung Wiedereinstieg (Y3, 01.11.2026, Engine 1.4.0)
+
+| Thema | Umgesetzt |
+|---|---|
+| Konfiguration | `dynamics.reentry` (`ReentrySettings`): `enabled`, `pullbackPct` 2, `reversalPct` 0,5, `reversalCondition` (null = Prozent, sonst `EntryGateDefinition` wie §9.5; statt `reversalGate`), `maxWaitMinutes` (optional, Vorgabe beim Einschalten 1440), `onTimeout` Wait (Vorgabe) \| Start. Katalog: `DcaParameterCatalog.Dynamics`, Feldklasse Leiter, nicht optimierbar (bis Y4). Registriert in `DcaDynamics.Blocks` als `reentry`. |
+| Validator (V01) | Prozent-Variante: `reversalPct ≥ pullbackPct` ist ein Fehler. Bedingung: lesbar und nur mit `IndicatorsAvailable`. Werte > 0 über die Katalog-Bereiche. |
+| Engine | `DcaBotState.Reentry` (`ReentryWatch`: `ExitPrice`, `Since`, `Armed`, `Extreme`, `MissedMove`, `TimeLimitPassed`) als Unterzustand von „wartet auf Start“, `DcaBotState.ReentryTotals`. Gesetzt in `CloseCycle` nach TP, Trailing-TP oder Impuls-Ritt (nicht nach SL, Liquidation, Stopp, Ziel; nicht wenn der Bot stoppt), mit dem Preis der schließenden Füllung. `UpdateReentry` bei `PriceObserved` und `CandleClosed`: Rücksetzer um P (Prozent vom Verkaufspreis) → bereit, Extrem folgen, Drehung um R vom Extrem (bzw. Bedingung bei Kerzenschluss) → frei; davor zählt ein Lauf um P über den Verkaufspreis einmal als verpasste Bewegung. Zeitlimit: Start → frei, Wait → einmal journaliert. Danach Regel 1 wie immer (Wartezeit zwischen Zyklen, Gates). `TryStartCycle` blockiert, solange gewartet wird. |
+| Konfigurationsänderung | Der Baustein liest die neueste Konfiguration (`PendingConfig ?? Config`): Eine Änderung während eines Zyklus gilt an dessen Ende (D: „gilt ab dem nächsten Zyklusende“), beim Warten sofort. Ausgeschaltet endet die Wartezeit mit „Wiedereinstieg ausgeschaltet – der nächste Zyklus startet normal.“ |
+| Journal | `ReentryWaiting` („Verkauf bei 80800 – wartet auf Rücksetzer 1 % (79992).“, verpasste Bewegung, Zeitlimit bei „weiter warten“), `ReentryArmed` („Rücksetzer 1 % erreicht bei 79990 – bereit, wartet auf Drehung 0.5 %.“), `ReentryReleased` („Drehung 0.5 % vom Tief 79600 bei 80000 – neuer Zyklus.“, Zeitlimit-Start, ausgeschaltet). Gate-Wechsel werden während der Wartezeit nicht journaliert. |
+| Kennzahlen | `Reentries`, `ReentryTimeLimitStarts`, `AverageReentryWait` (Verkauf bis Freigabe, nur beendete Wartezeiten), `ReentryMissedMoves` (eine offene Wartezeit zählt mit), `ReentryWaitingSince`. Aus `ReentryTotals` und dem Endzustand, deshalb gleich in vollen und Kennzahlen-Läufen. Ohne Baustein null. |
+| Abweichungen von C/D | Wartezeit-Kennzahl misst bis zur Freigabe, nicht bis zur Basisorder (Gates können danach noch sperren). „Zeitlimit + weiter warten“ hat nur einen Journal-Eintrag; das Panel bietet deshalb nur „Nach Wartezeit normal starten“. Die Basisorder folgt `baseOrder.orderType` zum aktuellen Kurs. |
+| Tests | `ReentryTests` (12): E 6 Long und Short, Zeitlimit warten und starten, verpasste Bewegung, Drehung per Bedingung, kein Einfluss nach SL und Stopp, ausgeschaltet beim Warten, ohne Baustein identisch, Validator, Features für Host und Optimierer, End-to-End-Backtest. Alle Szenarien laufen durch `VerifyDeterminismAndSnapshots` (Snapshot im Wartezustand). |
 
 ### 9.8 Konzept (nicht umgesetzt): TP und SL an VWAP- und POC-Levels, Einstand bei RR 1:1 (28.10.2026)
 
@@ -1467,7 +1523,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg) → Y4 (Optimierer: statisch gegen dynamisch) → Y5 (Levels: POC, Anchored VWAP) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch) → Y5 (Levels: POC, Anchored VWAP) → Y6 (TP am Level, RR-Prüfung) → Y7 (SL am Level, Einstand) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

@@ -18,10 +18,13 @@ public static class DcaDynamics
 {
     public const string ImpulseTrailingKey = "impulseTrailing";
 
+    public const string ReentryKey = "reentry";
+
     /// <summary>The known building blocks, in panel order. Each one registers here (Y2–Y9).</summary>
     public static IReadOnlyList<DynamicsBlock> Blocks { get; } =
     [
-        new(ImpulseTrailingKey, "Impuls-Trailing am TP", d => d.ImpulseTrailing is { Enabled: true }, d => d with { ImpulseTrailing = null })
+        new(ImpulseTrailingKey, "Impuls-Trailing am TP", d => d.ImpulseTrailing is { Enabled: true }, d => d with { ImpulseTrailing = null }),
+        new(ReentryKey, "Wiedereinstieg nach Rücksetzer", d => d.Reentry is { Enabled: true }, d => d with { Reentry = null })
     ];
 
     /// <summary>"Statisch" or "Dynamisch: Impuls-Trailing am TP, …" - what lists and results show.</summary>
@@ -30,6 +33,9 @@ public static class DcaDynamics
 
     /// <summary>The impulse trailing as it acts; null when off.</summary>
     public static ImpulseTrailingSettings? ImpulseTrailing(DcaBotConfig config) => Effective(config).Dynamics?.ImpulseTrailing;
+
+    /// <summary>The reentry after a pullback as it acts; null when off.</summary>
+    public static ReentrySettings? Reentry(DcaBotConfig config) => Effective(config).Dynamics?.Reentry;
 
     /// <summary>The configuration as it acts: switched-off blocks left out, no dynamics at all when the main switch is
     /// off or no block is active - then it is exactly the static configuration.</summary>

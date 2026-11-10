@@ -12,6 +12,7 @@ using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
+using CryptoManager.Net.Safety;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Net;
@@ -25,12 +26,14 @@ namespace CryptoManager.Net.Controllers
         private readonly ILogger _logger;
         private readonly IExchangeUserClientProvider _clientProvider;
         private readonly IAccountResolver _accountResolver;
+        private readonly DemoOnlyGuard _demoOnlyGuard;
 
-        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver) : base(dbContext)
+        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver, DemoOnlyGuard demoOnlyGuard) : base(dbContext)
         {
             _logger = logger;
             _clientProvider = clientProvider;
             _accountResolver = accountResolver;
+            _demoOnlyGuard = demoOnlyGuard;
         }
 
         [HttpGet]
@@ -63,6 +66,13 @@ namespace CryptoManager.Net.Controllers
         [HttpPost]
         public async Task<ApiResult<int>> AddAsync(AddApiKeyRequest request)
         {
+            var environment = request.Environment ?? TradeEnvironmentNames.Live;
+            if (!_demoOnlyGuard.Allows(request.Exchange, environment))
+            {
+                _logger.LogWarning("{Message}", _demoOnlyGuard.RejectionMessage(request.Exchange, environment));
+                return ApiResult<int>.Error(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(request.Exchange, environment));
+            }
+
             var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Exchange == request.Exchange && x.Name == request.Name).AsNoTracking().SingleOrDefaultAsync();
             if (existingKey != null)
             {
@@ -78,7 +88,7 @@ namespace CryptoManager.Net.Controllers
                 UserId = UserId,
                 Name = request.Name,
                 Exchange = request.Exchange,
-                Environment = request.Environment ?? TradeEnvironmentNames.Live,
+                Environment = environment,
                 Key = request.Key,
                 Secret = secret,
                 Pass = request.Pass,
@@ -106,6 +116,9 @@ namespace CryptoManager.Net.Controllers
                 _logger.LogDebug("Key {id} for user {User} already marked as invalid", id, UserId);
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
+
+            if (!_demoOnlyGuard.Allows(existingKey.Exchange, existingKey.Environment))
+                return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(existingKey.Exchange, existingKey.Environment)));
 
             if (IsBitunix(existingKey.Exchange))
             {
@@ -177,6 +190,9 @@ namespace CryptoManager.Net.Controllers
             apiSecret = WebUtility.UrlDecode(apiSecret)
                 .Replace(' ', '+') // + char gets decoded to space
                 .Replace("\\n", "\n");
+
+            if (!_demoOnlyGuard.Allows(exchange, environment))
+                return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(exchange, environment)));
 
             if (IsBitunix(exchange))
             {
@@ -297,6 +313,13 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(ErrorType.Unknown, "404", "Key not found");
             }
 
+            var environment = request.Environment ?? TradeEnvironmentNames.Live;
+            if (!_demoOnlyGuard.Allows(existingKey.Exchange, environment))
+            {
+                _logger.LogWarning("{Message}", _demoOnlyGuard.RejectionMessage(existingKey.Exchange, environment));
+                return ApiResult.Error(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(existingKey.Exchange, environment));
+            }
+
             // Check if the name is being changed to one that already exists for the same exchange
             if (existingKey.Name != request.Name)
             {
@@ -317,7 +340,7 @@ namespace CryptoManager.Net.Controllers
                 .Replace("\\n", "\n");
 
             existingKey.Name = request.Name;
-            existingKey.Environment = request.Environment ?? TradeEnvironmentNames.Live;
+            existingKey.Environment = environment;
             existingKey.Key = request.Key;
             existingKey.Secret = secret;
             existingKey.Pass = request.Pass;

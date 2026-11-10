@@ -245,6 +245,7 @@ internal sealed class DcaEngineStep
             RetryBaseOrder();
         }
 
+        UpdateReentry(e.Candle.Close, candleClose: true);
         TryStartCycle();
     }
 
@@ -282,6 +283,7 @@ internal sealed class DcaEngineStep
             return;
         }
 
+        UpdateReentry(price, candleClose: false);
         TryStartCycle();
     }
 
@@ -515,7 +517,7 @@ internal sealed class DcaEngineStep
             ExternalChangeReason.Liquidation => CloseReason.Liquidation,
             _ => CloseReason.External
         };
-        CloseCycle(reason);
+        CloseCycle(reason, exitPrice);
     }
 
     // ===================================================================================== rule 1: cycle start
@@ -528,6 +530,11 @@ internal sealed class DcaEngineStep
         }
 
         if (State.NextCycleAllowedAt is { } next && _now < next)
+        {
+            return;
+        }
+
+        if (WaitsForReentry())
         {
             return;
         }
@@ -620,7 +627,8 @@ internal sealed class DcaEngineStep
         }
 
         var blockingText = blocking.Count == 0 ? null : string.Join(DcaEngine.GateSeparator, blocking.Distinct().Order(StringComparer.Ordinal));
-        var waitingForStart = State.Status == BotStatus.Running && Cycle == null;
+        // DCA-18: while the reentry waits, "Alle Startbedingungen erfüllt" would be misleading - the gates count after it.
+        var waitingForStart = State.Status == BotStatus.Running && Cycle == null && State.Reentry == null;
         if (waitingForStart && blockingText != gateState.BlockingGates)
         {
             if (blockingText == null)
@@ -880,7 +888,7 @@ internal sealed class DcaEngineStep
 
         if (remaining <= 0)
         {
-            CloseCycle(order.Ref.Role == OrderRole.TakeProfit ? CloseReason.TakeProfit : cycle.PendingCloseReason ?? CloseReason.External);
+            CloseCycle(order.Ref.Role == OrderRole.TakeProfit ? CloseReason.TakeProfit : cycle.PendingCloseReason ?? CloseReason.External, fillPrice);
             return;
         }
 
@@ -1464,6 +1472,148 @@ internal sealed class DcaEngineStep
         _ => "maximale Ritt-Dauer"
     };
 
+    // ===================================================================================== DCA-18: reentry after a pullback
+
+    /// <summary>The newest settings: a change made during a cycle (ladder class, pending) already decides at its close,
+    /// one made while waiting at once (ARCHITEKTUR §9.7 D: "gilt ab dem nächsten Zyklusende").</summary>
+    private ReentrySettings? ReentryConfig => (State.PendingConfig ?? Config).Dynamics?.Reentry;
+
+    /// <summary>After a profit close the next start waits for the pullback from <paramref name="exitPrice"/>.</summary>
+    private void StartReentryWatch(ReentrySettings reentry, decimal exitPrice)
+    {
+        State = State with { Reentry = new ReentryWatch(exitPrice, _now), ReentryTotals = State.ReentryTotals ?? new ReentryTotals() };
+        var level = DcaPriceRules.StopLossPrice(Direction, exitPrice, reentry.PullbackPct, Rules.TickSize);
+        Journal(JournalLevel.Info, BotJournalEventType.ReentryWaiting,
+            $"Verkauf bei {F(exitPrice)} – wartet auf Rücksetzer {F(reentry.PullbackPct)} % ({F(level)}).", ("exitPrice", exitPrice), ("level", level));
+    }
+
+    /// <summary>A reentry wait blocks the start; switched off meanwhile it ends - the bot starts as without the block.</summary>
+    private bool WaitsForReentry()
+    {
+        if (State.Reentry == null)
+        {
+            return false;
+        }
+
+        if (ReentryConfig != null)
+        {
+            return true;
+        }
+
+        State = State with { Reentry = null };
+        Journal(JournalLevel.Info, BotJournalEventType.ReentryReleased, "Wiedereinstieg ausgeschaltet – der nächste Zyklus startet normal.");
+        return false;
+    }
+
+    /// <summary>
+    /// At every price and candle close while waiting (§9.7 C): the pullback by <c>P</c> arms the wait, from then on the
+    /// extreme is followed and the reversal by <c>R</c> from it (or the condition at a candle close) releases the start.
+    /// Before the pullback a run by <c>P</c> beyond the exit is recorded as a missed move. The time limit starts normally
+    /// or is only noted, as configured.
+    /// </summary>
+    private void UpdateReentry(decimal price, bool candleClose)
+    {
+        if (State.Status is not (BotStatus.Running or BotStatus.Paused) || Cycle != null || !WaitsForReentry())
+        {
+            return;
+        }
+
+        var reentry = ReentryConfig!;
+        var watch = State.Reentry!;
+        var totals = State.ReentryTotals ?? new ReentryTotals();
+        if (!watch.Armed)
+        {
+            var move = Dir * (price / watch.ExitPrice - 1) * 100; // in the trade's direction: Long up
+            if (!watch.MissedMove && move >= reentry.PullbackPct)
+            {
+                watch = watch with { MissedMove = true };
+                totals = totals with { MissedMoves = totals.MissedMoves + 1 };
+                Journal(JournalLevel.Info, BotJournalEventType.ReentryWaiting,
+                    $"Kurs ohne Rücksetzer {F(reentry.PullbackPct)} % {(Dir > 0 ? "über" : "unter")} dem Verkaufspreis ({F(price)}) – Bewegung verpasst, der Bot wartet weiter.",
+                    ("price", price));
+            }
+
+            if (-move >= reentry.PullbackPct)
+            {
+                watch = watch with { Armed = true, Extreme = price };
+                Journal(JournalLevel.Info, BotJournalEventType.ReentryArmed,
+                    $"Rücksetzer {F(reentry.PullbackPct)} % erreicht bei {F(price)} – bereit, wartet auf Drehung {ReversalText(reentry)}.", ("price", price));
+            }
+        }
+        else
+        {
+            watch = watch with { Extreme = Dir > 0 ? Math.Min(watch.Extreme ?? price, price) : Math.Max(watch.Extreme ?? price, price) };
+        }
+
+        State = State with { Reentry = watch, ReentryTotals = totals };
+
+        if (watch.Armed && ReversalReached(reentry, watch, price, candleClose) is { } reversal)
+        {
+            ReleaseReentry(timeLimit: false, $"{reversal} – neuer Zyklus.");
+            return;
+        }
+
+        if (reentry.MaxWaitMinutes is { } max && _now >= watch.Since.AddMinutes(max))
+        {
+            if (reentry.OnTimeout == ReentryTimeout.Start)
+            {
+                ReleaseReentry(timeLimit: true, $"Zeitlimit {max} min ohne Wiedereinstieg abgelaufen – der nächste Zyklus startet normal.");
+            }
+            else if (!watch.TimeLimitPassed)
+            {
+                State = State with { Reentry = watch with { TimeLimitPassed = true } };
+                Journal(JournalLevel.Info, BotJournalEventType.ReentryWaiting, $"Zeitlimit {max} min erreicht – der Bot wartet weiter auf Rücksetzer und Drehung.");
+            }
+        }
+    }
+
+    /// <summary>The journal text of a reversal, or null while there is none.</summary>
+    private string? ReversalReached(ReentrySettings reentry, ReentryWatch watch, decimal price, bool candleClose)
+    {
+        if (reentry.ReversalCondition is { } condition)
+        {
+            if (!candleClose)
+            {
+                return null;
+            }
+
+            if (IndicatorGates.TryParse(condition, out var errors) is not { } spec)
+            {
+                SetError($"Bedingung der Drehung ungültig: {string.Join(" ", errors)}");
+                return null;
+            }
+
+            var holds = spec.CreateGate().Evaluate(new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext)).Status == GateStatus.Open;
+            return holds ? $"Drehung bestätigt ({spec.Text}) bei {F(price)}" : null;
+        }
+
+        return watch.Extreme is { } extreme && Dir * (price / extreme - 1) * 100 >= reentry.ReversalPct
+            ? $"Drehung {F(reentry.ReversalPct)} % vom {(Dir > 0 ? "Tief" : "Hoch")} {F(extreme)} bei {F(price)}"
+            : null;
+    }
+
+    private void ReleaseReentry(bool timeLimit, string message)
+    {
+        var watch = State.Reentry!;
+        var totals = State.ReentryTotals ?? new ReentryTotals();
+        State = State with
+        {
+            Reentry = null,
+            ReentryTotals = totals with
+            {
+                Reentries = totals.Reentries + (timeLimit ? 0 : 1),
+                TimeLimitStarts = totals.TimeLimitStarts + (timeLimit ? 1 : 0),
+                TotalWait = totals.TotalWait + (_now - watch.Since)
+            }
+        };
+        Journal(JournalLevel.Info, BotJournalEventType.ReentryReleased, message, ("waited", _now - watch.Since));
+    }
+
+    private static string ReversalText(ReentrySettings reentry)
+        => reentry.ReversalCondition is { } condition && IndicatorGates.TryParse(condition, out _) is { } spec
+            ? $"({spec.Text})"
+            : $"{F(reentry.ReversalPct)} %";
+
     // ===================================================================================== stop loss
 
     private decimal RegularStopLossPrice()
@@ -1654,7 +1804,8 @@ internal sealed class DcaEngineStep
     }
 
     /// <summary>The position is gone: clean up, record the result, then decide what comes next (rules 5/6/8/9).</summary>
-    private void CloseCycle(CloseReason reason)
+    /// <param name="exitPrice">The price of the closing fill - where a reentry wait (DCA-18) counts from.</param>
+    private void CloseCycle(CloseReason reason, decimal? exitPrice = null)
     {
         var cycle = Cycle!;
         foreach (var order in cycle.Orders.Where(o => o.IsWorking))
@@ -1700,10 +1851,18 @@ internal sealed class DcaEngineStep
                 return;
         }
 
-        if (!CheckTargets())
+        if (CheckTargets())
         {
-            TryStartCycle();
+            return;
         }
+
+        if (reason is CloseReason.TakeProfit or CloseReason.TrailingTakeProfit or CloseReason.ImpulseTrailing
+            && ReentryConfig is { } reentry && (exitPrice ?? State.LastPrice) is { } exit)
+        {
+            StartReentryWatch(reentry, exit);
+        }
+
+        TryStartCycle();
     }
 
     /// <summary>Records the cycle result (summary command + totals) and removes the cycle. A cycle that never got a

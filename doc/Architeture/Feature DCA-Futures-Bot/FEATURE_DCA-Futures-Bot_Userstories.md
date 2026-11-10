@@ -330,7 +330,7 @@ Ziel-Akzeptanzkriterien (vorläufig):
 
 ## 7. User Stories — Dynamischer DCA-Bot (Stufe 3, Teil 2)
 
-> Stand: 2026-10-28 · Status: DCA-16 und DCA-17 umgesetzt (Y1, Y2), DCA-18 bis DCA-24 geplant. Konzepte: ARCHITEKTUR §9.7 (Impuls-Trailing,
+> Stand: 2026-11-01 · Status: DCA-16 bis DCA-18 umgesetzt (Y1–Y3), DCA-19 bis DCA-24 geplant. Konzepte: ARCHITEKTUR §9.7 (Impuls-Trailing,
 > Wiedereinstieg) und §9.8 (Levels, Einstand). Prompts: `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md` (Y0–Y9).
 
 **Statisch und dynamisch.** „Statisch“ ist der DCA-Bot, wie er heute umgesetzt ist: TP und SL in festen Prozent,
@@ -409,6 +409,9 @@ Akzeptanzkriterien (Regeln ARCHITEKTUR §9.7 A/B):
 ### DCA-18 — Wiedereinstieg nach Rücksetzer
 **Als** Benutzer **möchte ich**, dass der Bot nach einer Gewinnmitnahme erst wieder einsteigt, wenn der Kurs
 zurückgesetzt hat und dreht, **damit** er nicht am Hoch kauft.
+
+**Status:** umgesetzt 01.11.2026 (Y3, Engine 1.4.0, ARCHITEKTUR §9.7 H). Hilfe: Abschnitt 3.5 „Dynamik“, Kapitel 9
+entfällt. Messungen: ARCHITEKTUR §7.4, Nachtrag Y3.
 
 Akzeptanzkriterien (Regeln ARCHITEKTUR §9.7 C):
 1. Gilt nur nach einem Schluss mit Gewinn: Rücksetzer ≥ P % unter dem Verkaufspreis, dann Drehung ≥ R % über dem Tief.

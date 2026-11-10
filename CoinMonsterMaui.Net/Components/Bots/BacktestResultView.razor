@@ -115,6 +115,41 @@
 				}
 			</div>
 		}
+		@if (Result.Metrics.Reentries is { } reentries)
+		{
+			@* DCA-18: how the waits after a profit ended. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Wiedereinstieg nach Rücksetzer</span>
+					<MudTooltip Text="Wiedereinstiege: Zyklen, die nach Rücksetzer und Drehung starteten. Wartezeit: vom Verkauf bis zur Drehung bzw. zum Zeitlimit. Verpasste Bewegungen: Wartezeiten, in denen der Kurs ohne Rücksetzer um den Rücksetzer-Wert weiterlief - der Bot war draußen." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Wiedereinstiege</span>
+					<span class="result-muted">@reentries</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ø Wartezeit</span>
+					<span class="result-muted">@(Result.Metrics.AverageReentryWait is { } wait ? BotFormat.Duration(wait) : "–")</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Starts nach dem Zeitlimit</span>
+					<span class="result-muted">@(Result.Metrics.ReentryTimeLimitStarts ?? 0)</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Verpasste Bewegungen</span>
+					<span class="result-muted">@(Result.Metrics.ReentryMissedMoves ?? 0)</span>
+				</div>
+				@if (Result.Metrics.ReentryWaitingSince is { } since)
+				{
+					<div class="result-gate-block">
+						<span>Am Ende noch wartend</span>
+						<span class="result-muted">seit @BotFormat.Time(since)</span>
+					</div>
+				}
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">

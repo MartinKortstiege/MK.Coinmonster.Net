@@ -631,7 +631,7 @@ candle close while it holds (`MarketAfterLevel`). ARCHITEKTUR §6.3 rule 12 and 
 | `IPerpMarketDataSource` | `ExchangePerpMarketDataSource` | another data source (e.g. a server-side cache) |
 | `IChartOverlaySource` | `DcaOverlaySource` | stage 2: a running bot's live ladder |
 | `DcaConfigSchema.Upgrades`, store migrations | config schema 2 (Y1: `dynamics`), upgrade 1 → 2; `bots.db` 5, `backtest.db` 3 | new config fields / tables without breaking stored data |
-| `DcaDynamics.Blocks` (DCA-16) | `impulseTrailing` (Y2, DCA-17: TP off the book in an impulse, ride with floor stop, `CloseReason.ImpulseTrailing`) | the dynamic bot's building blocks (Y3–Y9) - each switchable, see below |
+| `DcaDynamics.Blocks` (DCA-16) | `impulseTrailing` (Y2, DCA-17: TP off the book in an impulse, ride with floor stop, `CloseReason.ImpulseTrailing`), `reentry` (Y3, DCA-18: after a profit the next start waits for pullback and reversal, `DcaBotState.Reentry`) | the dynamic bot's building blocks (Y4–Y9) - each switchable, see below |
 
 ### How to add an entry gate (stage 3)
 
@@ -659,7 +659,7 @@ ARCHITEKTUR §9.5) - follow them for a new one:
 6. UI: `IndicatorConditionFields.razor` (the fields of one condition, also used by the averaging condition) inside
    `EntryConditionsSection.razor` (panel section "Einstiegsbedingungen"), `IndicatorFeatureField.razor`; ranges and ⓘ
    texts from `IndicatorCatalog`; the editor's `AddEntryCondition`/`SetEntryCondition`/`RemoveEntryCondition`.
-7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0, I3: 1.2.0, Y2: 1.3.0).
+7. Raise `DcaEngine.EngineVersion` when the engine's behavior changes (I2: 1.1.0, I3: 1.2.0, Y2: 1.3.0, Y3: 1.4.0).
 
 ### How to add a dynamics block (DCA-16 ff., prompts Y2–Y9)
 
@@ -674,8 +674,9 @@ ARCHITEKTUR §9.5) - follow them for a new one:
    the static one. The stored config keeps the block; its `ConfigHash` includes it.
 3. If the block must act at once in a running cycle, add a longer `FieldClassMap` prefix (`dynamics.<key>`) BEFORE
    the `dynamics` entry (which is Ladder).
-4. Validator rules only for active blocks (they get the effective config anyway). Features a block reads must be part
-   of `IndicatorGates.RequiredFeatures`/`ParameterSpace.FeatureUniverse`. A rule that collides with a searched
+4. Validator rules only for active blocks (they get the effective config anyway). A condition a block reads goes into
+   `IndicatorGates.DynamicsConditions` - then `RequiredFeatures` (host) and `ParameterSpace.FeatureUniverse`
+   (optimizer job) include it, and `IndicatorGates.Normalize` must canonicalize it. A rule that collides with a searched
    dimension needs a mapping in `ParameterSpace.Choice.Materialize` (impulse trailing: regular TP above the floor
    buffer), else those candidates are invalid and use up the budget.
 5. Catalog: the block's fields go into `DcaParameterCatalog.Dynamics` (not `All`, so the optimizer doesn't search

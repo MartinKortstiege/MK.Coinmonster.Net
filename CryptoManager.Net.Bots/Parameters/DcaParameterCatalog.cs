@@ -152,7 +152,18 @@ public static class DcaParameterCatalog
         Number("dynamics.impulseTrailing.floorBufferPct", "Puffer Boden", "%", 0m, 20m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: false,
             "Der Boden-Stop an der Börse liegt so weit unter dem TP. Er sichert den Gewinn, wenn der Kurs plötzlich einbricht; 0 = genau am TP."),
         Integer("dynamics.impulseTrailing.maxRideMinutes", "Max. Ritt-Dauer", "min", 1, 10080, 240, FieldClass.Ladder, optimizable: false,
-            "Spätestens nach dieser Zeit wird die Position geschlossen, auch wenn der Impuls noch läuft.", optional: true)
+            "Spätestens nach dieser Zeit wird die Position geschlossen, auch wenn der Impuls noch läuft.", optional: true),
+        Bool("dynamics.reentry.enabled", "Wiedereinstieg nach Rücksetzer", true, FieldClass.Ladder, optimizable: false,
+            "Nach einer Gewinnmitnahme startet der nächste Zyklus erst, wenn der Kurs zurückgesetzt hat und danach wieder dreht."),
+        Number("dynamics.reentry.pullbackPct", "Rücksetzer", "%", 0.1m, 50m, 0.1m, 2m, FieldClass.Ladder, optimizable: false,
+            "So weit muss der Kurs unter den Verkaufspreis fallen (Short: darüber steigen), bevor der Bot bereit ist."),
+        Number("dynamics.reentry.reversalPct", "Drehung", "%", 0.05m, 20m, 0.05m, 0.5m, FieldClass.Ladder, optimizable: false,
+            "Ist der Bot bereit, startet der neue Zyklus, sobald der Kurs um diesen Wert vom tiefsten Kurs seit dem Rücksetzer " +
+            "wieder gestiegen ist (Short: vom höchsten gefallen). Kleiner als der Rücksetzer."),
+        Integer("dynamics.reentry.maxWaitMinutes", "Zeitlimit Wiedereinstieg", "min", 1, 43200, 1440, FieldClass.Ladder, optimizable: false,
+            "Nach dieser Zeit ohne Rücksetzer und Drehung startet der Bot trotzdem normal. Aus = er wartet, so lange es dauert.", optional: true),
+        Enum<ReentryTimeout>("dynamics.reentry.onTimeout", "Nach dem Zeitlimit", ReentryTimeout.Wait, FieldClass.Ladder, optimizable: false,
+            "Weiter warten (Vorgabe) oder nach dem Zeitlimit normal starten.")
     ];
 
     private static readonly Dictionary<string, ParameterDescriptor> ByPath = All.Concat(Dynamics).ToDictionary(d => d.Path, StringComparer.Ordinal);

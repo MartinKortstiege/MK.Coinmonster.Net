@@ -112,6 +112,15 @@ namespace CoinMonsterMaui.Net.Components.Bots
                                                "gefallen); vorbei erst unter „Impuls vorbei unter“. Indikator-Bedingung: Impuls, solange die " +
                                                "Bedingung bei Kerzenschluss erfüllt ist (z. B. RSI über 70).";
 
+        public const string Reentry = "Nach einer Gewinnmitnahme (TP, Trailing-TP, Impuls-Ritt) startet der nächste Zyklus erst, wenn der Kurs " +
+                                      "um den Rücksetzer unter den Verkaufspreis gefallen ist (Short: darüber gestiegen) und danach wieder " +
+                                      "dreht. Nach Stop Loss, Liquidation oder Stopp gilt das nicht. Einstiegsbedingungen und Pump/Dump-Schutz " +
+                                      "gelten zusätzlich.";
+
+        public const string ReentryReversal = "Prozent: Drehung, sobald der Kurs um diesen Wert vom tiefsten Kurs seit dem Rücksetzer gestiegen ist " +
+                                              "(Short: vom höchsten gefallen). Indikator-Bedingung: Drehung, sobald die Bedingung nach dem " +
+                                              "Rücksetzer bei Kerzenschluss erfüllt ist (z. B. RSI über 40).";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

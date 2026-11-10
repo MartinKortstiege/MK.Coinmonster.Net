@@ -253,6 +253,23 @@ Zyklen, Netto, Ritte und Mehrgewinn in ARCHITEKTUR §7.4 notiert.
 
 ## Prompt Y3 — Wiedereinstieg nach Rücksetzer
 
+Umgesetzt 01.11.2026 (nicht committet). Ergebnis in ARCHITEKTUR §9.7 H (Felder, Engine, Abweichungen), §8.5
+(Live-Adapter) und §7.4 „Nachtrag Y3“ (Panel, Messungen).
+- Baustein `dynamics.reentry`, Engine 1.4.0. Alle Lauf-Schlüssel ändern sich damit.
+- Tests: 356 Bots (12 neu in `ReentryTests`), 62 Brücke, 36 Charts.
+- **Live geprüft:**
+  - BTCUSDT 1 Jahr statisch: liquidiert am 04.11.2025 (2 Zyklen). Nur Wiedereinstieg: 5 Zyklen, 4 Wiedereinstiege,
+    liquidiert erst um den 20.11.2025. Mit Impuls-Trailing dazu: gleich (kein Ritt).
+  - Zusätzlich SUIUSDT 90 Tage (Aufwärtstrend): statisch +355,33 %, mit Wiedereinstieg +120,70 % (4 Zyklen, wartet
+    ab 18.09. bis zum Ende), mit Start nach 24 h +117,37 %, mit RSI-Drehung +171,15 %.
+- **Dabei gefunden und behoben:** `ParameterSpace.FeatureUniverse` kannte die Bedingungen der Dynamik-Bausteine
+  nicht (Y2-Lücke bei der Impuls-Bedingung im Optimierer).
+- **Dabei gesehen, behoben 08.11.2026:** Nach dem Laden einer Konfiguration mit anderer Paarung landete ein
+  BTC-Tickerkurs in der letzten SUI-Kerze (ARCHITEKTUR §7.4, Nachtrag Y3).
+- **Abweichungen:** Die Hilfe beschreibt den Baustein in Abschnitt 3.5; Kapitel 9 entfällt, weil nichts Geplantes
+  mehr darin steht. `reversalGate` heißt `reversalCondition` (wie `condition` beim Impuls). Das Panel bietet nur
+  „Nach Wartezeit normal starten“; „Zeitlimit + weiter warten“ hätte nur einen Journal-Eintrag.
+
 ```
 Kontext: Y2 ist umgesetzt. Lies DCA-18, ARCHITEKTUR §9.7 C, D, E, §6.2 (WaitingForStart),
 §6.3 Regel 1, DcaEngineStep (Zyklusstart, Cooldown, Gates).

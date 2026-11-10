@@ -221,9 +221,8 @@
 					</tbody>
 				</table>
 				<p class="help-small">
-					Am TP bei einem Impuls dem Kurs folgen: <a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5 Dynamik</a>.
-					Geplant, noch nicht verfügbar: nach einer Gewinnmitnahme erst nach einem Rücksetzer wieder einsteigen, siehe
-					<a class="help-link" @onclick="@(() => GoToAsync("geplant"))">Kapitel 9</a>.
+					Am TP bei einem Impuls dem Kurs folgen und nach einer Gewinnmitnahme erst nach einem Rücksetzer wieder einsteigen:
+					<a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5 Dynamik</a>.
 				</p>
 			</div>
 		</div>
@@ -236,8 +235,9 @@
 					<b>Statisch</b> arbeitet der Bot wie in 3.1 bis 3.4 beschrieben: TP und SL in festen Prozent. <b>Dynamisch</b>
 					heißt: Mindestens ein Baustein ist eingeschaltet. Jeder Baustein hat einen eigenen Schalter. „Statisch“ schaltet
 					alle ab, ihre Einstellungen bleiben erhalten. So rechnen Sie dieselbe Konfiguration mit und ohne Bausteine.
-					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar ist bisher ein Baustein, das Impuls-Trailing
-					am TP. Weitere sind geplant (Kapitel 9).
+					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind zwei Bausteine: das Impuls-Trailing am
+					TP und der Wiedereinstieg nach Rücksetzer (weiter unten). Beide lassen sich kombinieren. Weitere Bausteine (TP und
+					SL an Kurs-Levels) sind geplant.
 				</p>
 				<h4>Impuls-Trailing am TP</h4>
 				<p>
@@ -302,6 +302,57 @@
 			Mehrgewinn war −40,52 USDT. Vergleichen Sie deshalb immer mit derselben Konfiguration auf „Statisch“.
 		</div>
 
+		<h4 id="wiedereinstieg">Wiedereinstieg nach Rücksetzer</h4>
+		<div class="help-split">
+			@Image("panel-wiedereinstieg.png", "Karte Wiedereinstieg nach Rücksetzer mit den Vorgaben", narrow: true)
+			<div>
+				<p>
+					Ohne den Baustein startet der Bot nach einer Gewinnmitnahme und der Wartezeit sofort den nächsten Zyklus, oft
+					nahe am Hoch. Mit dem Baustein merkt er sich den Verkaufspreis und wartet in zwei Schritten:
+				</p>
+				<ol>
+					<li><b>Rücksetzer:</b> Der Kurs fällt um mindestens den Rücksetzer unter den Verkaufspreis (Short: steigt darüber).
+						Dann ist der Bot bereit.</li>
+					<li><b>Drehung:</b> Danach steigt der Kurs um mindestens die Drehung über den tiefsten Kurs seit dem Rücksetzer
+						(Short: fällt unter den höchsten). Dann startet der neue Zyklus.</li>
+				</ol>
+				<p>
+					Das gilt nur nach einem Schluss mit Gewinn: regulärer TP, Trailing-TP oder Impuls-Ritt. Nach Stop Loss,
+					Liquidation oder einem Stopp ändert sich nichts. Einstiegsbedingungen, Pump/Dump-Schutz, Preisbereich und
+					Wartezeit zwischen Zyklen gelten zusätzlich.
+				</p>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+					<tbody>
+						<tr><td>Rücksetzer unter dem Verkaufspreis, %</td><td>So weit muss der Kurs nach dem Verkauf zurückkommen (2).</td></tr>
+						<tr><td>Prozent / Indikator-Bedingung</td><td>Wie der Bot die Drehung erkennt. <b>Prozent:</b> „Drehung vom Tief“. <b>Indikator-Bedingung:</b> aufgebaut wie eine Einstiegsbedingung, z. B. „RSI(14) auf 15m über 40“. Die Drehung gilt, sobald sie nach dem Rücksetzer bei Kerzenschluss erfüllt ist.</td></tr>
+						<tr><td>Drehung vom Tief, %</td><td>Anstieg vom tiefsten Kurs seit dem Rücksetzer, der den Zyklus startet (0,5). Muss kleiner als der Rücksetzer sein.</td></tr>
+						<tr><td>Nach Wartezeit normal starten</td><td>Aus (Vorgabe): Der Bot wartet, so lange es dauert. Ein: Nach der Wartezeit (Vorgabe 1440 min = 24 h) ohne Rücksetzer und Drehung startet er normal.</td></tr>
+						<tr><td>Rücksetzer-Level nach dem TP</td><td>Wo der Bot nach dem TP der Basisorder bereit wäre. Die Chart-Vorschau zeigt diese Linie gepunktet.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Verkauf bei 104, Rücksetzer 2 %, Drehung 0,5 %. Der Kurs fällt bis 101,92 (−2 %), der Bot
+			ist bereit. Das Tief liegt bei 100,50. Steigt der Kurs danach auf 101,00 (100,50 plus 0,5 %), startet der neue
+			Zyklus. Ohne den Baustein hätte der Bot bei etwa 104 wieder gekauft.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>Wiedereinstieg nach Rücksetzer</b> die Wiedereinstiege, die mittlere Wartezeit
+			(vom Verkauf bis zur Drehung bzw. zum Zeitlimit), die Starts nach dem Zeitlimit, die verpassten Bewegungen (der Kurs
+			lief ohne Rücksetzer um den Rücksetzer-Wert weiter) und, ob der Bot am Ende noch wartete. Im Chart zeigt eine
+			gepunktete Linie „Rücksetzer“ jede Wartezeit auf ihrem Level.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Setzt der Kurs in einem Trend nicht zurück, bleibt der Bot draußen. Mit „weiter warten“ kann
+			das Wochen dauern. Im Test über 90 Tage SUIUSDT (Aufwärtstrend) brachte der Bot statisch +355 % in 21 Zyklen, mit
+			Wiedereinstieg nur +121 % in 4 Zyklen; ab dem 18.09. wartete er bis zum Ende auf einen Rücksetzer. Umgekehrt
+			verschob der Wiedereinstieg bei BTCUSDT die Liquidation vom 04.11. auf den 20.11.2025, weil der Bot nicht direkt
+			nach dem TP in den Absturz kaufte. Ein Rücksetzer kann auch der Beginn eines Absturzes sein; die Drehung mildert
+			das, verhindert es aber nicht. Vergleichen Sie immer mit „Statisch“.
+		</div>
+
 		<h3 id="risiko">3.6 Risikomanagement</h3>
 		<div class="help-split">
 			@Image("panel-risiko.png", "Bereich Risikomanagement", narrow: true)
@@ -353,6 +404,7 @@
 				<tr><td><b>Cross</b> statt Isolated wählen</td><td>stützt das Kontoguthaben die Position; die Liquidation kommt später, ein Totalverlust trifft aber mehr Kapital.</td></tr>
 				<tr><td>eine <b>Einstiegsbedingung</b> setzen</td><td>startet der Bot seltener und wartet auf passende Marktlagen.</td></tr>
 				<tr><td><b>Impuls-Trailing</b> einschalten</td><td>nimmt der Bot in starken Anstiegen mehr mit, zahlt aber Taker-Gebühr; dreht der Kurs oft direkt am TP, endet der Ritt am Boden und bringt weniger als der normale TP.</td></tr>
+				<tr><td>den <b>Wiedereinstieg</b> einschalten</td><td>kauft der Bot nach einem TP nicht mehr direkt am Hoch, sondern erst nach Rücksetzer und Drehung; in Trends ohne Rücksetzer bleibt er draußen und macht weniger Zyklen.</td></tr>
 			</tbody>
 		</table>
 
@@ -365,6 +417,8 @@
 			<li><b>MO 1, MO 2 …</b> (hellblau, gestrichelt): die Nachkauf-Orders; mit Nachkauf-Bedingung gepunktet und „· bedingt“.</li>
 			<li><b>Take Profit</b> (grün, mit geschätztem Gewinn): das Ziel nach der Basisorder; es sinkt mit jedem Nachkauf. Mit
 				Impuls-Trailing steht „· Impuls-Trailing möglich“ dabei.</li>
+			<li><b>Nach dem TP: Wiedereinstieg erst nach Rücksetzer</b> (grau, gepunktet), mit Wiedereinstieg: das Level, auf das
+				der Kurs nach dem TP zurückkommen muss.</li>
 			<li><b>Stop Loss</b> (rot), wenn eingeschaltet.</li>
 			<li><b>Liquidation (alle MOs gefüllt)</b> (orange, gepunktet): die geschätzte Liquidation mit voller Position. Je weiter
 				sie von der letzten MO entfernt ist, desto mehr Puffer hat der Bot.</li>
@@ -447,8 +501,9 @@
 		</p>
 		<p>
 			Je nach Konfiguration kommen Abschnitte dazu: <b>Start gesperrt durch</b> (Einstiegsbedingungen, Pump/Dump-Schutz,
-			Preisbereich), <b>Nachkauf-Bedingung</b> (zurückgehaltene MOs, verpasste Levels) und <b>Impuls-Trailing am TP</b>
-			(Ritte, Mehrgewinn, Ausstiege; Abschnitt 3.5). Ein dynamischer Lauf trägt oben die Marke „Dynamisch: …“ mit den
+			Preisbereich), <b>Nachkauf-Bedingung</b> (zurückgehaltene MOs, verpasste Levels), <b>Impuls-Trailing am TP</b>
+			(Ritte, Mehrgewinn, Ausstiege) und <b>Wiedereinstieg nach Rücksetzer</b> (Wiedereinstiege, Wartezeit, verpasste
+			Bewegungen; beide Abschnitt 3.5). Ein dynamischer Lauf trägt oben die Marke „Dynamisch: …“ mit den
 			wirksamen Bausteinen, in der Zyklenliste steht als Grund z. B. „Impuls-Ritt · Rücklauf“. Hinweise am Ende nennen
 			Datenlücken oder Annahmen, z. B. „Maintenance-Margin-Rate unbekannt – es wird mit 1 % gerechnet“.
 		</p>
@@ -459,7 +514,8 @@
 					<b>Im Chart:</b> Pfeile markieren jede Füllung – <b>B</b> Basisorder, <b>MO1, MO2 …</b> Nachkäufe, <b>TP</b> Take
 					Profit, <b>SL</b> Stop Loss, <b>Liq</b> Liquidation, <b>Ritt</b> und <b>Boden</b> das Ende eines Impuls-Ritts
 					(zum Markt bzw. am Boden-Stop). Je Zyklus zeigen Linien den Durchschnittspreis (blau) und den
-					Take Profit (grün, gestrichelt), wie sie sich mit jedem Nachkauf bewegten.
+					Take Profit (grün, gestrichelt), wie sie sich mit jedem Nachkauf bewegten. Mit Wiedereinstieg zeigt eine graue,
+					gepunktete Linie „Rücksetzer“ die Wartezeit nach dem TP auf dem Rücksetzer-Level.
 				</p>
 				<p>
 					Ein Klick auf einen Zyklus (oder eine Füllung) in der Liste rechts zeigt ihn im Chart. „Zyklen (n)“ und
@@ -490,7 +546,7 @@
 		<p>
 			Ein dynamischer Lauf trägt in der Liste die Marke <b>Dynamisch</b> (Tooltip: die wirksamen Bausteine). Sobald es
 			einen gibt, filtert die Auswahl <b>Alle / Statisch / Dynamisch</b> die Liste. Der Vergleich zeigt dazu die Zeilen
-			„Dynamik“ und „Impuls-Ritte / Mehrgewinn“.
+			„Dynamik“, „Impuls-Ritte / Mehrgewinn“ und „Wiedereinstiege / Ø Wartezeit“.
 		</p>
 
 		@* ================================================================== 6 *@
@@ -502,7 +558,8 @@
 			Sind Einstiegs- oder Nachkauf-Bedingungen gesetzt, variiert er auch deren Zahlen: an/aus, Intervall (15m, 1h, 4h),
 			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Die Bausteine der
 			Dynamik (Abschnitt 3.5) variiert er noch nicht, sie bleiben wie im Panel. Ist Impuls-Trailing eingeschaltet, prüft
-			er nur reguläre Take Profits oberhalb des Boden-Puffers. Der Knopf
+			er nur reguläre Take Profits oberhalb des Boden-Puffers. Indikator-Bedingungen der Bausteine (Impuls, Drehung)
+			rechnet er mit. Der Knopf
 			<b>Optimieren</b> steht in der Fußzeile (nur auf dem Desktop).
 		</p>
 		<h3 id="optimieren-dialog">6.1 Der Dialog</h3>
@@ -628,69 +685,10 @@
 				<tr><td>Statisch / Dynamisch</td><td>Ohne bzw. mit eingeschalteten Bausteinen der Dynamik (Abschnitt 3.5).</td></tr>
 				<tr><td>Impuls-Ritt</td><td>Phase nach dem TP, in der der Bot einem Impuls folgt, statt am TP zu verkaufen.</td></tr>
 				<tr><td>Boden-Stop</td><td>Absicherungs-Stop an der Börse während eines Ritts, TP minus Puffer.</td></tr>
+				<tr><td>Rücksetzer / Drehung</td><td>Beim Wiedereinstieg: der Rückgang nach dem Verkauf und der anschließende Anstieg vom Tief, die den nächsten Zyklus starten.</td></tr>
 			</tbody>
 		</table>
-
-		@* ================================================================== 9 *@
-		<h2 id="geplant">9. Geplant: Wiedereinstieg nach Rücksetzer</h2>
-		<div class="help-note">
-			<b>Noch nicht verfügbar.</b> Dieses Kapitel beschreibt einen geplanten Baustein der Dynamik. Im Panel gibt es dafür
-			noch keine Einstellungen, Backtests und Optimierungen rechnen ohne ihn. Die Vorgaben unten sind entschieden (Stand
-			28.10.2026), Einzelheiten können sich bei der Umsetzung noch ändern. Das Impuls-Trailing am TP ist umgesetzt, siehe
-			<a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5</a>.
-		</div>
-
-		<h3 id="geplant-idee">9.1 Die Idee</h3>
-		<p>
-			Heute startet der Bot nach einer Gewinnmitnahme und der Wartezeit sofort den nächsten Zyklus. Er kauft also oft
-			nahe am Hoch und kurz vor dem Rücksetzer wieder ein. Geplant ist dafür ein eigener Schalter im Bereich Dynamik: Nach
-			einer Gewinnmitnahme startet der nächste Zyklus erst, wenn der Kurs zurückgesetzt hat und danach wieder dreht. Ohne
-			den Schalter bleibt alles wie heute.
-		</p>
-
-		<h3 id="geplant-wiedereinstieg">9.2 Wiedereinstieg nach Rücksetzer</h3>
-		<p>
-			Gilt nur nach einem Schluss mit Gewinn (regulärer TP, Trailing-TP oder Impuls-Ritt). Nach Stop Loss, Liquidation
-			oder Stop bleibt es bei der Einstellung „Nach Stop Loss“. Der Bot merkt sich den Verkaufspreis und wartet in zwei
-			Schritten:
-		</p>
-		<ol>
-			<li><b>Rücksetzer:</b> Der Kurs fällt um mindestens P % unter den Verkaufspreis (bei Short: steigt darüber).</li>
-			<li><b>Drehung:</b> Danach steigt der Kurs um mindestens R % über das tiefste Tief seit dem Rücksetzer. Dann startet
-				der neue Zyklus. Statt R % kann auch hier eine Indikator-Bedingung die Drehung bestätigen.</li>
-		</ol>
-		<p>
-			Einstiegsbedingungen, Pump/Dump-Schutz und Preisbereich gelten zusätzlich. <b>Zeitlimit:</b> Vorgabe ist
-			<b>weiter warten</b>, der Bot startet erst nach Rücksetzer und Drehung, egal wie lange das dauert. Optional kann er
-			nach einer Wartezeit trotzdem normal starten.
-		</p>
-		<div class="help-example">
-			<b>Beispiel (Long):</b> Verkauf bei 104, Rücksetzer P = 2 %, Drehung R = 0,5 %. Der Kurs fällt bis 101,92
-			(−2 %), der Bot ist bereit. Das Tief liegt bei 100,50. Steigt der Kurs danach auf 101,00 (100,50 plus 0,5 %),
-			startet der neue Zyklus. Ohne die Funktion hätte der Bot bei etwa 104 wieder gekauft.
-		</div>
-		<p>
-			<b>Worauf achten:</b> Setzt der Kurs in einem starken Trend nicht zurück, bleibt der Bot draußen. Mit „weiter
-			warten“ kann das lange dauern, das Ergebnis wird die mittlere Wartezeit zeigen. Ein Rücksetzer kann auch der Beginn
-			eines Absturzes sein. Die Drehung mildert das, verhindert es aber nicht.
-		</p>
-
-		<h3 id="geplant-auswertung">9.3 Was Backtest und Optimierer dazu zeigen werden</h3>
-		<ul>
-			<li><b>Ergebnis:</b> Wiedereinstiege nach Rücksetzer, die mittlere Wartezeit, Starts nach dem Zeitlimit und
-				verpasste Bewegungen (der Kurs stieg ohne Rücksetzer weiter).</li>
-			<li><b>Optimierer:</b> Er soll die Bausteine der Dynamik an- und ausschalten und ihre Zahlen variieren (Fenster,
-				Anstieg, Rücklauf, Rücksetzer, Drehung). Das sind Timing-Werte, die leicht überangepasst werden. Deshalb nur mit
-				Walk-Forward und Nachbarn verwenden. Je dynamischem Finalisten rechnet er dieselbe Konfiguration auf „Statisch“
-				mit, so sehen Sie, ob die Bausteine etwas bringen.</li>
-		</ul>
-		<table class="help-table">
-			<thead><tr><th>Vorgabe</th><th>Stand 28.10.2026</th></tr></thead>
-			<tbody>
-				<tr><td>Zeitlimit beim Wiedereinstieg</td><td>weiter warten (normal starten wählbar)</td></tr>
-			</tbody>
-		</table>
-		<p class="help-small help-footer">Stand dieser Anleitung: 28.10.2026.</p>
+		<p class="help-small help-footer">Stand dieser Anleitung: 01.11.2026.</p>
 	</article>
 </div>
 
@@ -730,9 +728,7 @@
 		("optimieren-dialog", "6.1 Dialog", 2),
 		("optimierung-reiter", "6.2 Reiter Optimierung", 2),
 		("speicher", "7. Ergebnisse und Speicherorte", 1),
-		("begriffe", "8. Begriffe", 1),
-		("geplant", "9. Geplant: Wiedereinstieg", 1),
-		("geplant-wiedereinstieg", "9.2 Wiedereinstieg", 2)
+		("begriffe", "8. Begriffe", 1)
 	];
 
 	private IJSObjectReference? _module;

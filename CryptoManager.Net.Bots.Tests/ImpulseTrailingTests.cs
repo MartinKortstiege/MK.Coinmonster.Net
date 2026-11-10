@@ -261,7 +261,10 @@ public class ImpulseTrailingTests
     [Test]
     public void TheCatalog_DescribesEveryField_WithTheDefaultsOfTheBlock()
     {
-        var leaves = DcaConfigSchema.FlattenToLeaves(TestData.Tv1() with { Dynamics = new DynamicsSettings { ImpulseTrailing = new ImpulseTrailingSettings() } });
+        var leaves = DcaConfigSchema.FlattenToLeaves(TestData.Tv1() with
+        {
+            Dynamics = new DynamicsSettings { ImpulseTrailing = new ImpulseTrailingSettings(), Reentry = new ReentrySettings() }
+        });
         foreach (var descriptor in DcaParameterCatalog.Dynamics)
         {
             Assert.That(leaves, Does.ContainKey(descriptor.Path), descriptor.Path);
@@ -276,8 +279,9 @@ public class ImpulseTrailingTests
             }
         }
 
-        var fields = leaves.Keys.Where(k => k.StartsWith("dynamics.", StringComparison.Ordinal) && k != "dynamics.impulseTrailing.condition");
-        Assert.That(fields, Is.EquivalentTo(DcaParameterCatalog.Dynamics.Select(d => d.Path)), "every field of the block has a descriptor");
+        var conditions = new[] { "dynamics.impulseTrailing.condition", "dynamics.reentry.reversalCondition" };
+        var fields = leaves.Keys.Where(k => k.StartsWith("dynamics.", StringComparison.Ordinal) && !conditions.Contains(k));
+        Assert.That(fields, Is.EquivalentTo(DcaParameterCatalog.Dynamics.Select(d => d.Path)), "every field of the blocks has a descriptor");
     }
 
     // ================================================================ backtest end to end

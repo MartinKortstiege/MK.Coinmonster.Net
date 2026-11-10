@@ -38,10 +38,12 @@ namespace CoinMonsterMaui.Net.Services.Bots
         /// <param name="condition">The averaging condition (I3) - its MOs are drawn dotted, as they rest or are bought only
         /// while it holds.</param>
         /// <param name="impulseTrailing">DCA-17 acts: the TP's label says it may become a ride.</param>
-        public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null, bool impulseTrailing = false)
+        /// <param name="reentryPullbackPct">DCA-18 acts: after the TP the bot waits for this pullback - drawn as a line.</param>
+        public void ShowPreview(string chartSymbol, DcaPlan? plan, AveragingCondition? condition = null, bool impulseTrailing = false,
+            decimal? reentryPullbackPct = null)
         {
             Mode = DcaOverlayMode.Preview;
-            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition, impulseTrailing));
+            Publish(plan == null ? ChartOverlay.Empty : BuildPreview(chartSymbol, plan, condition, impulseTrailing, reentryPullbackPct));
         }
 
         /// <summary>Backtest result (story DCA-6 AK 2): a marker per fill and, per cycle, time-bounded segments for the
@@ -63,6 +65,8 @@ namespace CoinMonsterMaui.Net.Services.Bots
                 segments.Add(new OverlaySegment($"avg-{index}", level.From, level.To, level.AveragePrice, TradingColors.Entry, OverlayLineStyle.Solid, null));
                 segments.Add(new OverlaySegment($"tp-{index}", level.From, level.To, level.TakeProfitPrice, TradingColors.Up, OverlayLineStyle.Dashed, null));
             }
+
+            segments.AddRange(ReentryWaits(result, config));
 
             // Entries point in the trade's direction (Long buys: up), exits the other way.
             var entryShape = config.Direction == TradeDirection.Long ? OverlayMarkerShape.ArrowUp : OverlayMarkerShape.ArrowDown;
@@ -89,7 +93,33 @@ namespace CoinMonsterMaui.Net.Services.Bots
             return new ChartOverlay([], segments, markers) { Symbol = chartSymbol };
         }
 
-        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null, bool impulseTrailing = false)
+        /// <summary>DCA-18: after every profit close the pullback level the bot waited for, until the next cycle started
+        /// (or the data ended).</summary>
+        private static IEnumerable<OverlaySegment> ReentryWaits(BacktestResult result, DcaBotConfig config)
+        {
+            if (DcaDynamics.Reentry(config) is not { } reentry)
+            {
+                yield break;
+            }
+
+            var sign = config.Direction == TradeDirection.Long ? 1 : -1;
+            for (var i = 0; i < result.Cycles.Count; i++)
+            {
+                var cycle = result.Cycles[i];
+                if (cycle.Reason is not (CloseReason.TakeProfit or CloseReason.TrailingTakeProfit or CloseReason.ImpulseTrailing)
+                    || result.Fills.LastOrDefault(f => f.Time == cycle.ClosedAt && f.OrderRef is not { IsEntry: true }) is not { } exit)
+                {
+                    continue;
+                }
+
+                var until = i + 1 < result.Cycles.Count ? result.Cycles[i + 1].StartedAt : result.Metrics.To;
+                yield return new OverlaySegment($"reentry-{i}", cycle.ClosedAt, until, exit.Price * (1 - sign * reentry.PullbackPct / 100),
+                    TradingColors.Neutral, OverlayLineStyle.Dotted, "Rücksetzer");
+            }
+        }
+
+        public static ChartOverlay BuildPreview(string chartSymbol, DcaPlan plan, AveragingCondition? condition = null, bool impulseTrailing = false,
+            decimal? reentryPullbackPct = null)
         {
             var lines = new List<OverlayPriceLine>();
             var baseOrder = plan.BaseOrder;
@@ -113,6 +143,14 @@ namespace CoinMonsterMaui.Net.Services.Bots
             // The TP after the base order is the one that applies when the cycle starts; it moves with every fill.
             lines.Add(new OverlayPriceLine("dca-tp", baseOrder.TakeProfitPriceAfter, TradingColors.Up, OverlayLineStyle.Dashed,
                 $"Take Profit · ≈ {Money(baseOrder.ProfitAtTakeProfit.Gross)}{(impulseTrailing ? " · Impuls-Trailing möglich" : "")}", AxisLabel: true));
+
+            if (reentryPullbackPct is { } pullback)
+            {
+                // DCA-18: after the TP the next cycle waits for this pullback (then for the reversal).
+                var sign = plan.Direction == TradeDirection.Long ? 1 : -1;
+                lines.Add(new OverlayPriceLine("dca-reentry", baseOrder.TakeProfitPriceAfter * (1 - sign * pullback / 100), TradingColors.Neutral,
+                    OverlayLineStyle.Dotted, $"Nach dem TP: Wiedereinstieg erst nach Rücksetzer {pullback.ToString("0.##", Display)} %", AxisLabel: false));
+            }
 
             if (plan.StopLossPrice is { } stopLoss)
             {

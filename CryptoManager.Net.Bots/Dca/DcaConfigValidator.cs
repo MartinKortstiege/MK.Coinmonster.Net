@@ -123,6 +123,7 @@ public static class DcaConfigValidator
         CheckEntryGates(config, context, issues);                // V01 (I2)
         CheckAveragingCondition(config, context, issues);        // V01 (I3)
         CheckImpulseTrailing(config, context, issues);           // V01 (DCA-17)
+        CheckReentry(config, context, issues);                   // V01 (DCA-18)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -313,6 +314,38 @@ public static class DcaConfigValidator
             {
                 issues.Add(Error("V01", "Impuls-Bedingungen mit Indikatoren werden hier noch nicht unterstützt – ohne Indikator-Daten gäbe es nie einen Impuls."));
             }
+        }
+    }
+
+    // ---- V01 (DCA-18): reentry after a pullback ----
+
+    private static void CheckReentry(DcaBotConfig config, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Dynamics?.Reentry is not { } reentry)
+        {
+            return;
+        }
+
+        if (reentry.ReversalCondition is { } condition)
+        {
+            if (!IndicatorGates.IsIndicatorGate(condition))
+            {
+                issues.Add(Error("V01", $"Wiedereinstieg, Drehung: unbekannter Typ „{condition.Kind}“."));
+            }
+            else if (IndicatorGates.TryParse(condition, out var errors) == null)
+            {
+                issues.Add(Error("V01", $"Wiedereinstieg, Drehung: {string.Join(" ", errors)}"));
+            }
+
+            if (!context.IndicatorsAvailable)
+            {
+                issues.Add(Error("V01", "Wiedereinstieg mit Indikator-Bedingung wird hier noch nicht unterstützt – ohne Indikator-Daten gäbe es nie eine Drehung."));
+            }
+        }
+        else if (reentry.ReversalPct >= reentry.PullbackPct)
+        {
+            issues.Add(Error("V01",
+                $"Wiedereinstieg: Die Drehung ({Format(reentry.ReversalPct)} %) muss kleiner sein als der Rücksetzer ({Format(reentry.PullbackPct)} %) – sonst läge der Einstieg über dem Verkaufspreis."));
         }
     }
 

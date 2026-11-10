@@ -115,6 +115,9 @@
 		("Impuls-Ritte / Mehrgewinn", r => r.Metrics.ImpulseRides is { } rides
 			? $"{rides} / {BotFormat.SignedMoney(r.Metrics.ImpulseExtraPnl ?? 0)} USDT"
 			: "–"),
+		("Wiedereinstiege / Ø Wartezeit", r => r.Metrics.Reentries is { } reentries
+			? $"{reentries} / {(r.Metrics.AverageReentryWait is { } wait ? BotFormat.Duration(wait) : "–")}"
+			: "–"),
 		("Liquidiert", r => r.Metrics.Liquidated ? "ja" : "nein")
 	];
 

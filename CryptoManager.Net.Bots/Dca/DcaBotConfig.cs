@@ -279,6 +279,10 @@ public sealed record DynamicsSettings
     /// <summary>"Impuls-Trailing am TP" (DCA-17); null = not configured.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImpulseTrailingSettings? ImpulseTrailing { get; init; }
+
+    /// <summary>"Wiedereinstieg nach Rücksetzer" (DCA-18); null = not configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReentrySettings? Reentry { get; init; }
 }
 
 /// <summary>
@@ -316,4 +320,41 @@ public sealed record ImpulseTrailingSettings
 
     /// <summary>The ride ends after this long at the latest; null = no limit.</summary>
     public int? MaxRideMinutes { get; init; }
+}
+
+/// <summary>What the bot does when <see cref="ReentrySettings.MaxWaitMinutes"/> passed without pullback and reversal.</summary>
+public enum ReentryTimeout
+{
+    /// <summary>Keep waiting for pullback and reversal (decided 2026-10-28 as the default).</summary>
+    Wait,
+
+    /// <summary>Start the next cycle as without the block (gates still apply).</summary>
+    Start
+}
+
+/// <summary>
+/// "Wiedereinstieg nach Rücksetzer" (DCA-18, ARCHITEKTUR §9.7 C): after a cycle closed with a profit (TP, trailing TP,
+/// impulse ride) the next one starts only once the price fell back by <see cref="PullbackPct"/> under the exit price
+/// (Short: rose above it) and then turned by <see cref="ReversalPct"/> from the extreme since - or the
+/// <see cref="ReversalCondition"/> holds. After a stop loss, a liquidation or a stop nothing changes.
+/// </summary>
+public sealed record ReentrySettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>"Rücksetzer": how far the price has to come back from the exit price before the bot gets ready.</summary>
+    public decimal PullbackPct { get; init; } = 2m;
+
+    /// <summary>"Drehung": once ready, the move back from the extreme since the pullback (Long: up from the low) that
+    /// starts the next cycle. Smaller than <see cref="PullbackPct"/>.</summary>
+    public decimal ReversalPct { get; init; } = 0.5m;
+
+    /// <summary>Instead of <see cref="ReversalPct"/>: an indicator condition (§9.5) confirms the reversal at a candle close.
+    /// Null = the percentage.</summary>
+    public EntryGateDefinition? ReversalCondition { get; init; }
+
+    /// <summary>After this long without a start, <see cref="OnTimeout"/> decides; null = no limit.</summary>
+    public int? MaxWaitMinutes { get; init; }
+
+    public ReentryTimeout OnTimeout { get; init; } = ReentryTimeout.Wait;
 }

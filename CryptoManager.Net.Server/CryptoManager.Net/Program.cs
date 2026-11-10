@@ -19,6 +19,7 @@ using CryptoManager.Net.Publish;
 using CryptoManager.Net.Publisher.FiatPrices;
 using CryptoManager.Net.Publisher.Symbols;
 using CryptoManager.Net.Publisher.Tickers;
+using CryptoManager.Net.Safety;
 using CryptoManager.Net.Services;
 using CryptoManager.Net.Subscriptions.OrderBook;
 using CryptoManager.Net.Subscriptions.Tickers;
@@ -125,7 +126,13 @@ builder.Services.AddSingleton<IProcessInput<MasterEvent>, ChannelMasterEventProc
 builder.Services.AddSingleton<SdkMasterEventSourceFactory>();
 builder.Services.AddSingleton<SimulatorMasterEventSourceFactory>();
 builder.Services.AddSingleton<BitunixMasterEventSourceFactory>();
-builder.Services.AddSingleton<IMasterEventSourceFactory, DispatchingMasterEventSourceFactory>();
+// Testing:DemoOnly is only set by the E2E instance - Runtime/Production keep the undecorated registrations.
+var demoOnlyGuard = new DemoOnlyGuard(builder.Configuration);
+builder.Services.AddSingleton(demoOnlyGuard);
+builder.Services.AddSingleton<DispatchingMasterEventSourceFactory>();
+builder.Services.AddSingleton<IMasterEventSourceFactory>(x => demoOnlyGuard.Enabled
+    ? new DemoOnlyMasterEventSourceFactory(x.GetRequiredService<DispatchingMasterEventSourceFactory>(), demoOnlyGuard)
+    : x.GetRequiredService<DispatchingMasterEventSourceFactory>());
 builder.Services.AddAsSingletonAndBackgroundService<SymbolsProcessService>();
 builder.Services.AddAsSingletonAndBackgroundService<SymbolPublishService>();
 builder.Services.AddAsSingletonAndBackgroundService<TickerProcessService>();
@@ -156,7 +163,11 @@ builder.Services.AddSingleton<DispatchingChildTradingClientFactory>();
 // its own IChildTradingClientFactory constructor dependency binds to the concrete, un-decorated
 // DispatchingChildTradingClientFactory singleton instead of recursively resolving itself - same pattern as
 // CopyJournalTelegramDecorator's own registration below.
-builder.Services.AddSingleton<IChildTradingClientFactory>(x => new MappingAwareChildTradingClientFactory(x.GetRequiredService<DispatchingChildTradingClientFactory>(), x.GetRequiredService<IDbContextFactory<TrackerContext>>()));
+builder.Services.AddSingleton<IChildTradingClientFactory>(x => new MappingAwareChildTradingClientFactory(
+    demoOnlyGuard.Enabled
+        ? new DemoOnlyChildTradingClientFactory(x.GetRequiredService<DispatchingChildTradingClientFactory>(), demoOnlyGuard)
+        : x.GetRequiredService<DispatchingChildTradingClientFactory>(),
+    x.GetRequiredService<IDbContextFactory<TrackerContext>>()));
 builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
 builder.Services.AddScoped<PositionCloseNotifier>();
@@ -321,6 +332,10 @@ ThreadPool.GetMinThreads(out var confirmedMinWorker, out var confirmedMinComplet
 app.Services.GetRequiredService<ILogger<Program>>().LogInformation(
     "Startup: ThreadPool min threads = {Worker} worker / {CompletionPort} completion-port (build {BuildMarker})",
     confirmedMinWorker, confirmedMinCompletionPort, "2026-08-07-copyengine-diag-2");
+
+// tools/e2e/Run-E2E.ps1 refuses to start any test unless this exact line is in the log.
+if (demoOnlyGuard.Enabled)
+    app.Services.GetRequiredService<ILogger<Program>>().LogWarning("{Message} ({ConfigKey} aktiv)", DemoOnlyGuard.StartupLogMessage, DemoOnlyGuard.ConfigKey);
 
 app.UseCors("Default");
 

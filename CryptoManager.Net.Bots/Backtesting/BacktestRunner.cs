@@ -29,10 +29,26 @@ public static class BacktestRunner
             effectiveRules, settings, options ?? BacktestRunOptions.Full);
         var result = simulation.Run(candles, funding, markPrices, marketContext ?? NullMarketContextProvider.Instance, progress, ct);
         var metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation);
+        metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation);
         return result with
         {
             Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
-            Metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation)
+            Metrics = DcaDynamics.Reentry(config) == null ? metrics : WithReentry(metrics, simulation.FinalState)
+        };
+    }
+
+    /// <summary>DCA-18: the engine's reentry totals, plus a wait still open at the end.</summary>
+    private static BacktestMetrics WithReentry(BacktestMetrics metrics, DcaBotState final)
+    {
+        var totals = final.ReentryTotals ?? new ReentryTotals();
+        var finished = totals.Reentries + totals.TimeLimitStarts;
+        return metrics with
+        {
+            Reentries = totals.Reentries,
+            ReentryTimeLimitStarts = totals.TimeLimitStarts,
+            AverageReentryWait = finished > 0 ? totals.TotalWait / finished : null,
+            ReentryMissedMoves = totals.MissedMoves,
+            ReentryWaitingSince = final.Reentry?.Since
         };
     }
 

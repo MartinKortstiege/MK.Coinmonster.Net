@@ -93,7 +93,17 @@ public enum BotJournalEventType
     ImpulseRideStarted,
 
     /// <summary>DCA-17: the ride ended (pullback, fade, floor, max. duration) - the position is closed.</summary>
-    ImpulseRideEnded
+    ImpulseRideEnded,
+
+    /// <summary>DCA-18: after a profit the bot waits for the pullback - or the price ran away without one, or the time
+    /// limit passed while it keeps waiting.</summary>
+    ReentryWaiting,
+
+    /// <summary>DCA-18: the pullback was reached - the bot waits for the reversal.</summary>
+    ReentryArmed,
+
+    /// <summary>DCA-18: reversal (or time limit with a normal start, or block switched off) - the next cycle may start.</summary>
+    ReentryReleased
 }
 
 /// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data

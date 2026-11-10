@@ -213,6 +213,11 @@ public partial class TradingChartPage : IAsyncDisposable
     private bool _isRefreshing;
 
     private IDisposable? _liveTickerSubscription;
+
+    /// <summary>Counts the live subscriptions - a tick of an older one (still queued or polled after the switch) is
+    /// dropped instead of landing in the new symbol's candle.</summary>
+    private int _liveGeneration;
+
     private string? _liveSymbol;
     private TimeSpan _liveInterval;
     private DateTime _liveCandleOpenTime;
@@ -2304,6 +2309,7 @@ public partial class TradingChartPage : IAsyncDisposable
 
         _liveTickerSubscription?.Dispose();
         _liveTickerSubscription = null;
+        var generation = ++_liveGeneration;
 
         _liveSymbol = SelectedSymbol;
         _liveInterval = SelectedInterval;
@@ -2328,12 +2334,24 @@ public partial class TradingChartPage : IAsyncDisposable
 
         await PushLiveCandleAsync();
 
-        _liveTickerSubscription = await DataProvider.SubscribeLiveTickerAsync(_liveSymbol, price => SafeInvoke(() => OnLiveTickAsync(price)));
+        var subscription = await DataProvider.SubscribeLiveTickerAsync(_liveSymbol,
+            price => SafeInvoke(() => generation == _liveGeneration ? OnLiveTickAsync(price) : Task.CompletedTask));
+        if (generation != _liveGeneration)
+        {
+            subscription.Dispose(); // another switch happened while subscribing - that one owns the live candle now
+            return;
+        }
+
+        _liveTickerSubscription = subscription;
     }
 
     private async Task OnLiveTickAsync(decimal price)
     {
-        if (_candleSeries == null || _liveInterval <= TimeSpan.Zero || _settings.ChartType == ChartDisplayType.HeikinAshi)
+        // Seen live 2026-11-01: right after loading a SUIUSDT configuration on a BTCUSDT chart, a BTC tick still came
+        // through and raised the last SUI candle's high to 77 983 (price scale up to 100 000). Until the new symbol's
+        // subscription replaces the old one, a tick belongs to a symbol the chart no longer shows.
+        if (_candleSeries == null || _liveInterval <= TimeSpan.Zero || _settings.ChartType == ChartDisplayType.HeikinAshi
+            || _liveSymbol != SelectedSymbol || _liveInterval != SelectedInterval)
         {
             return;
         }

@@ -52,19 +52,19 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
         /// <summary>CoinGecko's top-coins call is cheap (one request) but still real network I/O against a
         /// free-tier-rate-limited API - re-fetching it on every ~15s watchlist poll (see
         /// TradingChartPage.PollWatchlistRefreshAsync) would be wasteful given market-cap RANK barely moves
-        /// within minutes. Cached in this instance for this long between refreshes; AppWatchlistProvider
-        /// lives exactly as long as the Home page/TradingChartPage that injected it, so the cache survives
-        /// across polls without needing a separate singleton.</summary>
+        /// within minutes. Shared by all instances (the provider is transient, one per page): a fresh call per page
+        /// switch ran into CoinGecko's rate limit while CoinMetadataSyncService was busy and blanked the watchlist.</summary>
         private static readonly TimeSpan RankCacheDuration = TimeSpan.FromMinutes(5);
+
+        private static readonly SemaphoreSlim RankLock = new(1, 1);
+        private static IReadOnlyDictionary<string, CoinMetadata>? _rankedCoinsBySymbol;
+        private static DateTime _rankedCoinsFetchedAtUtc;
 
         private readonly SymbolService _symbolService;
         private readonly CoinMetadataCache _metadataCache;
         private readonly CoinMetadataSyncService _metadataSync;
         private readonly ICoinMetadataService _coinGecko;
         private readonly AppConfiguration _appConfig;
-
-        private IReadOnlyDictionary<string, CoinMetadata>? _rankedCoinsBySymbol;
-        private DateTime _rankedCoinsFetchedAtUtc;
 
         public AppWatchlistProvider(SymbolService symbolService, CoinMetadataCache metadataCache, CoinMetadataSyncService metadataSync, ICoinMetadataService coinGecko, AppConfiguration appConfig)
         {
@@ -149,8 +149,15 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 return _rankedCoinsBySymbol;
             }
 
+            await RankLock.WaitAsync();
             try
             {
+                // Another page may have refreshed it while this one waited.
+                if (_rankedCoinsBySymbol != null && DateTime.UtcNow - _rankedCoinsFetchedAtUtc < RankCacheDuration)
+                {
+                    return _rankedCoinsBySymbol;
+                }
+
                 var topCoins = await _coinGecko.GetTopCoinsAsync(RankedPoolSize);
                 _rankedCoinsBySymbol = topCoins
                     .GroupBy(x => x.Symbol, StringComparer.OrdinalIgnoreCase)
@@ -164,6 +171,10 @@ namespace CoinMonsterMaui.Net.Services.ChartAdapters
                 // than nothing; only truly nothing on the very first call, before any set has ever loaded.
                 System.Diagnostics.Debug.WriteLine($"[AppWatchlistProvider] GetTopCoinsAsync failed: {ex}");
                 _rankedCoinsBySymbol ??= new Dictionary<string, CoinMetadata>(StringComparer.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                RankLock.Release();
             }
 
             return _rankedCoinsBySymbol;

@@ -279,12 +279,23 @@ public static class IndicatorGates
     }
 
     /// <summary>The features a configuration's conditions need - entry conditions (I2), the averaging condition (I3) and
-    /// the impulse condition of an acting impulse trailing (DCA-17) - what the host has to compute. A switched-off block
-    /// needs nothing (its features would otherwise enter the run key).</summary>
+    /// the conditions of acting dynamics blocks (<see cref="DynamicsFeatures"/>) - what the host has to compute. A
+    /// switched-off block needs nothing (its features would otherwise enter the run key).</summary>
     public static IReadOnlyList<FeatureDefinition> RequiredFeatures(DcaBotConfig config)
-        => config.EntryGates
+        => Features(config.EntryGates
             .Concat(config.Averaging.Condition is { } condition ? [condition.Gate] : [])
-            .Concat(DcaDynamics.ImpulseTrailing(config)?.Condition is { } impulse ? [impulse] : [])
+            .Concat(DynamicsConditions(config)));
+
+    /// <summary>The features of the acting dynamics blocks' conditions - the impulse (DCA-17) and the reversal (DCA-18).
+    /// The optimizer doesn't search them (yet), but its candidates read them, so a job computes them too.</summary>
+    public static IReadOnlyList<FeatureDefinition> DynamicsFeatures(DcaBotConfig config) => Features(DynamicsConditions(config));
+
+    private static IEnumerable<EntryGateDefinition> DynamicsConditions(DcaBotConfig config)
+        => (DcaDynamics.ImpulseTrailing(config)?.Condition is { } impulse ? [impulse] : Array.Empty<EntryGateDefinition>())
+            .Concat(DcaDynamics.Reentry(config)?.ReversalCondition is { } reversal ? [reversal] : []);
+
+    private static IReadOnlyList<FeatureDefinition> Features(IEnumerable<EntryGateDefinition> gates)
+        => gates
             .Where(IsIndicatorGate)
             .Select(g => TryParse(g, out _))
             .OfType<IndicatorGateSpec>()
@@ -310,6 +321,11 @@ public static class IndicatorGates
         if (config.Dynamics is { ImpulseTrailing.Condition: { } impulse } dynamics)
         {
             config = config with { Dynamics = dynamics with { ImpulseTrailing = dynamics.ImpulseTrailing with { Condition = Canonical(impulse) } } };
+        }
+
+        if (config.Dynamics is { Reentry.ReversalCondition: { } reversal } withReentry)
+        {
+            config = config with { Dynamics = withReentry with { Reentry = withReentry.Reentry with { ReversalCondition = Canonical(reversal) } } };
         }
 
         return config;

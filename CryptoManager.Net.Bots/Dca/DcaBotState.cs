@@ -91,6 +91,15 @@ public sealed record DcaBotState
     /// <summary>The running cycle; null while waiting for the next start.</summary>
     public DcaCycleState? Cycle { get; init; }
 
+    /// <summary>DCA-18: after a profit the next start waits for pullback and reversal; null otherwise (never set without
+    /// the block).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReentryWatch? Reentry { get; init; }
+
+    /// <summary>DCA-18: what the reentry waits came to so far; null until the first one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReentryTotals? ReentryTotals { get; init; }
+
     /// <summary>The bot runs its configuration as it acts (<see cref="DcaDynamics.Effective"/>) - switched-off blocks
     /// never reach the engine, in the backtest as live.</summary>
     public static DcaBotState Create(string botId, DcaBotConfig config, SymbolTradingRules rules)
@@ -288,6 +297,45 @@ public enum TakeProfitPhase
 /// <summary>The start of an impulse ride - the floor, and what the regular TP would have made ("Mehrgewinn").</summary>
 public sealed record ImpulseRide(DateTime StartedAt, decimal TakeProfitPrice, decimal FloorPrice, decimal Quantity, decimal AveragePrice,
     decimal RealizedGrossBefore, decimal FeesBefore);
+
+/// <summary>A sub-state of "waiting for start" (DCA-18, ARCHITEKTUR §9.7 C): the bot closed with a profit at
+/// <see cref="ExitPrice"/> and waits for the pullback, then - <see cref="Armed"/> - for the reversal from
+/// <see cref="Extreme"/>.</summary>
+/// <param name="Since">The close of the cycle - the wait (and its time limit) counts from here.</param>
+public sealed record ReentryWatch(decimal ExitPrice, DateTime Since)
+{
+    /// <summary>The pullback was reached; from now on the reversal counts.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Armed { get; init; }
+
+    /// <summary>Since the pullback the price furthest against the trade (Long: the low) - the reversal's reference.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? Extreme { get; init; }
+
+    /// <summary>Before any pullback the price ran on by the pullback's size beyond the exit price ("verpasste Bewegung").</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MissedMove { get; init; }
+
+    /// <summary>The time limit passed while the bot keeps waiting (journaled once).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TimeLimitPassed { get; init; }
+}
+
+/// <summary>DCA-18: the waits so far - finished ones by how they ended, plus the moves missed while waiting.</summary>
+public sealed record ReentryTotals
+{
+    /// <summary>Starts after pullback and reversal ("Wiedereinstiege").</summary>
+    public int Reentries { get; init; }
+
+    /// <summary>Starts after the time limit (<see cref="ReentryTimeout.Start"/>).</summary>
+    public int TimeLimitStarts { get; init; }
+
+    /// <summary>Waits in which the price ran away before any pullback.</summary>
+    public int MissedMoves { get; init; }
+
+    /// <summary>From the profit close to the release, summed over the finished waits.</summary>
+    public TimeSpan TotalWait { get; init; }
+}
 
 /// <summary>Snapshot (de)serialization of <see cref="DcaBotState"/> - same canonical conventions as the config schema
 /// (camelCase, enums as strings, normalized decimals), so equal states serialize to equal JSON.</summary>

@@ -387,7 +387,8 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             _resultOverlayRun = null;
-            Overlay.ShowPreview(_chartSymbol, _editor.Plan, _editor.Config.Averaging.Condition, DcaDynamics.ImpulseTrailing(_editor.Config) != null);
+            Overlay.ShowPreview(_chartSymbol, _editor.Plan, _editor.Config.Averaging.Condition, DcaDynamics.ImpulseTrailing(_editor.Config) != null,
+                DcaDynamics.Reentry(_editor.Config)?.PullbackPct);
 
             // The preview belongs to the pair's own exchange - back from a result's Binance candles.
             if (_chartCandleSource != null)

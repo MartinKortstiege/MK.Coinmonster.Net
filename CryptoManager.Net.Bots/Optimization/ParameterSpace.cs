@@ -137,9 +137,13 @@ public sealed class ParameterSpace
         => SearchDimensions.Concat(ConditionSlot.Of(template).SelectMany(c => c.Dimensions)).ToList();
 
     /// <summary>Every indicator feature a candidate of a space over <paramref name="template"/> can read (I4): the job
-    /// computes them once and shares them between all candidates. Empty without conditions.</summary>
+    /// computes them once and shares them between all candidates. Empty without conditions. The conditions of dynamics
+    /// blocks stay as in the template (not searched before Y4) but count too - without them such a template's runs found
+    /// no features.</summary>
     public static IReadOnlyList<Features.FeatureDefinition> FeatureUniverse(DcaBotConfig template)
-        => ConditionSlot.Of(template).SelectMany(c => c.FeatureUniverse()).Distinct().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+        => ConditionSlot.Of(template).SelectMany(c => c.FeatureUniverse())
+            .Concat(Gates.IndicatorGates.DynamicsFeatures(template))
+            .Distinct().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
 
     public IReadOnlyList<SearchDimension> Dimensions { get; }
 
