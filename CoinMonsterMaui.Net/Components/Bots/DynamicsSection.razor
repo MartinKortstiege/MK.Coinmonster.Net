@@ -189,6 +189,15 @@
 						Get="c => c.Dynamics?.LevelStopLoss?.MaxPct" Disabled="!MainOn" />
 		<ChoiceButtons T="LevelFallback" Options="StopFallbacks" Value="levelSl.Fallback" ValueChanged="SetStopFallbackAsync" Disabled="!MainOn"
 					   InfoText="@DcaInfoTexts.LevelStopFallback" />
+		<div class="dca-level-ladder">
+			<ChoiceButtons T="LevelLadder" Options="Ladders" Value="levelSl.Ladder" ValueChanged="SetLadderAsync" Disabled="!MainOn"
+						   InfoText="@DcaInfoTexts.LevelLadder" />
+		</div>
+		@if (levelSl.Ladder == LevelLadder.ToLevel)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.ladderMinPct" Title="Mindestabdeckung der Leiter, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.LadderMinPct" Disabled="!MainOn" />
+		}
 
 		<div class="dca-switch-row">
 			<span><InfoTip Path="dynamics.levelStopLoss.breakEven.enabled" /> Einstand</span>
@@ -256,6 +265,14 @@
 	private async Task SetStopFallbackAsync(LevelFallback fallback)
 	{
 		Editor.SetStopLevelFallback(fallback);
+		await Changed.InvokeAsync();
+	}
+
+	private static readonly IReadOnlyList<(LevelLadder Value, string Label)> Ladders = [(LevelLadder.Fixed, "Leiter fest"), (LevelLadder.ToLevel, "Leiter bis zum Level")];
+
+	private async Task SetLadderAsync(LevelLadder ladder)
+	{
+		Editor.SetStopLevelLadder(ladder);
 		await Changed.InvokeAsync();
 	}
 

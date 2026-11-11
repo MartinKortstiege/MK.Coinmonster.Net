@@ -442,6 +442,11 @@ schaltet den Baustein wieder ab. Schalter und Korrekturen klicken die Specs 04/0
 „Dynamisch“ sind die Schalter kurz gesperrt, und eine Korrektur kann beim Neuzeichnen verschwinden). Die Jahresabnahme
 läuft als [Explicit]-Test `AcceptanceY6Tests.LevelStopAndBreakEven_AgainstStatic_BtcUsdt_OneYear` auf der App-`backtest.db`.
 
+**Y8 (DCA-23):** der zweite Test in `e2e/maui/05-level-sl-y7.spec.ts` wählt „Leiter bis zum Level“, prüft die
+Mindestabdeckung und in der Vorschau, dass alle MOs über dem Stop liegen („SL · … · Leiter bis zum Level“ bzw. „Leiter passt
+über kein Level“), und stellt „Leiter fest“ zurück. Jahresabnahme Long und Short:
+`AcceptanceY6Tests.LadderToLevel_LongAndShort_BtcUsdt_OneYear`.
+
 ### 7.3 Auslöser in Azure DevOps
 
 - Bei **Azure Repos** wird die Auslösung durch einen PR nicht im YAML (`pr:`) festgelegt, sondern als

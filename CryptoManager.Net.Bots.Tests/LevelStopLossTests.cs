@@ -236,8 +236,12 @@ public class LevelStopLossTests
         Assert.That(slot.Dimensions.Select(d => d.Descriptor.Path), Is.EqualTo(new[]
         {
             "dynamics.levelStopLoss.enabled", "dynamics.levelStopLoss.bufferPct", "dynamics.levelStopLoss.maxPct",
-            "dynamics.levelStopLoss.breakEven.triggerRr", "dynamics.levelStopLoss.breakEven.minGapPct"
+            "dynamics.levelStopLoss.breakEven.triggerRr", "dynamics.levelStopLoss.breakEven.minGapPct", "dynamics.levelStopLoss.ladder"
         }));
+        Assert.That(slot.Dimensions[^1].Values, Is.EqualTo(new object[] { LevelLadder.Fixed, LevelLadder.ToLevel }), "Y8: the ladder as a dimension");
+        var toLevel = slot.Apply(new DynamicsSettings(), [1, 0, 0, 0, 0, 1]);
+        Assert.That(toLevel.LevelStopLoss!.Ladder, Is.EqualTo(LevelLadder.ToLevel));
+        Assert.That(slot.IndicesOf(toLevel)[^1], Is.EqualTo(1));
         Assert.That(slot.Dimensions[3].Values.Cast<decimal>().First(), Is.EqualTo(0.7m));
         Assert.That(slot.Dimensions[3].Values.Cast<decimal>().Last(), Is.EqualTo(1.5m));
         Assert.That(IndicatorGates.RequiredFeatures(WithLevelSl()).Select(f => f.Name), Is.EqualTo(new[] { "vwap(month)@1m", "vwap(week)@1m" }));

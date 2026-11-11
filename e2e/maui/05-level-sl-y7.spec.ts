@@ -77,3 +77,45 @@ test('Panel: Karte SL am Level und Einstand, Vorschau mit dem Stop am Level', as
   }
   await expectNoBlazorError(app);
 });
+
+const PRICE_LINES = `(() => {
+  const map = window.lightweightChartsBlazor?.storedReferencesMap;
+  const panes = map ? [...map.values()].filter(o => o && typeof o.getSeries === 'function' && o.getHTMLElement?.()?.isConnected !== false) : [];
+  const lines = [];
+  for (const p of panes) for (const s of p.getSeries()) for (const l of (s.priceLines?.() ?? [])) lines.push({ title: l.options().title, price: l.options().price });
+  return lines;
+})()`;
+
+// Y8 / DCA-23: "Leiter bis zum Level" - the preview's ladder ends above the stop's level (Long).
+test('Panel: Leiter bis zum Level, Vorschau mit der Leiter über dem Level', async ({ app }) => {
+  test.setTimeout(8 * 60_000);
+  const { panel, card } = await openStopCard(app);
+  try {
+    await expect.poll(() => panel.evaluate((el: any) => {
+      const fix = el.querySelector('.dca-issues-error .dca-fix');
+      fix?.click();
+      return el.querySelectorAll('.dca-issues-error').length;
+    }), { timeout: 20_000, intervals: [500] }).toBe(0);
+
+    await card.getByRole('button', { name: 'Leiter bis zum Level', exact: true }).click();
+    await expect(card.getByRole('textbox', { name: 'Mindestabdeckung der Leiter, %' })).toHaveValue('1');
+
+    const pattern = /^(SL · .* · Leiter bis zum Level|Leiter passt über kein Level)/;
+    await expect.poll(async () => ((await app.evaluate(PRICE_LINES)) as { title: string }[]).find(l => pattern.test(l.title))?.title ?? '',
+      { timeout: 6 * 60_000, intervals: [2_000] }).not.toBe('');
+    const lines = (await app.evaluate(PRICE_LINES)) as { title: string; price: number }[];
+    const stop = lines.find(l => pattern.test(l.title))!;
+    console.log(`Vorschau: ${stop.title}`);
+    if (stop.title.startsWith('SL · ')) {
+      const mos = lines.filter(l => /^MO \d+/.test(l.title));
+      expect(mos.length).toBeGreaterThan(0);
+      expect(Math.min(...mos.map(m => m.price))).toBeGreaterThan(stop.price);
+    }
+
+    await card.getByRole('button', { name: 'Leiter fest', exact: true }).click();
+    await expect(card.getByRole('textbox', { name: 'Mindestabdeckung der Leiter, %' })).toHaveCount(0);
+  } finally {
+    await switchTo(panel, 'SL am Level und Einstand', false);
+  }
+  await expectNoBlazorError(app);
+});

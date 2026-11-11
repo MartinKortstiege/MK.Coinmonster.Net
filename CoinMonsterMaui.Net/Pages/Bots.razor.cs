@@ -447,8 +447,19 @@ namespace CoinMonsterMaui.Net.Pages
             }
 
             _resultOverlayRun = null;
-            Overlay.ShowPreview(_chartSymbol, _editor.Plan, _editor.Config.Averaging.Condition, DcaDynamics.ImpulseTrailing(_editor.Config) != null,
-                DcaDynamics.Reentry(_editor.Config)?.PullbackPct, LevelPreviewFor(_editor.Config));
+            var levels = LevelPreviewFor(_editor.Config);
+            var plan = _editor.Plan;
+            // DCA-23: the ladder a start at the price would get - ending just before the level.
+            if (levels is { StopLoss: { Ladder: LevelLadder.ToLevel } levelSl, Context: { } context } && plan != null && _editor.Market is { } market)
+            {
+                var fit = LevelStopLoss.FitLadder(levelSl, _editor.Config, context, plan.AnchorPrice, market.Rules, out _,
+                    _editor.ValidationContext.CrossAccountEquity);
+                plan = fit?.Plan ?? plan;
+                levels = levels with { LadderFits = fit != null };
+            }
+
+            Overlay.ShowPreview(_chartSymbol, plan, _editor.Config.Averaging.Condition, DcaDynamics.ImpulseTrailing(_editor.Config) != null,
+                DcaDynamics.Reentry(_editor.Config)?.PullbackPct, levels);
 
             // The preview belongs to the pair's own exchange - back from a result's Binance candles.
             if (_chartCandleSource != null)

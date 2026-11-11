@@ -91,7 +91,7 @@ public sealed class DynamicsSlot
 
         for (var i = 0; i < _toggles.Count; i++)
         {
-            result = _toggles[i].Set(result, (bool)_toggles[i].Dimension.Values[indices[1 + _fields.Count + i]]);
+            result = _toggles[i].Set(result, _toggles[i].Dimension.Values[indices[1 + _fields.Count + i]]);
         }
 
         return _repair(result);
@@ -112,7 +112,9 @@ public sealed class DynamicsSlot
 
         for (var i = 0; i < _toggles.Count; i++)
         {
-            indices[1 + _fields.Count + i] = _toggles[i].Get(source) ? 1 : 0;
+            var value = _toggles[i].Get(source);
+            var values = _toggles[i].Dimension.Values;
+            indices[1 + _fields.Count + i] = Math.Max(0, Enumerable.Range(0, values.Count).FirstOrDefault(v => Equals(values[v], value), -1));
         }
 
         return indices;
@@ -127,7 +129,8 @@ public sealed class DynamicsSlot
             $"{ReentryPath}.enabled", $"{ReentryPath}.pullbackPct", $"{ReentryPath}.reversalPct", $"{ReentryPath}.maxWaitMinutes",
             $"{LevelTpPath}.enabled", $"{LevelTpPath}.bufferPct", $"{LevelTpPath}.rrMin"
         }.Concat(Features.LevelModel.All.Select(DcaParameterCatalog.LevelFamilyPath))
-        .Concat([$"{LevelSlPath}.enabled", $"{LevelSlPath}.bufferPct", $"{LevelSlPath}.maxPct", $"{LevelSlPath}.breakEven.triggerRr", $"{LevelSlPath}.breakEven.minGapPct"])
+        .Concat([$"{LevelSlPath}.enabled", $"{LevelSlPath}.bufferPct", $"{LevelSlPath}.maxPct", $"{LevelSlPath}.breakEven.triggerRr", $"{LevelSlPath}.breakEven.minGapPct",
+            $"{LevelSlPath}.ladder", $"{LevelSlPath}.ladderMinPct"])
         .Select(path => new SearchDimension(DcaParameterCatalog.Get(path), []))
     ];
 
@@ -164,7 +167,9 @@ public sealed class DynamicsSlot
             levelSl?.BufferPct,
             levelSl?.MaxPct,
             breakEven?.TriggerRr,
-            breakEven?.MinGapPct
+            breakEven?.MinGapPct,
+            levelSl?.Ladder,
+            levelSl is { Ladder: LevelLadder.ToLevel } ? levelSl.LadderMinPct : null
         ];
         return ValueDimensions.Select((d, i) => new ParameterValue(d, values[i])).ToList();
     }
@@ -235,7 +240,7 @@ public sealed class DynamicsSlot
             ? []
             : families.Select(f => new Toggle(new SearchDimension(DcaParameterCatalog.Get(DcaParameterCatalog.LevelFamilyPath(f)), [false, true]),
                 d => d.LevelTakeProfit!.Families.Contains(f),
-                (d, on) => d with { LevelTakeProfit = d.LevelTakeProfit! with { Families = WithFamily(d.LevelTakeProfit.Families, f, on) } })).ToList();
+                (d, on) => d with { LevelTakeProfit = d.LevelTakeProfit! with { Families = WithFamily(d.LevelTakeProfit.Families, f, (bool)on) } })).ToList();
 
         return new DynamicsSlot(DcaDynamics.Blocks.Single(b => b.Key == DcaDynamics.LevelTakeProfitKey), LevelTpPath,
             d => d with { LevelTakeProfit = template with { Enabled = true } },
@@ -245,7 +250,8 @@ public sealed class DynamicsSlot
             toggles);
     }
 
-    /// <summary>Y7: buffer and maximum distance of the stop; with the break-even its trigger and minimum gap.</summary>
+    /// <summary>Y7: buffer and maximum distance of the stop; with the break-even its trigger and minimum gap; Y8: the ladder
+    /// (fixed or to the level).</summary>
     private static DynamicsSlot LevelStopLoss(LevelStopLossSettings template)
     {
         var fields = new List<Field>
@@ -266,10 +272,24 @@ public sealed class DynamicsSlot
                 (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { BreakEven = d.LevelStopLoss.BreakEven with { MinGapPct = v } } }));
         }
 
+        Toggle[] ladder =
+        [
+            new(new SearchDimension(DcaParameterCatalog.Get($"{LevelSlPath}.ladder"), [LevelLadder.Fixed, LevelLadder.ToLevel]),
+                d => d.LevelStopLoss!.Ladder, (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { Ladder = (LevelLadder)v } })
+        ];
+        // The minimum coverage only acts with the ladder to the level - with the fixed one it stays as in the template.
+        if (template.Ladder == LevelLadder.ToLevel)
+        {
+            fields.Add(new Field(Dimension($"{LevelSlPath}.ladderMinPct", null, template.LadderMinPct),
+                d => d.LevelStopLoss!.LadderMinPct, (d, v) => d with { LevelStopLoss = d.LevelStopLoss! with { LadderMinPct = v } }));
+        }
+
         return new DynamicsSlot(DcaDynamics.Blocks.Single(b => b.Key == DcaDynamics.LevelStopLossKey), LevelSlPath,
             d => d with { LevelStopLoss = template with { Enabled = true } },
             d => d with { LevelStopLoss = template with { Enabled = false } },
-            fields);
+            fields,
+            d => d.LevelStopLoss is { Ladder: LevelLadder.Fixed } fixedLadder ? d with { LevelStopLoss = fixedLadder with { LadderMinPct = template.LadderMinPct } } : d,
+            ladder);
     }
 
     /// <summary>The families with <paramref name="family"/> on or off, in the panel's (enum) order.</summary>
@@ -313,5 +333,5 @@ public sealed class DynamicsSlot
 
     private sealed record Field(SearchDimension Dimension, Func<DynamicsSettings, decimal> Get, Func<DynamicsSettings, decimal, DynamicsSettings> Set);
 
-    private sealed record Toggle(SearchDimension Dimension, Func<DynamicsSettings, bool> Get, Func<DynamicsSettings, bool, DynamicsSettings> Set);
+    private sealed record Toggle(SearchDimension Dimension, Func<DynamicsSettings, object> Get, Func<DynamicsSettings, object, DynamicsSettings> Set);
 }

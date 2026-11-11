@@ -209,6 +209,13 @@ public static class DcaParameterCatalog
             "Der Stop liegt höchstens so weit vom max. gewichteten Durchschnitt entfernt („nicht zu groß“).") with { Search = new(4m, 20m, 1m) },
         Enum<LevelFallback>("dynamics.levelStopLoss.fallback", "Ohne SL-Level", LevelFallback.NoStart, FieldClass.Ladder, optimizable: false,
             "Kein Start (Vorgabe): ohne Level hinter der Leiter startet kein Zyklus. Prozent-SL: dann gilt der Stop Loss in Prozent."),
+        Enum<LevelLadder>("dynamics.levelStopLoss.ladder", "Leiter", LevelLadder.Fixed, FieldClass.Ladder, optimizable: true,
+            "Fest (Vorgabe): die Leiter wie eingestellt, der Stop hinter dem ersten Level dahinter. Bis zum Level: je Zyklus endet die " +
+            "Leiter knapp vor dem nächsten Level (Abdeckung = Abstand zum Level − Puffer, der Schritt folgt daraus), der Stop liegt " +
+            "dahinter – nachgekauft wird nur bis zur Unterstützung."),
+        Number("dynamics.levelStopLoss.ladderMinPct", "Mindestabdeckung der Leiter", "%", 0.1m, 50m, 0.1m, 1m, FieldClass.Ladder, optimizable: true,
+            "Bei „Leiter bis zum Level“: ein Level näher als diese Abdeckung nimmt die Leiter nicht – sie reicht bis zum nächsten dahinter.")
+            with { Search = new(1m, 4m, 0.5m) },
         Bool("dynamics.levelStopLoss.breakEven.enabled", "Einstand", true, FieldClass.Ladder, optimizable: false,
             "Ab dem Auslöser kommt der Stop auf Einstand (plus Gebühren und Puffer) oder unter das höchste Level zwischen Einstieg und Kurs."),
         Number("dynamics.levelStopLoss.breakEven.triggerRr", "Einstand ab RR", null, 0.1m, 10m, 0.05m, 1m, FieldClass.Ladder, optimizable: true,

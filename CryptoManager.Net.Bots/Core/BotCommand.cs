@@ -193,4 +193,8 @@ public sealed record CycleSummary(
     /// <summary>DCA-22: the break-even was reached in this cycle.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool BreakEven { get; init; }
+
+    /// <summary>DCA-23: the coverage of the ladder that ended at the stop's level; null with the configured ladder.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? LadderCoveragePct { get; init; }
 }

@@ -202,6 +202,14 @@
 					<span>Ausstiege auf Einstand</span>
 					<span class="result-muted">@(Result.Metrics.BreakEvenExits ?? 0) · @BotFormat.SignedMoney(Result.Metrics.BreakEvenExitPnl ?? 0) USDT</span>
 				</div>
+				@if (Result.Metrics.LadderToLevelCycles is { } toLevel)
+				{
+					@* DCA-23: how many cycles got a ladder ending at the level, and how deep it reached on average. *@
+					<div class="result-gate-block result-ladder-to-level">
+						<span>Leiter bis zum Level</span>
+						<span class="result-muted">@toLevel von @Result.Metrics.Cycles Zyklen@(Result.Metrics.AverageLadderCoveragePct is { } average ? $" · Ø Abdeckung {average.ToString("0.0", BotFormat.Culture)} %" : "")</span>
+					</div>
+				}
 			</div>
 		}
 		@if (Result.Notices.Count > 0)
@@ -248,7 +256,7 @@
 								<td>@BotFormat.Time(cycle.StartedAt)</td>
 								<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
 								<td>@ReasonLabel(cycle)</td>
-								<td>@cycle.AveragingOrdersFilled</td>
+								<td>@cycle.AveragingOrdersFilled@(cycle.LadderCoveragePct is { } coverage ? $" · Leiter {coverage.ToString("0.0", BotFormat.Culture)} %" : "")</td>
 								<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
 							</tr>
 						}

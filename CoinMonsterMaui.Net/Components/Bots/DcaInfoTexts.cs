@@ -154,6 +154,12 @@ namespace CoinMonsterMaui.Net.Components.Bots
         public const string LevelStopFallback = "Kein Start: ohne Level hinter der Leiter startet kein Zyklus (Vorgabe). Prozent-SL: der " +
                                                 "Zyklus startet mit dem Stop Loss in Prozent.";
 
+        public const string LevelLadder = "Leiter fest (Vorgabe): die MOs wie eingestellt, der Stop hinter dem ersten Level unter der letzten MO. " +
+                                          "Leiter bis zum Level: je Zyklus reicht die Leiter nur bis knapp vor das nächste Level (mindestens " +
+                                          "„Mindestabdeckung“ entfernt) – der Schritt folgt aus der Abdeckung, der Stop liegt hinter dem Level. " +
+                                          "Nachgekauft wird nur bis zur Unterstützung, Stop und Risiko sind kleiner. Passt keine Leiter über ein " +
+                                          "Level, startet kein Zyklus („Leiter passt nicht“) – bzw. mit „Prozent-SL“ die feste Leiter.";
+
         public static string For(string path) => DcaParameterCatalog.Find(path)?.InfoText ?? string.Empty;
     }
 }

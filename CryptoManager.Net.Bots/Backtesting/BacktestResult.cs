@@ -205,6 +205,14 @@ public sealed record BacktestMetrics
     /// <summary>"Gesicherter Gewinn": the net result of the exits on the raised stop (≥ 0 per exit without funding).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? BreakEvenExitPnl { get; init; }
+
+    /// <summary>"Leiter bis zum Level" (DCA-23): closed cycles whose ladder ended at the stop's level; null with the fixed ladder.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? LadderToLevelCycles { get; init; }
+
+    /// <summary>"Ø Abdeckung" of those ladders in percent; null when none.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? AverageLadderCoveragePct { get; init; }
 }
 
 /// <param name="Family">The level family of the take profit at the cycle's close.</param>

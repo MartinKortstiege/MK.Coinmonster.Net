@@ -299,6 +299,10 @@ public sealed record DcaCycleState
     /// <summary>DCA-22: after the break-even, the level the stop was moved behind; null = at the break-even.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LevelStop? TrailLevel { get; init; }
+
+    /// <summary>DCA-23: the coverage of the cycle's ladder when it ends at the stop's level; null with the configured ladder.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? LadderCoveragePct { get; init; }
 }
 
 /// <summary>The take profit with impulse trailing (DCA-17, ARCHITEKTUR §9.7 B).</summary>

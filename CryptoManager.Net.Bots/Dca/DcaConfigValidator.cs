@@ -439,6 +439,21 @@ public static class DcaConfigValidator
             issues.Add(Error("V01", "SL am Level: Der Einstand braucht einen Auslöser über RR 0."));
         }
 
+        if (levelSl.Ladder == LevelLadder.ToLevel)
+        {
+            if (config.Averaging.Count <= 0)
+            {
+                issues.Add(Error("V01", "SL am Level: „Leiter bis zum Level“ braucht mittelwertbildende Orders.",
+                    Fix("Feste Leiter", c => c with { Dynamics = c.Dynamics! with { LevelStopLoss = c.Dynamics.LevelStopLoss! with { Ladder = LevelLadder.Fixed } } })));
+            }
+
+            if (levelSl.LadderMinPct <= 0 || levelSl.LadderMinPct >= levelSl.MaxPct)
+            {
+                issues.Add(Error("V01",
+                    $"SL am Level: Die Mindestabdeckung der Leiter ({Format(levelSl.LadderMinPct)} %) muss über 0 und unter dem Höchstabstand ({Format(levelSl.MaxPct)} %) liegen."));
+            }
+        }
+
         var isLong = config.Direction == TradeDirection.Long;
         if (plan is { LastOrder.LiquidationPrice: { } liquidation })
         {

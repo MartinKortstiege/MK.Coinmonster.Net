@@ -31,7 +31,7 @@ public static class BacktestRunner
         var metrics = config.Averaging.Condition == null ? result.Metrics : WithAveragingCondition(result.Metrics, simulation);
         metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation);
         metrics = DcaDynamics.LevelTakeProfit(config) == null ? metrics : WithLevelTakeProfit(metrics, simulation.Cycles);
-        metrics = DcaDynamics.LevelStopLoss(config) == null ? metrics : WithLevelStopLoss(metrics, simulation.Cycles);
+        metrics = DcaDynamics.LevelStopLoss(config) == null ? metrics : WithLevelStopLoss(metrics, simulation.Cycles, config);
         return result with
         {
             Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
@@ -62,13 +62,17 @@ public static class BacktestRunner
         AverageStartRr = cycles.StartRrCount > 0 ? Math.Round(cycles.StartRrSum / cycles.StartRrCount, 2, MidpointRounding.AwayFromZero) : null
     };
 
-    /// <summary>DCA-22: stops per level family, break-evens and the exits on the raised stop.</summary>
-    private static BacktestMetrics WithLevelStopLoss(BacktestMetrics metrics, CycleStatistics cycles) => metrics with
+    /// <summary>DCA-22: stops per level family, break-evens and the exits on the raised stop; DCA-23: the ladders to the level.</summary>
+    private static BacktestMetrics WithLevelStopLoss(BacktestMetrics metrics, CycleStatistics cycles, DcaBotConfig config) => metrics with
     {
         StopLossLevels = cycles.StopLevelHits(),
         BreakEvens = cycles.BreakEvens,
         BreakEvenExits = cycles.BreakEvenExits,
-        BreakEvenExitPnl = cycles.BreakEvenExitPnl
+        BreakEvenExitPnl = cycles.BreakEvenExitPnl,
+        LadderToLevelCycles = DcaDynamics.LevelStopLoss(config)?.Ladder == LevelLadder.ToLevel ? cycles.LadderToLevelCycles : null,
+        AverageLadderCoveragePct = cycles.LadderToLevelCycles > 0
+            ? Math.Round(cycles.LadderCoverageSum / cycles.LadderToLevelCycles, 2, MidpointRounding.AwayFromZero)
+            : null
     };
 
     /// <summary>DCA-17: rides (one still open at the end included), their extra profit and exits.</summary>
@@ -176,6 +180,10 @@ internal sealed class CycleStatistics
 
     public decimal BreakEvenExitPnl { get; private set; }
 
+    public int LadderToLevelCycles { get; private set; }
+
+    public decimal LadderCoverageSum { get; private set; }
+
     /// <summary>Per level family of the stop in enum order: cycles and stop-outs.</summary>
     public IReadOnlyList<LevelHitStatistic> StopLevelHits() => _stopLevelHits.Select(p => new LevelHitStatistic(p.Key, p.Value.Cycles, p.Value.Hits)).ToList();
 
@@ -223,6 +231,13 @@ internal sealed class CycleStatistics
                 BreakEvenExitPnl += cycle.NetPnl;
             }
         }
+
+        if (cycle.LadderCoveragePct is { } coverage)
+        {
+            LadderToLevelCycles++;
+            LadderCoverageSum += coverage;
+        }
+
         if (cycle.NetPnl > 0)
         {
             Won++;

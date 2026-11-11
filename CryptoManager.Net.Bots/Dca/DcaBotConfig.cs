@@ -449,7 +449,24 @@ public sealed record LevelStopLossSettings
     /// <summary>No level behind the ladder: no start (default) or the percentage stop loss.</summary>
     public LevelFallback Fallback { get; init; } = LevelFallback.NoStart;
 
+    /// <summary>DCA-23: the configured ladder (default) or, per cycle, a ladder that ends just before the stop's level.</summary>
+    public LevelLadder Ladder { get; init; } = LevelLadder.Fixed;
+
+    /// <summary>DCA-23: with <see cref="LevelLadder.ToLevel"/> a level closer than this coverage doesn't take the ladder - the
+    /// next one further away does.</summary>
+    public decimal LadderMinPct { get; init; } = 1m;
+
     public BreakEvenSettings BreakEven { get; init; } = new();
+}
+
+/// <summary>"DCA-Leiter und Level-SL" (DCA-23, ARCHITEKTUR §9.8 C).</summary>
+public enum LevelLadder
+{
+    /// <summary>"Leiter fest": the ladder as configured, the stop behind the first level behind its last order.</summary>
+    Fixed,
+
+    /// <summary>"Leiter bis zum Level": coverage per cycle = distance to the stop's level minus the buffer, step after §5.2.</summary>
+    ToLevel
 }
 
 /// <summary>"Einstand" (DCA-22, §9.8 D, decided 2026-10-28): at RR <see cref="TriggerRr"/> the stop goes behind the highest

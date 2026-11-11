@@ -908,6 +908,82 @@ zu klein) – das löst erst Y8 (Leiter bis zum Level). Mit „Kurzfristig“ en
 (RR ≈ 2,5 beim Start, Einstand greift), aber mit 3–4 Zyklen im Jahr ist die Stichprobe zu klein für eine Aussage;
 Einstand ab RR 1,5 statt 1 wirkte hier besser. Prüfen über mehrere Paare und Walk-Forward (Optimierer, Y4).
 
+**Nachtrag Y8 (2026-11-10): Leiter bis zum Level, Abnahme BTCUSDT 1 Jahr, Long und Short**
+
+Gerechnet mit `AcceptanceY6Tests.LadderToLevel_LongAndShort_BtcUsdt_OneYear` ([Explicit]). BTCUSDT 10.11.2025–09.11.2026
+(104 588 → 75 327, −28 %), 1000 USDT, 2x Cross, nach SL neuer Zyklus, Funding historisch, Liquidation am Mark-Preis.
+Statisch: SL 3 % vom aktuellen Durchschnitt. Level-SL: Vorgaben (Einstand ab RR 1, ohne Level kein Start, Mindestabdeckung 1 %).
+Gewonnen zählt Zyklen mit Netto > 0 – Ausstiege am Stop nach dem Einstand sind darin und unter SL.
+
+| Richtung | Leiter | Variante | Netto | Max. DD | Zyklen | gewonnen | SL | Start gesperrt | Ø RR | Leiter bis Level (Zyklen / Ø Abdeckung) | Einstand / Ausstiege / Ergebnis |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Long | Mittelfristig | Statisch | −51,91 % | 66,43 % | 459 | 364 | 95 | – | – | – | – |
+| Long | Mittelfristig | SL am Level, fest (Prozent-TP) | +18,72 % | 17,15 % | 75 | 69 | 6 | Kein SL-Level 254 T | – | – | 0 |
+| Long | Mittelfristig | SL am Level, bis zum Level (Prozent-TP) | −49,89 % | 50,74 % | 444 | 298 | 151 | Kein SL-Level 89 T, passt nicht 46 T | – | 440 / 2,17 % | 25 / 5 / +13,76 |
+| Long | Mittelfristig | TP + SL am Level, fest | 0 | 0 | 0 | 0 | 0 | Kein SL-Level 328 T, RR 36 T | – | – | – |
+| Long | Mittelfristig | TP + SL am Level, bis zum Level | −2,98 % | 15,87 % | 71 | 38 | 60 | Kein SL-Level 94 T, passt nicht 72 T, RR 160 T | 2,84 | 70 / 1,28 % | 33 / 27 / +218,07 |
+| Long | Kurzfristig | Statisch | −100 % (liquidiert) | 100 % | 521 | 431 | 89 | – | – | – | – |
+| Long | Kurzfristig | SL am Level, fest (Prozent-TP) | −39,87 % | 48,73 % | 297 | 252 | 45 | Kein SL-Level 199 T | – | – | 0 |
+| Long | Kurzfristig | SL am Level, bis zum Level (Prozent-TP) | −74,11 % | 74,66 % | 630 | 468 | 162 | Kein SL-Level 91 T, passt nicht 46 T | – | 627 / 2,17 % | 0 |
+| Long | Kurzfristig | TP + SL am Level, fest | +11,67 % | 7,04 % | 4 | 4 | 2 | Kein SL-Level 253 T, RR 109 T | 2,53 | – | 4 / 2 / +6,47 |
+| Long | Kurzfristig | TP + SL am Level, bis zum Level | −5,37 % | 18,49 % | 71 | 37 | 59 | Kein SL-Level 93 T, passt nicht 71 T, RR 159 T | 2,87 | 70 / 1,30 % | 31 / 25 / +247,20 |
+| Short | Mittelfristig | Statisch | **+12,05 %** | 25,18 % | 451 | 372 | 79 | – | – | – | – |
+| Short | Mittelfristig | SL am Level, fest (Prozent-TP) | +7,16 % | 32,89 % | 131 | 120 | 11 | Kein SL-Level 266 T | – | – | 0 |
+| Short | Mittelfristig | SL am Level, bis zum Level (Prozent-TP) | −53,96 % | 69,32 % | 535 | 374 | 163 | Kein SL-Level 71 T, passt nicht 29 T | – | 531 / 2,49 % | 21 / 2 / +18,90 |
+| Short | Mittelfristig | TP + SL am Level, fest | 0 | 0 | 0 | 0 | 0 | Kein SL-Level 318 T, RR 47 T | – | – | – |
+| Short | Mittelfristig | TP + SL am Level, bis zum Level | −14,87 % | 17,61 % | 70 | 42 | 62 | Kein SL-Level 74 T, passt nicht 50 T, RR 183 T | 2,65 | 67 / 1,25 % | 38 / 34 / +293,23 |
+| Short | Kurzfristig | Statisch | −25,11 % | 58,24 % | 775 | 665 | 110 | – | – | – | – |
+| Short | Kurzfristig | SL am Level, fest (Prozent-TP) | −28,13 % | 48,17 % | 425 | 365 | 60 | Kein SL-Level 169 T | – | – | 0 |
+| Short | Kurzfristig | SL am Level, bis zum Level (Prozent-TP) | −64,70 % | 80,12 % | 730 | 562 | 168 | Kein SL-Level 74 T, passt nicht 31 T | – | 725 / 2,48 % | 0 |
+| Short | Kurzfristig | TP + SL am Level, fest | −11,97 % | 12,21 % | 3 | 0 | 3 | Kein SL-Level 234 T, RR 117 T | 2,49 | – | 0 |
+| Short | Kurzfristig | TP + SL am Level, bis zum Level | −16,09 % | 19,38 % | 73 | 44 | 63 | Kein SL-Level 75 T, passt nicht 51 T, RR 184 T | 2,85 | 72 / 1,24 % | 38 / 34 / +326,92 |
+
+Bewertung: „Leiter bis zum Level“ löst das Startproblem aus Y7 – TP + SL am Level starten mit der mittelfristigen Leiter jetzt
+(≈ 70 Zyklen statt 0, RR beim Start ≈ 2,8). Die Leiter wird dabei aber eng (Ø 1,3 % Abdeckung, das nächste Level ab 1 %), der
+Stop entsprechend nah: rund 60 von 70 Zyklen enden am Stop, davon gut die Hälfte nach dem Einstand im Plus (+218 bis +327 USDT).
+Unterm Strich leicht negativ (Long −3 % / −5 %, Short −15 % / −16 %) bei kleinem Drawdown (16–19 %). Mit Prozent-TP schadet
+die enge Leiter deutlich (der feste TP von 1,2–2 % hat zum nahen Stop ein schlechtes Verhältnis) – dort bleibt „Leiter fest“
+besser. Short: im fallenden Jahr verdient „Statisch Mittelfristig“ (+12 %); die Level-Varianten bringen dort nichts dazu.
+Kein Baustein dreht beide Richtungen ins Plus. Nächste Hebel: `ladderMinPct` größer (2–3 %, weniger Stop-Treffer) und
+Einstand ab RR 1,5 – über den Optimierer mit Walk-Forward, mehrere Paare.
+
+**Nachtrag Y8, Studie mehrere Paare (2026-11-11): Optimierer mit Walk-Forward, Long und Short**
+
+`StudyLadderToLevelPairsTests` ([Explicit], lädt das Binance-Archiv nach `%TEMP%\cm-archive`, Regeln aus `exchangeInfo`).
+10.11.2025–09.11.2026, Mittelfristig 1000 USDT 2x Cross. Vorlage: TP + SL am Level, Leiter bis zum Level, Mindestabdeckung
+2,5 % (jetzt Optimierer-Dimension 1–4 %), Einstand ab RR 1,5, Ersatz-SL 3 %. Optimierer: Budget 120, mind. 4 Zyklen/Jahr,
+Walk-Forward 4 (Prüfabschnitt = letztes Viertel), 5 Finalisten von 15, 2 versetzte Starts, Nachbarn. „Statisch“ = Vorlage
+ohne Dynamik. XAUTUSDT: Archiv erst ab 26.03.2026, eigener Lauf (`LadderToLevel_Optimized_WalkForward_Xaut`) ab 28.04.2026, siehe unten.
+
+| Paar | Richtung | Kurs Jahr / Prüf | Vorlage Jahr (Netto / DD / Zyklen) | Statisch Jahr | Bester Finalist Prüf | dessen statischer Zwilling Prüf | Bester Finalist: Bausteine |
+|---|---|---|---|---|---|---|---|
+| ETH | Long | −40 % / +12 % | +0,2 % / 16,6 % / 17 | −83,7 % | −10,2 % | +10,3 % | Level-TP, bis Level ≥ 2,5 %, Einstand 1,5 |
+| ETH | Short | | −20,8 % / 25,6 % / 18 | +11,1 % | −9,8 % (DD 61 %) | – | statisch (TP 3,6 %, SL 11,5 %) |
+| SOL | Long | −47 % / +14 % | −5,9 % / 22,2 % / 24 | −100 % liq. | +2,8 % | +11,8 % | Level-TP, bis Level ≥ 2,5 %, Einstand 1,5 |
+| SOL | Short | | −3,8 % / 15,6 % / 22 | −41,9 % | kein Finalist (15× liquidiert) | – | – |
+| XRP | Long | −53 % / +7 % | −21,6 % / 32,7 % / 12 | −100 % liq. | +20,3 % (DD 6,8 %) | +9,1 % | Level-TP, bis Level ≥ 1 %, Einstand 0,8 |
+| XRP | Short | | +15,0 % / 10,1 % / 12 | −19,5 % | +19,3 % (DD 82 %) | – | statisch (TP 3,6 %, SL 10,5 %) |
+| NEAR | Long | +19 % / +125 % | −61,1 % / 66,0 % / 77 | −100 % liq. | +51,7 % (DD 16,9 %) | +41,1 % | TP 1,2 %, bis Level ≥ 4 %, Einstand 1,3 |
+| NEAR | Short | | −44,6 % / 64,0 % / 68 | −53,3 % | −20,0 % | – | statisch (TP 0,65 %, SL 9,5 %) |
+| HYPE | Long | +80 % / +37 % | +32,5 % / 22,4 % / 52 | −52,8 % | +30,4 % | – | statisch (TP 1,2 %, SL 5 %) |
+| HYPE | Short | | −50,1 % / 56,6 % / 63 | −100 % liq. | −2,4 % | −19,1 % | Level-TP RR 3, bis Level ≥ 1,5 %, Einstand 0,9 |
+| LINK | Long | −33 % / +29 % | −39,4 % / 52,0 % / 32 | −100 % liq. | +1,7 % | +21,9 % | TP 1 %, SL-Level fest, Einstand 1,2 |
+| LINK | Short | | +10,0 % / 15,5 % / 23 | −53,3 % | kein Finalist (15× liquidiert) | – | – |
+
+Bewertung: Die Vorlage schlägt ihr statisches Gegenstück übers Jahr in 11 von 12 Fällen – vor allem, weil sie selten startet
+und so kaum Kapital verliert (statisch mit SL 3 % viermal liquidiert). Absolut im Plus ist sie aber nur 4-mal (HYPE Long +32,5 %,
+XRP Short +15 %, LINK Short +10 %, ETH Long +0,2 %). Der Optimierer findet auf drei Vierteln oft hohe Werte (+38 % bis +186 %),
+die im Prüfviertel nicht halten – deutliche Überanpassung. Wo ein Finalist mit Leiter bis zum Level besteht (5 Jobs), schlägt er
+seinen statischen Zwilling im Prüfviertel 3-mal (XRP Long, NEAR Long, HYPE Short) und verliert 2-mal (ETH Long, SOL Long). Die
+gewählten Werte streuen (Mindestabdeckung 1–4 %, Einstand RR 0,8–1,5) – es gibt keine Einstellung, die über Paare trägt. Bei
+Short wählt der Optimierer meist die statische Variante mit weitem SL (9,5–11,5 %), mit großem Drawdown. Die Prüfviertel
+haben teils nur 1–15 Zyklen; die Aussagen sind entsprechend unsicher.
+
+XAUTUSDT (28.04.–09.11.2026, Kurs −12 %, im Prüfviertel −5,7 %): Die Vorlage startet kaum – Long 1 Zyklus (+2,5 %, DD 1,3 %),
+Short keiner; Gold liegt zu selten mit RR ≥ 2 vor einem Level. Statisch: Long −13,1 % (46 Zyklen), Short +11,5 % (63 Zyklen,
+DD 12,7 %). Optimierer: Long kein Finalist (zu wenige Zyklen), Short der statische Finalist mit TP 3,45 %, SL 29 %: im
+Prüfviertel +10,5 % bei 3 Zyklen. Für ein ruhiges Paar wie Gold passen die Level-Vorgaben (RR 2, Mindestabdeckung 2,5 %) nicht.
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -1674,6 +1750,30 @@ Retest:                                     danach berührt ein Tief L · (1 + z
   MOs, Stop unter das höchste brauchbare Level, nicht zu nah am Kurs; Startprüfung, RR gegen den Level-SL; Validator;
   Optimierer; Backtest). MAUI `e2e/maui/05-level-sl-y7.spec.ts`. Abnahme §7.4, Nachtrag Y7.
 
+#### L. Umsetzung Leiter bis zum Level (Y8, DCA-23, 10.11.2026, Engine 1.7.0)
+
+- **Konfiguration:** `dynamics.levelStopLoss.ladder` (`LevelLadder.Fixed` Vorgabe | `ToLevel`) und `ladderMinPct` (Vorgabe 1 %).
+- **Rechenkern:** `LevelStopLoss.FitLadder` (rein): die nächste Level-Zone hinter P₀, die mindestens `ladderMinPct` entfernt ist,
+  nimmt die Leiter – letzte MO `bufferPct` vor ihrer Kante, `C = Abstand(P₀, Level) − Puffer`, Schritt `s = C / Σ m_s^j` (§5.2;
+  Anzahl, Schritt- und Mengen-Multiplikator bleiben), Stop `bufferPct` hinter der Kante. Kein Ergebnis, wenn der Stop weiter als
+  `maxPct` vom max. gewichteten Durchschnitt oder hinter der Liquidation läge (V04); V02 hängt nicht am Schritt.
+- **Engine:** Startprüfung mit der angepassten Leiter: kein Level innerhalb `maxPct` → „Kein SL-Level“, Levels da, aber
+  keine Leiter passt → Gate **„Leiter passt nicht“**; das RR von „TP am Level“ rechnet mit dem näheren Stop. Beim
+  Basis-Fill wird mit dem echten Anker neu angepasst (Journal „Basisorder gefüllt bei 80000. Leiter bis zum Level: Abdeckung
+  3.56 %, MOs bis 77154 über Wochen-VWAP 77000.“); passt sie dort nicht mehr, gilt die feste Leiter (Journal „Leiter passt
+  nicht über das Level – feste Leiter.“). Mit `fallback = Percent` gilt ohne Anpassung die feste Leiter wie in K. Zustand
+  `DcaCycleState.LadderCoveragePct`, `CycleSummary.LadderCoveragePct`.
+- **Validator:** `ToLevel` braucht MOs (Fix „Feste Leiter“), `0 < ladderMinPct < maxPct`.
+- **Kennzahlen:** `LadderToLevelCycles`, `AverageLadderCoveragePct`.
+- **Panel/Chart:** Karte „SL am Level und Einstand“: „Leiter fest / Leiter bis zum Level“, „Mindestabdeckung der Leiter“. Die
+  Vorschau zeigt die angepasste Leiter („SL · Wochen-VWAP · Leiter bis zum Level 3,6 %“ bzw. „Leiter passt über kein Level –
+  kein Start“). Ergebnis: Zeile „Leiter bis zum Level“ (Zyklen, Ø Abdeckung), Zyklen-Liste „MOs · Leiter 3,6 %“. Hilfe `#ladder-level`.
+- **Optimierer:** `ladder` als Dimension im Slot „SL am Level“ (Fest/Bis zum Level); mit „Bis zum Level“ in der Vorlage auch
+  `ladderMinPct` (1–4 %, Schritt 0,5; bei fester Leiter bleibt der Wert der Vorlage).
+- **Tests:** `LadderToLevelTests` (Leiter vollständig über dem Level, Stop darunter; Short gespiegelt; V02/V04 in beiden
+  Richtungen; zu nahes Level übersprungen bzw. „Leiter passt nicht“; Prozent-Ersatz; RR mit dem näheren Stop; Validator).
+  MAUI `e2e/maui/05-level-sl-y7.spec.ts` (zweiter Test). Abnahme Long und Short §7.4, Nachtrag Y8.
+
 ## 10. Risiken & Festlegungen
 
 | Thema | Festlegung |
@@ -1701,7 +1801,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung, erledigt 10.11.) → Y7 (SL am Level, Einstand, erledigt 10.11.) → Y8 (Leiter bis zum Level) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung, erledigt 10.11.) → Y7 (SL am Level, Einstand, erledigt 10.11.) → Y8 (Leiter bis zum Level, erledigt 10.11.) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

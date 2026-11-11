@@ -680,10 +680,14 @@ internal sealed class DcaEngineStep
     /// <summary>The gate name of the level SL's start check (DCA-22).</summary>
     internal const string StopLevelGateName = "Kein SL-Level";
 
+    /// <summary>The gate name of "Leiter bis zum Level" (DCA-23): levels there, but no ladder fits above one.</summary>
+    internal const string LadderGateName = "Leiter passt nicht";
+
     /// <summary>
-    /// DCA-21/22, §9.8 C, with the base order alone (A = P₀, the worst case) and the ladder a start at the price would get:
-    /// a level behind the ladder for the stop (else "Kein SL-Level"), and a level giving RR ≥ rrMin against that stop (else
-    /// "RR zu klein"). Only the blocks with the fallback "kein Start" decide. Reasons carry no values (journaled on change).
+    /// DCA-21/22/23, §9.8 C, with the base order alone (A = P₀, the worst case) and the ladder a start at the price would get
+    /// (with "Leiter bis zum Level" the one ending at the level): a level behind the ladder for the stop (else "Kein SL-Level"
+    /// or "Leiter passt nicht"), and a level giving RR ≥ rrMin against that stop (else "RR zu klein"). Only the blocks with
+    /// the fallback "kein Start" decide. Reasons carry no values (journaled on change).
     /// </summary>
     private IEnumerable<GateDecision> StartLevelDecisions()
     {
@@ -692,7 +696,15 @@ internal sealed class DcaEngineStep
         var stopLoss = Config.StopLoss.Enabled ? plan?.Orders[0].StopLossPriceAfter : null;
         if (LevelSl is { } levelSl)
         {
-            var level = plan == null ? null : PlannedLevelStop(levelSl, plan);
+            var levelInReach = false;
+            var level = levelSl.Ladder == LevelLadder.ToLevel
+                ? LevelStopLoss.FitLadder(levelSl, Config, State.LastMarketContext, price, Rules, out levelInReach)?.Stop
+                : null;
+            if (level == null && (levelSl.Ladder == LevelLadder.Fixed || levelSl.Fallback == LevelFallback.Percent))
+            {
+                level = plan == null ? null : PlannedLevelStop(levelSl, plan);
+            }
+
             if (level != null)
             {
                 stopLoss = level.Price;
@@ -702,8 +714,10 @@ internal sealed class DcaEngineStep
             {
                 if (level == null)
                 {
-                    yield return GateDecision.Blocked(StopLevelGateName,
-                        $"{StopLevelGateName}: kein Level hinter der Leiter innerhalb {F(levelSl.MaxPct)} % und vor der Liquidation");
+                    yield return levelInReach
+                        ? GateDecision.Blocked(LadderGateName, $"{LadderGateName}: die Leiter passt über kein Level (Mindestabdeckung, Liquidation)")
+                        : GateDecision.Blocked(StopLevelGateName,
+                            $"{StopLevelGateName}: kein Level hinter der Leiter innerhalb {F(levelSl.MaxPct)} % und vor der Liquidation");
                     yield break;
                 }
 
@@ -853,10 +867,14 @@ internal sealed class DcaEngineStep
         var baseNotional = baseOrders.Sum(o => o.FilledQuantity * o.AverageFillPrice);
         var anchor = baseNotional / baseQuantity;
 
+        // DCA-23: the ladder ends just before the stop's level - else the configured one (journaled).
+        var config = ScaledConfig(cycle.MarginScale);
+        var toLevel = Config.StopLoss.Enabled && LevelSl is { Ladder: LevelLadder.ToLevel };
+        var fit = toLevel ? LevelStopLoss.FitLadder(LevelSl!, config, State.LastMarketContext, anchor, Rules, out _) : null;
         DcaPlan plan;
         try
         {
-            plan = DcaPlanner.Plan(ScaledConfig(cycle.MarginScale), anchor, Rules);
+            plan = fit?.Plan ?? DcaPlanner.Plan(config, anchor, Rules);
         }
         catch (ArgumentOutOfRangeException ex)
         {
@@ -874,20 +892,24 @@ internal sealed class DcaEngineStep
             AnchorPrice = anchor,
             MaxWeightedAveragePrice = maxWeightedAverage,
             Ladder = ladder,
+            LadderCoveragePct = fit?.CoveragePct,
             BaseTimeoutAt = null,
             BaseRepricePending = false,
             BaseRetryPending = false,
             TrailingStopExtreme = anchor
         });
-        Journal(JournalLevel.Info, BotJournalEventType.BaseOrderFilled, $"Basisorder gefüllt bei {F(anchor)}.",
+        var ladderNote = fit != null
+            ? $" Leiter bis zum Level: Abdeckung {F(Math.Round(fit.CoveragePct, 2))} %, MOs bis {F(plan.LastOrder.Price)} über {fit.Stop.Text} {F(fit.Stop.LevelPrice)}."
+            : toLevel ? " Leiter passt nicht über das Level – feste Leiter." : string.Empty;
+        Journal(JournalLevel.Info, BotJournalEventType.BaseOrderFilled, $"Basisorder gefüllt bei {F(anchor)}.{ladderNote}",
             ("anchor", anchor), ("quantity", baseQuantity), ("levels", ladder.Count), ("maxWeightedAverage", maxWeightedAverage));
 
         if (Config.StopLoss.Enabled)
         {
-            var levelStop = LevelSl is { } levelSl
+            var levelStop = fit?.Stop ?? (LevelSl is { } levelSl
                 ? LevelStopLoss.Select(levelSl, Direction, State.LastMarketContext, plan.LastOrder.Price, maxWeightedAverage, plan.LastOrder.LiquidationPrice,
                     Rules.TickSize)
-                : null;
+                : null);
             if (levelStop != null)
             {
                 UpdateCycle(c => c with { StopLossLevel = levelStop });
@@ -2168,7 +2190,8 @@ internal sealed class DcaEngineStep
                 TakeProfitLevel = cycle.TakeProfitLevel?.Family,
                 StartRr = cycle.StartLevel?.Rr,
                 StopLossLevel = cycle.StopLossLevel?.Family,
-                BreakEven = cycle.BreakEvenPrice != null
+                BreakEven = cycle.BreakEvenPrice != null,
+                LadderCoveragePct = cycle.LadderCoveragePct
             };
             Emit(new CycleClosed(summary));
             Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,

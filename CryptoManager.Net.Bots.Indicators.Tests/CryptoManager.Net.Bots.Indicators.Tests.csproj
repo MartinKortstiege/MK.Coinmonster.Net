@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CryptoManager.Net.Bots.Indicators\CryptoManager.Net.Bots.Indicators.csproj" />
+    <ProjectReference Include="..\CryptoManager.Net.Trading\CryptoManager.Net.Trading.csproj" />
   </ItemGroup>
 
 </Project>

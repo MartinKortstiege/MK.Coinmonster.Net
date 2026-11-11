@@ -236,6 +236,9 @@ public sealed class DcaConfigEditor
     /// <summary>DCA-22: what happens without a level behind the ladder.</summary>
     public void SetStopLevelFallback(LevelFallback fallback) => Commit(WithLevelStopLoss(Config, l => l with { Fallback = fallback }));
 
+    /// <summary>DCA-23: fixed ladder or ladder to the level.</summary>
+    public void SetStopLevelLadder(LevelLadder ladder) => Commit(WithLevelStopLoss(Config, l => l with { Ladder = ladder }));
+
     /// <summary>The level stop loss block changed - created with its defaults (and the dynamics frame) on first use.</summary>
     private static DcaBotConfig WithLevelStopLoss(DcaBotConfig c, Func<LevelStopLossSettings, LevelStopLossSettings> change)
     {
@@ -463,6 +466,7 @@ public sealed class DcaConfigEditor
             "dynamics.levelStopLoss.clusterPct" => WithLevelStopLoss(c, l => l with { ClusterPct = v }),
             "dynamics.levelStopLoss.bufferPct" => WithLevelStopLoss(c, l => l with { BufferPct = v }),
             "dynamics.levelStopLoss.maxPct" => WithLevelStopLoss(c, l => l with { MaxPct = v }),
+            "dynamics.levelStopLoss.ladderMinPct" => WithLevelStopLoss(c, l => l with { LadderMinPct = v }),
             "dynamics.levelStopLoss.breakEven.triggerRr" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { TriggerRr = v } }),
             "dynamics.levelStopLoss.breakEven.bufferPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { BufferPct = v } }),
             "dynamics.levelStopLoss.breakEven.minGapPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { MinGapPct = v } }),

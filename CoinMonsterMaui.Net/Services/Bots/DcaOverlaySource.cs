@@ -18,7 +18,11 @@ namespace CoinMonsterMaui.Net.Services.Bots
 
     /// <summary>DCA-21: the levels as the bot sees them for the preview - the context of the last archived candle; null
     /// context while it loads.</summary>
-    public sealed record LevelPreview(LevelTakeProfitSettings? TakeProfit, LevelStopLossSettings? StopLoss, CryptoManager.Net.Bots.Market.MarketContext? Context);
+    public sealed record LevelPreview(LevelTakeProfitSettings? TakeProfit, LevelStopLossSettings? StopLoss, CryptoManager.Net.Bots.Market.MarketContext? Context)
+    {
+        /// <summary>DCA-23, "Leiter bis zum Level": whether a ladder fits above a level - then the preview's plan is that ladder.</summary>
+        public bool LadderFits { get; init; }
+    }
 
     /// <summary>
     /// Translates a DCA plan into chart overlay records (story DCA-6, AK 1): base order, every averaging order
@@ -207,14 +211,21 @@ namespace CoinMonsterMaui.Net.Services.Bots
             }
 
             var stopLoss = baseOrder.StopLossPriceAfter;
-            if (levels.StopLoss is { } stopSettings)
+            if (levels.StopLoss is { Ladder: LevelLadder.ToLevel, Fallback: LevelFallback.NoStart } && !levels.LadderFits)
+            {
+                stopLoss = null;
+                yield return new OverlayPriceLine("dca-sl", plan.LastOrder.Price, TradingColors.Down, OverlayLineStyle.Dashed,
+                    "Leiter passt über kein Level – kein Start", AxisLabel: false);
+            }
+            else if (levels.StopLoss is { } stopSettings)
             {
                 var stop = LevelStopLoss.Select(stopSettings, plan.Direction, context, plan.LastOrder.Price, plan.MaxWeightedAveragePrice,
                     plan.LastOrder.LiquidationPrice, 0m);
                 if (stop != null)
                 {
                     stopLoss = stop.Price;
-                    yield return new OverlayPriceLine("dca-sl", stop.Price, TradingColors.Down, OverlayLineStyle.Dashed, $"SL · {stop.Text}", AxisLabel: true);
+                    var ladder = levels.LadderFits ? $" · Leiter bis zum Level {plan.CoveragePct.ToString("0.0", Display)} %" : "";
+                    yield return new OverlayPriceLine("dca-sl", stop.Price, TradingColors.Down, OverlayLineStyle.Dashed, $"SL · {stop.Text}{ladder}", AxisLabel: true);
                     if (stopSettings.BreakEven is { Enabled: true } breakEven)
                     {
                         var trigger = baseOrder.Price + breakEven.TriggerRr * (baseOrder.Price - stop.Price);

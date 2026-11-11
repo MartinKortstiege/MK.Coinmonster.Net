@@ -12,8 +12,11 @@ public sealed record LevelStop(LevelFamily Family, string LevelName, decimal Lev
     public string Text => LevelModel.DisplayName(Family);
 }
 
+/// <summary>DCA-23: a cycle's ladder ending just before the stop's level, the stop behind it and the ladder's coverage.</summary>
+public sealed record LadderFit(DcaPlan Plan, LevelStop Stop, decimal CoveragePct);
+
 /// <summary>
-/// The stop loss at a level and the break-even (DCA-22, ARCHITEKTUR §9.8 C/D), pure. Long shown, Short mirrored; every
+/// The stop loss at a level, the ladder to it and the break-even (DCA-22/23, ARCHITEKTUR §9.8 C/D), pure. Long shown, Short mirrored; every
 /// stop is rounded towards the entry like <see cref="DcaPriceRules.StopLossPrice"/>.
 /// </summary>
 public static class LevelStopLoss
@@ -42,6 +45,65 @@ public static class LevelStopLoss
             }
 
             return new LevelStop(level.Family, level.Name, levelPrice, stop);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// "Leiter bis zum Level" (DCA-23, §9.8 C): the nearest level zone behind <paramref name="price"/> at least
+    /// <see cref="LevelStopLossSettings.LadderMinPct"/> away takes the ladder - its last order <see cref="LevelStopLossSettings.BufferPct"/>
+    /// before the zone's edge, the step after §5.2, the stop the buffer behind the edge. Null when no such ladder keeps the stop
+    /// within <see cref="LevelStopLossSettings.MaxPct"/> of its max. weighted average and before its liquidation;
+    /// <paramref name="levelInReach"/> then tells whether there was a level within <see cref="LevelStopLossSettings.MaxPct"/> at all.
+    /// </summary>
+    public static LadderFit? FitLadder(LevelStopLossSettings settings, DcaBotConfig config, MarketContext? context, decimal price, SymbolTradingRules rules,
+        out bool levelInReach, decimal? crossAccountEquity = null)
+    {
+        levelInReach = false;
+        var direction = config.Direction;
+        var dir = direction.Sign();
+        var averaging = config.Averaging;
+        if (averaging.Count <= 0 || price <= 0)
+        {
+            return null;
+        }
+
+        foreach (var level in Candidates(settings, direction, context))
+        {
+            var levelPrice = (decimal)level.Price;
+            if (dir * (price - levelPrice) <= 0)
+            {
+                continue;
+            }
+
+            var stop = DcaPriceRules.StopLossPrice(direction, levelPrice, settings.BufferPct, rules.TickSize);
+            levelInReach |= dir * (price - stop) <= price * settings.MaxPct / 100;
+            var coverage = dir * (price - levelPrice * (1 + dir * settings.BufferPct / 100)) / price * 100;
+            if (coverage < settings.LadderMinPct)
+            {
+                continue;
+            }
+
+            DcaPlan plan;
+            try
+            {
+                var step = DcaLadder.StepForCoverage(coverage, averaging.StepMultiplier, averaging.Count);
+                plan = DcaPlanner.Plan(config with { Averaging = averaging with { StepPct = step } }, price, rules, crossAccountEquity);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+
+            // Further levels only lie further away - the stop would be even larger.
+            if (dir * (plan.MaxWeightedAveragePrice - stop) > plan.MaxWeightedAveragePrice * settings.MaxPct / 100
+                || (plan.LastOrder.LiquidationPrice is { } liquidation && dir * (stop - liquidation) <= 0))
+            {
+                return null;
+            }
+
+            return new LadderFit(plan, new LevelStop(level.Family, level.Name, levelPrice, stop), coverage);
         }
 
         return null;

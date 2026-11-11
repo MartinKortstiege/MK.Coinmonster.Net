@@ -157,6 +157,70 @@ public class AcceptanceY6Tests
             => list is { Count: > 0 } ? string.Join(", ", list.Select(h => $"{LevelModel.DisplayName(h.Family)} {h.Hits}/{h.Cycles}")) : "–";
     }
 
+    /// <summary>Acceptance Y8 / DCA-23: fixed ladder against the ladder to the level, Long and Short, two ladders; to %TEMP%\abnahme-y8.md.</summary>
+    [Test]
+    public void LadderToLevel_LongAndShort_BtcUsdt_OneYear()
+    {
+        var levelTp = new LevelTakeProfitSettings();
+        var fixedSl = new LevelStopLossSettings();
+        var toLevelSl = fixedSl with { Ladder = LevelLadder.ToLevel };
+        var features = LevelModel.Features(levelTp.Families.Concat(fixedSl.Families));
+        var history = LoadCandles("Binance-Archiv", FeatureDefinition.HistoryStart(features, From), To);
+        var start = history.IndexOf(From);
+        var candles = history.Slice(start, history.Count - start);
+        var marks = LoadCandles("Binance-Archiv-Mark", From, To);
+        var funding = LoadFunding(From, To);
+        var provider = new IndicatorMarketContextProvider(history, features, parallel: true);
+        var settings = new BacktestSettings { LiquidationTrigger = LiquidationTrigger.MarkPrice };
+
+        var report = new StringBuilder();
+        report.AppendLine($"BTCUSDT {From:dd.MM.yyyy}–{To.AddDays(-1):dd.MM.yyyy} ({F(candles.Close(0))} → {F(candles.Close(candles.Count - 1))}), 1000 USDT 2x Cross, " +
+                          "nach SL neuer Zyklus; Funding historisch, Liquidation Mark-Preis. Statisch: SL 3 % vom aktuellen Durchschnitt. " +
+                          "Level-SL mit Einstand ab RR 1, ohne Level kein Start.");
+        report.AppendLine();
+        report.AppendLine("| Richtung | Leiter | Variante | Netto % | Max. DD % | Zyklen | gewonnen | SL | Liquidiert | Start gesperrt | Ø RR Start | Leiter bis Level (Zyklen / Ø Abdeckung) | Einstand / Ausstiege / Ergebnis |");
+        report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        foreach (var direction in new[] { TradeDirection.Long, TradeDirection.Short })
+        {
+            foreach (var presetKey in new[] { "MidTerm", "ShortTerm" })
+            {
+                var preset = DcaPresetFactory.Create(presetKey, 1000m, 2m, MarginMode.Cross, direction, "BTCUSDT", "Binance");
+                var template = preset with
+                {
+                    StopLoss = new StopLossSettings { Enabled = true, Pct = 3m, Reference = StopLossReference.AveragePrice, AfterHit = AfterStopLossAction.NewCycle }
+                };
+                var variants = new (string Name, DcaBotConfig Config)[]
+                {
+                    ("Statisch", template),
+                    ("SL am Level, Leiter fest (Prozent-TP)", template with { Dynamics = new DynamicsSettings { LevelStopLoss = fixedSl } }),
+                    ("SL am Level, Leiter bis zum Level (Prozent-TP)", template with { Dynamics = new DynamicsSettings { LevelStopLoss = toLevelSl } }),
+                    ("TP + SL am Level, Leiter fest", template with { Dynamics = new DynamicsSettings { LevelTakeProfit = levelTp, LevelStopLoss = fixedSl } }),
+                    ("TP + SL am Level, Leiter bis zum Level", template with { Dynamics = new DynamicsSettings { LevelTakeProfit = levelTp, LevelStopLoss = toLevelSl } })
+                };
+
+                foreach (var (name, config) in variants)
+                {
+                    var required = IndicatorGates.RequiredFeatures(config);
+                    var result = BacktestRunner.Run(config, candles, funding, Rules, settings, required.Count > 0 ? provider.For(required) : null, markPrices: marks);
+                    var m = result.Metrics;
+                    var blocked = m.GateBlocks?.Where(g => g.Gate is "RR zu klein" or "Kein SL-Level" or "Leiter passt nicht").ToList() ?? [];
+                    var stops = result.Cycles.Count(c => c.Reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss);
+                    report.AppendLine($"| {direction} | {DcaPresetFactory.Get(presetKey).DisplayName} | {name} | {F(m.NetProfitPct)} | {F(m.MaxDrawdownPct)} | {m.Cycles} | " +
+                                      $"{m.CyclesWon} | {stops} | {(m.Liquidated ? "ja" : "nein")} | " +
+                                      $"{(blocked.Count == 0 ? "–" : string.Join(", ", blocked.Select(b => $"{b.Gate} {b.BlockedTime.TotalDays:0} T")))} | " +
+                                      $"{(m.AverageStartRr is { } a ? F(a) : "–")} | " +
+                                      $"{(m.LadderToLevelCycles is { } n ? $"{n} / {(m.AverageLadderCoveragePct is { } c ? F(c) + " %" : "–")}" : "–")} | " +
+                                      $"{(m.BreakEvens is { } be ? $"{be} / {m.BreakEvenExits} / {F(m.BreakEvenExitPnl ?? 0)} USDT" : "–")} |");
+                }
+            }
+        }
+
+        var path = Path.Combine(Path.GetTempPath(), "abnahme-y8.md");
+        File.WriteAllText(path, report.ToString());
+        TestContext.Progress.WriteLine(report.ToString());
+        TestContext.Progress.WriteLine(path);
+    }
+
     private static string F(decimal value) => value.ToString("0.00", Invariant);
 
     private static CandleSeries LoadCandles(string exchange, DateTime from, DateTime to)

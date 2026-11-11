@@ -431,6 +431,8 @@
 				<tr><td>Puffer hinter dem Level, %</td><td>So weit liegt der Stop hinter dem Level, damit ein kurzes Antesten ihn nicht auslöst (0,2).</td></tr>
 				<tr><td>Höchstabstand SL, %</td><td>Weiter weg vom max. gewichteten Durchschnitt darf der Stop nicht liegen (10).</td></tr>
 				<tr><td>Ohne SL-Level: kein Start / Prozent-SL</td><td><b>Kein Start</b> (Vorgabe): ohne Level hinter der Leiter startet kein Zyklus („Start gesperrt durch Kein SL-Level“). <b>Prozent-SL:</b> der Stop Loss in Prozent gilt.</td></tr>
+				<tr><td>Leiter fest / Leiter bis zum Level</td><td><b>Fest</b> (Vorgabe): die MOs wie eingestellt, der Stop hinter dem ersten Level unter der letzten MO. <b>Bis zum Level:</b> siehe unten.</td></tr>
+				<tr><td>Mindestabdeckung der Leiter, %</td><td>Nur „Bis zum Level“: ein Level näher als diese Abdeckung nimmt die Leiter nicht, sie reicht bis zum nächsten (1).</td></tr>
 				<tr><td>Einstand ab RR</td><td>Ab diesem Chance/Risiko greift der Einstand (1).</td></tr>
 				<tr><td>Einstands-Puffer, %</td><td>So weit liegt der Einstand über Durchschnitt plus Gebühren (0,1).</td></tr>
 				<tr><td>Mindestabstand zum Kurs, %</td><td>Näher am Kurs nimmt ein Level den Stop nicht – er würde sofort auslösen (0,3).</td></tr>
@@ -442,11 +444,26 @@
 			plus 0,02 % Einstiegs-, 0,055 % Ausstiegsgebühr und 0,1 % Puffer); die MOs entfallen. Steigt der Kurs auf 90 000 und
 			der Monats-VWAP liegt bei 88 000, zieht der Stop auf 87 824 nach.
 		</div>
+		<p id="ladder-level">
+			<b>Leiter bis zum Level:</b> Statt der festen Abdeckung reicht die Leiter je Zyklus nur bis knapp vor das nächste
+			Level unter dem Einstieg (Long; Short darüber): Abdeckung = Abstand zum Level minus Puffer, der Schritt folgt daraus
+			(Schritt-Multiplikator und Anzahl MOs bleiben). Der Stop liegt hinter dem Level. Nachgekauft wird also nur bis zur
+			Unterstützung, Stop und Risiko sind kleiner – mit „TP am Level“ erreicht das RR so eher das Mindest-RR. Passt keine
+			Leiter über ein Level (näher als die Mindestabdeckung, Stop hinter der Liquidation), startet kein Zyklus („Start
+			gesperrt durch Leiter passt nicht“); mit „Prozent-SL“ gilt dann die feste Leiter.
+		</p>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis 80 000, 3 MOs mit Schritt ×1,2, Wochen-VWAP 77 000: die letzte MO liegt bei 77 154
+			(0,2 % über dem Level), Abdeckung 3,56 %, Schritt 0,98 %; Stop 76 846. Die feste Leiter (5,46 %) hätte bis 75 632
+			gereicht und den Stop erst unter den Monats-VWAP gelegt.
+		</div>
 		<p>
 			Die Chart-Vorschau zeigt den Stop beschriftet („SL · Wochen-VWAP“) und gepunktet die Einstands-Schwelle mit der Basis
 			allein. Im Ergebnis zeigt der Abschnitt <b>SL am Level und Einstand</b> je Familie, wie oft der Stop dahinter lag und
 			ausgestoppt wurde, wie oft der Einstand ausgelöst wurde und die Ausstiege darauf mit ihrem Ergebnis. Die
-			Zyklen-Liste markiert Zyklen mit Einstand.
+			Zyklen-Liste markiert Zyklen mit Einstand. Mit „Leiter bis zum Level“ zeigt die Vorschau die Leiter, die ein Start
+			jetzt bekäme („SL · Wochen-VWAP · Leiter bis zum Level 3,6 %“); das Ergebnis zählt diese Zyklen mit ihrer Ø Abdeckung, die
+			Zyklen-Liste nennt die Abdeckung je Zyklus bei den MOs.
 		</p>
 		<div class="help-note">
 			<b>Worauf achten:</b> Ein Einstand bei RR 1 wird oft vom Rauschen ausgestoppt, bevor das Ziel kommt. Mit fester Leiter
