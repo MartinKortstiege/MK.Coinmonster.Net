@@ -18,6 +18,37 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 {
     public class PositionReconciliationServiceTests
     {
+        /// <summary>Mirrors EquityGuardServiceTests' own nested fake - records every send so a test can
+        /// assert on (Message, ChatId, TopicId) without a real HTTP call.</summary>
+        private sealed class FakeTelegramNotifier : ITelegramNotifier
+        {
+            public List<(string Message, string ChatId, string? TopicId)> Sent { get; } = new();
+
+            public Task NotifyAsync(string message, CancellationToken ct = default) => Task.CompletedTask;
+
+            public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
+            {
+                Sent.Add((message, chatId, null));
+                return Task.CompletedTask;
+            }
+
+            public Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            {
+                Sent.Add((message, chatId, topicId));
+                return Task.CompletedTask;
+            }
+
+            public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default) => Task.FromResult<(bool, string?)>((true, null));
+
+            public Task NotifyLinkAsync(string text, string url, string chatId, CancellationToken ct = default)
+            {
+                Sent.Add(($"{text} {url}", chatId, null));
+                return Task.CompletedTask;
+            }
+
+            public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default) => Task.CompletedTask;
+        }
+
         private sealed class Fixture : IDisposable
         {
             public PositionReconciliationService Service { get; }
@@ -25,6 +56,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             public TestDbContextFactory DbContextFactory { get; }
             public Channel<PublishItem<MasterEvent>> Channel { get; }
             public IServiceHeartbeatTracker HeartbeatTracker { get; } = new ServiceHeartbeatTracker();
+            public FakeTelegramNotifier TelegramNotifier { get; } = new();
 
             public Fixture(int? reconciliationIntervalSeconds = null)
             {
@@ -45,7 +77,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                     DbContextFactory,
                     new FakeChildTradingClientFactory(ExchangeState),
                     publishOutput,
-                    new TelegramNotifier(new HttpClient(), configuration, NullLogger<TelegramNotifier>.Instance),
+                    TelegramNotifier,
                     HeartbeatTracker,
                     new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance));
             }
@@ -59,6 +91,16 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             TrackerContext db, bool linkEnabled = true, CopyGroupStatus groupStatus = CopyGroupStatus.Active, TradingMode mode = TradingMode.PerpetualLinear,
             CopyLinkRecoveryMode recoveryMode = CopyLinkRecoveryMode.Manual, decimal factor = 1.0m)
         {
+            // A real Users row keyed Id=1, matching every UserId=1 literal used below - needed since
+            // ReconcileAllAsync now .Include()s CopyGroup.User for the orphan safety net's Telegram alert
+            // (group.User would otherwise be null and throw). NotifyAlertTelegram defaults true on the model
+            // itself; TelegramChatId is set here so alert-sending tests don't need their own setup.
+            if (!await db.Users.AnyAsync(x => x.Id == 1))
+            {
+                db.Users.Add(new User { Id = 1, Email = "test@test.com", TelegramChatId = "tg-chat-1" });
+                await db.SaveChangesAsync();
+            }
+
             var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
             var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
             db.UserApiKeys.AddRange(master, child);
@@ -316,6 +358,183 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That((await db2.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).Status, Is.EqualTo(CopyTradeStatus.Closed));
         }
 
+        // --- Orphaned-position safety net (Master flat, Child still genuinely open) ---
+
+        private static async Task<(int LinkId, int ChildAccountId)> SeedOrphanScenarioAsync(TrackerContext db)
+        {
+            var (_, linkId, _) = await SeedGroupWithLinkAsync(db);
+            var childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+            db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+            await db.SaveChangesAsync();
+            return (linkId, childAccountId);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedThreeTimesAndProfitable_AutoClosesAndAlerts()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m; // profitable
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+            // Master is deliberately never seeded a position - stays flat every sweep.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "must not act before the 3rd confirmation");
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True, "3rd confirmation, profitable - should publish a synthetic close");
+            Assert.That(published!.Data!.First().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(published.Data.First().Symbol, Is.EqualTo("BTCUSDT"));
+            Assert.That(published.Data.First().PositionSide, Is.EqualTo(SharedPositionSide.Long));
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].ChatId, Is.EqualTo("tg-chat-1"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var entries = await verifyDb.CopyJournalEntries.Where(x => x.CopyGroupId != 0).OrderBy(x => x.Timestamp).ToListAsync();
+            Assert.That(entries.Select(x => x.EventType), Does.Contain(CopyJournalEventType.OrphanedPositionDetected));
+            Assert.That(entries.Select(x => x.EventType), Does.Contain(CopyJournalEventType.OrphanedPositionAutoClosed));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedLessThanThreeTimes_NoActionYet()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanConfirmedThreeTimesButAtALoss_DoesNotCloseButAlertsOnce()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = -50m; // at a loss
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "never force-realizes a loss automatically");
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1), "still alerted once so the user knows manual review is needed");
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.True);
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionAutoClosed), Is.False);
+
+            // A 4th sweep still at a loss must not alert again.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OrphanBecomesProfitableOnLaterSweep_ClosesThenWithoutRepeatAlert()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = -50m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // 3rd confirmation, at a loss - alerts once, doesn't close
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+
+            childPosition.UnrealizedPnl = 25m; // now turns profitable
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var published), Is.True, "should close the first sweep it becomes profitable");
+            Assert.That(published!.Data!.First().Type, Is.EqualTo(MasterEventType.ExitFilled));
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1), "no second alert for the same case");
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_SymbolPaused_NeverCountsOrAlerts()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (linkId, childAccountId) = await SeedOrphanScenarioAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            for (var i = 0; i < 5; i++)
+                await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That(await verifyDb.CopyJournalEntries.AnyAsync(x => x.EventType == CopyJournalEventType.OrphanedPositionDetected), Is.False);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_MasterPositionReappearsBeforeThreshold_ResetsCounter()
+        {
+            using var fixture = new Fixture();
+            int linkId, childAccountId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+                db.CopyTrades.Add(OpenTrade(linkId, "BTCUSDT", "m-1"));
+                await db.SaveChangesAsync();
+            }
+
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            childPosition.UnrealizedPnl = 100m;
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // 2 confirmations
+
+            // Master reappears for one sweep - the divergence resolves, counter must reset.
+            var masterPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 50000m);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(masterPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // Master goes flat again - if the counter had NOT reset, this plus the 2 earlier sweeps would
+            // already total 3 and incorrectly auto-close on the very next sweep.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Remove(masterPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False, "counter should have restarted from 0, only 2 fresh confirmations so far");
+        }
+
         [Test]
         public async Task ExecuteAsync_RunsAnImmediateSweepBeforeWaitingOnTheTimer()
         {
@@ -520,6 +739,112 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
         }
 
         [Test]
+        public async Task ReconcileAllAsync_SymbolBlocked_LeavesManuallySetTpUntouched()
+        {
+            // Regression guard for the live-found gap: this sweep (unlike CopyTradeExecutor.HandleTpSlEventAsync,
+            // which already skips both SoftStop and Paused) had no CopyLinkSymbolBlock awareness at all - a
+            // manually-set Child TP with no Master TP to match kept getting cancelled every sweep even with
+            // the symbol Hardstopped/Paused, confirmed live on CoinTech03/Copy03 JTOUSDT.
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m)); // no TP set on the Master
+            var childPosition = Position("BTC", "USDT", 1m, SharedPositionSide.Long);
+            childPosition.TakeProfitPrice = 56000m; // manually set by the user while the symbol is blocked
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(0));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(56000m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_CancelFails_DbKeepsReflectingTheStillLivePrice_NotErasedPrematurely()
+        {
+            // Regression for the bug reported live on LaptopMK (CoinTech02/Copy02): ReconcileOneSideAsync used
+            // to write CopyTrade.TpPrice/SlPrice = desiredPrice (here: null, "should be cancelled")
+            // UNCONDITIONALLY, before ever attempting/confirming the exchange-side cancel - so a failed
+            // CancelPositionTpSlAsync call (network blip, exchange rejection) still left the DB showing "no
+            // SL" while a real SL order remained live on the exchange. Deleting the link's DefaultSlPct made
+            // the DB show no SL immediately, even though nothing was ever actually cancelled on Bybit.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            // First sweep establishes a legitimate, confirmed baseline: Master and Child both show TP=112,
+            // already in sync, so the DB is truthfully populated with the real live price.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, tp: 112m));
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using (var db = fixture.CreateDbContext())
+                Assert.That((await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.EqualTo(112m), "sanity check: baseline must be established first");
+
+            // Now the Master cancels its TP (desired becomes null), but the exchange-side cancel on the Child fails.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Single().TakeProfitPrice = null;
+            fixture.ExchangeState.NextCancelTpSlShouldFail = true;
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(1));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m), "the failed cancel must not have touched the real, still-live exchange price");
+
+            using (var verifyDb = fixture.CreateDbContext())
+            {
+                var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.TpPrice, Is.EqualTo(112m), "DB must keep reflecting the real, still-live price after a failed cancel - not the unconfirmed 'cancelled' state");
+            }
+
+            // A later sweep, once the exchange call actually succeeds, must still be able to complete the
+            // cancel and finally update the DB - proving this is a deferred confirmation, not a permanent stall.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.Null);
+            using var finalDb = fixture.CreateDbContext();
+            Assert.That((await finalDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.Null);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_SetFails_DbDoesNotShowTheUnconfirmedDesiredPrice()
+        {
+            // Symmetric regression to the cancel-fails case above: a failed SetPositionTpSlAsync call must
+            // not leave the DB showing the new desired price as if it had actually been applied.
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId, linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, tp: 112m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long)); // no TP set yet
+            fixture.ExchangeState.NextTpSlSetShouldFail = true;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(1));
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.Null, "the failed set must not have touched the exchange");
+
+            using (var verifyDb = fixture.CreateDbContext())
+            {
+                var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+                Assert.That(trade.TpPrice, Is.Null, "DB must not show the unconfirmed desired price after a failed set");
+            }
+
+            // A later sweep, once the exchange call actually succeeds, must still apply and persist it.
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(112m));
+            using var finalDb = fixture.CreateDbContext();
+            Assert.That((await finalDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId)).TpPrice, Is.EqualTo(112m));
+        }
+
+        [Test]
         public async Task ReconcileAllAsync_ChildPositionSharedSymbolNull_FallsBackToSplittingSymbolString_StillCorrectsTp()
         {
             // Confirmed live on a real account: Bybit's GetPositionsAsync doesn't always populate SharedSymbol
@@ -593,6 +918,278 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.ExchangeState.CancelPositionTpSlCallCount, Is.EqualTo(0));
             Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0));
             Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().TakeProfitPrice, Is.EqualTo(200m));
+        }
+
+        // --- Trailing SL (opt-in via CopyLink.TrailingSlPct) ---
+        //
+        // Sits inside the same ReconcileTpSlAsync sweep, right after the master-ratio/DefaultSlPct
+        // "desired" SL is computed - the trailing candidate only ever tightens that value (Math.Max for
+        // Long, Math.Min for Short), never loosens it, and the monotonic high-water-mark lives on
+        // CopyTrade.TrailingHighWatermark so a later pullback can't undo an already-earned tighter SL.
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlNotConfigured_WatermarkStaysNullAndSlUntouched()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m; // would be a favorable move if trailing were configured
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.Null);
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.Native));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlConfigured_LongFavorableMove_SeedsWatermarkAndSetsSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m; // Child entry was 100 - a favorable move for a Long
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // watermark = max(entry 100, live 110) = 110; SL = 110 * (1 - 5%) = 104.5
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.EqualTo(110m));
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.EngineManaged));
+            Assert.That(trade.SlPrice, Is.EqualTo(104.5m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSlWatermark_PullbackDoesNotLoosenSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+
+            fixture.ExchangeState.LastPrice = 110m;
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+
+            fixture.ExchangeState.LastPrice = 105m; // pulled back - watermark and SL must not loosen
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT")).TrailingHighWatermark, Is.EqualTo(110m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_MasterRatioTighter_MasterWins()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            // Master SL translates 1:1 to 108 (Child entry also 100) - tighter than the 104.5 trailing would give.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, sl: 108m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(108m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_TighterThanMasterRatio_TrailingWins()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            // Master SL translates 1:1 to 90 - looser than the 104.5 trailing SL, which must win instead.
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m, sl: 90m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(104.5m));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_LivePriceUnavailable_SkipsTrailingThisSweep()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            using (var db = fixture.CreateDbContext())
+            {
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            // ExchangeState.LastPrice left at its default null - live price unreadable this sweep
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(trade.TrailingHighWatermark, Is.Null);
+            Assert.That(trade.SlMode, Is.EqualTo(CopyTradeSlMode.Native));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_SymbolBlocked_NotApplied()
+        {
+            // Regression guard: trailing must inherit the same SoftStop/Paused skip as the rest of
+            // ReconcileTpSlAsync (it sits after the existing block check, so this should already hold "for
+            // free" - but an explicit test pins the behavior down).
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+                db.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = linkId, Symbol = "BTCUSDT", PositionSide = SharedPositionSide.Long, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow });
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.LastPrice = 110m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.Null);
+            using var verifyDb = fixture.CreateDbContext();
+            Assert.That((await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT")).TrailingHighWatermark, Is.Null);
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_TrailingSl_ShortFavorableMove_SeedsWatermarkAndSetsSl()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (_, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db);
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).ChildAccountId;
+                var trade = OpenTrade(linkId, "BTCUSDT", "m-1");
+                trade.Side = SharedOrderSide.Sell;
+                db.CopyTrades.Add(trade);
+                (await db.CopyLinks.SingleAsync(x => x.Id == linkId)).TrailingSlPct = 5m;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short, averageOpenPrice: 100m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Short));
+            fixture.ExchangeState.LastPrice = 90m; // Child entry was 100 - a favorable move for a Short
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            // watermark = min(entry 100, live 90) = 90; SL = 90 * (1 + 5%) = 94.5
+            Assert.That(fixture.ExchangeState.PositionsFor(childAccountId).Single().StopLossPrice, Is.EqualTo(94.5m));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var updatedTrade = await verifyDb.CopyTrades.SingleAsync(x => x.Symbol == "BTCUSDT");
+            Assert.That(updatedTrade.TrailingHighWatermark, Is.EqualTo(90m));
+            Assert.That(updatedTrade.SlMode, Is.EqualTo(CopyTradeSlMode.EngineManaged));
+        }
+
+        // --- Child closed independently while Master still open (LaptopMK/Copy02 live gap) ---
+        //
+        // Distinct from the exit-divergence pass's own "both sides genuinely flat" cleanup above (which only
+        // ever looks at (symbol,side) pairs where the MASTER doesn't hold the position) - this covers the
+        // opposite case: the Master still holds it, but the Child was closed independently on the exchange
+        // (e.g. a native TP/SL/Trailing-stop set directly there, or a manual close). Lives inside
+        // ReconcileTpSlAsync, right where it already fetches both masterPositions and childPositions for the
+        // symbol/side.
+
+        [Test]
+        public async Task ReconcileAllAsync_ChildClosedIndependentlyWhileMasterStillOpen_MarksTradeClosedAndFlagged()
+        {
+            using var fixture = new Fixture();
+            int linkId, masterAccountId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, masterAccountId, _) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long, averageOpenPrice: 100m));
+            // Child deliberately left flat - nothing seeded - simulating a close that happened directly on
+            // the exchange (e.g. a native Trailing TP), independent of the app.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed));
+            Assert.That(trade.ClosedIndependentlyOfMaster, Is.True);
+            Assert.That(trade.ClosedAt, Is.Not.Null);
+
+            Assert.That(fixture.ExchangeState.SetPositionTpSlCallCount, Is.EqualTo(0), "pure DB bookkeeping - nothing left to close, no order should be attempted");
+
+            var journalEntry = await verifyDb.CopyJournalEntries.SingleAsync(x => x.CopyTradeId == trade.Id);
+            Assert.That(journalEntry.EventType, Is.EqualTo(CopyJournalEventType.Closed));
+            Assert.That(journalEntry.Level, Is.EqualTo(CopyJournalLevel.Warning));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_BothMasterAndChildFlat_NewIndependentCloseCheckDoesNotFire()
+        {
+            // The "both flat" case stays owned by the exit-divergence pass's existing cleanup (asserted
+            // elsewhere in this file) - the new check added to ReconcileTpSlAsync must never also touch it or
+            // double-flag it, since that pass runs first and this trade is no longer "Copied" (and therefore
+            // not even in ReconcileTpSlAsync's openTrades query) by the time ReconcileTpSlAsync runs.
+            using var fixture = new Fixture();
+            int linkId;
+            using (var db = fixture.CreateDbContext())
+                (_, linkId, _, _) = await SeedGroupWithLinkAndOpenPositionsAsync(db);
+            // Neither Master nor Child seeded - both genuinely flat.
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            using var verifyDb = fixture.CreateDbContext();
+            var trade = await verifyDb.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(trade.Status, Is.EqualTo(CopyTradeStatus.Closed)); // still closed - via the pre-existing "both flat" path
+            Assert.That(trade.ClosedIndependentlyOfMaster, Is.False); // but NOT flagged as independently closed - a different code path handled it
         }
 
         // --- Open-order safety net (Prompt 2.4) ---
@@ -842,11 +1439,13 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
             fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // 50% short of Master*Factor(1.0)
 
+            var beforeCall = DateTime.UtcNow;
             await fixture.Service.ReconcileAllAsync(CancellationToken.None);
 
             using var verifyDb = fixture.CreateDbContext();
             var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.True);
+            Assert.That(link.RequiresManualSyncSince, Is.Not.Null.And.GreaterThanOrEqualTo(beforeCall), "Since must be stamped the moment the flag is set, feeding ComputeAutoRecoveryTolerancePct");
         }
 
         [Test]
@@ -881,6 +1480,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
                 childAccountId = seededLink.ChildAccountId;
                 seededLink.RequiresManualSync = true;
+                seededLink.RequiresManualSyncSince = DateTime.UtcNow.AddHours(-5);
                 await db.SaveChangesAsync();
             }
 
@@ -892,6 +1492,145 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             using var verifyDb = fixture.CreateDbContext();
             var link = await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.False);
+            Assert.That(link.RequiresManualSyncSince, Is.Null, "clearing the flag must also clear Since, so a future re-flag starts the tolerance ramp fresh");
+        }
+
+        // --- Group-wide Telegram sync-severity alert (Green/Yellow/Red), transition-only ---
+        //
+        // Replaces the old behavior where every single "Rejected" journal entry (one per blocked Master
+        // attempt, not just the first) forwarded straight to Telegram - confirmed live as the actual spam
+        // source. CopyGroup.LastTelegramSyncSeverity now gates this: an alert only goes out when the group's
+        // aggregate severity actually differs from last time.
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupBecomesOutOfSyncAutomatic_SendsYellowAlertOnceNotEverySweep()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long)); // far out of tolerance
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // still out of sync - must not re-alert
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🟡"));
+            Assert.That(fixture.TelegramNotifier.Sent[0].ChatId, Is.EqualTo("tg-chat-1"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Yellow));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupBecomesOutOfSyncManual_SendsRedAlert()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Manual);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🔴"));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_GroupRecoversFromOutOfSync_SendsGreenAlert()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            var childPosition = Position("BTC", "USDT", 0.5m, SharedPositionSide.Long);
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(childPosition);
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // Green -> Yellow
+
+            childPosition.PositionSize = 1m; // now matches Master*Factor
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None); // Yellow -> Green
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(2));
+            Assert.That(fixture.TelegramNotifier.Sent[1].Message, Does.Contain("🟢"));
+
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Green));
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_OneAutomaticOneManualLinkBothOutOfSync_SendsRedNotYellow()
+        {
+            using var fixture = new Fixture();
+            int groupId, masterAccountId, automaticChildAccountId, manualChildAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                groupId = seed.GroupId;
+                masterAccountId = seed.MasterAccountId;
+                automaticChildAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+
+                var manualChild = new UserApiKey { UserId = 1, Name = "ManualChild", Exchange = "Bybit", Key = "ck2", Secret = "cs2" };
+                db.UserApiKeys.Add(manualChild);
+                await db.SaveChangesAsync();
+                db.CopyLinks.Add(new CopyLink { CopyGroupId = groupId, ChildAccountId = manualChild.Id, Factor = 1m, Enabled = true, OutOfSyncRecoveryMode = CopyLinkRecoveryMode.Manual });
+                await db.SaveChangesAsync();
+                manualChildAccountId = manualChild.Id;
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(automaticChildAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(manualChildAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Has.Count.EqualTo(1));
+            Assert.That(fixture.TelegramNotifier.Sent[0].Message, Does.Contain("🔴"), "one Manual out-of-sync link makes the whole group Red, even though the other link is only Yellow-worthy");
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_UserOptedOutOfTelegramAlerts_SeverityStillPersistedButNoMessageSent()
+        {
+            using var fixture = new Fixture();
+            int masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                var seed = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                masterAccountId = seed.MasterAccountId;
+                childAccountId = (await db.CopyLinks.SingleAsync(x => x.Id == seed.LinkId)).ChildAccountId;
+                (await db.Users.SingleAsync(x => x.Id == 1)).NotifyAlertTelegram = false;
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, SharedPositionSide.Long));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 0.5m, SharedPositionSide.Long));
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.TelegramNotifier.Sent, Is.Empty);
+            using var verifyDb = fixture.CreateDbContext();
+            var group = await verifyDb.CopyGroups.SingleAsync();
+            Assert.That(group.LastTelegramSyncSeverity, Is.EqualTo(CopyGroupTelegramSyncSeverity.Yellow), "severity is still tracked even when opted out, so re-enabling later doesn't immediately fire a stale transition");
         }
 
         [Test]
@@ -1094,6 +1833,42 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             Assert.That(fixture.Channel.Reader.TryRead(out _), Is.False);
             using var verifyDb = fixture.CreateDbContext();
             Assert.That((await verifyDb.CopyLinks.SingleAsync(x => x.Id == linkId)).RequiresManualSync, Is.True); // still flagged, just no event published
+        }
+
+        [Test]
+        public async Task ReconcileAllAsync_AutomaticModeOldGap_PriceWithinAgeBasedTolerance_PublishesSyntheticEntryEvent()
+        {
+            // Same shape as ...AtUnfavorablePrice_PublishesNothing above, except this link has already been
+            // stuck at RequiresManualSync for well past the default 24h ramp - full default tolerance (2%)
+            // applies, and a live price only slightly worse than the Child's own current average must now be
+            // accepted instead of waiting indefinitely for a price that may never come back (the exact
+            // JTOUSDT/NOTUSDT live symptom this feature exists for).
+            using var fixture = new Fixture();
+            int groupId, linkId, masterAccountId, childAccountId;
+            using (var db = fixture.CreateDbContext())
+            {
+                (groupId, linkId, masterAccountId) = await SeedGroupWithLinkAsync(db, recoveryMode: CopyLinkRecoveryMode.Automatic);
+                var seededLink = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
+                childAccountId = seededLink.ChildAccountId;
+                seededLink.RequiresManualSync = true;
+                seededLink.RequiresManualSyncSince = DateTime.UtcNow.AddHours(-30);
+                await db.SaveChangesAsync();
+            }
+
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 2.0m, SharedPositionSide.Long, averageOpenPrice: 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1.0m, SharedPositionSide.Long, averageOpenPrice: 52000m));
+            // gap = 1.0 @ live price 53500 -> blended = (1.0*52000 + 1.0*53500) / 2.0 = 52750, ~1.44% worse
+            // than 52000 - would be rejected at 0% tolerance (see the sibling unfavorable-price test), but is
+            // within the fully-ramped 2% default tolerance for a link stuck this long.
+            fixture.ExchangeState.LastPrice = 53500m;
+
+            await fixture.Service.ReconcileAllAsync(CancellationToken.None);
+
+            Assert.That(fixture.Channel.Reader.TryRead(out var item), Is.True);
+            var evt = item!.Data.Single();
+            Assert.That(evt.Type, Is.EqualTo(MasterEventType.EntryFilled));
+            Assert.That(evt.GroupId, Is.EqualTo(groupId));
+            Assert.That(evt.Price, Is.EqualTo(53500m));
         }
 
         [Test]

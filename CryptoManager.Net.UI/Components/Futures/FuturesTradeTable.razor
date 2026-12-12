@@ -1,8 +1,11 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @using CryptoManager.Net.UI.Components.Copytrading
+@using CryptoManager.Net.UI.Dialogs
 @using CryptoExchange.Net.SharedApis
 @inject FuturesService FuturesService
+@inject IJSRuntime JS
+@inject IDialogService DialogService
 
 <MudTable T="ApiFuturesTradeRow" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
           FixedHeader="true" Height="calc(100vh - 380px)">
@@ -17,13 +20,20 @@
         <MudTh>Value</MudTh>
         <MudTh>Gewinn</MudTh>
         <MudTh>Fees</MudTh>
-        <MudTh>Open time</MudTh>
         <MudTh>Close time</MudTh>
     </HeaderContent>
     <RowTemplate>
         <MudTd DataLabel="Status">
-            <MudTooltip Text="@(context.Status == ApiFuturesTradeStatus.Open ? "Noch offen" : "Geschlossen")">
-                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@(context.Status == ApiFuturesTradeStatus.Open ? Color.Warning : Color.Success)" Size="Size.Small" />
+            @{
+                // Open (still-live, only merged in on the Orderhistory tab) always stays a neutral "still
+                // running" indicator - amber, not yet green/red, since it hasn't closed at any PnL. A closed
+                // row (every row on the P&L tab, and closed rows on the Orderhistory tab) shows green/red by
+                // its actual realized result - previously this was always green here regardless of profit or
+                // loss, since it keyed off Status (always Closed on the P&L tab) instead of the PnL itself.
+                var dotColor = context.Status == ApiFuturesTradeStatus.Open ? Color.Warning : CopyReconciliationDisplay.PnlColor(context.ProfitAbs);
+            }
+            <MudTooltip Text="@(context.Status == ApiFuturesTradeStatus.Open ? "Noch offen" : (context.ProfitAbs >= 0 ? "Im Gewinn geschlossen" : "Im Minus geschlossen"))">
+                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@dotColor" Size="Size.Small" />
             </MudTooltip>
         </MudTd>
         @if (Environment != null)
@@ -31,22 +41,24 @@
             <MudTd DataLabel="Account">@context.ApiKeyName</MudTd>
         }
         <MudTd DataLabel="Symbol">
-            <MudStack Spacing="0">
-                <MudText Typo="Typo.body2">@context.Symbol</MudText>
-                <MudText Typo="Typo.caption" Color="@(context.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.PositionSide</MudText>
-            </MudStack>
+            <span class="@(RowExchange(context) != null ? "cursor-pointer" : "")" style="display:inline-block"
+                  @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.body2">@context.Symbol</MudText>
+                    <MudText Typo="Typo.caption" Color="@(context.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.PositionSide @(context.Leverage != null ? $"{context.Leverage}x" : "")</MudText>
+                </MudStack>
+            </span>
         </MudTd>
-        <MudTd DataLabel="Quantity">@context.Qty.ToString("0.########")</MudTd>
-        <MudTd DataLabel="Value">@CopyReconciliationDisplay.FormatMoney(context.Value)</MudTd>
-        <MudTd DataLabel="Gewinn">
+        <MudTd DataLabel="Quantity" @ondblclick="@(() => OpenChartAsync(context))" Style="cursor:pointer">@context.Qty.ToString("0.########")</MudTd>
+        <MudTd DataLabel="Value" @ondblclick="@(() => OpenChartAsync(context))" Style="cursor:pointer">@CopyReconciliationDisplay.FormatMoney(context.Value)</MudTd>
+        <MudTd DataLabel="Gewinn" @ondblclick="@(() => OpenChartAsync(context))" Style="cursor:pointer">
             <MudStack Spacing="0">
                 <MudText Typo="Typo.body2" Color="@CopyReconciliationDisplay.PnlColor(context.ProfitAbs)">@CopyReconciliationDisplay.FormatMoney(context.ProfitAbs)</MudText>
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">@CopyReconciliationDisplay.FormatPct(context.ProfitPct)</MudText>
             </MudStack>
         </MudTd>
-        <MudTd DataLabel="Fees">@CopyReconciliationDisplay.FormatMoney((context.OpenFee ?? 0m) + (context.CloseFee ?? 0m))</MudTd>
-        <MudTd DataLabel="Open time">@CopyReconciliationDisplay.FormatTime(context.OpenTime)</MudTd>
-        <MudTd DataLabel="Close time">@CopyReconciliationDisplay.FormatTime(context.CloseTime)</MudTd>
+        <MudTd DataLabel="Fees" @ondblclick="@(() => OpenChartAsync(context))" Style="cursor:pointer">@CopyReconciliationDisplay.FormatMoney((context.OpenFee ?? 0m) + (context.CloseFee ?? 0m))</MudTd>
+        <MudTd DataLabel="Close time" @ondblclick="@(() => OpenChartAsync(context))" Style="cursor:pointer">@CopyReconciliationDisplay.FormatTime(context.CloseTime)</MudTd>
     </RowTemplate>
     <NoRecordsContent>
         <MudText>Keine Trades</MudText>
@@ -70,6 +82,43 @@
     [Parameter] public string? Environment { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public bool IncludeOpen { get; set; }
+    // Single-account mode (ApiKeyId set): the one exchange all rows belong to. "Gesamt" mode (Environment
+    // set) mixes accounts across exchanges, so ApiKeyIdToExchange resolves it per row instead.
+    [Parameter] public string? Exchange { get; set; }
+    [Parameter] public Dictionary<int, string>? ApiKeyIdToExchange { get; set; }
+    // Set by FuturesTradeHistoryDialog to scope this table down to one symbol's own past trades on one
+    // account - only threaded into the single-account, closed-only (P&L) load path, which is the only
+    // combination that dialog actually uses.
+    [Parameter] public string? Symbol { get; set; }
+
+    private string? RowExchange(ApiFuturesTradeRow row) => Exchange ?? (ApiKeyIdToExchange != null && ApiKeyIdToExchange.TryGetValue(row.ApiKeyId, out var exchange) ? exchange : null);
+
+    private async Task OnSymbolClick(ApiFuturesTradeRow row)
+    {
+        var exchange = RowExchange(row);
+        if (exchange != null)
+            await ExternalTradingLinks.OpenTradingViewAsync(JS, exchange, row.Symbol);
+    }
+
+    private async Task OnSymbolRightClick(ApiFuturesTradeRow row)
+    {
+        var exchange = RowExchange(row);
+        if (exchange != null)
+            await ExternalTradingLinks.OpenExchangeAsync(JS, exchange, row.Symbol);
+    }
+
+    private async Task OpenChartAsync(ApiFuturesTradeRow row)
+    {
+        var exchange = RowExchange(row);
+        if (exchange == null)
+            return;
+
+        await DialogService.ShowAsync<FuturesTradeChartDialog>(row.Symbol, parameters: new DialogParameters<FuturesTradeChartDialog>
+        {
+            { x => x.Exchange, exchange },
+            { x => x.Symbol, row.Symbol }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.False, FullWidth = true, CloseButton = true });
+    }
 
     private const int PageSize = 50;
 
@@ -143,7 +192,7 @@
                 await FuturesService.GetPnlHistoryAsync(
                     data => { ApplyPage(data, replace); return Task.CompletedTask; },
                     error => Task.CompletedTask,
-                    ApiKeyId.Value, _page, PageSize);
+                    ApiKeyId.Value, _page, PageSize, Symbol);
             }
         }
 

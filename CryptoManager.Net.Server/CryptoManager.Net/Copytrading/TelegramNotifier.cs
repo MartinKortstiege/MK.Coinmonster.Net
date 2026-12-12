@@ -1,3 +1,4 @@
+using CryptoManager.Net.Signals;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Net.Http.Json;
@@ -16,16 +17,7 @@ namespace CryptoManager.Net.Copytrading
         {
             _httpClient = httpClient;
             _logger = logger;
-            // Telegram:BotToken wins whenever explicitly configured (this is also how Azure's real value
-            // arrives - the Bicep-managed Key-Vault-backed app setting "Telegram__BotToken" binds into
-            // config automatically via the standard Section__Key convention, see infra/main.bicep).
-            // CRYPTOMANAGER_TELEGRAM_DEV_APIKEY is only a fallback for when config has nothing - lets the
-            // token live in a plain env var on the local Runtime machine instead. Fallback, not override:
-            // an env var set on the machine must never silently outrank a value a caller (e.g. a test)
-            // explicitly configured.
-            _botToken = !string.IsNullOrEmpty(configuration["Telegram:BotToken"])
-                ? configuration["Telegram:BotToken"]
-                : Environment.GetEnvironmentVariable("CRYPTOMANAGER_TELEGRAM_DEV_APIKEY");
+            _botToken = TelegramSystemBotTokenResolver.Resolve(configuration);
             _chatId = configuration["Telegram:ChatId"];
         }
 
@@ -34,6 +26,9 @@ namespace CryptoManager.Net.Copytrading
 
         public Task NotifyAsync(string message, string chatId, CancellationToken ct = default)
             => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct);
+
+        public Task NotifyAsync(string message, string chatId, string? topicId, CancellationToken ct = default)
+            => string.IsNullOrEmpty(chatId) ? Task.CompletedTask : SendAsync(message, chatId, ct, topicId: topicId);
 
         public Task<(bool Success, string? Error)> SendTestMessageAsync(string chatId, CancellationToken ct = default)
             => string.IsNullOrEmpty(chatId)
@@ -49,19 +44,33 @@ namespace CryptoManager.Net.Copytrading
             return SendAsync(html, chatId, ct, parseMode: "HTML");
         }
 
-        private async Task<(bool Success, string? Error)> SendAsync(string message, string chatId, CancellationToken ct, string? parseMode = null)
+        private async Task<(bool Success, string? Error)> SendAsync(string message, string chatId, CancellationToken ct, string? parseMode = null, string? topicId = null)
         {
             if (string.IsNullOrEmpty(_botToken))
                 return (false, "Telegram bot token not configured on the server");
 
             try
             {
-                // parse_mode is omitted entirely (not sent as null) when unset, so every existing plain-text
-                // caller (Copytrading alerts, equity guard, ...) gets byte-for-byte the same request body as
-                // before - only NotifyLinkAsync opts into HTML parsing.
-                object payload = parseMode == null
-                    ? new { chat_id = chatId, text = message }
-                    : new { chat_id = chatId, text = message, parse_mode = parseMode };
+                // parse_mode/message_thread_id are omitted entirely (not sent as null) when unset, so every
+                // existing plain-text/no-topic caller (Copytrading alerts, equity guard, ...) gets byte-for-
+                // byte the same request body as before - only NotifyLinkAsync opts into HTML parsing, only a
+                // caller that passes a topicId opts into thread routing.
+                var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["text"] = message };
+                if (parseMode != null)
+                    payload["parse_mode"] = parseMode;
+                if (!string.IsNullOrEmpty(topicId))
+                {
+                    // A non-numeric topicId used to silently fall through to "no thread routing" here - the
+                    // message still sent successfully, just into the chat's default/General location instead
+                    // of the intended topic, with nothing in the logs to explain why. Confirmed live: a
+                    // CopyGroup.TelegramTopicId column had ended up holding the group's own Name instead of a
+                    // numeric message_thread_id (likely typed into the wrong field), and every Close
+                    // notification for that group silently landed in the main chat with no error anywhere.
+                    if (long.TryParse(topicId, out var threadId))
+                        payload["message_thread_id"] = threadId;
+                    else
+                        _logger.LogWarning("TelegramNotifier: topicId '{TopicId}' is not numeric - message_thread_id omitted, message will land in the chat's default location instead of the intended topic", topicId);
+                }
 
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendMessage",
@@ -86,16 +95,30 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+        public Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, CancellationToken ct = default)
+            => NotifyWithPhotoAsync(photoUrl, caption, chatId, topicId: null, ct);
+
+        public async Task NotifyWithPhotoAsync(string photoUrl, string caption, string chatId, string? topicId, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(chatId) || string.IsNullOrEmpty(_botToken))
                 return;
 
             try
             {
+                var payload = new Dictionary<string, object> { ["chat_id"] = chatId, ["photo"] = photoUrl, ["caption"] = caption };
+                if (!string.IsNullOrEmpty(topicId))
+                {
+                    // See SendAsync's identical guard for why this isn't just a silent TryParse - the exact
+                    // symptom reported live for this specific method (Close notifications).
+                    if (long.TryParse(topicId, out var threadId))
+                        payload["message_thread_id"] = threadId;
+                    else
+                        _logger.LogWarning("TelegramNotifier: topicId '{TopicId}' is not numeric - message_thread_id omitted, photo message will land in the chat's default location instead of the intended topic", topicId);
+                }
+
                 using var response = await _httpClient.PostAsJsonAsync(
                     $"https://api.telegram.org/bot{_botToken}/sendPhoto",
-                    new { chat_id = chatId, photo = photoUrl, caption },
+                    payload,
                     ct);
 
                 if (response.IsSuccessStatusCode)
@@ -109,7 +132,7 @@ namespace CryptoManager.Net.Copytrading
                 _logger.LogWarning(ex, "TelegramNotifier: sendPhoto failed - falling back to text-only");
             }
 
-            await SendAsync(caption, chatId, ct);
+            await SendAsync(caption, chatId, ct, topicId: topicId);
         }
 
         // Telegram's own error body shape: {"ok":false,"error_code":400,"description":"Bad Request: chat not found"}

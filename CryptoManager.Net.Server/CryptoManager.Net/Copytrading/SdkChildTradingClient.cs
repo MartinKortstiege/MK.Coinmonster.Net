@@ -23,7 +23,9 @@ namespace CryptoManager.Net.Copytrading
             _loggerFactory = loggerFactory;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             => new SdkChildTradingClient(_clientProvider, _loggerFactory.CreateLogger<SdkChildTradingClient>(), childAccount, tradingMode);
     }
 
@@ -77,7 +79,7 @@ namespace CryptoManager.Net.Copytrading
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public async Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
 
@@ -90,11 +92,11 @@ namespace CryptoManager.Net.Copytrading
                 // Same check OrdersController.PlaceOrderAsync already uses for user-placed orders.
                 decimal? price = null;
                 var orderClient = _client.GetSpotOrderClient(_account.Exchange);
-                if (orderClient != null && orderClient.PlaceSpotOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceSpotOrderRequest.Price)))
+                if (orderClient != null && orderClient.PlaceSpotOrderOptions.RequiredOptionalParameters.Any(x => x.Names.Contains(nameof(PlaceSpotOrderRequest.Price))))
                     price = referencePrice;
 
                 var result = await _client.PlaceSpotOrderAsync(_account.Exchange, new PlaceSpotOrderRequest(symbol, side, SharedOrderType.Market, SharedQuantity.Base(quantity), price, null, clientOrderId), ct);
-                return result.As(result.Data?.Id!);
+                return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
             }
             else if (string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase))
             {
@@ -123,13 +125,13 @@ namespace CryptoManager.Net.Copytrading
                 var nativeResult = await _client.Bybit.V5Api.Trading.PlaceOrderAsync(Category.Linear, bybitSymbol, bybitSide, NewOrderType.Market, quantity,
                     positionIdx: positionIdx, reduceOnly: reduceOnly, clientOrderId: clientOrderId,
                     slippageToleranceType: SlippageToleranceType.Percentage, slippageTolerance: slippageTolerancePct ?? 5m, ct: ct);
-                return nativeResult.AsExchangeResult<string>(_account.Exchange, _tradingMode, nativeResult.Data?.OrderId!);
+                return new HttpResult<string>(nativeResult.Exchange, nativeResult.Data?.OrderId!, nativeResult.Error);
             }
             else
             {
                 decimal? futuresPrice = null;
                 var futuresOrderClient = _client.GetFuturesOrderClient(_tradingMode, _account.Exchange);
-                if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Name == nameof(PlaceFuturesOrderRequest.Price)))
+                if (futuresOrderClient != null && futuresOrderClient.PlaceFuturesOrderOptions.RequiredOptionalParameters.Any(x => x.Names.Contains(nameof(PlaceFuturesOrderRequest.Price))))
                     futuresPrice = referencePrice;
 
                 // PositionSide is "Required when in hedge mode, ignored in one-way mode" (SharedApis' own
@@ -163,15 +165,15 @@ namespace CryptoManager.Net.Copytrading
                     result = await _client.PlaceFuturesOrderAsync(_account.Exchange, request, ct);
                 }
 
-                return result.As(result.Data?.Id!);
+                return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
             }
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var result = await _client.PlaceFuturesOrderAsync(_account.Exchange, new PlaceFuturesOrderRequest(symbol, side, SharedOrderType.Limit, SharedQuantity.Base(quantity), price, reduceOnly: false, clientOrderId: clientOrderId) { PositionSide = positionSide, ExchangeParameters = BuildFuturesExchangeParameters(_account.Exchange) }, ct);
-            return result.As(result.Data?.Id!);
+            return new HttpResult<string>(result.Exchange, result.Data?.Id!, result.Error);
         }
 
         public async Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct)
@@ -316,7 +318,7 @@ namespace CryptoManager.Net.Copytrading
         // SplitUsdtQuotedSymbol falls back to parsing the raw Symbol string exactly for this reason
         // ("SharedSymbol is not reliably populated by every exchange adapter for every call shape -
         // confirmed live for Bybit's GetPositionsAsync").
-        private static SharedPosition ToSharedPosition(BybitPosition x) => new(null!, x.Symbol, x.Quantity, x.UpdateTime)
+        private static SharedPosition ToSharedPosition(BybitPosition x) => new BybitSharedPosition(null!, x.Symbol, x.Quantity, x.UpdateTime)
         {
             UnrealizedPnl = x.UnrealizedPnl,
             LiquidationPrice = x.LiquidationPrice,
@@ -325,10 +327,27 @@ namespace CryptoManager.Net.Copytrading
             StopLossPrice = x.StopLoss,
             TakeProfitPrice = x.TakeProfit,
             PositionMode = x.PositionIdx == PositionIdx.OneWayMode ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode,
-            PositionSide = x.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long
+            PositionSide = x.Side == PositionSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long,
+            RealizedPnl = x.RealizedPnl,
+            TrailingStopDistance = x.TrailingStop
         };
 
-        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        /// <summary>SharedPosition (CryptoExchange.Net.SharedApis) carries neither a realized-PnL nor a
+        /// trailing-stop field at all - BybitPosition has both (cumRealisedPnl -&gt; RealizedPnl, trailingStop
+        /// -&gt; TrailingStop) but the generic shared type has nowhere to put them. SharedPosition is a plain
+        /// (non-sealed) record, so this subclass carries them through via BalancesController.GetRealizedPnl's
+        /// own existing reflection-based lookup (which searches the position's own runtime type for a
+        /// property named e.g. "RealizedPnl" - previously always failed since GetPositionsAsync's mapped
+        /// result was always exactly SharedPosition, never a type that actually had one) - see
+        /// GetTrailingStopDistance's identical convention for TrailingStopDistance.</summary>
+        private sealed record BybitSharedPosition(SharedSymbol? SharedSymbolValue, string SymbolValue, decimal PositionSizeValue, DateTime? UpdateTimeValue)
+            : SharedPosition(SharedSymbolValue, SymbolValue, PositionSizeValue, UpdateTimeValue)
+        {
+            public decimal? RealizedPnl { get; set; }
+            public decimal? TrailingStopDistance { get; set; }
+        }
+
+        public async Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var request = new SetTpSlRequest(symbol, positionSide, isTakeProfit ? SharedTpSlSide.TakeProfit : SharedTpSlSide.StopLoss, triggerPrice, BuildFuturesExchangeParameters(_account.Exchange))
@@ -336,19 +355,44 @@ namespace CryptoManager.Net.Copytrading
                 PositionMode = positionMode
             };
             var result = await _client.SetFuturesTpSlAsync(_account.Exchange, request, ct);
-            return result.As(result.Data?.Id ?? string.Empty);
+            return new HttpResult<string>(result.Exchange, result.Data?.Id ?? string.Empty, result.Error);
+        }
+
+        /// <summary>Bybit Linear Futures has a genuine, exchange-managed Trailing Stop position attribute
+        /// (activePrice + trailingStop, /v5/position/trading-stop - the same native endpoint
+        /// SetPositionTpSlAsync's shared wrapper ultimately calls for plain TP/SL, just with two more
+        /// parameters the shared CryptoExchange.Net.SharedApis abstraction doesn't expose) - no other exchange
+        /// this app supports has an equivalent position-level concept (Bitget only has separate
+        /// moving_plan/track_plan trigger orders, Bitunix has none at all), so callers must check this before
+        /// calling SetNativeTrailingStopAsync and fall back to FuturesTrailingTpService's app-side polling
+        /// emulation otherwise.</summary>
+        public bool SupportsNativeTrailingStop => string.Equals(_account.Exchange, "Bybit", StringComparison.OrdinalIgnoreCase) && _tradingMode == TradingMode.PerpetualLinear;
+
+        public async Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        {
+            var bybitSymbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
+            // Same OneWay-vs-Hedge PositionIdx derivation as PlaceMarketOrderAsync's own native Bybit bypass -
+            // this native trading-stop endpoint needs it explicitly, unlike SetPositionTpSlAsync's shared
+            // wrapper, which derives it internally from SharedPositionMode/SharedPositionSide.
+            var positionIdx = positionMode == SharedPositionMode.OneWay ? PositionIdx.OneWayMode : (positionSide == SharedPositionSide.Long ? PositionIdx.BuyHedgeMode : PositionIdx.SellHedgeMode);
+            // trailingStop: 0 clears an existing trailing stop (Bybit's own convention, same as a 0/null
+            // trigger price clearing plain TP/SL elsewhere) - both trailingDistance and activePrice are null
+            // together for a clear, non-null together for a set (see IChildTradingClient's own doc comment).
+            var result = await _client.Bybit.V5Api.Trading.SetTradingStopAsync(Category.Linear, bybitSymbol, positionIdx,
+                trailingStop: trailingDistance ?? 0m, activePrice: activePrice, ct: ct);
+            return new HttpResult<string>(result.Exchange, string.Empty, result.Error);
         }
 
         /// <summary>Generic CryptoExchange.Net.SharedApis.ILeverageRestClient path - both Bybit and Bitget
         /// implement it (confirmed via reflection against CryptoExchange.Net 11.2.1: Bybit.Net's
         /// BybitRestClientApi and Bitget.Net's BitgetRestClientFuturesApi), no exchange-specific bypass needed
         /// unlike GetPositionModeAsync's documented upstream bug.</summary>
-        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = new SharedSymbol(_tradingMode, baseAsset, quoteAsset);
             var request = new SetLeverageRequest(symbol, leverage, positionSide, exchangeParameters: BuildFuturesExchangeParameters(_account.Exchange));
             var result = await _client.SetLeverageAsync(_account.Exchange, request, ct);
-            return result.As(result.Data?.Leverage ?? leverage);
+            return new HttpResult<decimal>(result.Exchange, result.Data?.Leverage ?? leverage, result.Error);
         }
 
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
@@ -424,22 +468,38 @@ namespace CryptoManager.Net.Copytrading
             if (string.Equals(_account.Exchange, "Bitget", StringComparison.OrdinalIgnoreCase))
             {
                 // Bitget-native, same reasoning as the Bybit branch above: margin mode isn't in the shared
-                // SharedPosition model either. UNVERIFIED LIVE - method/field names taken from Bitget.Net
-                // 3.12.1 via reflection against the installed package, not yet exercised against a real
-                // account. marginAsset passed null for "all margin assets", matching the null-means-all
-                // convention Bybit's own settleAsset param uses elsewhere in this file - confirm Bitget's
-                // API actually accepts that instead of requiring an explicit value.
-                var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionsAsync(BitgetProductTypeV2.UsdtFutures, marginAsset: null!, ct: ct);
-                if (!result.Success)
-                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-
-                var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
-                foreach (var position in result.Data)
+                // SharedPosition model either. marginAsset passed null for "all margin assets", matching the
+                // null-means-all convention Bybit's own settleAsset param uses elsewhere in this file.
+                //
+                // Wrapped in try/catch (unlike the Bybit branch above): confirmed live 2026-08-15 that this
+                // call throws rather than returning an unsuccessful result once the Master actually holds an
+                // open Bitget position (group "Bitget-Extreme" opening its first-ever live position,
+                // NOTUSDT) - GetPositionsAsync/GetPositionsController.GetPositionsAsync has no try/catch of
+                // its own, so an unhandled exception here took down the whole positions-dashboard request for
+                // the group (empty/error table, not just a missing row), on top of Bitget.Net's already
+                // known-flaky model deserialization elsewhere in this file (the balance assetList bug above).
+                // Margin mode is purely a display enrichment - degrading to "unknown" for every symbol is far
+                // better than losing the entire positions table (and with it, the only way to trigger a
+                // manual sync) whenever this one native call has a bad day.
+                try
                 {
-                    var side = position.PositionSide == Bitget.Net.Enums.V2.PositionSide.Short ? SharedPositionSide.Short : SharedPositionSide.Long;
-                    modes[(position.Symbol.ToUpperInvariant(), side)] = position.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                    var result = await _client.Bitget.FuturesApiV2.Trading.GetPositionsAsync(BitgetProductTypeV2.UsdtFutures, marginAsset: null!, ct: ct);
+                    if (!result.Success)
+                        return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+
+                    var modes = new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                    foreach (var position in result.Data)
+                    {
+                        var side = position.PositionSide == Bitget.Net.Enums.V2.PositionSide.Short ? SharedPositionSide.Short : SharedPositionSide.Long;
+                        modes[(position.Symbol.ToUpperInvariant(), side)] = position.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? SharedMarginMode.Isolated : SharedMarginMode.Cross;
+                    }
+                    return modes;
                 }
-                return modes;
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "SdkChildTradingClient: failed to fetch Bitget position margin modes for account {AccountId} - degrading to unknown margin mode instead of failing the whole positions request", _account.Id);
+                    return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
+                }
             }
 
             return new Dictionary<(string, SharedPositionSide), SharedMarginMode>();
@@ -552,17 +612,21 @@ namespace CryptoManager.Net.Copytrading
                 _logger.LogInformation("GetClosedPnlAsync account {AccountId}: requested [{StartTime}, {EndTime}], cursor {Cursor} -> {Count} items, nextCursor {NextCursor}",
                     _account.Id, startTime, endTime, cursor, result.Data.List.Count(), result.Data.NextPageCursor);
 
+                // BUG FIX (confirmed live: a real closed Long position showed as "Short"): Bybit's
+                // /v5/position/closed-pnl is order-/execution-scoped, not position-scoped - x.Side is the side
+                // of the CLOSING order, not the position's own entry side. A Long position (opened via Buy) is
+                // closed via a Sell order, so x.Side reports Sell for it - the entry side is the OPPOSITE of
+                // x.Side, not x.Side itself.
                 var items = result.Data.List.Select(x => new ClosedPnlEntry(
                     x.OrderId,
                     x.Symbol,
-                    x.Side == OrderSide.Buy ? SharedOrderSide.Buy : SharedOrderSide.Sell,
+                    x.Side == OrderSide.Buy ? SharedOrderSide.Sell : SharedOrderSide.Buy,
                     x.ClosedSize,
                     x.AverageEntryPrice,
                     x.AverageExitPrice,
                     x.ClosedPnl,
                     x.OpenFee,
                     x.CloseFee,
-                    x.CreateTime,
                     x.UpdateTime,
                     x.Leverage)).ToList();
 
@@ -634,7 +698,6 @@ namespace CryptoManager.Net.Copytrading
                     x.NetProfit,
                     x.OpenFee,
                     x.CloseFee,
-                    x.CreateTime,
                     x.UpdateTime,
                     x.MarginMode == Bitget.Net.Enums.V2.MarginMode.IsolatedMargin ? null : leverageBySymbol.GetValueOrDefault(x.Symbol))).ToList();
 
@@ -702,6 +765,38 @@ namespace CryptoManager.Net.Copytrading
             {
                 var result = await _client.GetFuturesTickerAsync(_account.Exchange, new GetTickerRequest(symbol), ct);
                 return result.Success ? result.Data.LastPrice ?? result.Data.MarkPrice : null;
+            }
+        }
+
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            if (symbols.Count == 0)
+                return new Dictionary<string, decimal>();
+
+            var wanted = symbols.Select(x => $"{x.BaseAsset}{x.QuoteAsset}".ToUpperInvariant()).ToHashSet();
+
+            // No per-symbol filter on the shared "all tickers" call - both Bybit and Bitget return every
+            // symbol on the exchange in one request regardless, so filtering down to what's actually wanted
+            // happens here rather than asking the exchange to (it can't).
+            if (_tradingMode == TradingMode.Spot)
+            {
+                var result = await _client.GetSpotTickerAsync(_account.Exchange, new GetTickersRequest(_tradingMode), ct);
+                if (!result.Success)
+                    return new Dictionary<string, decimal>();
+
+                return result.Data
+                    .Where(x => wanted.Contains(x.Symbol.ToUpperInvariant()) && x.LastPrice != null)
+                    .ToDictionary(x => x.Symbol, x => x.LastPrice!.Value, StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                var result = await _client.GetFuturesTickersAsync(_account.Exchange, new GetTickersRequest(_tradingMode), ct);
+                if (!result.Success)
+                    return new Dictionary<string, decimal>();
+
+                return result.Data
+                    .Where(x => wanted.Contains(x.Symbol.ToUpperInvariant()) && (x.LastPrice != null || x.MarkPrice != null))
+                    .ToDictionary(x => x.Symbol, x => (x.LastPrice ?? x.MarkPrice)!.Value, StringComparer.OrdinalIgnoreCase);
             }
         }
 

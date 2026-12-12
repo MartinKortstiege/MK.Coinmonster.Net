@@ -26,15 +26,29 @@ namespace CryptoManager.Net.Database
         public DbSet<CopyTrade> CopyTrades { get; set; }
         public DbSet<MasterTrade> MasterTrades { get; set; }
         public DbSet<CopyLinkSymbolBlock> CopyLinkSymbolBlocks { get; set; }
+        public DbSet<CopySymbolMapping> CopySymbolMappings { get; set; }
         public DbSet<CopyJournalEntry> CopyJournalEntries { get; set; }
         public DbSet<ProcessedMasterEvent> ProcessedMasterEvents { get; set; }
         public DbSet<FuturesTrade> FuturesTrades { get; set; }
+        public DbSet<FuturesTrailingTp> FuturesTrailingTps { get; set; }
         public DbSet<SimulatorPlan> SimulatorPlans { get; set; }
         public DbSet<SimulatorPlanEntry> SimulatorPlanEntries { get; set; }
         public DbSet<SimulatorPosition> SimulatorPositions { get; set; }
         public DbSet<SimulatorBalance> SimulatorBalances { get; set; }
         public DbSet<SimulatorOrder> SimulatorOrders { get; set; }
         public DbSet<SignalSource> SignalSources { get; set; }
+        public DbSet<ProcessedSignalEvent> ProcessedSignalEvents { get; set; }
+        public DbSet<SignalJournalEntry> SignalJournalEntries { get; set; }
+        public DbSet<SignalGroup> SignalGroups { get; set; }
+        public DbSet<SignalLink> SignalLinks { get; set; }
+        public DbSet<SignalLinkSymbolBlock> SignalLinkSymbolBlocks { get; set; }
+        public DbSet<SignalPosition> SignalPositions { get; set; }
+        public DbSet<SignalTrade> SignalTrades { get; set; }
+        public DbSet<SignalPendingApproval> SignalPendingApprovals { get; set; }
+        public DbSet<TelegramPollState> TelegramPollStates { get; set; }
+        public DbSet<TelegramParseTemplate> TelegramParseTemplates { get; set; }
+        public DbSet<TelegramParserTestCase> TelegramParserTestCases { get; set; }
+        public DbSet<SignalCorrelationPendingApproval> SignalCorrelationPendingApprovals { get; set; }
 
         protected TrackerContext()
         {
@@ -120,10 +134,118 @@ namespace CryptoManager.Net.Database
                 .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            modelBuilder.Entity<CopySymbolMapping>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             modelBuilder.Entity<ProcessedMasterEvent>()
                 .HasOne(x => x.CopyGroup)
                 .WithMany()
                 .HasForeignKey(x => x.CopyGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<ProcessedSignalEvent>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalGroup>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalGroup>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalLink>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany(x => x.Links)
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalLink>()
+                .HasOne(x => x.ChildApiKey)
+                .WithMany()
+                .HasForeignKey(x => x.ChildApiKeyId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalLinkSymbolBlock>()
+                .HasOne(x => x.SignalLink)
+                .WithMany(x => x.SymbolBlocks)
+                .HasForeignKey(x => x.SignalLinkId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalPosition>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalTrade>()
+                .HasOne(x => x.SignalLink)
+                .WithMany()
+                .HasForeignKey(x => x.SignalLinkId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalTrade>()
+                .HasOne(x => x.SignalPosition)
+                .WithMany(x => x.Trades)
+                .HasForeignKey(x => x.SignalPositionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalJournalEntry>()
+                .HasOne(x => x.SignalTrade)
+                .WithMany(x => x.JournalEntries)
+                .HasForeignKey(x => x.SignalTradeId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<SignalPendingApproval>()
+                .HasOne(x => x.SignalTrade)
+                .WithMany()
+                .HasForeignKey(x => x.SignalTradeId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<TelegramParseTemplate>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<TelegramParserTestCase>()
+                .HasOne(x => x.SignalSource)
+                .WithMany()
+                .HasForeignKey(x => x.SignalSourceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SignalCorrelationPendingApproval>()
+                .HasOne(x => x.SignalGroup)
+                .WithMany()
+                .HasForeignKey(x => x.SignalGroupId)
                 .OnDelete(DeleteBehavior.Cascade);
         }
     }

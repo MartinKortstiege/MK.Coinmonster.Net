@@ -1,0 +1,11 @@
+/* Scoped (Blazor CSS isolation) - forces this page's own box to take the full width/height available
+   regardless of MudMainContent/MudLayout defaults. Learned the hard way in CryptoSeeker.Net's Chart.razor
+   (see its Chart.razor.css) that an unscoped width:100% alone wasn't always enough against a surrounding
+   layout's own flex/grid alignment defaults - applying the same defensive !important here from the start. */
+.trading-chart-host {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1 1 auto !important;
+    align-self: stretch !important;
+    justify-self: stretch !important;
+}

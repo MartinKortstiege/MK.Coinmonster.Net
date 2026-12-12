@@ -19,7 +19,11 @@ namespace CryptoManager.Net.Copytrading
     /// history has no leverage field at all (confirmed live, 2026-08-08) - its branch instead fetches the
     /// CURRENT per-symbol leverage setting as a best-effort approximation, which can be wrong if leverage was
     /// changed after the trade closed (see that branch's own comment for why no better source exists).</summary>
-    public record ClosedPnlEntry(string ExchangeOrderId, string Symbol, SharedOrderSide Side, decimal Qty, decimal EntryPrice, decimal ExitPrice, decimal RealizedPnl, decimal? OpenFee, decimal? CloseFee, DateTime OpenTime, DateTime CloseTime, decimal? Leverage = null);
+    // No OpenTime field - confirmed live that neither Bybit's nor Bitunix's closed-position/closed-pnl
+    // endpoints expose a genuine position-open timestamp (only the closing record's own create/update times,
+    // which are both effectively the close moment) - a field here would just invite re-introducing the
+    // "Open Time == Close Time" bug rather than being useful.
+    public record ClosedPnlEntry(string ExchangeOrderId, string Symbol, SharedOrderSide Side, decimal Qty, decimal EntryPrice, decimal ExitPrice, decimal RealizedPnl, decimal? OpenFee, decimal? CloseFee, DateTime CloseTime, decimal? Leverage = null);
 
     /// <summary>Price/Quantity are the order's original target values (not the filled amount — see QuantityFilled/AveragePrice for that); SharedSymbol is populated so callers can recover BaseAsset/QuoteAsset without already knowing the symbol (needed by PositionReconciliationService's open-order safety net, which discovers orders via GetAllOpenOrdersAsync rather than a known symbol).</summary>
     public record ChildOrderSnapshot(string OrderId, string? ClientOrderId, SharedOrderStatus Status, decimal? AveragePrice, decimal? QuantityFilled, SharedOrderType Type, decimal? Price, decimal Quantity, SharedSymbol? SharedSymbol);
@@ -53,14 +57,14 @@ namespace CryptoManager.Net.Copytrading
         /// sync retry after an explicit "order price outside the allowed band" rejection (Bybit 30208/30209).
         /// Ignored entirely for Spot and for any non-Bybit exchange.
         /// </summary>
-        Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null);
+        Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null);
 
         /// <summary>
         /// Places a Limit entry order (Prompt 2.4 — mirrors a still-open Master Limit entry order onto the
         /// Child before it fills). Futures only; not called for Spot links. See PlaceMarketOrderAsync's doc
         /// comment for positionSide's OneWay-vs-Hedge contract.
         /// </summary>
-        Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct);
+        Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct);
 
         Task<ChildOrderSnapshot?> GetOrderAsync(string baseAsset, string quoteAsset, string orderId, CancellationToken ct);
 
@@ -97,10 +101,29 @@ namespace CryptoManager.Net.Copytrading
         /// the account's single position, side is still required by the shared request type but is ignored
         /// by the exchange when positionMode is OneWay) this applies to - see GetPositionModeAsync.
         /// </summary>
-        Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
+        Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
 
         /// <summary>Clears an active Take Profit or Stop Loss on the account's open Futures position for this symbol/side. See SetPositionTpSlAsync for positionMode/positionSide.</summary>
         Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
+
+        /// <summary>
+        /// True when this account/exchange has a genuine, exchange-managed Trailing Stop position attribute
+        /// (Bybit Linear Futures: activePrice + trailingStop, set atomically via SetNativeTrailingStopAsync,
+        /// tracked continuously by the exchange itself) - false means the caller must fall back to an
+        /// app-side polling emulation instead (see FuturesTrailingTpService). Only Bybit currently; Bitget
+        /// has no equivalent position attribute (only separate trigger-order types), Bitunix has none at all.
+        /// </summary>
+        bool SupportsNativeTrailingStop { get; }
+
+        /// <summary>
+        /// Sets (both non-null) or clears (both null) a native exchange-managed trailing stop on the
+        /// position - only call when SupportsNativeTrailingStop is true. trailingDistance is an ABSOLUTE
+        /// price distance (not a percentage - the exchange's own native unit, e.g. Bybit's trailingStop),
+        /// activePrice is the price the exchange only starts tracking from (before that, nothing happens at
+        /// all). Unlike SetPositionTpSlAsync, this is tracked and moved by the exchange itself going forward
+        /// - no repeated calls needed.
+        /// </summary>
+        Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct);
 
         /// <summary>
         /// The account's configured position mode for this symbol (Bybit: configurable per symbol, not just
@@ -132,6 +155,16 @@ namespace CryptoManager.Net.Copytrading
         /// have (e.g. a just-filled MasterEvent.Price) over calling this when one's available.
         /// </summary>
         Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct);
+
+        /// <summary>
+        /// Fresh current market prices for several symbols at once, keyed by the exchange's raw Symbol string
+        /// (e.g. "BTCUSDT") - one bulk ticker call, NOT one GetLastPriceAsync call per symbol. Backs
+        /// FuturesController.GetPricesAsync's ~1s-polled "Price" column, where a plain Futures account can
+        /// have many open positions and per-symbol REST calls every second would not scale. A symbol missing
+        /// from the result means its price could not be determined (same "unknown" contract as
+        /// GetLastPriceAsync returning null) - callers must not assume every requested symbol comes back.
+        /// </summary>
+        Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct);
 
         /// <summary>
         /// Best-effort switch to Hedge mode for this symbol - returns false (and leaves the account exactly
@@ -193,11 +226,20 @@ namespace CryptoManager.Net.Copytrading
         /// stays in effect). positionSide mirrors PlaceMarketOrderAsync's own contract (null for OneWay, the
         /// actual Long/Short side for Hedge) - not meaningful for Spot, never called for a Spot link.
         /// </summary>
-        Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct);
+        Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct);
     }
 
     public interface IChildTradingClientFactory
     {
-        IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode);
+        /// <summary>
+        /// applySymbolMapping wraps the result in a CopySymbolMapping-aware translating decorator when true -
+        /// ONLY set this for a genuine Child-role resolution (the account whose native asset names may differ
+        /// from the Master's). Defaults to false so every existing call - including every Master-role
+        /// resolution, which must never be translated since the Master's own names ARE the reference the
+        /// mapping translates against - keeps behaving exactly as before without needing to change. childAccount
+        /// is used for both roles historically (see call sites) despite the parameter name; nothing here
+        /// infers role from it, the caller must say so explicitly.
+        /// </summary>
+        IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false);
     }
 }

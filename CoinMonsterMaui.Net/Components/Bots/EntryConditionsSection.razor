@@ -1,0 +1,66 @@
+@using CryptoManager.Net.Bots.Gates
+@* "Einstiegsbedingungen" (I2): up to five indicator conditions, all of which must hold at a candle close before a
+   cycle starts (AND, like pump/dump protection and price range). One card per condition. *@
+@for (var i = 0; i < Conditions.Count; i++)
+{
+	var index = i;
+	var condition = Conditions[i];
+	<div class="dca-card">
+		<div class="dca-switch-row">
+			<span class="dca-condition-title">@(condition?.Text ?? $"Bedingung {index + 1}: ungültig")</span>
+			<MudTooltip Text="Bedingung entfernen">
+				<MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveAsync(index))" />
+			</MudTooltip>
+		</div>
+		@if (condition != null)
+		{
+			<IndicatorConditionFields Condition="condition" ConditionChanged="@(c => SetAsync(index, c))" />
+		}
+
+		@foreach (var error in ErrorsOf(index))
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	</div>
+}
+
+<div class="dca-label-row">
+	<span class="dca-muted" style="font-size:12px;">@(Conditions.Count == 0 ? "Keine - der Bot startet sofort." : "Alle Bedingungen müssen bei Kerzenschluss erfüllt sein.")</span>
+	<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Add" Disabled="@(Conditions.Count >= IndicatorGates.MaxGates)"
+			   OnClick="AddAsync">Bedingung</MudButton>
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private IReadOnlyList<IndicatorGateSpec?> Conditions => Editor.EntryConditions;
+
+	/// <summary>The validator's V01 messages for this condition ("Einstiegsbedingung 2: …").</summary>
+	private IEnumerable<string> ErrorsOf(int index)
+	{
+		var prefix = $"Einstiegsbedingung {index + 1}: ";
+		return Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith(prefix, StringComparison.Ordinal)).Select(i => i.Message[prefix.Length..]) ?? [];
+	}
+
+	private async Task AddAsync()
+	{
+		Editor.AddEntryCondition(IndicatorConditionFields.Default);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task RemoveAsync(int index)
+	{
+		Editor.RemoveEntryCondition(index);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetAsync(int index, IndicatorGateSpec condition)
+	{
+		Editor.SetEntryCondition(index, condition);
+		await Changed.InvokeAsync();
+	}
+}

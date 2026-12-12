@@ -9,6 +9,9 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 
 const baseURL = process.env.E2E_BASE_URL ?? 'https://localhost:7301';
 
+// Set inside the Docker test container (tools/e2e/docker/compose.yml) - Run-E2E.ps1 collects everything there.
+const reportDir = process.env.E2E_REPORT_DIR;
+
 export default defineConfig({
   testDir: './tests',
   // Specs are numbered and share state (one registered user, one Copy Group, real Bybit positions) -
@@ -17,7 +20,15 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   forbidOnly: !!process.env.CI,
-  reporter: [['html', { open: 'never' }], ['list']],
+  reporter: reportDir
+    ? [
+        ['list'],
+        ['html', { open: 'never', outputFolder: path.join(reportDir, 'html') }],
+        ['junit', { outputFile: path.join(reportDir, 'junit.xml') }],
+        ['json', { outputFile: path.join(reportDir, 'results.json') }],
+      ]
+    : [['html', { open: 'never' }], ['list']],
+  outputDir: reportDir ? path.join(reportDir, 'test-results') : undefined,
   // Generous default - Equityguard's own spec overrides this further (its poll interval is 30s).
   timeout: 60_000,
   expect: {

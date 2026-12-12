@@ -19,11 +19,13 @@ using CryptoManager.Net.Publish;
 using CryptoManager.Net.Publisher.FiatPrices;
 using CryptoManager.Net.Publisher.Symbols;
 using CryptoManager.Net.Publisher.Tickers;
+using CryptoManager.Net.Safety;
 using CryptoManager.Net.Services;
 using CryptoManager.Net.Subscriptions.OrderBook;
 using CryptoManager.Net.Subscriptions.Tickers;
 using CryptoManager.Net.Subscriptions.Trades;
 using CryptoManager.Net.Subscriptions.User;
+using CryptoManager.Net.TradingView;
 using CryptoManager.Net.Websockets;
 using CryptoExchange.Net.SharedApis;
 using Microsoft.EntityFrameworkCore;
@@ -46,6 +48,11 @@ using System.Text.Json.Serialization;
 // mitigation regardless of what turns out to be the deeper explanation.
 ThreadPool.GetMinThreads(out var minWorkerThreads, out var minCompletionPortThreads);
 ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, 64), Math.Max(minCompletionPortThreads, 64));
+
+// Microsoft.Data.Sqlite (used by TradingViewCache) needs the native provider registered once before first
+// use - SQLitePCLRaw.bundle_e_sqlite3 supplies it. Same call CoinMonsterMaui.Net's MauiProgram makes for
+// its own SQLite caches.
+SQLitePCL.Batteries_V2.Init();
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -119,7 +126,13 @@ builder.Services.AddSingleton<IProcessInput<MasterEvent>, ChannelMasterEventProc
 builder.Services.AddSingleton<SdkMasterEventSourceFactory>();
 builder.Services.AddSingleton<SimulatorMasterEventSourceFactory>();
 builder.Services.AddSingleton<BitunixMasterEventSourceFactory>();
-builder.Services.AddSingleton<IMasterEventSourceFactory, DispatchingMasterEventSourceFactory>();
+// Testing:DemoOnly is only set by the E2E instance - Runtime/Production keep the undecorated registrations.
+var demoOnlyGuard = new DemoOnlyGuard(builder.Configuration);
+builder.Services.AddSingleton(demoOnlyGuard);
+builder.Services.AddSingleton<DispatchingMasterEventSourceFactory>();
+builder.Services.AddSingleton<IMasterEventSourceFactory>(x => demoOnlyGuard.Enabled
+    ? new DemoOnlyMasterEventSourceFactory(x.GetRequiredService<DispatchingMasterEventSourceFactory>(), demoOnlyGuard)
+    : x.GetRequiredService<DispatchingMasterEventSourceFactory>());
 builder.Services.AddAsSingletonAndBackgroundService<SymbolsProcessService>();
 builder.Services.AddAsSingletonAndBackgroundService<SymbolPublishService>();
 builder.Services.AddAsSingletonAndBackgroundService<TickerProcessService>();
@@ -141,11 +154,26 @@ builder.Services.AddAsSingletonAndBackgroundService<ReliabilityWatchdogService>(
 builder.Services.AddSingleton<SdkChildTradingClientFactory>();
 builder.Services.AddSingleton<SimulatorChildTradingClientFactory>();
 builder.Services.AddSingleton<BitunixChildTradingClientFactory>();
-builder.Services.AddSingleton<IChildTradingClientFactory, DispatchingChildTradingClientFactory>();
+builder.Services.AddSingleton<DispatchingChildTradingClientFactory>();
+// MappingAwareChildTradingClientFactory is the actual registered IChildTradingClientFactory - wraps
+// DispatchingChildTradingClientFactory's result in a CopySymbolMapping-translating decorator whenever a
+// caller passes applySymbolMapping: true (Child-role resolutions only - see IChildTradingClientFactory.
+// Create's own doc comment for why Master-role resolutions must never opt in). Resolved via an explicit
+// factory lambda (not AddSingleton<IChildTradingClientFactory, MappingAwareChildTradingClientFactory>()) so
+// its own IChildTradingClientFactory constructor dependency binds to the concrete, un-decorated
+// DispatchingChildTradingClientFactory singleton instead of recursively resolving itself - same pattern as
+// CopyJournalTelegramDecorator's own registration below.
+builder.Services.AddSingleton<IChildTradingClientFactory>(x => new MappingAwareChildTradingClientFactory(
+    demoOnlyGuard.Enabled
+        ? new DemoOnlyChildTradingClientFactory(x.GetRequiredService<DispatchingChildTradingClientFactory>(), demoOnlyGuard)
+        : x.GetRequiredService<DispatchingChildTradingClientFactory>(),
+    x.GetRequiredService<IDbContextFactory<TrackerContext>>()));
 builder.Services.AddSingleton<ICopyFeeHistoryClient, SdkCopyFeeHistoryClient>();
 builder.Services.AddSingleton<VolumeCalculator>();
+builder.Services.AddScoped<PositionCloseNotifier>();
 builder.Services.AddScoped<CopyTradeExecutor>();
 builder.Services.AddScoped<FuturesTradeSyncService>();
+builder.Services.AddAsSingletonAndBackgroundService<FuturesTrailingTpService>();
 builder.Services.AddSingleton<TickerSubscriptionService>();
 builder.Services.AddSingleton<TradeSubscriptionService>();
 builder.Services.AddSingleton<OrderBookSubscriptionService>();
@@ -172,15 +200,73 @@ builder.Services.AddTransient<ExceptionHandlingMiddleware>();
 // - same "concrete implementations registered individually, one small class does the lookup" shape as
 // DispatchingChildTradingClientFactory above, see SignalSourceDescriptorRegistry's doc comment.
 builder.Services.AddDataProtection();
+// TG-1: Telegram Bot API seam (getMe/getChat/getChatMember/getUpdates) - used by TelegramSignalSourceDescriptor
+// and SignalSourcesController's discover-chats endpoint. AddHttpClient (not AddSingleton) for proper
+// HttpClient lifecycle/socket reuse, same convention as ITelegramNotifier's own registration below.
+builder.Services.AddHttpClient<ITelegramBotApiClient, TelegramBotApiClient>();
+// TG-2: one shared getUpdates loop per bot token, fan-out to every registered SignalSource/chat - see
+// ITelegramPollingCoordinator's own doc comment. Singleton (not a background service itself) - loops start/
+// stop reactively as TelegramSignalSource instances register/unregister via SignalSourceHostService.
+builder.Services.AddSingleton<ITelegramPollingCoordinator, TelegramPollingCoordinator>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, ManualSignalSourceDescriptor>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, TelegramSignalSourceDescriptor>();
 builder.Services.AddSingleton<ISignalSourceDescriptor, TradingViewSignalSourceDescriptor>();
 builder.Services.AddSingleton<ISignalSourceDescriptorRegistry, SignalSourceDescriptorRegistry>();
 builder.Services.AddSingleton<SignalSourceConfigProtector>();
 
+// Signal-Trading (ST-2): ingest pipeline - mirrors the MasterEvent channel/journal wiring above one-to-one
+// (ChannelSignalPublishOutput/SignalJournal/SignalJournalTelegramDecorator), plus the per-source lifecycle
+// host service. The consumer side (ST-4) is SignalEngineService, reading via ChannelSignalProcessInput below.
+builder.Services.AddSingleton<IPublishOutput<Signal>, ChannelSignalPublishOutput>(x => new ChannelSignalPublishOutput(ChannelRegistrations.SignalChannel.Writer));
+builder.Services.AddSingleton<IProcessInput<Signal>, ChannelSignalProcessInput>(x => new ChannelSignalProcessInput(ChannelRegistrations.SignalChannel.Reader, x.GetRequiredService<ILogger<ChannelSignalProcessInput>>()));
+builder.Services.AddScoped<SignalJournal>();
+builder.Services.AddScoped<ISignalJournal>(x => new SignalJournalTelegramDecorator(x.GetRequiredService<SignalJournal>(), x.GetRequiredService<ITelegramNotifier>()));
+builder.Services.AddScoped<SignalIngestGate>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalSourceHostService>();
+
+// Signal-Trading (ST-4): execution engine - mirrors the CopyTradeExecutor/CopyEngineService registrations
+// above one-to-one (SignalTradeExecutor reuses VolumeCalculator/IAccountResolver/IChildTradingClientFactory/
+// PositionCloseNotifier already registered there).
+builder.Services.AddScoped<SignalTradeExecutor>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalEngineService>();
+
+// Signal-Trading (ST-5): protection layer - mirrors EquityGuardService's own registration above one-to-one.
+builder.Services.AddAsSingletonAndBackgroundService<SignalGuardService>();
+builder.Services.AddAsSingletonAndBackgroundService<SignalApprovalTimeoutService>();
+
+// Signal-Trading (TG-4): ambiguous-correlation candidate-selection approval, resolved by SignalController's
+// correlation-approvals endpoints.
+builder.Services.AddScoped<SignalCorrelationApprovalService>();
+
+// Signal-Trading (ST-6): reconciliation safety net - mirrors PositionReconciliationService's own registration
+// above, minus IReconciliationTrigger (Signal-Trading has no Master session-reconnect event to hook it to).
+builder.Services.AddAsSingletonAndBackgroundService<SignalReconciliationService>();
+
 builder.Services.AddHostedService<MigrationManager>();
 builder.Services.AddHostedService<BackgroundServiceManager>();
 builder.Services.AddAsSingletonAndHostedService<WebsocketManager>();
+
+// TradingView indicator bridge - serves Pine indicators (including invite-only ones) to every client from
+// one place, so the account credentials live in exactly this process and the Blazor UI, the MAUI app and
+// the CryptoSeeker POC all see identical data. See doc/TradingView-Indikatoren-POC-Plan.md.
+builder.Services.Configure<TradingViewOptions>(builder.Configuration.GetSection(TradingViewOptions.SectionName));
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient(PineFacadeClient.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddHttpClient(TradingViewAuthTokenProvider.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+// SQLite-backed cache for compiled scripts and study results - survives a restart, unlike the HTTP
+// [ResponseCache] on the "study" endpoint. See TradingViewCache's own doc comment for why SQLite rather
+// than TrackerContext/SQL Server.
+builder.Services.AddSingleton<TradingViewCache>();
+builder.Services.AddSingleton<PineFacadeClient>();
+// Singleton so the four-hour auth token is minted once and shared, not per request.
+builder.Services.AddSingleton<TradingViewAuthTokenProvider>();
+builder.Services.AddSingleton<ITradingViewStudyService, TradingViewStudyService>();
 
 builder.Services.AddDbContextFactory<TrackerContext>(efOptions =>
 {
@@ -246,6 +332,10 @@ ThreadPool.GetMinThreads(out var confirmedMinWorker, out var confirmedMinComplet
 app.Services.GetRequiredService<ILogger<Program>>().LogInformation(
     "Startup: ThreadPool min threads = {Worker} worker / {CompletionPort} completion-port (build {BuildMarker})",
     confirmedMinWorker, confirmedMinCompletionPort, "2026-08-07-copyengine-diag-2");
+
+// tools/e2e/Run-E2E.ps1 refuses to start any test unless this exact line is in the log.
+if (demoOnlyGuard.Enabled)
+    app.Services.GetRequiredService<ILogger<Program>>().LogWarning("{Message} ({ConfigKey} aktiv)", DemoOnlyGuard.StartupLogMessage, DemoOnlyGuard.ConfigKey);
 
 app.UseCors("Default");
 

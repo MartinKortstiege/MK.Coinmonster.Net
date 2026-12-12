@@ -1,0 +1,127 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject CopyService CopyService
+
+<MudDialog>
+    <TitleContent>
+        Symbol zuordnen - @Symbol
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 420px;">
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-2">
+                "@Symbol" existiert unter diesem Namen nicht auf der Child-Börse. Wähle den passenden Coin aus
+                der Liste - das Mapping gilt danach automatisch für alle deine Positionen auf dieser Börse.
+            </MudAlert>
+
+            @if (_loading)
+            {
+                <MudProgressCircular Indeterminate="true" Class="d-block mx-auto my-4" />
+            }
+            else
+            {
+                @if (_suggestedBaseAsset != null)
+                {
+                    <MudPaper Class="pa-2 mb-2" Outlined="true">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                            <MudText Typo="Typo.body2">Vorschlag: <b>@_suggestedBaseAsset@_suggestedQuoteAsset</b> - von einem anderen Nutzer bereits gemappt</MudText>
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving"
+                                       OnClick="@(() => SaveAsync(_suggestedBaseAsset!, _suggestedQuoteAsset!))">
+                                Übernehmen
+                            </MudButton>
+                        </MudStack>
+                    </MudPaper>
+                }
+
+                <MudTextField T="string" Label="Suchen" Value="@_search" ValueChanged="@OnSearchChanged"
+                              Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+
+                <MudStack Style="max-height: 320px; overflow-y: auto;" Class="mt-2">
+                    @if (_filtered.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Class="mud-text-secondary">Keine Treffer</MudText>
+                    }
+                    else
+                    {
+                        @foreach (var candidate in _filtered)
+                        {
+                            <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="py-1 px-2"
+                                      Style="cursor:pointer;" @onclick="@(() => SaveAsync(candidate.BaseAsset, candidate.QuoteAsset))">
+                                <MudText>@candidate.BaseAsset@candidate.QuoteAsset</MudText>
+                                <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" Color="Color.Default" />
+                            </MudStack>
+                        }
+                    }
+                </MudStack>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_saving">Abbrechen</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public int ChildAccountId { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool _loading = true;
+    private bool _saving;
+    private string _search = string.Empty;
+    private List<ApiChildSymbolCandidate> _candidates = new();
+    private List<ApiChildSymbolCandidate> _filtered = new();
+    private string? _suggestedBaseAsset;
+    private string? _suggestedQuoteAsset;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CopyService.GetChildSymbolCandidatesAsync(
+            async data =>
+            {
+                _candidates = data.Candidates;
+                _filtered = _candidates;
+                _suggestedBaseAsset = data.SuggestedBaseAsset;
+                _suggestedQuoteAsset = data.SuggestedQuoteAsset;
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            async error =>
+            {
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            GroupId, Symbol, ChildAccountId);
+    }
+
+    private void OnSearchChanged(string value)
+    {
+        _search = value;
+        var term = value.Trim();
+        _filtered = term.Length == 0
+            ? _candidates
+            : _candidates.Where(x => x.BaseAsset.Contains(term, StringComparison.OrdinalIgnoreCase) || x.QuoteAsset.Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    private async Task SaveAsync(string childBaseAsset, string childQuoteAsset)
+    {
+        _saving = true;
+        StateHasChanged();
+
+        var succeeded = false;
+        await CopyService.SetSymbolMappingAsync(
+            () => { succeeded = true; return Task.CompletedTask; },
+            null, // default CopyService error toast is enough here
+            GroupId, Symbol, ChildAccountId, childBaseAsset, childQuoteAsset);
+
+        _saving = false;
+        if (succeeded)
+            MudDialog?.Close(DialogResult.Ok(true));
+        else
+            StateHasChanged();
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

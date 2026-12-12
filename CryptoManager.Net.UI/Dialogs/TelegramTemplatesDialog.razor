@@ -1,0 +1,384 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject SignalSourceService SignalSourceService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        Telegram parse templates - @SourceLabel
+    </TitleContent>
+    <DialogContent>
+        <MudTabs>
+            <MudTabPanel Text="Templates">
+                <MudGrid>
+                    <MudItem xs="12" md="5">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">Templates (first enabled match wins, by order)</MudText>
+                        @if (_templates.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">No templates yet</MudText>
+                        }
+                        <MudList T="int">
+                            @foreach (var t in _templates)
+                            {
+                                <MudListItem T="int" Value="t.Id">
+                                    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                                        <MudStack Spacing="0">
+                                            <MudText Typo="Typo.body2">@t.Order &middot; @t.Name @(t.Enabled ? "" : "(disabled)")</MudText>
+                                            <MudText Typo="Typo.caption" Class="mud-text-secondary">@t.Action</MudText>
+                                        </MudStack>
+                                        <MudStack Row="true" Spacing="0">
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Edit" OnClick="@(() => EditTemplate(t.Id))" />
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ArrowUpward" OnClick="@(() => MoveAsync(t, -1))" />
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ArrowDownward" OnClick="@(() => MoveAsync(t, 1))" />
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Delete" OnClick="@(() => DeleteAsync(t))" />
+                                        </MudStack>
+                                    </MudStack>
+                                </MudListItem>
+                            }
+                        </MudList>
+                        <MudStack Row="true" Spacing="2" Class="mt-2">
+                            <MudButton Variant="Variant.Text" OnClick="NewTemplate">New template</MudButton>
+                            <MudMenu Label="Presets" Variant="Variant.Text">
+                                <MudMenuItem OnClick="@(() => ApplyPreset(0))">Single-line (LONG BTCUSDT Entry ... TP ... SL ...)</MudMenuItem>
+                                <MudMenuItem OnClick="@(() => ApplyPreset(1))">Multi-line (Symbol/Entry/TP/SL on separate lines)</MudMenuItem>
+                            </MudMenu>
+                        </MudStack>
+                    </MudItem>
+                    <MudItem xs="12" md="7">
+                        <MudStack Spacing="2">
+                            <MudTextField T="string" Label="Name" @bind-Value="_draft.Name" />
+                            <MudNumericField T="int" Label="Order" @bind-Value="_draft.Order" />
+                            <MudSelect T="string" Label="Action" @bind-Value="_draft.Action">
+                                <MudSelectItem Value="@("Open")">Open</MudSelectItem>
+                                <MudSelectItem Value="@("Close")">Close</MudSelectItem>
+                                <MudSelectItem Value="@("PartialClose")">PartialClose</MudSelectItem>
+                                <MudSelectItem Value="@("ModifyTpSl")">ModifyTpSl</MudSelectItem>
+                            </MudSelect>
+                            <MudSwitch T="bool" Label="Enabled" @bind-Value="_draft.Enabled" Color="Color.Primary" />
+                            <MudTextField T="string" Label="Pattern" @bind-Value="_draft.Pattern" Lines="3"
+                                          HelperText="{symbol} {side} {entry} {tp} {sl} {qtyPercent} {ref} are required; [ ...optional... ] wraps optional text/placeholders" />
+                            <MudStack Row="true" Spacing="2">
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveTemplateAsync">@(_editingId == null ? "Add" : "Save")</MudButton>
+                                @if (_editingId != null)
+                                {
+                                    <MudButton Variant="Variant.Text" OnClick="NewTemplate">Cancel</MudButton>
+                                }
+                            </MudStack>
+
+                            <MudDivider Class="my-2" />
+
+                            <MudText Typo="Typo.subtitle2">Live preview</MudText>
+                            <MudTextField T="string" Label="Sample text" @bind-Value="_previewText" Lines="2" />
+                            <MudButton Variant="Variant.Outlined" OnClick="PreviewAsync">Test against all templates</MudButton>
+
+                            @if (_previewResults != null)
+                            {
+                                <MudSimpleTable Dense="true">
+                                    <thead>
+                                        <tr><th>Template</th><th>Matched</th><th>Confidence</th><th>Details</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var r in _previewResults)
+                                        {
+                                            <tr>
+                                                <td>@r.TemplateName</td>
+                                                <td>
+                                                    @if (r.Error != null)
+                                                    {
+                                                        <MudIcon Icon="@Icons.Material.Filled.Error" Color="Color.Error" Size="Size.Small" Title="@r.Error" />
+                                                    }
+                                                    else
+                                                    {
+                                                        <MudIcon Icon="@(r.Matched ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Cancel)" Color="@(r.Matched ? Color.Success : Color.Default)" Size="Size.Small" />
+                                                    }
+                                                </td>
+                                                <td>@(r.Matched ? r.Confidence.ToString("P0") : "-")</td>
+                                                <td>@FormatResult(r)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </MudSimpleTable>
+                            }
+                        </MudStack>
+                    </MudItem>
+                </MudGrid>
+            </MudTabPanel>
+
+            <MudTabPanel Text="Test cases" OnClick="EnsureTestCasesLoadedAsync">
+                <MudGrid>
+                    <MudItem xs="12" md="6">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                            <MudText Typo="Typo.subtitle2">Recent messages</MudText>
+                            <MudButton Variant="Variant.Text" OnClick="LoadRecentMessagesAsync">Refresh</MudButton>
+                        </MudStack>
+                        @if (_recentMessages.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">No recent messages</MudText>
+                        }
+                        <MudList T="int">
+                            @for (var i = 0; i < _recentMessages.Count; i++)
+                            {
+                                var msg = _recentMessages[i];
+                                <MudListItem T="int" Value="i" OnClick="@(() => UseAsTestCase(msg))">
+                                    <MudStack Spacing="0">
+                                        <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere;">@msg.Text</MudText>
+                                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@msg.EventType &middot; @msg.Timestamp.ToLocalTime().ToString("g")</MudText>
+                                    </MudStack>
+                                </MudListItem>
+                            }
+                        </MudList>
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">New test case</MudText>
+                        <MudStack Spacing="2">
+                            <MudTextField T="string" Label="Text" @bind-Value="_newTestCaseText" Lines="2" />
+                            <MudSwitch T="bool" Label="Expected: matched" @bind-Value="_newTestCaseExpected.Matched" Color="Color.Primary" />
+                            <MudTextField T="string" Label="Expected symbol" @bind-Value="_newTestCaseExpected.Symbol" />
+                            <MudTextField T="string" Label="Expected side (Long/Short)" @bind-Value="_newTestCaseExpected.Side" />
+                            <MudNumericField T="decimal?" Label="Expected entry" @bind-Value="_newTestCaseExpected.Entry" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddTestCaseAsync">Save test case</MudButton>
+                        </MudStack>
+
+                        <MudDivider Class="my-2" />
+
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                            <MudText Typo="Typo.subtitle2">Saved test cases (@_testCases.Count)</MudText>
+                            <MudButton Variant="Variant.Filled" OnClick="RunTestCasesAsync">Check all test cases</MudButton>
+                        </MudStack>
+                        @foreach (var tc in _testCases)
+                        {
+                            var outcome = _runResults?.FirstOrDefault(x => x.TestCaseId == tc.Id);
+                            <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-1">
+                                <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere;">@tc.Text</MudText>
+                                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                    @if (outcome != null)
+                                    {
+                                        <MudIcon Icon="@(outcome.Passed ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Cancel)" Color="@(outcome.Passed ? Color.Success : Color.Error)" Size="Size.Small" />
+                                    }
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Delete" OnClick="@(() => DeleteTestCaseAsync(tc))" />
+                                </MudStack>
+                            </MudStack>
+                        }
+                    </MudItem>
+                </MudGrid>
+            </MudTabPanel>
+        </MudTabs>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter]
+    public int SourceId { get; set; }
+
+    [Parameter]
+    public string SourceLabel { get; set; } = string.Empty;
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private List<ApiTelegramParseTemplate> _templates = new();
+    private int? _editingId;
+    private SaveTelegramParseTemplateRequest _draft = new();
+
+    private string _previewText = "";
+    private List<ApiTelegramParseResult>? _previewResults;
+
+    private List<ApiTelegramRecentMessage> _recentMessages = new();
+    private List<ApiTelegramParserTestCase> _testCases = new();
+    private List<ApiTelegramTestCaseResult>? _runResults;
+    private string _newTestCaseText = "";
+    private ApiTelegramParseResult _newTestCaseExpected = new();
+    private bool _testCasesLoaded;
+
+    // (Name, Pattern, Action) for the two AC #5 presets - documented byte-for-byte in doc/TELEGRAM_TEMPLATES.md.
+    private static readonly (string Name, string Pattern, string Action)[] Presets =
+    [
+        ("Single-line Open", "{side} {symbol} Entry {entry}[ TP {tp}][ SL {sl}]", "Open"),
+        ("Multi-line Open", "{side} {symbol}\nEntry: {entry}\nTP: {tp}\nSL: {sl}", "Open")
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadTemplatesAsync();
+    }
+
+    private async Task LoadTemplatesAsync()
+    {
+        await SignalSourceService.GetTelegramTemplatesAsync(
+            data => { _templates = data.OrderBy(x => x.Order).ToList(); return Task.CompletedTask; },
+            null,
+            SourceId);
+    }
+
+    private void NewTemplate()
+    {
+        _editingId = null;
+        _draft = new SaveTelegramParseTemplateRequest { Order = (_templates.Count == 0 ? 0 : _templates.Max(x => x.Order)) + 1, Action = "Open", Enabled = true };
+    }
+
+    private void EditTemplate(int templateId)
+    {
+        var t = _templates.FirstOrDefault(x => x.Id == templateId);
+        if (t == null)
+            return;
+
+        _editingId = t.Id;
+        _draft = new SaveTelegramParseTemplateRequest { Order = t.Order, Name = t.Name, Pattern = t.Pattern, Action = t.Action, Enabled = t.Enabled };
+    }
+
+    private void ApplyPreset(int index)
+    {
+        var preset = Presets[index];
+        _draft.Name = preset.Name;
+        _draft.Pattern = preset.Pattern;
+        _draft.Action = preset.Action;
+    }
+
+    private async Task SaveTemplateAsync()
+    {
+        if (_editingId == null)
+        {
+            await SignalSourceService.AddTelegramTemplateAsync(
+                async id => { Snackbar.Add("Template added", Severity.Success); await LoadTemplatesAsync(); NewTemplate(); },
+                null,
+                SourceId, _draft);
+        }
+        else
+        {
+            await SignalSourceService.UpdateTelegramTemplateAsync(
+                async () => { Snackbar.Add("Template saved", Severity.Success); await LoadTemplatesAsync(); },
+                null,
+                SourceId, _editingId.Value, _draft);
+        }
+    }
+
+    private async Task DeleteAsync(ApiTelegramParseTemplate template)
+    {
+        await SignalSourceService.RemoveTelegramTemplateAsync(
+            async () => { await LoadTemplatesAsync(); if (_editingId == template.Id) NewTemplate(); },
+            null,
+            SourceId, template.Id);
+    }
+
+    // No dedicated reorder endpoint - two templates simply swap Order values (see the TG-3 plan's file list).
+    private async Task MoveAsync(ApiTelegramParseTemplate template, int direction)
+    {
+        var ordered = _templates.OrderBy(x => x.Order).ToList();
+        var index = ordered.IndexOf(template);
+        var swapIndex = index + direction;
+        if (swapIndex < 0 || swapIndex >= ordered.Count)
+            return;
+
+        var other = ordered[swapIndex];
+        await SignalSourceService.UpdateTelegramTemplateAsync(() => Task.CompletedTask, null, SourceId, template.Id,
+            new SaveTelegramParseTemplateRequest { Order = other.Order, Name = template.Name, Pattern = template.Pattern, Action = template.Action, Enabled = template.Enabled });
+        await SignalSourceService.UpdateTelegramTemplateAsync(() => Task.CompletedTask, null, SourceId, other.Id,
+            new SaveTelegramParseTemplateRequest { Order = template.Order, Name = other.Name, Pattern = other.Pattern, Action = other.Action, Enabled = other.Enabled });
+
+        await LoadTemplatesAsync();
+    }
+
+    // Sends every currently known template - the one being edited is swapped for its in-progress draft, so a
+    // not-yet-saved edit is included in "je Vorlage" (AC #2) without a second regex engine in JS.
+    private async Task PreviewAsync()
+    {
+        var draftTemplates = _templates.Select(t => t.Id == _editingId
+            ? _draft
+            : new SaveTelegramParseTemplateRequest { Order = t.Order, Name = t.Name, Pattern = t.Pattern, Action = t.Action, Enabled = t.Enabled }).ToList();
+        if (_editingId == null && !draftTemplates.Any(x => x.Name == _draft.Name && x.Pattern == _draft.Pattern))
+            draftTemplates.Add(_draft);
+
+        await SignalSourceService.PreviewTelegramTemplatesAsync(
+            data => { _previewResults = data; return Task.CompletedTask; },
+            null,
+            SourceId, new PreviewTelegramTemplatesRequest { SampleText = _previewText, Templates = draftTemplates });
+    }
+
+    private static string FormatResult(ApiTelegramParseResult r)
+    {
+        if (r.Error != null)
+            return r.Error;
+        if (!r.Matched)
+            return "";
+        var parts = new List<string>();
+        if (r.Symbol != null) parts.Add($"Symbol={r.Symbol}");
+        if (r.Side != null) parts.Add($"Side={r.Side}");
+        if (r.Entry != null) parts.Add($"Entry={r.Entry}");
+        if (r.Tp != null) parts.Add($"TP={r.Tp}");
+        if (r.Sl != null) parts.Add($"SL={r.Sl}");
+        if (r.Leverage != null) parts.Add($"Leverage={r.Leverage}");
+        return string.Join(", ", parts);
+    }
+
+    private async Task EnsureTestCasesLoadedAsync()
+    {
+        if (_testCasesLoaded)
+            return;
+        _testCasesLoaded = true;
+        await LoadRecentMessagesAsync();
+        await LoadTestCasesAsync();
+    }
+
+    private async Task LoadRecentMessagesAsync()
+    {
+        await SignalSourceService.GetTelegramRecentMessagesAsync(
+            data => { _recentMessages = data.ToList(); return Task.CompletedTask; },
+            null,
+            SourceId);
+    }
+
+    private async Task LoadTestCasesAsync()
+    {
+        await SignalSourceService.GetTelegramTestCasesAsync(
+            data => { _testCases = data.ToList(); return Task.CompletedTask; },
+            null,
+            SourceId);
+    }
+
+    private void UseAsTestCase(ApiTelegramRecentMessage message)
+    {
+        _newTestCaseText = message.Text;
+    }
+
+    private async Task AddTestCaseAsync()
+    {
+        await SignalSourceService.AddTelegramTestCaseAsync(
+            async id =>
+            {
+                Snackbar.Add("Test case saved", Severity.Success);
+                _newTestCaseText = "";
+                _newTestCaseExpected = new();
+                await LoadTestCasesAsync();
+            },
+            null,
+            SourceId, new AddTelegramParserTestCaseRequest { Text = _newTestCaseText, Expected = _newTestCaseExpected });
+    }
+
+    private async Task DeleteTestCaseAsync(ApiTelegramParserTestCase testCase)
+    {
+        await SignalSourceService.RemoveTelegramTestCaseAsync(
+            async () => await LoadTestCasesAsync(),
+            null,
+            SourceId, testCase.Id);
+    }
+
+    private async Task RunTestCasesAsync()
+    {
+        await SignalSourceService.RunTelegramTestCasesAsync(
+            data =>
+            {
+                _runResults = data;
+                var failed = data.Count(x => !x.Passed);
+                Snackbar.Add(failed == 0 ? "All test cases passed" : $"{failed} of {data.Count} test case(s) failed", failed == 0 ? Severity.Success : Severity.Warning);
+                return Task.CompletedTask;
+            },
+            null,
+            SourceId);
+    }
+
+    private void Close() => MudDialog!.Close(DialogResult.Ok(true));
+}

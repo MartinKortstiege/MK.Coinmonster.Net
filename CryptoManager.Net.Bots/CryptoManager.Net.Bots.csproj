@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!-- Deliberately NO PackageReference and NO ProjectReference (decision E2 in
+       doc/Architeture/Feature DCA-Futures-Bot/ARCHITEKTUR_DCA-Futures-Bot.md): this library holds only the
+       DCA bot's calculation/decision logic and is shared by CoinMonsterMaui.Net (backtest), the server (live bots),
+       tests and later an optimizer. Anything it references would be inherited by all of them - no exchange SDK
+       (CryptoClients.Net), no Blazor/Charts, no database. Hosts translate their own types via thin adapters. -->
+
+  <ItemGroup>
+    <EmbeddedResource Include="Dca\Presets\dca-presets.json" LogicalName="CryptoManager.Net.Bots.Dca.Presets.dca-presets.json" />
+  </ItemGroup>
+
+</Project>

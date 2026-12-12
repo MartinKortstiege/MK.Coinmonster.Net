@@ -2,6 +2,7 @@
 using Bitunix.Net.Clients;
 using CryptoClients.Net;
 using CryptoClients.Net.Interfaces;
+using CryptoClients.Net.Models;
 using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.Objects.Errors;
 using CryptoExchange.Net.SharedApis;
@@ -11,6 +12,7 @@ using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
 using CryptoManager.Net.Models.Requests;
 using CryptoManager.Net.Models.Response;
+using CryptoManager.Net.Safety;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Net;
@@ -24,12 +26,14 @@ namespace CryptoManager.Net.Controllers
         private readonly ILogger _logger;
         private readonly IExchangeUserClientProvider _clientProvider;
         private readonly IAccountResolver _accountResolver;
+        private readonly DemoOnlyGuard _demoOnlyGuard;
 
-        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver) : base(dbContext)
+        public ApiKeysController(ILogger<ApiKeysController> logger, TrackerContext dbContext, IExchangeUserClientProvider clientProvider, IAccountResolver accountResolver, DemoOnlyGuard demoOnlyGuard) : base(dbContext)
         {
             _logger = logger;
             _clientProvider = clientProvider;
             _accountResolver = accountResolver;
+            _demoOnlyGuard = demoOnlyGuard;
         }
 
         [HttpGet]
@@ -62,6 +66,13 @@ namespace CryptoManager.Net.Controllers
         [HttpPost]
         public async Task<ApiResult<int>> AddAsync(AddApiKeyRequest request)
         {
+            var environment = request.Environment ?? TradeEnvironmentNames.Live;
+            if (!_demoOnlyGuard.Allows(request.Exchange, environment))
+            {
+                _logger.LogWarning("{Message}", _demoOnlyGuard.RejectionMessage(request.Exchange, environment));
+                return ApiResult<int>.Error(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(request.Exchange, environment));
+            }
+
             var existingKey = await _dbContext.UserApiKeys.Where(x => x.UserId == UserId && x.Exchange == request.Exchange && x.Name == request.Name).AsNoTracking().SingleOrDefaultAsync();
             if (existingKey != null)
             {
@@ -77,7 +88,7 @@ namespace CryptoManager.Net.Controllers
                 UserId = UserId,
                 Name = request.Name,
                 Exchange = request.Exchange,
-                Environment = request.Environment ?? TradeEnvironmentNames.Live,
+                Environment = environment,
                 Key = request.Key,
                 Secret = secret,
                 Pass = request.Pass,
@@ -106,6 +117,9 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
 
+            if (!_demoOnlyGuard.Allows(existingKey.Exchange, existingKey.Environment))
+                return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(existingKey.Exchange, existingKey.Environment)));
+
             if (IsBitunix(existingKey.Exchange))
             {
                 var (valid, errorMessage) = await ValidateBitunixAsync(existingKey.Key, existingKey.Secret);
@@ -132,7 +146,7 @@ namespace CryptoManager.Net.Controllers
 
             var environments = new Dictionary<string, string?> { { existingKey.Exchange, existingKey.Environment } };
             var client = new ExchangeRestClient(options => options.ApiEnvironments = environments);
-            client.SetApiCredentials(existingKey.Exchange, existingKey.Key, existingKey.Secret, existingKey.Pass);
+            client.SetApiCredentials(ExchangeCredentials.CreateFrom(existingKey.Exchange, ExchangeCredentials.CreateCredentialsForExchange(existingKey.Exchange, new DynamicCredentials(TradingMode.Spot, existingKey.Key, existingKey.Secret, existingKey.Pass))));
 
             var balanceClient = client.GetBalancesClient(TradingMode.Spot, existingKey.Exchange);
             if (balanceClient == null)
@@ -177,6 +191,9 @@ namespace CryptoManager.Net.Controllers
                 .Replace(' ', '+') // + char gets decoded to space
                 .Replace("\\n", "\n");
 
+            if (!_demoOnlyGuard.Allows(exchange, environment))
+                return ApiResult<bool>.Error(new ApiError(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(exchange, environment)));
+
             if (IsBitunix(exchange))
             {
                 var (valid, errorMessage) = await ValidateBitunixAsync(apiKey, apiSecret);
@@ -195,14 +212,25 @@ namespace CryptoManager.Net.Controllers
             var client = new ExchangeRestClient(options => options.ApiEnvironments = new Dictionary<string, string?> { { exchange, environment } });
             try
             {
-                client.SetApiCredentials(exchange, apiKey, apiSecret, apiPass);
+                // The removed SetApiCredentials(string, string, string, string?) overload used to validate
+                // eagerly and throw ArgumentException("apiPass") for a missing required passphrase before ever
+                // touching the network - ExchangeCredentials.CreateCredentialsForExchange no longer does this
+                // (confirmed live: it happily builds credentials with an empty passphrase for Bitget, deferring
+                // to the exchange's own auth failure instead), so that same check is replicated explicitly here
+                // via GetDynamicCredentialInfo (Param2 is always the passphrase slot for every exchange that has
+                // one) to keep the specific PassphraseRequired error instead of a generic "Invalid credentials".
+                var credentialInfo = ExchangeCredentials.GetDynamicCredentialInfo(TradingMode.Spot, exchange);
+                if (credentialInfo.Param2Required && string.IsNullOrEmpty(apiPass))
+                {
+                    _logger.LogWarning("Validate failed for user {User} exchange {Exchange}: missing required passphrase", UserId, exchange);
+                    return ApiResult<bool>.Error(ApiErrors.PassphraseRequired);
+                }
+
+                client.SetApiCredentials(ExchangeCredentials.CreateFrom(exchange, ExchangeCredentials.CreateCredentialsForExchange(exchange, new DynamicCredentials(TradingMode.Spot, apiKey, apiSecret, apiPass))));
             }
             catch (ArgumentException aex)
             {
                 _logger.LogWarning(aex, "Validate failed for user {User} exchange {Exchange}: invalid argument {ParamName}", UserId, exchange, aex.ParamName);
-                if (aex.ParamName == "apiPass")
-                    return ApiResult<bool>.Error(ApiErrors.PassphraseRequired);
-
                 return ApiResult<bool>.Error(new ApiError(ErrorType.Unauthorized, null, "Invalid credentials"));
             }
             catch (Exception ex)
@@ -252,6 +280,10 @@ namespace CryptoManager.Net.Controllers
             if (blockingGroupName != null)
                 return ApiResult.Error(ApiErrors.ApiKeyInUse(blockingGroupName));
 
+            var blockingSignalGroupName = await _accountResolver.FindBlockingSignalGroupNameForChildAsync(UserId, id);
+            if (blockingSignalGroupName != null)
+                return ApiResult.Error(ApiErrors.ApiKeyInUseBySignalLink(blockingSignalGroupName));
+
             _dbContext.UserApiKeys.Remove(existingKey);
             try
             {
@@ -281,6 +313,13 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult.Error(ErrorType.Unknown, "404", "Key not found");
             }
 
+            var environment = request.Environment ?? TradeEnvironmentNames.Live;
+            if (!_demoOnlyGuard.Allows(existingKey.Exchange, environment))
+            {
+                _logger.LogWarning("{Message}", _demoOnlyGuard.RejectionMessage(existingKey.Exchange, environment));
+                return ApiResult.Error(ErrorType.InvalidOperation, null, _demoOnlyGuard.RejectionMessage(existingKey.Exchange, environment));
+            }
+
             // Check if the name is being changed to one that already exists for the same exchange
             if (existingKey.Name != request.Name)
             {
@@ -301,7 +340,7 @@ namespace CryptoManager.Net.Controllers
                 .Replace("\\n", "\n");
 
             existingKey.Name = request.Name;
-            existingKey.Environment = request.Environment ?? TradeEnvironmentNames.Live;
+            existingKey.Environment = environment;
             existingKey.Key = request.Key;
             existingKey.Secret = secret;
             existingKey.Pass = request.Pass;

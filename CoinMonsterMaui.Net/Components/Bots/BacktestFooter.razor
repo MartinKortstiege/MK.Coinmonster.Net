@@ -1,0 +1,195 @@
+@* The panel's fixed footer (Screenshots bitsgap-01..05): period + status, calendar, backtest assumptions, "Backtest"
+   (→ "Abbrechen" while running, with the progress in place of the status), "Speichern". *@
+<div class="dca-footer">
+	@if (_assumptionsOpen && !Running && AssumptionsContent != null)
+	{
+		<div class="dca-footer-extra">@AssumptionsContent</div>
+	}
+
+	@if (_calendarOpen && !Running)
+	{
+		<div class="dca-card dca-period-picker">
+			<div class="dca-period-chips">
+				@foreach (var days in BacktestPeriod.Presets)
+				{
+					<MudButton Size="Size.Small" Variant="@(Period.Days == days ? Variant.Filled : Variant.Outlined)" Color="@(Period.Days == days ? Color.Info : Color.Default)"
+							   DropShadow="false" OnClick="@(() => SelectAsync(BacktestPeriod.LastDays(days)))">@BacktestPeriod.PresetLabel(days)</MudButton>
+				}
+			</div>
+			<MudDateRangePicker Label="Eigener Zeitraum" DateRange="_range" DateRangeChanged="OnRangeChangedAsync" Variant="Variant.Filled"
+								MinDate="@LastDay.AddDays(-BacktestPeriod.MaxDays + 1)" MaxDate="@LastDay" Culture="BotFormat.Culture"
+								DateFormat="dd.MM.yyyy" Class="dca-field" />
+		</div>
+	}
+
+	<div class="dca-card dca-footer-card">
+		<div class="dca-footer-status">
+			@if (Running)
+			{
+				<div class="dca-muted">@(Progress?.Text ?? "Backtest läuft …")</div>
+				<MudProgressLinear Color="Color.Info" Indeterminate="@(Progress?.Fraction == null)" Value="@((Progress?.Fraction ?? 0) * 100)" />
+			}
+			else
+			{
+				<div>@Period.Label <InfoTip Text="@DcaInfoTexts.BacktestPeriod" /></div>
+				@if (DataSourceError != null)
+				{
+					<div class="dca-loss">@DataSourceError</div>
+				}
+				else if (DataSource is { } source)
+				{
+					<div class="dca-muted">Kerzen: @source.Exchange @source.Symbol (Archiv) bis @BotFormat.Date(source.End.AddDays(-1)) <InfoTip Text="@DcaInfoTexts.BacktestDataSource" /></div>
+				}
+				<MudTooltip Text="@DcaInfoTexts.Feasible" Arrow="true">
+					<span class="@StatusClass">@StatusText</span>
+				</MudTooltip>
+			}
+		</div>
+		<MudIconButton Icon="@Icons.Material.Outlined.CalendarMonth" Variant="Variant.Filled" Color="@(_calendarOpen ? Color.Info : Color.Dark)" DropShadow="false"
+					   Disabled="Running" OnClick="ToggleCalendar" />
+		@if (AssumptionsContent != null)
+		{
+			<MudTooltip Text="@(AssumptionsCustom ? "Backtest-Annahmen (geändert)" : "Backtest-Annahmen")" Arrow="true">
+				<MudBadge Dot="true" Color="Color.Info" Visible="@(AssumptionsCustom && !_assumptionsOpen)" Overlap="true">
+					<MudIconButton Icon="@Icons.Material.Outlined.Tune" Variant="Variant.Filled" Color="@(_assumptionsOpen ? Color.Info : Color.Dark)" DropShadow="false"
+								   Disabled="Running" OnClick="ToggleAssumptions" />
+				</MudBadge>
+			</MudTooltip>
+		}
+		@if (Running)
+		{
+			<MudButton Variant="Variant.Filled" Color="Color.Error" DropShadow="false" EndIcon="@Icons.Material.Filled.StopCircle" OnClick="CancelRequested">Abbrechen</MudButton>
+		}
+		else
+		{
+			<MudButton Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" EndIcon="@Icons.Material.Filled.PlayCircle" Disabled="@(!CanRun)"
+					   OnClick="RunRequested">Backtest</MudButton>
+		}
+	</div>
+
+	@* O3: "Optimieren" right under "Backtest" - the row above has no room left in the 380 px panel (seen live: a third
+	   icon there clipped "Backtest"). While a job runs it leads to its progress in the bot list. *@
+	<div class="dca-footer-actions">
+		<MudButton FullWidth="true" Variant="Variant.Filled" Color="Color.Dark" DropShadow="false" StartIcon="@Icons.Material.Outlined.Save"
+				   Disabled="@(!CanSave)" OnClick="SaveRequested" Class="dca-footer-save">@(SavedName == null ? "Speichern" : $"Speichern · {SavedName}")</MudButton>
+		@if (ShowOptimize)
+		{
+			<MudTooltip Text="@(Optimizing ? "Optimierung läuft – Fortschritt im Reiter „Optimierung“" : DcaInfoTexts.Optimize)" Arrow="true">
+				<MudButton Variant="Variant.Filled" Color="@(Optimizing ? Color.Info : Color.Dark)" DropShadow="false" StartIcon="@Icons.Material.Outlined.AutoFixHigh"
+						   Disabled="@(!Optimizing && (!CanRun || Running))" OnClick="OptimizeRequested" Class="dca-optimize">@(Optimizing ? "Optimiert …" : "Optimieren")</MudButton>
+			</MudTooltip>
+		}
+	</div>
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public BacktestPeriod Period { get; set; } = BacktestPeriod.Default;
+
+	[Parameter]
+	public EventCallback<BacktestPeriod> PeriodChanged { get; set; }
+
+	/// <summary>The archive a backtest reads (D2: Binance) - the calendar and "last N days" end with its newest daily
+	/// file; null while loading.</summary>
+	[Parameter]
+	public BacktestDataSource? DataSource { get; set; }
+
+	/// <summary>German reason why the pair can't be backtested.</summary>
+	[Parameter]
+	public string? DataSourceError { get; set; }
+
+	[Parameter]
+	public PanelStatus Status { get; set; }
+
+	[Parameter]
+	public bool Running { get; set; }
+
+	[Parameter]
+	public BacktestProgress? Progress { get; set; }
+
+	[Parameter]
+	public bool CanRun { get; set; }
+
+	[Parameter]
+	public bool CanSave { get; set; }
+
+	/// <summary>Name of the saved configuration the panel was loaded from, if any.</summary>
+	[Parameter]
+	public string? SavedName { get; set; }
+
+	[Parameter]
+	public EventCallback RunRequested { get; set; }
+
+	[Parameter]
+	public EventCallback CancelRequested { get; set; }
+
+	[Parameter]
+	public EventCallback SaveRequested { get; set; }
+
+	/// <summary>The backtest assumptions card, opened like the calendar.</summary>
+	[Parameter]
+	public RenderFragment? AssumptionsContent { get; set; }
+
+	/// <summary>The assumptions differ from the defaults (dot on their button).</summary>
+	[Parameter]
+	public bool AssumptionsCustom { get; set; }
+
+	/// <summary>"Optimieren" next to "Backtest" - desktop only (O3).</summary>
+	[Parameter]
+	public bool ShowOptimize { get; set; }
+
+	/// <summary>An optimization job is running (the button then leads to its progress).</summary>
+	[Parameter]
+	public bool Optimizing { get; set; }
+
+	[Parameter]
+	public EventCallback OptimizeRequested { get; set; }
+
+	private bool _calendarOpen;
+	private bool _assumptionsOpen;
+	private DateRange? _range;
+
+	/// <summary>Newest day the calendar offers (UTC).</summary>
+	private DateTime LastDay => DataSource is { } source ? source.End.AddDays(-1).Date : DateTime.UtcNow.Date;
+
+	private string StatusText => Status switch
+	{
+		PanelStatus.Feasible => "Durchführbar",
+		PanelStatus.Loading => "Daten werden geladen",
+		PanelStatus.NotAvailable => "Nicht verfügbar",
+		_ => "Konfigurationsfehler"
+	};
+
+	private string StatusClass => Status switch
+	{
+		PanelStatus.Feasible => "dca-ok",
+		PanelStatus.Loading => "dca-muted",
+		_ => "dca-loss"
+	};
+
+	/// <summary>The picker shows the days the period touches (its end is exclusive).</summary>
+	protected override void OnParametersSet()
+		=> _range = Period is { Days: null, From: { } from, To: { } to } ? new DateRange(from.Date, to.AddTicks(-1).Date) : null;
+
+	/// <summary>Calendar and assumptions share the space above the footer - one at a time.</summary>
+	private void ToggleCalendar()
+	{
+		_calendarOpen = !_calendarOpen;
+		_assumptionsOpen = false;
+	}
+
+	private void ToggleAssumptions()
+	{
+		_assumptionsOpen = !_assumptionsOpen;
+		_calendarOpen = false;
+	}
+
+	private async Task SelectAsync(BacktestPeriod period)
+	{
+		_calendarOpen = false;
+		await PeriodChanged.InvokeAsync(period);
+	}
+
+	private Task OnRangeChangedAsync(DateRange? range)
+		=> range?.Start is { } start && range.End is { } end ? SelectAsync(BacktestPeriod.Range(start, end)) : Task.CompletedTask;
+}

@@ -88,14 +88,40 @@ namespace CryptoManager.Net.Database.Models
         /// <summary>EquityGuardService's loss ratio is approaching (within 10%/5% of) a link's configured threshold but hasn't breached it yet (Warning level) - see CopyLink.EquityGuardLastWarnedTier.</summary>
         EquityGuardWarning,
 
-        /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added for this (link, symbol, side). Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
+        /// <summary>User-triggered "stop copying this coin" on the positions dashboard (CopyController.StopCopyingPositionAsync) - a CopyLinkSymbolBlock row was added (or downgraded from Paused) for this (link, symbol, side) with Mode = SoftStop. Not tied to a CopyTradeId since it applies to future entries, not any specific trade.</summary>
         SymbolCopyingStopped,
         /// <summary>User-triggered "resume copying this coin" (CopyController.ResumeCopyingPositionAsync) - the matching CopyLinkSymbolBlock row was removed.</summary>
         SymbolCopyingResumed,
+        /// <summary>User-triggered "pause copying this coin" on the positions dashboard (CopyController.PauseCopyingPositionAsync) - a CopyLinkSymbolBlock row was added (or upgraded from SoftStop) for this (link, symbol, side) with Mode = Paused, so nothing at all is mirrored anymore.</summary>
+        SymbolCopyingPaused,
+        /// <summary>A Master exit (Close/PartialClose) was NOT mirrored because the (link, symbol, side) block is in Paused mode - SoftStop still mirrors exits, only Paused skips them.</summary>
+        ExitSkippedSymbolPaused,
+        /// <summary>A Master TP/SL change was NOT mirrored because a CopyLinkSymbolBlock row exists for this (link, symbol, side), in either SoftStop or Paused mode.</summary>
+        TpSlSkippedSymbolStopped,
 
         /// <summary>SimulatorMasterEventSource refused to start a replay (Error level) - always the hard live-trading safety guard (an enabled Child resolves to a Live environment). Never bypassable.</summary>
         SimulatorReplayRefused,
         /// <summary>SimulatorMasterEventSource reached the end of its loaded SimulatorPlan and set the group to Paused (Info level) - the only signal that a replay finished rather than silently stopped.</summary>
-        SimulatorReplayCompleted
+        SimulatorReplayCompleted,
+
+        /// <summary>CopyTradeExecutor.TryApplyMaxLeverageAsync's SetLeverageAsync call failed (Warning level) - most commonly the exchange rejecting a leverage change while a position is already open on that symbol (even the opposite side, e.g. Bybit sharing leverage per-symbol rather than per-side). The trade still proceeds at whatever leverage was already active on the exchange instead of the desired/configured one - previously silent (server log only), now visible in the journal.</summary>
+        LeverageSetFailed,
+
+        /// <summary>PositionReconciliationService's orphan safety net (Warning level) - the Master no longer holds a position for a (link, symbol, side) the Child still has a real, tracked position open for (most commonly a lost/missed ExitFilled event), confirmed for 3 consecutive sweeps in a row. Logged once per detection cycle, whether or not it was also auto-closed (see OrphanedPositionAutoClosed) - a negative/zero UnrealizedPnl at detection time means it's left open and re-checked every sweep, not force-closed at a loss.</summary>
+        OrphanedPositionDetected,
+        /// <summary>PositionReconciliationService auto-closed a confirmed orphaned position (Warning level, see OrphanedPositionDetected) because it was profitable (UnrealizedPnl > 0) at the moment the 3-sweep confirmation completed or on a later sweep once it turned profitable - via a synthetic ExitFilled event through the normal CopyTradeExecutor.HandleExitFilledAsync pipeline (so Soft-Stop/Paused are still respected). Never fires for a position at a loss - see OrphanedPositionDetected.</summary>
+        OrphanedPositionAutoClosed,
+
+        /// <summary>User-triggered manual Take-Profit/Stop-Loss set on the positions dashboard
+        /// (CopyController.SetPositionTpSlAsync) - an absolute Child-only price the user chose themselves,
+        /// bypassing the normal Master-mirrored ratio translation. Always paired with a SoftStop block for
+        /// the same (link, symbol, side) so the TP/SL reconciliation sweep doesn't revert it - see
+        /// SymbolCopyingStopped, logged alongside this on the same request.</summary>
+        ManualTpSlSet,
+
+        /// <summary>User set (or changed) their own CopySymbolMapping for a Master coin whose name doesn't
+        /// exist as-is on this Child exchange (CopyController.SetSymbolMappingAsync) - Info level, not a
+        /// warning, since this is a deliberate, one-time setup action, not an error condition.</summary>
+        SymbolMappingSet
     }
 }

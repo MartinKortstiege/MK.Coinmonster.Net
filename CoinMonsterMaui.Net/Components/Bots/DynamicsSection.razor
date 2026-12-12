@@ -1,0 +1,396 @@
+@using CryptoManager.Net.Bots.Features
+@* "Dynamik" (DCA-16/DCA-17): the main switch Statisch/Dynamisch and one card per building block - each switchable,
+   switched-off blocks keep their settings (DcaDynamics.Effective leaves them out of every run). *@
+<div class="dca-card">
+	<ChoiceButtons T="bool" Options="Modes" Value="MainOn" ValueChanged="SetMainAsync" InfoText="@DcaInfoTexts.Dynamics" />
+	<div class="dca-hint">Wirksam: @DcaDynamics.Describe(Config)</div>
+</div>
+
+<div class="dca-card" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.ImpulseTrailing" /> Impuls-Trailing am TP</span>
+		<MudSwitch T="bool" Value="@(Impulse is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.impulseTrailing.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Impulse is { Enabled: true } impulse)
+	{
+		<ChoiceButtons T="bool" Options="Detections" Value="@(impulse.Condition != null)" ValueChanged="SetDetectionAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.ImpulseDetection" />
+		@if (impulse.Condition == null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.windowMinutes" Title="Impuls-Zeitfenster, min"
+							Get="c => c.Dynamics?.ImpulseTrailing?.WindowMinutes" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.risePct" Title="Impuls ab, %"
+							Get="c => c.Dynamics?.ImpulseTrailing?.RisePct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.fadePct" Title="Impuls vorbei unter, %"
+							Get="c => c.Dynamics?.ImpulseTrailing?.FadePct" Disabled="!MainOn" />
+		}
+		else if (Editor.ImpulseConditionSpec is { } spec)
+		{
+			<IndicatorConditionFields Condition="spec" ConditionChanged="SetConditionAsync" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.approachPct" Title="Annäherungszone, % des TP-Wegs"
+						Get="c => c.Dynamics?.ImpulseTrailing?.ApproachPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.deviationPct" Title="Rücklauf, %"
+						Get="c => c.Dynamics?.ImpulseTrailing?.DeviationPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.floorBufferPct" Title="Puffer Boden unter dem TP, %"
+						Get="c => c.Dynamics?.ImpulseTrailing?.FloorBufferPct" Disabled="!MainOn" />
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.impulseTrailing.maxRideMinutes" /> Max. Ritt-Dauer</span>
+			<MudSwitch T="bool" Value="@(impulse.MaxRideMinutes != null)" ValueChanged="@(on => SetEnabledAsync("dynamics.impulseTrailing.maxRideMinutes", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (impulse.MaxRideMinutes != null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.impulseTrailing.maxRideMinutes" Title="Max. Ritt-Dauer, min"
+							Get="c => c.Dynamics?.ImpulseTrailing?.MaxRideMinutes" Disabled="!MainOn" />
+		}
+
+		@if (Editor.Plan?.BaseOrder.TakeProfitPriceAfter is { } tp)
+		{
+			<div class="dca-leader-row">
+				<span>Boden-Stop nach dem Basis-Fill</span>
+				<span class="dca-leader"></span>
+				<span class="dca-profit">@BotFormat.Price(tp * (1 - Sign * impulse.FloorBufferPct / 100), TickSize)</span>
+			</div>
+		}
+
+		@foreach (var error in ImpulseErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.Reentry" /> Wiedereinstieg nach Rücksetzer</span>
+		<MudSwitch T="bool" Value="@(Reentry is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.reentry.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Reentry is { Enabled: true } reentry)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.pullbackPct" Title="@($"Rücksetzer {(Sign > 0 ? "unter" : "über")} dem Verkaufspreis, %")"
+						Get="c => c.Dynamics?.Reentry?.PullbackPct" Disabled="!MainOn" />
+		<ChoiceButtons T="bool" Options="Reversals" Value="@(reentry.ReversalCondition != null)" ValueChanged="SetReversalModeAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.ReentryReversal" />
+		@if (reentry.ReversalCondition == null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.reversalPct" Title="@($"Drehung vom {(Sign > 0 ? "Tief" : "Hoch")}, %")"
+							Get="c => c.Dynamics?.Reentry?.ReversalPct" Disabled="!MainOn" />
+		}
+		else if (Editor.ReversalConditionSpec is { } reversal)
+		{
+			<IndicatorConditionFields Condition="reversal" ConditionChanged="SetReversalConditionAsync" />
+		}
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.reentry.maxWaitMinutes" /> Nach Wartezeit normal starten</span>
+			<MudSwitch T="bool" Value="@StartsAfterTimeLimit(reentry)" ValueChanged="@(on => SetEnabledAsync("dynamics.reentry.maxWaitMinutes", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (StartsAfterTimeLimit(reentry))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.reentry.maxWaitMinutes" Title="Wartezeit, min"
+							Get="c => c.Dynamics?.Reentry?.MaxWaitMinutes" Disabled="!MainOn" />
+		}
+
+		@if (Editor.Plan?.BaseOrder.TakeProfitPriceAfter is { } tp)
+		{
+			<div class="dca-leader-row">
+				<span>Rücksetzer-Level nach dem TP</span>
+				<span class="dca-leader"></span>
+				<span>@BotFormat.Price(tp * (1 - Sign * reentry.PullbackPct / 100), TickSize)</span>
+			</div>
+		}
+
+		@foreach (var error in ReentryErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card dca-level-tp" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.LevelTakeProfit" /> TP am Level</span>
+		<MudSwitch T="bool" Value="@(LevelTp is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelTakeProfit.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (LevelTp is { Enabled: true } levelTp)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@levelTp.Families.Contains(family)" ValueChanged="@(on => SetFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (levelTp.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelTakeProfit?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.rrMin" Title="Mindest-RR"
+						Get="c => c.Dynamics?.LevelTakeProfit?.RrMin" Disabled="!MainOn" />
+		<ChoiceButtons T="LevelFallback" Options="Fallbacks" Value="levelTp.Fallback" ValueChanged="SetFallbackAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.LevelFallback" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.bufferPct" Title="Puffer vor dem Level, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.BufferPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.minPct" Title="Mindestabstand TP, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MinPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.maxPct" Title="Höchstabstand TP, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MaxPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.clusterPct" Title="Zone, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.ClusterPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.maxStepPct" Title="Max. Versatz je Kerze, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MaxStepPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.freezePct" Title="Einfrieren ab, % vor dem TP"
+						Get="c => c.Dynamics?.LevelTakeProfit?.FreezePct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelTakeProfit.minMovePct" Title="Mindest-Versatz, %"
+						Get="c => c.Dynamics?.LevelTakeProfit?.MinMovePct" Disabled="!MainOn" />
+
+		@foreach (var error in LevelErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card dca-level-sl" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.LevelStopLoss" /> SL am Level und Einstand</span>
+		<MudSwitch T="bool" Value="@(LevelSl is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelStopLoss.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (LevelSl is { Enabled: true } levelSl)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels für den Stop</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@levelSl.Families.Contains(family)" ValueChanged="@(on => SetStopFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (levelSl.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.bufferPct" Title="Puffer hinter dem Level, %"
+						Get="c => c.Dynamics?.LevelStopLoss?.BufferPct" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.maxPct" Title="Höchstabstand SL, % vom max. Durchschnitt"
+						Get="c => c.Dynamics?.LevelStopLoss?.MaxPct" Disabled="!MainOn" />
+		<ChoiceButtons T="LevelFallback" Options="StopFallbacks" Value="levelSl.Fallback" ValueChanged="SetStopFallbackAsync" Disabled="!MainOn"
+					   InfoText="@DcaInfoTexts.LevelStopFallback" />
+		<div class="dca-level-ladder">
+			<ChoiceButtons T="LevelLadder" Options="Ladders" Value="levelSl.Ladder" ValueChanged="SetLadderAsync" Disabled="!MainOn"
+						   InfoText="@DcaInfoTexts.LevelLadder" />
+		</div>
+		@if (levelSl.Ladder == LevelLadder.ToLevel)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.ladderMinPct" Title="Mindestabdeckung der Leiter, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.LadderMinPct" Disabled="!MainOn" />
+		}
+
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.levelStopLoss.breakEven.enabled" /> Einstand</span>
+			<MudSwitch T="bool" Value="@levelSl.BreakEven.Enabled" ValueChanged="@(on => SetEnabledAsync("dynamics.levelStopLoss.breakEven.enabled", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (levelSl.BreakEven.Enabled)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.triggerRr" Title="Einstand ab RR"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.TriggerRr" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.bufferPct" Title="Einstands-Puffer, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.BufferPct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelStopLoss.breakEven.minGapPct" Title="Mindestabstand zum Kurs, %"
+							Get="c => c.Dynamics?.LevelStopLoss?.BreakEven.MinGapPct" Disabled="!MainOn" />
+		}
+
+		@foreach (var error in StopLevelErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+<div class="dca-card dca-level-retest" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="dynamics.levelRetest.enabled" /> Einstieg nach Level-Retest</span>
+		<MudSwitch T="bool" Value="@(Retest is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelRetest.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Retest is { Enabled: true } retest)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels für Durchbruch und Retest</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@retest.Families.Contains(family)" ValueChanged="@(on => SetRetestFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (retest.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelRetest?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.validCandles" Title="Retest innerhalb, Kerzen (1m)"
+						Get="c => c.Dynamics?.LevelRetest?.ValidCandles" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.tolerancePct" Title="Toleranz Retest, %"
+						Get="c => c.Dynamics?.LevelRetest?.TolerancePct" Disabled="!MainOn" />
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.levelRetest.impulsePct" /> Nur impulsiver Durchbruch</span>
+			<MudSwitch T="bool" Value="@(retest.ImpulsePct != null)" ValueChanged="@(on => SetEnabledAsync("dynamics.levelRetest.impulsePct", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (retest.ImpulsePct != null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.impulsePct" Title="Impuls mindestens, %"
+							Get="c => c.Dynamics?.LevelRetest?.ImpulsePct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.impulseWindowMinutes" Title="Impuls-Fenster, min"
+							Get="c => c.Dynamics?.LevelRetest?.ImpulseWindowMinutes" Disabled="!MainOn" />
+		}
+
+		@foreach (var error in RetestErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(bool Value, string Label)> Modes = [(false, "Statisch"), (true, "Dynamisch")];
+
+	private static readonly IReadOnlyList<(bool Value, string Label)> Detections = [(false, "Momentum"), (true, "Indikator-Bedingung")];
+
+	private static readonly IReadOnlyList<(bool Value, string Label)> Reversals = [(false, "Prozent"), (true, "Indikator-Bedingung")];
+
+	private static readonly IReadOnlyList<(LevelFallback Value, string Label)> Fallbacks = [(LevelFallback.NoStart, "Ohne Level: kein Start"), (LevelFallback.Percent, "Ohne Level: Prozent-TP")];
+
+	private LevelTakeProfitSettings? LevelTp => Config.Dynamics?.LevelTakeProfit;
+
+	/// <summary>The validator's V01 messages about the level take profit.</summary>
+	private IEnumerable<string> LevelErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("TP am Level", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetLevelFamily(family, on);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetFallbackAsync(LevelFallback fallback)
+	{
+		Editor.SetLevelFallback(fallback);
+		await Changed.InvokeAsync();
+	}
+
+	private static readonly IReadOnlyList<(LevelFallback Value, string Label)> StopFallbacks = [(LevelFallback.NoStart, "Ohne SL-Level: kein Start"), (LevelFallback.Percent, "Ohne SL-Level: Prozent-SL")];
+
+	private LevelStopLossSettings? LevelSl => Config.Dynamics?.LevelStopLoss;
+
+	/// <summary>The validator's V01 messages about the level stop loss.</summary>
+	private IEnumerable<string> StopLevelErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("SL am Level", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetStopFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetStopLevelFamily(family, on);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetStopFallbackAsync(LevelFallback fallback)
+	{
+		Editor.SetStopLevelFallback(fallback);
+		await Changed.InvokeAsync();
+	}
+
+	private static readonly IReadOnlyList<(LevelLadder Value, string Label)> Ladders = [(LevelLadder.Fixed, "Leiter fest"), (LevelLadder.ToLevel, "Leiter bis zum Level")];
+
+	private async Task SetLadderAsync(LevelLadder ladder)
+	{
+		Editor.SetStopLevelLadder(ladder);
+		await Changed.InvokeAsync();
+	}
+
+	private LevelRetestSettings? Retest => Config.Dynamics?.LevelRetest;
+
+	/// <summary>The validator's V01 messages about the level retest.</summary>
+	private IEnumerable<string> RetestErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Level-Retest", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetRetestFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetRetestFamily(family, on);
+		await Changed.InvokeAsync();
+	}
+
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private DcaBotConfig Config => Editor.Config;
+
+	private bool MainOn => Config.Dynamics is { Enabled: true };
+
+	private ImpulseTrailingSettings? Impulse => Config.Dynamics?.ImpulseTrailing;
+
+	private int Sign => Config.Direction == TradeDirection.Long ? 1 : -1;
+
+	private decimal TickSize => Editor.Market?.Rules.TickSize ?? 0.01m;
+
+	private ReentrySettings? Reentry => Config.Dynamics?.Reentry;
+
+	/// <summary>The validator's V01 messages about the impulse trailing.</summary>
+	private IEnumerable<string> ImpulseErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Impuls", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	/// <summary>The validator's V01 messages about the reentry.</summary>
+	private IEnumerable<string> ReentryErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Wiedereinstieg", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	/// <summary>A time limit only matters with a normal start after it ("weiter warten" is the default without one).</summary>
+	private static bool StartsAfterTimeLimit(ReentrySettings reentry) => reentry is { MaxWaitMinutes: not null, OnTimeout: ReentryTimeout.Start };
+
+	/// <summary>A reversal condition to start from: Long RSI(14) 15m above 40, Short below 60.</summary>
+	private CryptoManager.Net.Bots.Gates.IndicatorGateSpec DefaultReversal
+		=> new CryptoManager.Net.Bots.Gates.IndicatorThresholdSpec(
+			CryptoManager.Net.Bots.Features.FeatureDefinition.Rsi(14, CryptoManager.Net.Bots.Features.FeatureTimeframe.M15),
+			Sign > 0 ? CryptoManager.Net.Bots.Gates.ComparisonOperator.GreaterThan : CryptoManager.Net.Bots.Gates.ComparisonOperator.LessThan,
+			Sign > 0 ? 40m : 60m);
+
+	private Task SetMainAsync(bool on) => SetEnabledAsync("dynamics.enabled", on);
+
+	private async Task SetEnabledAsync(string path, bool enabled)
+	{
+		Editor.SetEnabled(path, enabled);
+		await Changed.InvokeAsync();
+	}
+
+	private Task SetDetectionAsync(bool useCondition) => SetConditionAsync(useCondition ? IndicatorConditionFields.Default : null);
+
+	private async Task SetConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition)
+	{
+		Editor.SetImpulseCondition(condition);
+		await Changed.InvokeAsync();
+	}
+
+	private Task SetReversalModeAsync(bool useCondition) => SetReversalConditionAsync(useCondition ? DefaultReversal : null);
+
+	private async Task SetReversalConditionAsync(CryptoManager.Net.Bots.Gates.IndicatorGateSpec? condition)
+	{
+		Editor.SetReversalCondition(condition);
+		await Changed.InvokeAsync();
+	}
+}

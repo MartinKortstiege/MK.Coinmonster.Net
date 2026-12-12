@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\contracts\Mko.CryptoSeeker.Contracts.TickerService\Mko.CryptoSeeker.Contracts.csproj" />
+    <ProjectReference Include="..\..\domainmodel\Mko.CryptoSeeker.DomainModel\Mko.CryptoSeeker.DomainModel.csproj" />
+    <ProjectReference Include="..\..\extensions\Mko.CryptoSeeker.Extensions\Mko.CryptoSeeker.Extensions.csproj" />
+  </ItemGroup>
+
+</Project>

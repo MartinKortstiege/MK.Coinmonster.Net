@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Only the chart's data types, not the chart library (I1, ARCHITEKTUR §9.3 point 4): no Razor/Blazor, so the bot
+       (CryptoManager.Net.Bots.Indicators) and later the server can compute the same indicators as the chart. -->
+  <ItemGroup>
+    <ProjectReference Include="..\CryptoManager.Net.Charts.Abstractions\CryptoManager.Net.Charts.Abstractions.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

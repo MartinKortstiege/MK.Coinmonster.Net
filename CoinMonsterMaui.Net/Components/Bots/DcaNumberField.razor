@@ -1,0 +1,78 @@
+@* One numeric config field. Bounds/step come from DcaParameterCatalog, the editor clamps and stores - this only
+   shows the value and passes input on (debounced 150 ms, story DCA-5 AK 3). Stepper = Bitsgap's centred value with
+   −/+ buttons ("Menge mittelwertb. Orders", "Preisänderung, %"). *@
+@if (Stepper)
+{
+	<div class="dca-stepper">
+		<MudIconButton Icon="@Icons.Material.Outlined.RemoveCircleOutline" Color="Color.Info" Disabled="@(Disabled || Current <= Min)" OnClick="@(() => SetAsync(Current - Increment))" />
+		<div class="dca-stepper-center">
+			<div class="dca-stepper-label">@Label <InfoTip Path="@Path" /></div>
+			<MudNumericField T="decimal" Value="Current" ValueChanged="SetAsync" Variant="Variant.Text" Underline="false" HideSpinButtons="true"
+							 DebounceInterval="150" Culture="BotFormat.Culture" Disabled="Disabled" Class="dca-stepper-input" />
+		</div>
+		<MudIconButton Icon="@Icons.Material.Outlined.AddCircleOutline" Color="Color.Info" Disabled="@(Disabled || Current >= Max)" OnClick="@(() => SetAsync(Current + Increment))" />
+	</div>
+}
+else
+{
+	@* ⓘ from the catalog in the top right corner - story DCA-5 AK 5: every field explained in one sentence. *@
+	<div class="dca-info-field">
+		<MudNumericField T="decimal" Value="Current" ValueChanged="SetAsync" Label="@Label" Variant="Variant.Filled" HideSpinButtons="true"
+						 DebounceInterval="150" Culture="BotFormat.Culture" Disabled="Disabled" Error="Error"
+						 Adornment="@(Unit == null ? Adornment.None : Adornment.End)" AdornmentText="@Unit" Class="dca-field" />
+		<span class="dca-field-info"><InfoTip Path="@Path" /></span>
+	</div>
+}
+
+@code {
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	/// <summary>Catalog path, e.g. "averaging.stepPct".</summary>
+	[Parameter, EditorRequired]
+	public string Path { get; set; } = string.Empty;
+
+	[Parameter, EditorRequired]
+	public Func<DcaBotConfig, decimal?> Get { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	/// <summary>Defaults to the catalog's display name plus unit, Bitsgap-style ("Schritt, %").</summary>
+	[Parameter]
+	public string? Title { get; set; }
+
+	[Parameter]
+	public string? Unit { get; set; }
+
+	[Parameter]
+	public bool Stepper { get; set; }
+
+	/// <summary>−/+ step; defaults to the catalog step (1 for integers).</summary>
+	[Parameter]
+	public decimal? StepperIncrement { get; set; }
+
+	[Parameter]
+	public bool Disabled { get; set; }
+
+	[Parameter]
+	public bool Error { get; set; }
+
+	private ParameterDescriptor Descriptor => DcaParameterCatalog.Get(Path);
+
+	private decimal Current => Get(Editor.Config) ?? 0m;
+
+	private decimal Min => Descriptor.Min ?? decimal.MinValue;
+
+	private decimal Max => Descriptor.Max ?? decimal.MaxValue;
+
+	private decimal Increment => StepperIncrement ?? Descriptor.Step ?? 1m;
+
+	private string Label => Title ?? (Descriptor.Unit is { } unit && Unit == null ? $"{Descriptor.DisplayName}, {unit}" : Descriptor.DisplayName);
+
+	private async Task SetAsync(decimal value)
+	{
+		Editor.SetNumber(Path, value);
+		await Changed.InvokeAsync();
+	}
+}

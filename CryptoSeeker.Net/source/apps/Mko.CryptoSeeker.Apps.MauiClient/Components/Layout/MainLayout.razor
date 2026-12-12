@@ -1,0 +1,47 @@
+﻿@inherits LayoutComponentBase
+@using CryptoManager.Net.Charts.Theme
+<RadzenComponents />
+
+@* MudBlazor root providers - only the new TradingChartPage (route /chart) uses MudBlazor components;
+   existing Radzen pages are unaffected by having these mounted alongside RadzenComponents. Dark theme
+   matches CryptoManager.Net.UI's own MainLayout.razor (shared via CryptoManager.Net.Charts.Theme.AppTheme).
+   Fully-qualified (no "@using MudBlazor" here) because MudBlazor.AlignItems/Orientation would otherwise
+   collide with the bare Radzen.AlignItems/Orientation usages already in this file below. *@
+<MudBlazor.MudThemeProvider Theme="AppTheme.Dark" IsDarkMode="true" />
+<MudBlazor.MudPopoverProvider />
+<MudBlazor.MudDialogProvider />
+<MudBlazor.MudSnackbarProvider />
+
+<RadzenLayout Style="grid-template-columns: 1fr auto; grid-template-areas: 'rz-header rz-header' 'rz-body rz-sidebar'">
+    <RadzenHeader>
+        <RadzenStack Orientation="Radzen.Orientation.Horizontal" JustifyContent="JustifyContent.End" AlignItems="AlignItems.Center" Gap="1rem">
+            <RadzenRow JustifyContent="JustifyContent.Start" AlignItems="AlignItems.Center" Gap="0">
+                <RadzenColumn Size="5">
+                    <RadzenSidebarToggle Click="@SidebarToggleClick"></RadzenSidebarToggle>
+                </RadzenColumn>
+                <RadzenColumn Size="7">
+                    <RadzenStack AlignItems="AlignItems.Center" Orientation="Orientation.Horizontal" JustifyContent="JustifyContent.End"></RadzenStack>
+                </RadzenColumn>
+            </RadzenRow>
+        </RadzenStack>
+    </RadzenHeader>
+    <RadzenRow class="rz-mx-auto rz-px-4 rz-pt-2 rz-pt-md-4 rz-pt-lg-6 rz-pt-xl-12 rz-pb-2 rz-pb-lg-12" Style="max-width: 2160px;">
+        @Body
+        </RadzenRow>
+    @* </RadzenRow> *@
+    @* </RadzenBody>  *@
+    <SideBarControl SidebarExpanded="@sidebarExpanded"></SideBarControl>
+    @*  <RadzenSidebar Expanded="@sidebarExpanded" style="z-index: 2">
+    <RadzenStack AlignItems="Radzen.AlignItems.Center" class="rz-py-4 rz-py-lg-6" Style="padding: var(--rz-panel-menu-item-padding); border-bottom: var(--rz-panel-menu-item-border);">
+    <RadzenImage Path="images/logo.png"  style="width: 48px; height: 48px;" AlternateText="Application logo"></RadzenImage>
+    <RadzenText Text="test" TextStyle="Radzen.Blazor.TextStyle.Subtitle1" class="rz-mb-0" style="color: var(--rz-sidebar-color);" />
+    </RadzenStack>
+    <RadzenPanelMenu>
+    <RadzenPanelMenuItem Text="Home" Path="" />
+    </RadzenPanelMenu>
+    <RadzenStack AlignItems="Radzen.AlignItems.Center" Gap="0" class="rz-py-4 rz-py-lg-6" Style="padding: var(--rz-panel-menu-item-padding);">
+    <RadzenText Text="test v1.0.0" TextStyle="Radzen.Blazor.TextStyle.Caption" TagName="Radzen.Blazor.TagName.P" TextAlign="Radzen.TextAlign.Center" />
+    <RadzenText Text="Copyright Ⓒ 2024" TextStyle="Radzen.Blazor.TextStyle.Caption" class="rz-mb-0" TagName="Radzen.Blazor.TagName.P" TextAlign="Radzen.TextAlign.Center" />
+    </RadzenStack>
+    </RadzenSidebar> *@
+</RadzenLayout>

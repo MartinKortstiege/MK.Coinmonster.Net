@@ -15,7 +15,9 @@ namespace CryptoManager.Net.Copytrading.Simulator
             _dbContextFactory = dbContextFactory;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
             => new SimulatorChildTradingClient(_dbContextFactory, childAccount.Id, tradingMode);
     }
 
@@ -64,19 +66,19 @@ namespace CryptoManager.Net.Copytrading.Simulator
             return symbols.Select(x => new SymbolRules(x.BaseAsset, x.QuoteAsset, true, null, null, null, null)).ToList();
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public async Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             var resolvedPositionSide = positionSide ?? (side == SharedOrderSide.Buy ? SharedPositionSide.Long : SharedPositionSide.Short);
             return await PlaceAndFillAsync(baseAsset, quoteAsset, side, quantity, clientOrderId, referencePrice ?? 0m, reduceOnly, resolvedPositionSide, SharedOrderType.Market, fill: true, ct);
         }
 
-        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var resolvedPositionSide = positionSide ?? (side == SharedOrderSide.Buy ? SharedPositionSide.Long : SharedPositionSide.Short);
             return await PlaceAndFillAsync(baseAsset, quoteAsset, side, quantity, clientOrderId, price, false, resolvedPositionSide, SharedOrderType.Limit, fill: false, ct);
         }
 
-        private async Task<ExchangeWebResult<string>> PlaceAndFillAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal price, bool reduceOnly, SharedPositionSide positionSide, SharedOrderType type, bool fill, CancellationToken ct)
+        private async Task<HttpResult<string>> PlaceAndFillAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal price, bool reduceOnly, SharedPositionSide positionSide, SharedOrderType type, bool fill, CancellationToken ct)
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
             var symbol = $"{baseAsset}{quoteAsset}";
@@ -195,7 +197,7 @@ namespace CryptoManager.Net.Copytrading.Simulator
         // No real exchange to reject this - always succeeds, storing the value against the fake position (if
         // one exists yet) so a subsequent GetPositionsAsync reflects it, same round-tripping SetPositionTpSlAsync
         // above already does for TakeProfitPrice/StopLossPrice.
-        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
             var symbol = $"{baseAsset}{quoteAsset}";
@@ -207,10 +209,10 @@ namespace CryptoManager.Net.Copytrading.Simulator
                 await db.SaveChangesAsync(ct);
             }
 
-            return new ExchangeWebResult<decimal>("Simulator", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, leverage, null);
+            return new HttpResult<decimal>("Simulator", leverage, null);
         }
 
-        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
             var symbol = $"{baseAsset}{quoteAsset}";
@@ -226,6 +228,12 @@ namespace CryptoManager.Net.Copytrading.Simulator
 
             return Success(string.Empty); // mirrors Bybit's real adapter - no separate order id for a position-level TP/SL
         }
+
+        // No native trailing-stop concept in the Simulator - Phase 1 doesn't model exchange-side trailing.
+        public bool SupportsNativeTrailingStop => false;
+
+        public Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+            => throw new NotSupportedException("Simulator has no native trailing-stop position attribute - check SupportsNativeTrailingStop before calling this.");
 
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
@@ -271,6 +279,20 @@ namespace CryptoManager.Net.Copytrading.Simulator
             return latest;
         }
 
+        // No bulk ticker source to speak of - Simulator's "prices" are just recorded plan entries, so this
+        // falls back to GetLastPriceAsync per requested symbol rather than a real batched call.
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            var result = new Dictionary<string, decimal>();
+            foreach (var (baseAsset, quoteAsset) in symbols)
+            {
+                var price = await GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                if (price != null)
+                    result[$"{baseAsset}{quoteAsset}"] = price.Value;
+            }
+            return result;
+        }
+
         // No real per-symbol Market-order cap to enforce for a Simulator account.
         public Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult<decimal?>(null);
@@ -310,7 +332,7 @@ namespace CryptoManager.Net.Copytrading.Simulator
             order.Status == SharedOrderStatus.Filled ? order.Quantity : null, order.Type, order.Price, order.Quantity,
             new SharedSymbol(TradingMode.PerpetualLinear, order.BaseAsset, order.QuoteAsset));
 
-        private static ExchangeWebResult<string> Success(string orderId) =>
-            new ExchangeWebResult<string>("Simulator", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
+        private static HttpResult<string> Success(string orderId) =>
+            new HttpResult<string>("Simulator", orderId, null);
     }
 }

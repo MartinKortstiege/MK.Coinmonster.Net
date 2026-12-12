@@ -1,0 +1,19 @@
+@page "/chart"
+@page "/chart/{Symbol}"
+@using CryptoManager.Net.Charts
+@using CryptoManager.Net.Charts.Abstractions
+@inject IChartDataProvider ChartDataProvider
+@inject IWatchlistProvider WatchlistProvider
+@inject IIndicatorDataProvider IndicatorProvider
+
+<div class="trading-chart-host" style="height:calc(100vh - 100px);">
+	<TradingChartPage DataProvider="ChartDataProvider"
+					  WatchlistProvider="WatchlistProvider"
+					  IndicatorProvider="IndicatorProvider"
+					  InitialSymbol="@Symbol" />
+</div>
+
+@code {
+	[Parameter]
+	public string? Symbol { get; set; }
+}

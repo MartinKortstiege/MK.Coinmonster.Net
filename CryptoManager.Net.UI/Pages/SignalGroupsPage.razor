@@ -1,0 +1,167 @@
+@page "/signals"
+@attribute [Authorize]
+
+@inject SignalService SignalService
+@inject IDialogService DialogService
+@inject NavigationManager NavigationManager
+@inject ISnackbar Snackbar
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Dialogs
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+
+<PageTitle>Signal-Trading | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="@(new List<BreadcrumbItem> { new BreadcrumbItem("Signal-Trading", href: "/signals") })"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+<MudTable T="ApiSignalGroup" Items="_groups" Loading="_loading">
+    <ToolBarContent>
+        <MudText Typo="Typo.h6">Signal groups</MudText>
+        <MudSpacer />
+        <MudIconButton Icon="@Icons.Material.Filled.Add" OnClick="AddGroupAsync" />
+    </ToolBarContent>
+    <HeaderContent>
+        <MudTh>Name</MudTh>
+        <MudTh>Source</MudTh>
+        <MudTh>Status</MudTh>
+        <MudTh>Children</MudTh>
+        <MudTh Style="text-align:right">Actions</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Name">
+            <MudLink OnClick="() => NavigateToGroup(context.Id)" Style="cursor:pointer;">@context.Name</MudLink>
+            @if (context.HasLiveChild)
+            {
+                <MudTooltip Text="A live account is linked to this group">
+                    <MudIcon Icon="@Icons.Material.Filled.WarningAmber" Color="Color.Warning" Size="Size.Small" Class="ml-1" Style="vertical-align:middle;" />
+                </MudTooltip>
+            }
+        </MudTd>
+        <MudTd DataLabel="Source">@context.SignalSourceLabel (@context.SignalSourceType)</MudTd>
+        <MudTd DataLabel="Status">
+            <MudChip T="string" Color="@(context.Status == SignalGroupStatus.Active ? Color.Success : Color.Warning)" Size="Size.Small">@context.Status</MudChip>
+        </MudTd>
+        <MudTd DataLabel="Children">@context.ChildCount</MudTd>
+        <MudTd Style="text-align:right">
+            <MudStack Row="true" Justify="Justify.FlexEnd">
+                @if (context.Status == SignalGroupStatus.Active)
+                {
+                    <MudButton OnClick="() => PauseAsync(context)">Pause</MudButton>
+                }
+                else
+                {
+                    <MudButton OnClick="() => ResumeAsync(context)">Resume</MudButton>
+                }
+                <MudButton OnClick="() => EditGroupAsync(context)">Edit</MudButton>
+                <MudButton OnClick="() => DeleteGroupAsync(context)">Delete</MudButton>
+            </MudStack>
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No signal groups configured</MudText>
+    </NoRecordsContent>
+    <LoadingContent>
+        <LoaderComponent />
+    </LoadingContent>
+</MudTable>
+
+@code {
+    private List<ApiSignalGroup> _groups = new();
+    private bool _loading;
+
+    private void NavigateToGroup(int id) => NavigationManager.NavigateTo($"/signals/{id}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadGroupsAsync();
+    }
+
+    private async Task LoadGroupsAsync()
+    {
+        _loading = true;
+        await SignalService.GetSignalGroupsAsync(
+            async page =>
+            {
+                _groups = page.Items.ToList();
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            },
+            error =>
+            {
+                _loading = false;
+                return Task.CompletedTask;
+            },
+            pageSize: 100);
+    }
+
+    private async Task AddGroupAsync()
+    {
+        var result = await DialogService.ShowAsync<SignalGroupDialog>("Add signal group");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (AddSignalGroupRequest)data.Data!;
+        await SignalService.AddSignalGroupAsync(
+            async id =>
+            {
+                await LoadGroupsAsync();
+                NavigationManager.NavigateTo($"/signals/{id}");
+            },
+            null,
+            request);
+    }
+
+    private async Task EditGroupAsync(ApiSignalGroup group)
+    {
+        var result = await DialogService.ShowAsync<SignalGroupDialog>("Edit signal group", parameters: new DialogParameters<SignalGroupDialog>
+        {
+            { x => x.ExistingGroup, group }
+        });
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        var request = (UpdateSignalGroupRequest)data.Data!;
+        await SignalService.UpdateSignalGroupAsync(LoadGroupsAsync, null, group.Id, request);
+    }
+
+    private async Task DeleteGroupAsync(ApiSignalGroup group)
+    {
+        var confirmDialog = await DialogService.ShowAsync<MessageDialog>("Delete signal group?", parameters: new DialogParameters<MessageDialog>
+        {
+            { x => x.Title, "Delete signal group?" },
+            { x => x.Message, $"Do you want to remove the signal group '{group.Name}'?" },
+            { x => x.ShowCancel, true }
+        });
+
+        var result = await confirmDialog.Result;
+        if ((bool?)result?.Data != true)
+            return;
+
+        await SignalService.DeleteSignalGroupAsync(LoadGroupsAsync, null, group.Id);
+    }
+
+    private async Task PauseAsync(ApiSignalGroup group)
+    {
+        await SignalService.PauseSignalGroupAsync(async () =>
+        {
+            Snackbar.Add($"{group.Name}: pausiert", Severity.Success);
+            await LoadGroupsAsync();
+        }, null, group.Id);
+    }
+
+    private async Task ResumeAsync(ApiSignalGroup group)
+    {
+        await SignalService.ResumeSignalGroupAsync(async () =>
+        {
+            Snackbar.Add($"{group.Name}: gestartet", Severity.Success);
+            await LoadGroupsAsync();
+        }, null, group.Id);
+    }
+}

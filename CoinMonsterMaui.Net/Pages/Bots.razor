@@ -1,0 +1,106 @@
+@page "/bots"
+@implements IAsyncDisposable
+@inject PerpChartDataProvider ChartData
+@inject IWatchlistProvider WatchlistProvider
+@inject IIndicatorDataProvider IndicatorProvider
+@inject AppBotsChartSettingsStore SettingsStore
+@inject AppStatusService StatusService
+@inject DcaOverlaySource Overlay
+@inject BacktestDataStore DataStore
+@inject IPerpMarketDataSource PerpSource
+@inject AppConfiguration AppConfig
+@inject BacktestService Backtests
+@inject OptimizationService Optimizer
+@inject BotStore Store
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IJSRuntime JsRuntime
+
+@* DCA-bot page (stories DCA-5..7, ARCHITEKTUR §7.4): perpetual chart with the configuration panel as its side
+   panel, the bot list (results, configurations, backtests) below it behind a drag handle. Same 48 px app bar +
+   30 px status bar budget as Home. *@
+<MudBreakpointProvider OnBreakpointChanged="OnBreakpointChanged">
+	<div class="bots-host" style="height:calc(100vh - 48px - 30px);display:flex;flex-direction:column;">
+		@if (IsMobile)
+		{
+			<div style="flex:0 0 auto;padding:6px 8px;">
+				<ChoiceButtons T="bool" Options="MobileViews" Value="_mobileShowPanel" ValueChanged="@(v => _mobileShowPanel = v)" />
+			</div>
+		}
+
+		@if (_chartCandleSource is { } candleSource && !(IsMobile && _mobileShowPanel))
+		{
+			@* D2: the chart shows the candles the shown result was computed with, not the pair's own exchange. *@
+			<div style="flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:2px 10px;background:#13263a;color:#9fd3ff;font-size:12px;border-bottom:1px solid #1e3a55;">
+				<MudIcon Icon="@Icons.Material.Outlined.CandlestickChart" Style="font-size:16px;" />
+				<span>Chart: Kerzen von @candleSource.Exchange @candleSource.Symbol – wie im Backtest (das Panel bleibt bei @_editor.Config.Exchange)</span>
+				<InfoTip Text="@DcaInfoTexts.ChartCandleSource" />
+			</div>
+		}
+
+		<div style="flex:1 1 auto;min-height:0;@(IsMobile && _mobileShowPanel ? "display:none;" : "")">
+			<TradingChartPage @ref="_chart"
+							   DataProvider="ChartData" WatchlistProvider="WatchlistProvider" IndicatorProvider="IndicatorProvider"
+							   SettingsStore="SettingsStore"
+							   StatusChanged="StatusService.SetStatus"
+							   Overlay="Overlay"
+							   SymbolChanged="OnChartSymbolChangedAsync"
+							   CandleContextMenu="_candleMenu"
+							   SidePanel="@(!IsMobile && _panelOpen ? Panel : null)"
+							   WatchlistCollapsible="true" />
+		</div>
+
+		@if (IsMobile && _mobileShowPanel)
+		{
+			<div style="flex:1 1 auto;min-height:0;">@Panel</div>
+		}
+
+		@* Always rendered (hidden on mobile): the drag handle is wired up once by id. *@
+		<div id="@_listHandleId" style="flex:0 0 6px;height:6px;cursor:ns-resize;touch-action:none;background:#1c2126;border-top:1px solid #333;@(IsMobile ? "display:none;" : "")"></div>
+		<div id="@_listContainerId" style="flex:0 0 auto;height:@(AppConfig.BotListHeightPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-height:0;@(IsMobile ? "display:none;" : "")">
+			<BotListPanel @ref="_botList"
+						  ActiveTab="_listTab" ActiveTabChanged="@(tab => _listTab = tab)"
+						  ShownRun="_shownRun" ShownResult="_shownResult" ShownFromStore="_shownFromStore"
+						  LoadedConfigId="_loadedConfig?.Id"
+						  PanelOpen="_panelOpen" OpenPanel="@(() => _panelOpen = true)"
+						  ConfigLoadRequested="LoadConfigAsync"
+						  RunShowRequested="ShowStoredRunAsync"
+						  RunConfigLoadRequested="LoadRunConfigAsync"
+						  CycleSelected="RevealCycleAsync"
+						  ShowOptimization="ShowOptimization"
+						  BacktestRunning="_running"
+						  CandidateApplyRequested="ApplyCandidateAsync"
+						  CandidateSaveRequested="SaveCandidateAsync"
+						  CandidateCompareRequested="CompareCandidatesAsync" />
+		</div>
+	</div>
+</MudBreakpointProvider>
+
+@code {
+	private RenderFragment Panel => @<DcaBotPanel Editor="_editor"
+												  Exchanges="_exchanges"
+												  Symbols="_symbols"
+												  Loading="_loadingMarket"
+												  MarketError="@(_resolution?.Error ?? _priceError)"
+												  Period="_period"
+												  PeriodChanged="@(p => _period = p)"
+												  DataSource="_dataSource"
+												  DataSourceError="@_dataSourceError"
+												  EditorChanged="OnEditorChanged"
+												  ExchangeSelected="OnExchangeSelectedAsync"
+												  SymbolSelected="SelectPerpAsync"
+												  AvailableCapitalChanged="OnAvailableCapitalChanged"
+												  Running="_running"
+												  Progress="_progress"
+												  SavedName="@_loadedConfig?.Name"
+												  RunRequested="RunBacktestAsync"
+												  CancelRequested="@(() => _runCts?.Cancel())"
+												  SaveRequested="SaveConfigAsync"
+												  Assumptions="_assumptions"
+												  AssumptionsChanged="OnAssumptionsChanged"
+												  Close="@(() => { _panelOpen = false; _mobileShowPanel = false; })"
+												  FullWidth="IsMobile"
+												  ShowOptimize="ShowOptimization"
+												  Optimizing="Optimizer.IsRunning"
+												  OptimizeRequested="OpenOptimizeAsync" />;
+}

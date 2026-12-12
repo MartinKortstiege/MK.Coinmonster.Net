@@ -1,0 +1,62 @@
+﻿@page "/tickerlist"
+@using Mko.CryptoSeeker.Contracts
+@using Mko.CryptoSeeker.DomainModel.Enums
+@using Mko.CryptoSeeker.DomainModel.Indicators
+@inject ISymbolDataService SymbolData
+
+<h1>Ticker List</h1>
+
+<p>This component demonstrates showing data.</p>
+
+@if (kLines == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <div>
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>OpenTime</th>
+                    <th>OpenPrice</th>
+                    <th>ClosePrice</th>
+                    <th>HighPrice</th>
+                    <th>LowPrice</th>
+                    <th>Volume</th>
+                    <th>RSI</th>
+                    <th>MACDHistogram</th>
+                    <th>MACDLine</th>
+                    <th>Signal</th>
+                    <th>Dema20</th>
+                    <th>Dema50</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var kLine in kLines.OrderByDescending(x => x.OpenTime))
+                {
+                    <tr>
+                        <td>@kLine.OpenTime</td>
+                        <td>@kLine.OpenPrice</td>
+                        <td>@kLine.ClosePrice</td>
+                        <td>@kLine.HighPrice</td>
+                        <td>@kLine.LowPrice</td>
+                        <td>@kLine.Volume</td>
+                        <td>@(kLine.GetValue<double?>(IndicatorTypeEnum.RSI_14))</td>
+                        <td>@(kLine.GetValue<Macd?>(IndicatorTypeEnum.MACD_12_26_9).MacdHistogram)</td>
+                        <td>@(kLine.GetValue<Macd?>(IndicatorTypeEnum.MACD_12_26_9).MacdTrend)</td>
+                        <td>@(kLine.GetValue<Macd?>(IndicatorTypeEnum.MACD_12_26_9).MacdSignal)</td>
+                        <td>@(kLine.GetValue<double?>(IndicatorTypeEnum.DEMA_20))</td>
+                        <td>@(kLine.GetValue<double?>(IndicatorTypeEnum.DEMA_50))</td>
+                    </tr>
+                }
+            </tbody>
+
+
+        </table>
+
+    </div>
+    <div>
+
+    </div>
+  }

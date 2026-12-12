@@ -1,6 +1,11 @@
+@using CryptoExchange.Net.SharedApis
+@using CryptoManager.Net.UI.Dialogs
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
+@implements IDisposable
 @inject FuturesService FuturesService
+@inject IJSRuntime JS
+@inject IDialogService DialogService
 
 <MudTable T="ApiFuturePosition" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
           FixedHeader="true" Height="calc(100vh - 380px)">
@@ -10,27 +15,38 @@
             <MudTh>Account</MudTh>
         }
         <MudTh>Symbol</MudTh>
-        <MudTh>Side</MudTh>
-        <MudTh>Size</MudTh>
-        <MudTh>Entry Price</MudTh>
-        <MudTh>Leverage</MudTh>
+        <MudTh>Entry</MudTh>
+        <MudTh>Cost</MudTh>
+        <MudTh>Breakeven</MudTh>
         <MudTh>Liq. Price</MudTh>
+        <MudTh>Price</MudTh>
         <MudTh>Unrealized P&amp;L</MudTh>
+        <MudTh>Realized P&amp;L</MudTh>
+        <MudTh>TP/SL</MudTh>
+        <MudTh>Trailing TP</MudTh>
+        <MudTh>Actions</MudTh>
     </HeaderContent>
     <RowTemplate>
         @if (ApiKeyIds != null)
         {
             <MudTd DataLabel="Account">@context.ApiKeyName</MudTd>
         }
-        <MudTd DataLabel="Symbol">@context.PositionId</MudTd>
-        <MudTd DataLabel="Side">
-            <MudChip T="string" Color="@(context.PositionSide == "Long" ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">@context.PositionSide</MudChip>
+        <MudTd DataLabel="Symbol">
+            <span class="cursor-pointer" @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.body2">@context.PositionId</MudText>
+                    <MudText Typo="Typo.caption" Color="@(context.PositionSide == "Long" ? Color.Success : Color.Error)">
+                        @context.PositionSide @(context.Leverage != null ? $"{context.Leverage}x" : "") @context.MarginMode
+                    </MudText>
+                </MudStack>
+            </span>
         </MudTd>
-        <MudTd DataLabel="Size">@Math.Abs(context.PositionSize).ToString("0.########")</MudTd>
-        <MudTd DataLabel="Entry Price">@(context.AverageOpenPrice?.ToString("0.########") ?? "-")</MudTd>
-        <MudTd DataLabel="Leverage">@(context.Leverage != null ? $"{context.Leverage}x" : "-")</MudTd>
-        <MudTd DataLabel="Liq. Price">@(context.LiquidationPrice?.ToString("0.########") ?? "-")</MudTd>
-        <MudTd DataLabel="Unrealized P&amp;L">
+        <MudTd DataLabel="Entry" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">@(context.AverageOpenPrice?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Cost" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">@(context.Cost?.ToString("0.##") ?? "-")</MudTd>
+        <MudTd DataLabel="Breakeven" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">@(context.Breakeven?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Liq. Price" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">@(context.LiquidationPrice?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Price" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">@(context.Price?.ToString("0.########") ?? "-")</MudTd>
+        <MudTd DataLabel="Unrealized P&amp;L" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">
             @if (context.UnrealizedPnl != null)
             {
                 <ColorVal Value="@context.UnrealizedPnl.Value" DecimalPlaces="2" />
@@ -39,6 +55,51 @@
             {
                 <span>-</span>
             }
+        </MudTd>
+        <MudTd DataLabel="Realized P&amp;L" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">
+            @if (context.RealizedPnl != null)
+            {
+                <ColorVal Value="@context.RealizedPnl.Value" DecimalPlaces="2" />
+            }
+            else
+            {
+                <span>-</span>
+            }
+        </MudTd>
+        <MudTd DataLabel="TP/SL" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">
+            <MudStack Spacing="0">
+                <MudText Typo="Typo.caption">TP @(context.TpPrice?.ToString("0.####") ?? "-")</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.SlPrice?.ToString("0.####") ?? "-")</MudText>
+            </MudStack>
+        </MudTd>
+        <MudTd DataLabel="Trailing TP" @ondblclick="@(() => OpenDetailDialogAsync(context))" Style="cursor:pointer">
+            @if (context.TrailingTpDistance != null)
+            {
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.caption">Active: @(context.TrailingTpActivationPrice?.ToString("0.########") ?? "-")</MudText>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">Retracement: @(RetracementPct(context)?.ToString("0.0") ?? "-")%</MudText>
+                </MudStack>
+            }
+            else
+            {
+                <span>-</span>
+            }
+        </MudTd>
+        <MudTd DataLabel="Actions">
+            <MudStack Row="true" Justify="Justify.Center" Spacing="1" Wrap="Wrap.Wrap">
+                <MudTooltip Text="Close">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error" OnClick="@(() => CloseAsync(context))" />
+                </MudTooltip>
+                <MudTooltip Text="TP/SL setzen">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.TrendingFlat" OnClick="@(() => OpenSetTpSlDialogAsync(context))" />
+                </MudTooltip>
+                <MudTooltip Text="Trailing TP setzen">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ShowChart" OnClick="@(() => OpenTrailingTpDialogAsync(context))" />
+                </MudTooltip>
+                <MudTooltip Text="History">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => OpenHistoryDialogAsync(context))" />
+                </MudTooltip>
+            </MudStack>
         </MudTd>
     </RowTemplate>
     <NoRecordsContent>
@@ -55,10 +116,149 @@
     [Parameter] public bool Active { get; set; }
     [Parameter] public EventCallback<int> CountChanged { get; set; }
 
+    // Left click opens the symbol in a TradingView Superchart tab, right click opens it on the exchange
+    // itself (e.g. bitget.com) - both reuse the same named browser tab across clicks so an already
+    // logged-in session isn't lost, see ExternalTradingLinks.
+    private async Task OnSymbolClick(ApiFuturePosition row) => await ExternalTradingLinks.OpenTradingViewAsync(JS, row.Exchange, row.PositionId);
+    private async Task OnSymbolRightClick(ApiFuturePosition row) => await ExternalTradingLinks.OpenExchangeAsync(JS, row.Exchange, row.PositionId);
+
+    private static SharedPositionSide ToSide(string positionSide) => positionSide == "Short" ? SharedPositionSide.Short : SharedPositionSide.Long;
+
+    // Retracement % is purely a display convenience, computed client-side from the stored/live absolute
+    // distance against the row's own live-polled price - the server never stores or returns a percentage at
+    // all (see ApiFuturePosition.TrailingTpDistance's own doc comment for why).
+    private static decimal? RetracementPct(ApiFuturePosition row) => row.TrailingTpDistance != null && row.Price is > 0 ? row.TrailingTpDistance.Value / row.Price.Value * 100m : null;
+
+    private async Task CloseAsync(ApiFuturePosition row)
+    {
+        await FuturesService.ClosePositionAsync(
+            async () => { NotifyAction(row.PositionId, "Close", true); await LoadForApiKeyAsync(row.ApiKeyId); },
+            null,
+            row.ApiKeyId, row.PositionId, ToSide(row.PositionSide));
+    }
+
+    private void NotifyAction(string symbol, string action, bool success)
+    {
+        // Mirrors CopytradingPositionsPage's own NotifyAction snackbar - a manual Close on a plain Futures
+        // position gets the same "something happened" feedback instead of the row just silently changing.
+        Snackbar.Add($"{symbol}: {action} {(success ? "erfolgreich" : "fehlgeschlagen")}", success ? Severity.Success : Severity.Error);
+    }
+
+    [Inject] private ISnackbar Snackbar { get; set; } = null!;
+
+    private async Task OpenSetTpSlDialogAsync(ApiFuturePosition row)
+    {
+        var dialogRef = await DialogService.ShowAsync<FuturesSetTpSlDialog>(null, parameters: new DialogParameters<FuturesSetTpSlDialog>
+        {
+            { x => x.ApiKeyId, row.ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.Side, ToSide(row.PositionSide) },
+            { x => x.CurrentTpPrice, row.TpPrice },
+            { x => x.CurrentSlPrice, row.SlPrice }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await LoadForApiKeyAsync(row.ApiKeyId);
+    }
+
+    private async Task OpenTrailingTpDialogAsync(ApiFuturePosition row)
+    {
+        var dialogRef = await DialogService.ShowAsync<FuturesTrailingTpDialog>(null, parameters: new DialogParameters<FuturesTrailingTpDialog>
+        {
+            { x => x.ApiKeyId, row.ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.Side, ToSide(row.PositionSide) },
+            { x => x.CurrentActivationPrice, row.TrailingTpActivationPrice },
+            { x => x.CurrentTrailingDistance, row.TrailingTpDistance },
+            { x => x.CurrentPrice, row.Price },
+            { x => x.CurrentEntryPrice, row.AverageOpenPrice }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await LoadForApiKeyAsync(row.ApiKeyId);
+    }
+
+    private async Task OpenHistoryDialogAsync(ApiFuturePosition row)
+    {
+        await DialogService.ShowAsync<FuturesTradeHistoryDialog>(row.PositionId, parameters: new DialogParameters<FuturesTradeHistoryDialog>
+        {
+            { x => x.ApiKeyId, row.ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.Exchange, row.Exchange }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+    }
+
+    private async Task OpenDetailDialogAsync(ApiFuturePosition row)
+    {
+        var dialogRef = await DialogService.ShowAsync<FuturesPositionDetailDialog>(row.PositionId, parameters: new DialogParameters<FuturesPositionDetailDialog>
+        {
+            { x => x.Exchange, row.Exchange },
+            { x => x.ApiKeyId, row.ApiKeyId },
+            { x => x.Symbol, row.PositionId },
+            { x => x.GetRow, () => _rows.FirstOrDefault(x => x.ApiKeyId == row.ApiKeyId && x.PositionId == row.PositionId) },
+            { x => x.OnClose, EventCallback.Factory.Create<ApiFuturePosition>(this, CloseAsync) },
+            { x => x.OnTpSlSet, EventCallback.Factory.Create<ApiFuturePosition>(this, r => LoadForApiKeyAsync(r.ApiKeyId)) },
+            { x => x.OnHistory, EventCallback.Factory.Create<ApiFuturePosition>(this, OpenHistoryDialogAsync) }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.False, FullWidth = true, CloseButton = true });
+    }
+
+    private async Task LoadForApiKeyAsync(int apiKeyId)
+    {
+        if (ApiKeyIds != null)
+            await LoadTotalAsync();
+        else if (ApiKeyId == apiKeyId)
+            await LoadAsync();
+    }
+
     private List<ApiFuturePosition> _rows = new();
     private bool _loading;
     private int? _loadedForApiKeyId;
     private string? _loadedForApiKeyIds;
+    private System.Threading.Timer? _priceTimer;
+
+    protected override void OnInitialized()
+    {
+        // Polls live prices for every currently loaded row roughly once a second - RefreshPricesAsync applies
+        // ALL rows' prices together and calls StateHasChanged exactly once per tick (not per row), so the
+        // page stays responsive instead of re-rendering once per symbol. Fires immediately (dueTime Zero) so
+        // the "-" placeholder in the Price column is visible only very briefly after the initial load.
+        _priceTimer = new System.Threading.Timer(async _ => await InvokeAsync(RefreshPricesAsync), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+    }
+
+    private async Task RefreshPricesAsync()
+    {
+        if (!Active || _rows.Count == 0)
+            return;
+
+        var apiKeyIds = _rows.Select(x => x.ApiKeyId).Distinct().ToList();
+        var pricesByAccount = new Dictionary<string, decimal>?[apiKeyIds.Count];
+        var tasks = new List<Task>();
+        for (var i = 0; i < apiKeyIds.Count; i++)
+        {
+            var index = i;
+            tasks.Add(FuturesService.GetPricesAsync(
+                data => { pricesByAccount[index] = data; return Task.CompletedTask; },
+                apiKeyIds[index]));
+        }
+        await Task.WhenAll(tasks);
+
+        for (var i = 0; i < apiKeyIds.Count; i++)
+        {
+            var prices = pricesByAccount[i];
+            if (prices == null)
+                continue;
+
+            foreach (var row in _rows.Where(x => x.ApiKeyId == apiKeyIds[i]))
+            {
+                if (prices.TryGetValue(row.PositionId, out var price))
+                    row.Price = price;
+            }
+        }
+
+        StateHasChanged();
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -129,4 +329,6 @@
         StateHasChanged();
         await CountChanged.InvokeAsync(_rows.Count);
     }
+
+    public void Dispose() => _priceTimer?.Dispose();
 }

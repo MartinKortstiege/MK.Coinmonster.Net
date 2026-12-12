@@ -2,6 +2,7 @@
 @using CryptoManager.Net.UI.Services.Rest
 @using CryptoExchange.Net.SharedApis
 @inject CopyService CopyService
+@inject IJSRuntime JS
 
 <MudTable T="ApiCopyReconciliationRow" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
           FixedHeader="true" Height="calc(100vh - 380px)">
@@ -21,15 +22,27 @@
     </HeaderContent>
     <RowTemplate>
         <MudTd DataLabel="Status">
-            <MudTooltip Text="@CopyReconciliationDisplay.StatusTooltip(context.Status)">
-                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@CopyReconciliationDisplay.StatusColor(context.Status)" Size="Size.Small" />
-            </MudTooltip>
+            @if (context.ChildClosedIndependently)
+            {
+                <MudTooltip Text="Child-Position wurde unabhängig vom Master geschlossen (z. B. durch TP/SL, Trailing TP oder eine manuelle Aktion direkt an der Börse)">
+                    <MudIcon Icon="@Icons.Material.Filled.Cancel" Color="Color.Warning" Size="Size.Small" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@CopyReconciliationDisplay.StatusTooltip(context.Status)">
+                    <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@CopyReconciliationDisplay.StatusColor(context.Status)" Size="Size.Small" />
+                </MudTooltip>
+            }
         </MudTd>
         <MudTd DataLabel="Symbol">
-            <MudStack Spacing="0">
-                <MudText Typo="Typo.body2">@context.Symbol</MudText>
-                <MudText Typo="Typo.caption" Color="@(context.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.PositionSide</MudText>
-            </MudStack>
+            <span class="@(Exchange != null ? "cursor-pointer" : "")" style="display:inline-block"
+                  @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.body2">@context.Symbol</MudText>
+                    <MudText Typo="Typo.caption" Color="@(context.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.PositionSide</MudText>
+                </MudStack>
+            </span>
         </MudTd>
         <MudTd DataLabel="Quantity">@(context.MasterQty?.ToString("0.########") ?? "-")</MudTd>
         <MudTd DataLabel="Value">@CopyReconciliationDisplay.FormatMoney(context.MasterValue)</MudTd>
@@ -79,6 +92,19 @@
     [Parameter] public int GroupId { get; set; }
     [Parameter] public int? ChildAccountId { get; set; }
     [Parameter] public bool Active { get; set; }
+    [Parameter] public string? Exchange { get; set; }
+
+    private async Task OnSymbolClick(ApiCopyReconciliationRow row)
+    {
+        if (Exchange != null)
+            await ExternalTradingLinks.OpenTradingViewAsync(JS, Exchange, row.Symbol);
+    }
+
+    private async Task OnSymbolRightClick(ApiCopyReconciliationRow row)
+    {
+        if (Exchange != null)
+            await ExternalTradingLinks.OpenExchangeAsync(JS, Exchange, row.Symbol);
+    }
 
     private const int PageSize = 50;
 

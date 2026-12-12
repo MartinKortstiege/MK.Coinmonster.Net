@@ -48,7 +48,6 @@ namespace CryptoManager.Net.Database.Models
         [Precision(9, 2)]
         public decimal? Leverage { get; set; }
 
-        public DateTime OpenTime { get; set; }
         public DateTime CloseTime { get; set; }
     }
 }

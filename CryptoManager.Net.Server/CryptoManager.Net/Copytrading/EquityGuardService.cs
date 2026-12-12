@@ -124,7 +124,7 @@ namespace CryptoManager.Net.Copytrading
 
         private async Task CheckLinkAsync(CopyGroup group, CopyLink link, CancellationToken ct)
         {
-            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
             var positions = await childClient.GetPositionsAsync(ct);
             var openPositions = positions.Where(x => x.PositionSize != 0).ToList();
             var unrealizedPnl = openPositions.Sum(x => x.UnrealizedPnl ?? 0m);
@@ -233,7 +233,7 @@ namespace CryptoManager.Net.Copytrading
                 new { LinkId = link.Id, ChildAccountId = link.ChildAccountId, Loss = loss, LossPct = lossPct, ClosedSymbols = closedSymbols, AttemptedCount = openPositions.Count }, ct);
 
             var pctText = lossPct != null ? $" ({lossPct.Value:F1}%)" : "";
-            await NotifyAsync(group.User,
+            await NotifyAsync(group,
                 "Equityguard ausgelöst",
                 $"Equityguard für Copy-Gruppe '{group.Name}' hat ausgelöst: Verlust {loss:F2} USDT{pctText}. {closedSymbols.Count} Position(en) geschlossen, Copying für diesen Child dauerhaft gestoppt (kein Auto-Resume - manuell im Copy-Link reaktivieren).",
                 ct);
@@ -247,7 +247,7 @@ namespace CryptoManager.Net.Copytrading
             await LogJournalAsync(group.UserId, group.Id, CopyJournalLevel.Warning, CopyJournalEventType.EquityGuardWarning,
                 new { LinkId = link.Id, Tier = tier, Loss = loss, LossPct = lossPct }, ct);
 
-            await NotifyAsync(group.User, "Equityguard-Warnung", message, ct);
+            await NotifyAsync(group, "Equityguard-Warnung", message, ct);
         }
 
         private async Task SetWarningTierAsync(int linkId, int? tier, CancellationToken ct)
@@ -260,9 +260,14 @@ namespace CryptoManager.Net.Copytrading
 
         /// <summary>Sends via whichever Alert channel(s) the user opted into on their Profile page - both,
         /// one, or neither. Telegram alerts default to enabled for existing users (see User.
-        /// NotifyAlertTelegram's doc comment); Email alerts default off until the user opts in.</summary>
-        private async Task NotifyAsync(User user, string subject, string message, CancellationToken ct)
+        /// NotifyAlertTelegram's doc comment); Email alerts default off until the user opts in. Takes the
+        /// CopyGroup (not just its User) so the Telegram send can route into the user's configured "Alerts"
+        /// topic (User.TelegramAlertsTopicId) - deliberately group-independent (every group's alerts share
+        /// this one topic, unlike CopyGroup.TelegramTopicId's per-group Close-category routing).</summary>
+        private async Task NotifyAsync(CopyGroup group, string subject, string message, CancellationToken ct)
         {
+            var user = group.User;
+
             if (user.NotifyAlertEmail)
             {
                 try
@@ -279,7 +284,7 @@ namespace CryptoManager.Net.Copytrading
             {
                 try
                 {
-                    await _telegramNotifier.NotifyAsync($"⚠️ {subject}: {message}", user.TelegramChatId, ct);
+                    await _telegramNotifier.NotifyAsync($"⚠️ {subject}: {message}", user.TelegramChatId, user.TelegramAlertsTopicId, ct);
                 }
                 catch (Exception ex)
                 {

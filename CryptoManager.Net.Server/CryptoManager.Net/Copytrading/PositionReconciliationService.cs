@@ -66,6 +66,20 @@ namespace CryptoManager.Net.Copytrading
         // rather than acting on the very first sight of it.
         private readonly HashSet<string> _pendingBootstrapCandidates = new();
 
+        // Consecutive-sweep confirmation counter for the orphaned-position safety net (Master flat, Child
+        // still genuinely open) - keyed "{groupId}|{linkId}|{symbol}|{positionSide}", same convention as
+        // _pendingBootstrapCandidates above. In-memory only, resets to empty on a restart - same accepted
+        // tradeoff as the bootstrap debounce (losing at most a few sweeps' worth of confirmation progress is
+        // harmless, it just restarts the count). See the orphan-detection loop in ReconcileGroupAsync.
+        private readonly Dictionary<string, int> _orphanConfirmCounts = new();
+
+        private const int OrphanConfirmSweepsRequired = 3;
+
+        // CopySyncCalculator.ComputeAutoRecoveryTolerancePct's inputs - read once at startup like _interval
+        // above, same convention as every other Copytrading:* config value in this class.
+        private readonly decimal _autoRecoveryMaxTolerancePct;
+        private readonly TimeSpan _autoRecoveryToleranceRamp;
+
         public PositionReconciliationService(
             ILogger<PositionReconciliationService> logger,
             IConfiguration configuration,
@@ -84,7 +98,14 @@ namespace CryptoManager.Net.Copytrading
             _heartbeatTracker = heartbeatTracker;
             _volumeCalculator = volumeCalculator;
             _interval = TimeSpan.FromSeconds(configuration.GetValue<int?>("Copytrading:ReconciliationIntervalSeconds") ?? 15);
+            _autoRecoveryMaxTolerancePct = configuration.GetValue<decimal?>("Copytrading:AutoRecoveryMaxTolerancePct") ?? 2.0m;
+            _autoRecoveryToleranceRamp = TimeSpan.FromHours(configuration.GetValue<double?>("Copytrading:AutoRecoveryToleranceRampHours") ?? 24.0);
         }
+
+        /// <summary>Thin wrapper around CopySyncCalculator.ComputeAutoRecoveryTolerancePct binding this
+        /// service's own configured max/ramp - see that method's doc comment for the actual ramp shape.</summary>
+        private decimal ComputeConfiguredAutoRecoveryTolerancePct(DateTime? requiresManualSyncSince)
+            => CopySyncCalculator.ComputeAutoRecoveryTolerancePct(requiresManualSyncSince, DateTime.UtcNow, _autoRecoveryMaxTolerancePct, _autoRecoveryToleranceRamp);
 
         public void RequestReconciliation() => _triggerChannel.Writer.TryWrite(true);
 
@@ -128,6 +149,7 @@ namespace CryptoManager.Net.Copytrading
                     .Where(x => x.Status == CopyGroupStatus.Active && x.MasterTradingMode != TradingMode.Spot)
                     .Include(x => x.MasterAccount)
                     .Include(x => x.Links).ThenInclude(x => x.ChildAccount)
+                    .Include(x => x.User)
                     .AsNoTracking()
                     .ToListAsync(ct);
             }
@@ -180,21 +202,28 @@ namespace CryptoManager.Net.Copytrading
 
             using var db = _dbContextFactory.CreateDbContext();
 
-            // "Child open per CopyTrade, Master doesn't hold this symbol" is deliberately NOT auto-closed
-            // (anymore - see IMPROVEMENTS.md for the reversal history). It used to synthesize an ExitFilled
-            // event and close the Child automatically, covering liquidation/ADL and other missed-event
-            // cases. Reversed after this incorrectly auto-closed a Child position right after a server
-            // restart (a real recorded incident) - "Master appears empty" turned out to be a signal that
-            // was actually wrong more than once this session (the SdkChildTradingClient account-mixup fix,
-            // the empty-BaseAsset fix, both above), so acting on it unilaterally and irreversibly (placing a
-            // real close order) is exactly the wrong failure mode. The live positions dashboard already
-            // shows this exact state directly from the same REST reads (Master empty, Child populated) with
-            // only the Close button enabled - the human confirms, not a background sweep.
+            // "Child open per CopyTrade, Master doesn't hold this symbol" used to be auto-closed on first
+            // sight, but that was reversed after it incorrectly auto-closed a Child position right after a
+            // server restart (a real recorded incident) - "Master appears empty" turned out to be a signal
+            // that was actually wrong more than once that session (the SdkChildTradingClient account-mixup
+            // fix, the empty-BaseAsset fix, both above), so acting on the very first sight of it,
+            // irreversibly, is exactly the wrong failure mode. The safety net re-added below is deliberately
+            // more cautious than that: only after OrphanConfirmSweepsRequired CONSECUTIVE sweeps confirm the
+            // same divergence (a genuine, sustained state - not a single racy read), and only when the
+            // position could be closed at a profit right now (never force-realizes a loss automatically) -
+            // see the `else` branch below and _orphanConfirmCounts' own doc comment.
             var openChildTradesByLink = await db.CopyTrades
                 .Where(x => enabledLinkIds.Contains(x.CopyLinkId) && x.Status == CopyTradeStatus.Copied)
                 .Select(x => new { x.CopyLinkId, x.Symbol, x.Side })
                 .Distinct()
                 .ToListAsync(ct);
+
+            // Every orphan-confirmation key actually observed as still-divergent this sweep, across every
+            // link - anything belonging to this group left in _orphanConfirmCounts afterwards but NOT in
+            // here has resolved (Master reappeared, or the Child side closed) and must have its counter
+            // reset, otherwise a later, genuinely NEW divergence for the same (link, symbol, side) would
+            // incorrectly start counting from a stale, unrelated prior count instead of 0.
+            var stillDivergentKeysThisSweep = new HashSet<string>();
 
             foreach (var linkGroup in openChildTradesByLink.GroupBy(x => x.CopyLinkId))
             {
@@ -209,7 +238,7 @@ namespace CryptoManager.Net.Copytrading
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     childPositions = await childClient.GetPositionsAsync(ct);
                 }
                 catch (Exception ex)
@@ -242,10 +271,105 @@ namespace CryptoManager.Net.Copytrading
                     }
                     else
                     {
-                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds - left open for manual review (Close button on the positions dashboard)", group.Id, link.Id, symbol, positionSide);
+                        var orphanKey = $"{group.Id}|{link.Id}|{symbol}|{positionSide}";
+                        stillDivergentKeysThisSweep.Add(orphanKey);
+
+                        // Hardstop (Paused) means "touch nothing for this position, not even a close" -
+                        // don't count towards the confirmation threshold at all while it's set, consistent
+                        // with CopyTradeExecutor.HandleExitFilledAsync's own Paused-skips-exits rule (which
+                        // the synthetic ExitFilled published below would hit anyway - this just avoids
+                        // counting/alerting for a case that's going to be silently skipped regardless).
+                        // SoftStop does NOT skip this - SoftStop still lets a real exit through, same as a
+                        // normal Master-driven close.
+                        var isHardstopped = await db.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == positionSide && x.Mode == CopySymbolStopMode.Paused, ct);
+                        if (isHardstopped)
+                        {
+                            _orphanConfirmCounts.Remove(orphanKey);
+                            _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds, but the symbol is Hardstopped - left open, no confirmation counting or alert", group.Id, link.Id, symbol, positionSide);
+                            continue;
+                        }
+
+                        var confirmCount = _orphanConfirmCounts.GetValueOrDefault(orphanKey, 0) + 1;
+                        _orphanConfirmCounts[orphanKey] = confirmCount;
+                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} has a Child copy open for {Symbol} side {Side} the Master no longer holds - left open for manual review (Close button on the positions dashboard), confirm {Count}/{Required}", group.Id, link.Id, symbol, positionSide, confirmCount, OrphanConfirmSweepsRequired);
+
+                        if (confirmCount < OrphanConfirmSweepsRequired)
+                            continue;
+
+                        var isProfitable = realChildPosition.UnrealizedPnl is > 0m;
+
+                        // Alert exactly once, on the sweep the threshold is first reached - not on every
+                        // subsequent sweep while still waiting for the loss case to turn profitable (avoids
+                        // spamming an alert every ReconciliationIntervalSeconds).
+                        if (confirmCount == OrphanConfirmSweepsRequired)
+                        {
+                            var detectionJournal = new CopyJournal(db);
+                            await detectionJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.OrphanedPositionDetected,
+                                before: null, after: new { Symbol = symbol, PositionSide = positionSide, LinkId = link.Id, realChildPosition.UnrealizedPnl, WillAutoClose = isProfitable }, ct);
+
+                            if (group.User.NotifyAlertTelegram && !string.IsNullOrEmpty(group.User.TelegramChatId))
+                            {
+                                var message = isProfitable
+                                    ? $"⚠️ Orphaned position {symbol} {positionSide} (link {link.Id}): Master closed but Child is still open - currently profitable (PnL {realChildPosition.UnrealizedPnl:0.##}), auto-closing now."
+                                    : $"⚠️ Orphaned position {symbol} {positionSide} (link {link.Id}): Master closed but Child is still open, currently at a loss (PnL {realChildPosition.UnrealizedPnl:0.##}) - NOT auto-closed, will close automatically once profitable. Please review.";
+                                try { await _telegramNotifier.NotifyAsync(message, group.User.TelegramChatId, group.User.TelegramAlertsTopicId, ct); }
+                                catch (Exception ex) { _logger.LogWarning(ex, "PositionReconciliationService: failed to send orphaned-position Telegram alert for group {GroupId} link {LinkId} symbol {Symbol}", group.Id, link.Id, symbol); }
+                            }
+                        }
+
+                        if (!isProfitable)
+                            continue; // stays open, re-checked fresh every sweep - closes the first sweep it turns profitable, without a repeat alert
+
+                        var openTradesForClose = await db.CopyTrades
+                            .Where(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == tradeSide)
+                            .ToListAsync(ct);
+                        var masterQtyToClose = openTradesForClose.Sum(x => x.MasterQty);
+                        if (masterQtyToClose <= 0m)
+                            masterQtyToClose = realChildPosition.PositionSize; // shouldn't normally happen (toCheck's own source), defensive fallback
+
+                        var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(realChildPosition);
+                        decimal? referencePrice = null;
+                        try
+                        {
+                            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
+                            referencePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "PositionReconciliationService: failed to fetch a live reference price for orphan auto-close, group {GroupId} link {LinkId} symbol {Symbol} - falling back to the position's own entry price", group.Id, link.Id, symbol);
+                        }
+
+                        _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - auto-closing confirmed orphaned position (profitable, PnL {UnrealizedPnl}), publishing synthetic exit event", group.Id, link.Id, symbol, positionSide, realChildPosition.UnrealizedPnl);
+
+                        var closeEvt = new MasterEvent
+                        {
+                            GroupId = group.Id,
+                            MasterAccountId = group.MasterAccountId,
+                            Symbol = symbol,
+                            BaseAsset = baseAsset,
+                            QuoteAsset = quoteAsset,
+                            Type = MasterEventType.ExitFilled,
+                            Qty = masterQtyToClose,
+                            Price = referencePrice ?? realChildPosition.AverageOpenPrice ?? 0m,
+                            PositionSide = positionSide,
+                            ExchangeOrderId = $"reconcile-orphanclose|{symbol}|{positionSide}|{DateTime.UtcNow.Ticks}",
+                            Timestamp = DateTime.UtcNow
+                        };
+                        await _publishOutput.PublishAsync(new PublishItem<MasterEvent>(symbol) { Data = [closeEvt] });
+
+                        var closeJournal = new CopyJournal(db);
+                        await closeJournal.LogAsync(group.UserId, group.Id, null, CopyJournalLevel.Warning, CopyJournalEventType.OrphanedPositionAutoClosed,
+                            before: null, after: new { Symbol = symbol, PositionSide = positionSide, LinkId = link.Id, realChildPosition.UnrealizedPnl, ClosedQty = masterQtyToClose }, ct);
+
+                        _orphanConfirmCounts.Remove(orphanKey);
                     }
                 }
             }
+
+            // Reset the confirmation counter for anything belonging to this group that resolved since the
+            // last sweep (see stillDivergentKeysThisSweep's own doc comment above).
+            foreach (var staleKey in _orphanConfirmCounts.Keys.Where(k => k.StartsWith($"{group.Id}|", StringComparison.Ordinal) && !stillDivergentKeysThisSweep.Contains(k)).ToList())
+                _orphanConfirmCounts.Remove(staleKey);
 
             // Master holds a position (Long or Short) for a symbol with no corresponding Pending/Copied
             // CopyTrade on a given enabled link - most likely a position that predates tracking (server restart while the
@@ -302,7 +426,7 @@ namespace CryptoManager.Net.Copytrading
                     decimal? childEntryPrice = null;
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         var childPosition = (await childClient.GetPositionsAsync(ct))
                             .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide);
                         childQty = childPosition?.PositionSize ?? 0m;
@@ -380,6 +504,14 @@ namespace CryptoManager.Net.Copytrading
                 .Where(x => x.PositionSize != 0)
                 .ToDictionary(x => (x.Symbol, x.PositionSide));
 
+            // Recovery modes of links found out-of-sync THIS sweep, tracked locally rather than re-read from
+            // `enabledLinks` after the loop - enabledLinks is a detached snapshot from ReconcileAllAsync's own
+            // (already-disposed) outer db context, never the same object instances SetRequiresManualSyncAsync
+            // mutates below (a separate `db.CopyLinks.FindAsync` result, in THIS sweep's own db context) - so
+            // its RequiresManualSync values would still reflect the state from BEFORE this sweep's updates,
+            // making UpdateTelegramSyncSeverityAsync's severity computation lag one full sweep behind reality.
+            var outOfSyncThisSweep = new List<CopyLinkRecoveryMode>();
+
             foreach (var link in enabledLinks)
             {
                 bool inSync;
@@ -392,12 +524,14 @@ namespace CryptoManager.Net.Copytrading
                 {
                     try
                     {
-                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                        var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                         childPositions = await childClient.GetPositionsAsync(ct);
                     }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "PositionReconciliationService: failed to fetch Child positions for sync-status check, group {GroupId} link {LinkId}", group.Id, link.Id);
+                        if (link.RequiresManualSync) // best-effort carry-forward of the last known state
+                            outOfSyncThisSweep.Add(link.OutOfSyncRecoveryMode);
                         continue;
                     }
 
@@ -419,12 +553,63 @@ namespace CryptoManager.Net.Copytrading
                     continue;
                 }
 
+                outOfSyncThisSweep.Add(link.OutOfSyncRecoveryMode);
+
                 if (!link.RequiresManualSync)
                     await SetRequiresManualSyncAsync(group, link, true, db, ct);
 
                 if (link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic)
                     await TryOpportunisticAutomaticRecoveryAsync(group, link, openMasterPositionsByKey, childPositions, ct);
             }
+
+            await UpdateTelegramSyncSeverityAsync(group, outOfSyncThisSweep, db, ct);
+        }
+
+        /// <summary>Group-wide "traffic light" for Telegram alerting, independent of (and in addition to)
+        /// SetRequiresManualSyncAsync's own per-link RequiresManualSyncChanged journal entry, which still logs
+        /// every individual link's flip for the History view but no longer forwards to Telegram itself (see
+        /// its own doc comment). Recomputed fresh every sweep from outOfSyncThisSweep - the recovery modes of
+        /// every link ReconcileSyncStatusAsync's own loop just found out of sync THIS sweep, tracked locally
+        /// there rather than re-derived from enabledLinks (a detached snapshot that never reflects this
+        /// sweep's own SetRequiresManualSyncAsync updates - see that loop's own comment) - and compared
+        /// against the persisted CopyGroup.LastTelegramSyncSeverity - an alert (and the stored value) only
+        /// changes when the aggregate severity actually differs from last time, so a Master that keeps trading
+        /// an already-out-of-sync symbol (each attempt logging its own "Rejected" journal entry) no longer
+        /// re-alerts on every single attempt - confirmed live as the actual source of the Telegram warning
+        /// spam this was built to fix, not the per-link flip itself (that was already transition-gated). See
+        /// CopyGroup.LastTelegramSyncSeverity's own doc comment for the exact Green/Yellow/Red definition.</summary>
+        private async Task UpdateTelegramSyncSeverityAsync(CopyGroup group, List<CopyLinkRecoveryMode> outOfSyncThisSweep, TrackerContext db, CancellationToken ct)
+        {
+            var severity = outOfSyncThisSweep.Count == 0
+                ? CopyGroupTelegramSyncSeverity.Green
+                : outOfSyncThisSweep.All(x => x == CopyLinkRecoveryMode.Automatic)
+                    ? CopyGroupTelegramSyncSeverity.Yellow
+                    : CopyGroupTelegramSyncSeverity.Red;
+
+            if (severity == group.LastTelegramSyncSeverity)
+                return;
+
+            var trackedGroup = await db.CopyGroups.FindAsync([group.Id], ct);
+            if (trackedGroup == null)
+                return;
+
+            var previousSeverity = trackedGroup.LastTelegramSyncSeverity;
+            trackedGroup.LastTelegramSyncSeverity = severity;
+            await db.SaveChangesAsync(ct);
+            _logger.LogWarning("PositionReconciliationService: group {GroupId} Telegram sync severity changed {Previous} -> {New}", group.Id, previousSeverity, severity);
+
+            if (!group.User.NotifyAlertTelegram || string.IsNullOrEmpty(group.User.TelegramChatId))
+                return;
+
+            var (emoji, statusText) = severity switch
+            {
+                CopyGroupTelegramSyncSeverity.Green => ("\U0001F7E2", "wieder vollständig synchron"),
+                CopyGroupTelegramSyncSeverity.Yellow => ("\U0001F7E1", "out of sync (wird automatisch synchronisiert, sobald der Preis günstig ist)"),
+                _ => ("\U0001F534", "out of sync (mindestens ein Link benötigt manuelles Copy)")
+            };
+            var message = $"{emoji} Copy-Gruppe '{group.Name}': {statusText}.";
+            try { await _telegramNotifier.NotifyAsync(message, group.User.TelegramChatId, group.User.TelegramAlertsTopicId, ct); }
+            catch (Exception ex) { _logger.LogWarning(ex, "PositionReconciliationService: failed to send sync-severity Telegram alert for group {GroupId} ({Previous} -> {New})", group.Id, previousSeverity, severity); }
         }
 
         /// <summary>
@@ -473,7 +658,7 @@ namespace CryptoManager.Net.Copytrading
                 decimal? livePrice;
                 try
                 {
-                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                     livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
                 }
                 catch (Exception ex)
@@ -484,10 +669,11 @@ namespace CryptoManager.Net.Copytrading
                 if (livePrice is not > 0)
                     continue;
 
-                if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(livePrice.Value, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, side))
+                var tolerancePct = ComputeConfiguredAutoRecoveryTolerancePct(link.RequiresManualSyncSince);
+                if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(livePrice.Value, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, side, tolerancePct))
                     continue;
 
-                _logger.LogInformation("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - opportunistic automatic recovery favorable at live price {Price}, publishing synthetic entry event", group.Id, link.Id, symbol, side, livePrice.Value);
+                _logger.LogInformation("PositionReconciliationService: group {GroupId} link {LinkId} symbol {Symbol} side {Side} - opportunistic automatic recovery favorable at live price {Price} (tolerance {TolerancePct}%), publishing synthetic entry event", group.Id, link.Id, symbol, side, livePrice.Value, tolerancePct);
 
                 var evt = new MasterEvent
                 {
@@ -515,14 +701,19 @@ namespace CryptoManager.Net.Copytrading
                 return;
 
             trackedLink.RequiresManualSync = value;
+            trackedLink.RequiresManualSyncSince = value ? DateTime.UtcNow : null;
             await db.SaveChangesAsync(ct);
             _logger.LogWarning("PositionReconciliationService: group {GroupId} link {LinkId} RequiresManualSync changed to {Value}", group.Id, link.Id, value);
 
-            // Built on the same CopyJournal type CopyController/CopyTradeExecutor use via DI, just constructed
-            // directly against this sweep's own `db` (this class uses IDbContextFactory, not the ambient DI
-            // scope) - wrapped in the Telegram decorator so this alert-worthy flip reaches Telegram exactly
-            // like every other Warning/Error journal entry, without duplicating that threshold logic here.
-            var journal = new CopyJournalTelegramDecorator(new CopyJournal(db), _telegramNotifier);
+            // Plain CopyJournal, NOT wrapped in CopyJournalTelegramDecorator - this per-LINK flip still gets
+            // logged for the History view, but no longer forwards to Telegram itself. Telegram alerting for
+            // "out of sync" now happens exactly once per actual GROUP-level severity change, in
+            // UpdateTelegramSyncSeverityAsync (called right after this method's own foreach loop finishes) -
+            // forwarding here too used to double up with that, and on its own already fired again on every
+            // repeated "Rejected" journal entry a Master kept generating while a link stayed out of sync
+            // (confirmed live as the actual spam source, not this per-link flip, which was already correctly
+            // transition-gated).
+            var journal = new CopyJournal(db);
             await journal.LogAsync(group.UserId, group.Id, null,
                 value ? CopyJournalLevel.Warning : CopyJournalLevel.Info,
                 CopyJournalEventType.RequiresManualSyncChanged,
@@ -653,7 +844,7 @@ namespace CryptoManager.Net.Copytrading
                 if (openTrades.Count == 0)
                     continue;
 
-                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+                var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
                 IReadOnlyList<SharedPosition> childPositions;
                 try
                 {
@@ -668,14 +859,60 @@ namespace CryptoManager.Net.Copytrading
                 foreach (var symbolSideGroup in openTrades.GroupBy(x => (x.Symbol, Side: x.Side == SharedOrderSide.Sell ? SharedPositionSide.Short : SharedPositionSide.Long)))
                 {
                     var (symbol, positionSide) = symbolSideGroup.Key;
+
+                    // Same "skip TP/SL entirely while a CopyLinkSymbolBlock exists" rule as CopyTradeExecutor.
+                    // HandleTpSlEventAsync (either SoftStop or Paused/Hardstop) - previously missing here
+                    // entirely, confirmed live: a manually-set Child TP kept getting cancelled by this sweep
+                    // every ~15s even with the symbol Hardstopped, because this background service never
+                    // checked the block at all - only the event-driven executor path did.
+                    var isBlocked = await db.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == positionSide, ct);
+                    if (isBlocked)
+                        continue;
+
                     // Mirrors HandleTpSlEventAsync's own choice of basis when multiple aggregation-window
                     // buildout rows exist for the same (link, symbol, side) - see that method's doc comment.
                     var desired = symbolSideGroup.OrderByDescending(x => x.CreatedAt).First();
+                    var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     if (childPosition == null)
-                        continue; // no matching open Child position at all - the Exit-divergence pass above is what handles that mismatch
+                    {
+                        // The exit-divergence pass above only ever looks at (symbol,side) pairs where the
+                        // MASTER doesn't hold the position anymore - it never covers the opposite case: the
+                        // Master still holds it, but the Child was closed independently on the exchange (e.g.
+                        // a native TP/SL/Trailing-stop set directly there, or a manual close) - confirmed live
+                        // on LaptopMK/Copy02, where this went undetected for hours until an unrelated Master
+                        // exit event happened to trigger CopyTradeExecutor's own AlreadyFlatOnChild fallback.
+                        // Detect and correct it right here instead, using the exact snapshots already fetched
+                        // this sweep (no extra REST call) - pure DB bookkeeping, no order placed (there's
+                        // nothing left to close), same low-risk posture as the "both sides flat" cleanup above.
+                        //
+                        // Only trades that were actually confirmed filled on the Child (ChildQty > 0) qualify -
+                        // a freshly-bootstrapped "tracked but never yet entered" row (ChildQty == 0, awaiting
+                        // manual/auto sync - see the untracked-Master-position bootstrap pass above) was never
+                        // really open to begin with, so it isn't "closed independently", it's just not synced
+                        // yet. Conflating the two incorrectly marked a brand-new bootstrap row Closed the very
+                        // same sweep it was created (regression caught by
+                        // ReconcileAllAsync_MasterHoldsUntrackedPosition_StillUntrackedOnSecondSweep_BootstrapsCopyTradeReflectingRealState).
+                        if (masterPosition != null)
+                        {
+                            var everFilledTrades = symbolSideGroup.Where(x => x.ChildQty > 0).ToList();
+                            if (everFilledTrades.Count > 0)
+                            {
+                                var closedIndependentlyJournal = new CopyJournal(db);
+                                foreach (var trade in everFilledTrades)
+                                {
+                                    trade.Status = CopyTradeStatus.Closed;
+                                    trade.ClosedAt = DateTime.UtcNow;
+                                    trade.ClosedIndependentlyOfMaster = true;
+                                    await closedIndependentlyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Closed,
+                                        before: null, after: new { Reason = "AlreadyFlatOnChild" }, ct);
+                                }
+                                await db.SaveChangesAsync(ct);
+                            }
+                        }
+                        continue; // Master also flat -> the exit-divergence pass above owns that case, nothing to do here
+                    }
 
-                    var masterPosition = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide && x.PositionSize != 0);
                     if (masterPosition == null)
                         continue; // Master doesn't (or no longer) hold this symbol/side - leave the Child's TP/SL untouched (an orphaned Child stays open with its own safety net intact, per the exit-divergence pass's "manual review" decision above, not stripped of TP/SL here)
 
@@ -726,6 +963,35 @@ namespace CryptoManager.Net.Copytrading
                     if (desiredSlPrice != null)
                         desiredSlPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, desiredSlPrice.Value, ct);
 
+                    // Trailing SL (opt-in via link.TrailingSlPct) - always wins over the master-ratio/
+                    // DefaultSlPct value above whenever it's more protective, never the other way round. Tracks
+                    // a monotonic high-water-mark (best price reached since entry) on the reference trade so it
+                    // only ever tightens, even if price later pulls back - CopyTrade.TrailingHighWatermark is
+                    // exactly the field scaffolded for this. Skipped entirely if the live price can't be read
+                    // this sweep (retried next sweep, same posture as every other "missing data" skip above).
+                    // Both candidates are rounded to the symbol's price step BEFORE this comparison, so
+                    // whichever wins is already exchange-precision-safe - never compare a rounded value against
+                    // a raw one, which could let an unrounded price slip through untouched.
+                    if (link.TrailingSlPct != null)
+                    {
+                        var livePrice = await childClient.GetLastPriceAsync(baseAsset, quoteAsset, ct);
+                        if (livePrice != null)
+                        {
+                            var watermark = desired.TrailingHighWatermark ?? desired.ChildEntryPrice.Value;
+                            watermark = isLong ? Math.Max(watermark, livePrice.Value) : Math.Min(watermark, livePrice.Value);
+                            if (watermark != desired.TrailingHighWatermark)
+                                desired.TrailingHighWatermark = watermark;
+                            desired.SlMode = CopyTradeSlMode.EngineManaged;
+
+                            var trailingSlPrice = watermark * (1 + (isLong ? -1 : 1) * link.TrailingSlPct.Value / 100m);
+                            trailingSlPrice = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, trailingSlPrice, ct);
+
+                            desiredSlPrice = desiredSlPrice == null
+                                ? trailingSlPrice
+                                : isLong ? Math.Max(desiredSlPrice.Value, trailingSlPrice) : Math.Min(desiredSlPrice.Value, trailingSlPrice);
+                        }
+                    }
+
                     var childPositionMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
 
                     await ReconcileOneSideAsync(group, link, symbolSideGroup, desiredTpPrice, childPosition.TakeProfitPrice, isTakeProfit: true, baseAsset, quoteAsset, childPositionMode, positionSide, db, ct);
@@ -761,22 +1027,33 @@ namespace CryptoManager.Net.Copytrading
             var allTradesForSymbol = allTradesForSymbolEnumerable.ToList();
             var symbol = allTradesForSymbol[0].Symbol;
 
-            // Keep CopyTrade.TpPrice/SlPrice truthful even when nothing needs correcting on the exchange -
-            // otherwise a value derived here would only ever reach the DB via the correction branches below,
-            // leaving it permanently null (confusing on the dashboard, and HandleExitFilledAsync's own
-            // best-effort TP/SL cleanup on a full close keys off this same field) despite everything actually
-            // being in sync on the exchange itself.
-            foreach (var trade in allTradesForSymbol)
-            {
-                if (isTakeProfit) trade.TpPrice = desiredPrice;
-                else trade.SlPrice = desiredPrice;
-            }
-            await db.SaveChangesAsync(ct);
-
+            // BUG FIX (reported live on LaptopMK, CoinTech02/Copy02): this used to write trade.TpPrice/SlPrice
+            // = desiredPrice HERE, unconditionally, before either confirming the exchange already matched it
+            // or attempting/confirming a correction below - so a failed CancelPositionTpSlAsync/
+            // SetPositionTpSlAsync call (network blip, exchange rejection, etc.) still left the DB showing the
+            // new "desired" state while the OLD state (a real, still-live SL order in the case that was
+            // reported) remained untouched on the exchange. Deleting a link's DefaultSlPct made the DB show no
+            // SL immediately, even though the real Bybit SL order was never actually cancelled. Every write to
+            // trade.TpPrice/SlPrice below now happens only once the corresponding exchange state is actually
+            // confirmed (either already matching, or a correction call just succeeded) - never speculatively.
             if (TpSlMatches(desiredPrice, actualPrice))
+            {
+                // Keep CopyTrade.TpPrice/SlPrice truthful even when nothing needs correcting on the exchange -
+                // otherwise a value derived here would only ever reach the DB via the correction branches
+                // below, leaving it permanently null (confusing on the dashboard, and HandleExitFilledAsync's
+                // own best-effort TP/SL cleanup on a full close keys off this same field) despite everything
+                // actually being in sync on the exchange itself. Safe to write desiredPrice as-is here -
+                // TpSlMatches confirms it already equals the real, just-fetched actualPrice (within tolerance).
+                foreach (var trade in allTradesForSymbol)
+                {
+                    if (isTakeProfit) trade.TpPrice = desiredPrice;
+                    else trade.SlPrice = desiredPrice;
+                }
+                await db.SaveChangesAsync(ct);
                 return;
+            }
 
-            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(link.ChildAccount, group.MasterTradingMode, applySymbolMapping: true);
             var side = isTakeProfit ? "TP" : "SL";
 
             if (desiredPrice == null)
@@ -787,9 +1064,19 @@ namespace CryptoManager.Net.Copytrading
                 var cancelled = await childClient.CancelPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit, positionMode, positionSide, ct);
                 if (!cancelled)
                 {
+                    // Cancel not confirmed - the DB must keep reflecting the real, still-live actualPrice, not
+                    // the unconfirmed "no TP/SL" desired state (this is the exact bug being fixed here).
                     _logger.LogWarning("PositionReconciliationService: retry-cancel of Child {Side} failed for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide}", side, group.Id, link.Id, symbol, positionSide);
                     return;
                 }
+
+                // Cancel confirmed - now safe to record "no TP/SL" in the DB.
+                foreach (var trade in allTradesForSymbol)
+                {
+                    if (isTakeProfit) trade.TpPrice = null;
+                    else trade.SlPrice = null;
+                }
+                await db.SaveChangesAsync(ct);
 
                 _logger.LogWarning("PositionReconciliationService: Child {Side} for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide} was set ({ActualPrice}) but should have been cancelled - corrected", side, group.Id, link.Id, symbol, positionSide, actualPrice);
                 return;
@@ -802,14 +1089,16 @@ namespace CryptoManager.Net.Copytrading
             var setResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit, desiredPrice.Value, positionMode, positionSide, ct);
             if (!setResult.Success)
             {
+                // Set not confirmed - same reasoning as the cancel-failed branch above: the DB must keep
+                // reflecting the real, still-live actualPrice, not the unconfirmed desiredPrice.
                 _logger.LogWarning("PositionReconciliationService: retry-set of Child {Side}={Price} failed for group {GroupId} link {LinkId} symbol {Symbol} side {PositionSide}: {Error}", side, desiredPrice, group.Id, link.Id, symbol, positionSide, setResult.Error?.Message);
                 return;
             }
 
             foreach (var trade in allTradesForSymbol)
             {
-                if (isTakeProfit) trade.ChildTpOrderId = setResult.Data;
-                else trade.ChildSlOrderId = setResult.Data;
+                if (isTakeProfit) { trade.TpPrice = desiredPrice; trade.ChildTpOrderId = setResult.Data; }
+                else { trade.SlPrice = desiredPrice; trade.ChildSlOrderId = setResult.Data; }
             }
             await db.SaveChangesAsync(ct);
 

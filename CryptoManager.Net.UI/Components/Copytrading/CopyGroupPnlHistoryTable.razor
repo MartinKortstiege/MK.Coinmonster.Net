@@ -21,9 +21,18 @@
     </HeaderContent>
     <RowTemplate>
         <MudTd DataLabel="Status">
-            <MudTooltip Text="@CopyReconciliationDisplay.StatusTooltip(context.Status)">
-                <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@CopyReconciliationDisplay.StatusColor(context.Status)" Size="Size.Small" />
-            </MudTooltip>
+            @if (context.ChildClosedIndependently)
+            {
+                <MudTooltip Text="Child-Position wurde unabhängig vom Master geschlossen (z. B. durch TP/SL, Trailing TP oder eine manuelle Aktion direkt an der Börse)">
+                    <MudIcon Icon="@Icons.Material.Filled.Cancel" Color="Color.Warning" Size="Size.Small" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@CopyReconciliationDisplay.StatusTooltip(context.Status)">
+                    <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@CopyReconciliationDisplay.StatusColor(context.Status)" Size="Size.Small" />
+                </MudTooltip>
+            }
         </MudTd>
         <MudTd DataLabel="Symbol">
             <MudStack Spacing="0">

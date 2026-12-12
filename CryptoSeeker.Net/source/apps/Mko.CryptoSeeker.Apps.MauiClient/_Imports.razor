@@ -1,0 +1,20 @@
+﻿@using System.Net.Http
+@using System.Net.Http.Json
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+@using Microsoft.JSInterop
+@using Mko.CryptoSeeker.Apps.MauiClient
+@using Mko.CryptoSeeker.Apps.MauiClient.Components
+@using Mko.CryptoSeeker.Controls.Ticker.Pages
+@using Mko.CryptoSeeker.DomainModel;
+@using Mko.CryptoSeeker.Contracts;
+@using Radzen
+@using Radzen.Blazor
+@* MudBlazor is deliberately NOT globally @using'd here - MudBlazor.AlignItems/Orientation collide with
+   Radzen's own same-named enums, which every existing Radzen page already uses unqualified. Only
+   Chart.razor (which hosts TradingChartPage) and MainLayout.razor (root MudBlazor providers) reference
+   MudBlazor types, each scoped locally - see those files. *@
+@using CryptoManager.Net.Charts
+@using CryptoManager.Net.Charts.Abstractions

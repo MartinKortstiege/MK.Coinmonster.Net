@@ -1,0 +1,15 @@
+<Solution>
+  <Project Path="CoinMonsterMaui.Net/CoinMonsterMaui.Net.csproj" />
+  <Project Path="CryptoManager.Net.Charts/CryptoManager.Net.Charts.csproj" />
+  <Project Path="CryptoManager.Net.CoinGecko/CryptoManager.Net.CoinGecko.csproj" />
+  <Project Path="CryptoManager.Net.Indicators/CryptoManager.Net.Indicators.csproj" />
+  <Project Path="CryptoManager.Net.Trading.Abstractions/CryptoManager.Net.Trading.Abstractions.csproj" />
+  <Project Path="CryptoManager.Net.Trading/CryptoManager.Net.Trading.csproj" />
+  <Project Path="CryptoManager.Net.Charts.Abstractions/CryptoManager.Net.Charts.Abstractions.csproj" />
+  <Project Path="CryptoManager.Net.Charts.Tests/CryptoManager.Net.Charts.Tests.csproj" />
+  <Project Path="CryptoManager.Net.Bots/CryptoManager.Net.Bots.csproj" />
+  <Project Path="CryptoManager.Net.Bots.Indicators.Tests/CryptoManager.Net.Bots.Indicators.Tests.csproj" />
+  <Project Path="CryptoManager.Net.Bots.Indicators/CryptoManager.Net.Bots.Indicators.csproj" />
+  <Project Path="CryptoManager.Net.Bots.Tests/CryptoManager.Net.Bots.Tests.csproj" />
+  <Project Path="CryptoManager.Net.UI/CryptoManager.Net.UI.csproj" />
+</Solution>

@@ -1,0 +1,63 @@
+@inherits LayoutComponentBase
+@using CryptoManager.Net.Charts.Theme
+@implements IDisposable
+@inject AppConfiguration Config
+@inject AppStatusService StatusService
+
+<MudThemeProvider Theme="AppTheme.Dark" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+	<MudAppBar Dense="true" Elevation="1">
+		<MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="@(() => SetDrawerOpen(!_drawerOpen))" />
+		<MudText Typo="Typo.h6" Class="ml-2">CoinMonster</MudText>
+	</MudAppBar>
+	<MudDrawer Open="_drawerOpen" OpenChanged="SetDrawerOpen" Variant="DrawerVariant.Responsive" ClipMode="DrawerClipMode.Docked">
+		<NavMenu />
+	</MudDrawer>
+	@* No Class/Style overrides here - MudMainContent's own default top-padding is what pushes @Body below
+	   the fixed MudAppBar. An earlier "pa-0 + height:100vh" attempt stripped that padding, which put the
+	   ChartToolbar (top of TradingChartPage's own content) UNDER the app bar, invisible - reported live as
+	   "no menu shown above the chart". Sizing is handled inside Home.razor.css instead (calc(100vh-48px-30px),
+	   accounting for the status bar below too), not here. *@
+	<MudMainContent>
+		@Body
+	</MudMainContent>
+
+	@* Bottom status bar, styled like CryptoManager.Net.UI's own footer (fixed, dark, thin border-top, right
+	   at the bottom of the viewport). Left side shows whatever TradingChartPage is currently doing in the
+	   background (relayed through AppStatusService since MainLayout isn't a parent/child of TradingChartPage -
+	   that lives several components deep inside @Body, hosted by Home.razor). About on the right is a placeholder
+	   for now; Help opens the user guide (Pages/Help.razor). *@
+	<div style="position:fixed;left:0;right:0;bottom:0;height:30px;background:#161a1c;border-top:1px solid #333;display:flex;align-items:center;z-index:10000;font-size:12px;color:#aaa;">
+		<div style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 12px;">@StatusService.Status</div>
+		<div style="flex-shrink:0;padding:0 10px;border-left:1px solid #333;opacity:0.5;">About</div>
+		<a href="help" style="flex-shrink:0;padding:0 10px;border-left:1px solid #333;color:#aaa;text-decoration:none;">Help</a>
+	</div>
+</MudLayout>
+
+@code {
+	private bool _drawerOpen = true;
+
+	protected override void OnInitialized()
+	{
+		_drawerOpen = Config.SidebarOpen;
+		StatusService.Changed += OnStatusChanged;
+	}
+
+	/// <summary>Single point every drawer state change flows through (hamburger button AND MudDrawer's own
+	/// scrim-click/swipe-to-close in the Responsive variant) so persistence never misses a change that didn't
+	/// come from the button.</summary>
+	private void SetDrawerOpen(bool open)
+	{
+		_drawerOpen = open;
+		Config.SidebarOpen = open;
+		_ = Config.SaveAsync();
+	}
+
+	private void OnStatusChanged() => InvokeAsync(StateHasChanged);
+
+	public void Dispose() => StatusService.Changed -= OnStatusChanged;
+}

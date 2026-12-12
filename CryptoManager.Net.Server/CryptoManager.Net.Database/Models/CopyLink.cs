@@ -44,6 +44,15 @@ namespace CryptoManager.Net.Database.Models
         // "Copy" (sync) endpoint.
         public bool RequiresManualSync { get; set; }
 
+        /// <summary>UTC timestamp of the sweep that most recently set RequiresManualSync=true - null while
+        /// RequiresManualSync is false. Set/cleared exclusively in PositionReconciliationService.
+        /// SetRequiresManualSyncAsync, the single place the bool itself changes. Feeds CopySyncCalculator.
+        /// ComputeAutoRecoveryTolerancePct so Automatic mode's price-improvement bar (IsAutomaticRecoveryFavorable)
+        /// can relax the longer a link has been stuck waiting, instead of waiting forever for a price that may
+        /// never come back - existing links start at null (0% tolerance, today's exact behavior) until the
+        /// next sweep re-flags them.</summary>
+        public DateTime? RequiresManualSyncSince { get; set; }
+
         // How this link recovers once RequiresManualSync is set - see CopyLinkRecoveryMode's own doc
         // comments. Defaults to Manual so every existing link keeps today's behavior unchanged.
         public CopyLinkRecoveryMode OutOfSyncRecoveryMode { get; set; } = CopyLinkRecoveryMode.Manual;

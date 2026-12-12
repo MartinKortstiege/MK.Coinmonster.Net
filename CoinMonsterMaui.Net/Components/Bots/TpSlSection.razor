@@ -1,0 +1,116 @@
+@* "Position-TP & -SL" (Screenshot bitsgap-04). *@
+<div class="dca-card">
+	<div class="dca-card-title"><InfoTip Text="@DcaInfoTexts.TakeProfit" /> Take Profit</div>
+
+	<ChoiceButtons T="TakeProfitMode" Options="TakeProfitModes" Value="Tp.Mode" ValueChanged="SetTakeProfitModeAsync" InfoPath="takeProfit.mode" />
+
+	@if (Tp.Mode == TakeProfitMode.Regular)
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="takeProfit.pct" Title="Preisänderung, %" Get="c => c.TakeProfit.Pct" Stepper="true" StepperIncrement="0.1m" />
+	}
+	else
+	{
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="takeProfit.trailingActivationPct" Title="Auslöser Trailing, %" Get="c => c.TakeProfit.TrailingActivationPct" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="takeProfit.trailingDeviationPct" Title="Preisabweichung, %" Get="c => c.TakeProfit.TrailingDeviationPct" />
+	}
+
+	<div class="dca-info-field">
+		<MudSelect T="TakeProfitReference" Value="Tp.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
+				   ValueChanged="@(reference => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { Reference = reference } }))">
+			<MudSelectItem Value="TakeProfitReference.AveragePrice">Durchschnittspreis</MudSelectItem>
+			<MudSelectItem Value="TakeProfitReference.BaseOrderPrice">Basisorderpreis</MudSelectItem>
+		</MudSelect>
+		<span class="dca-field-info"><InfoTip Path="takeProfit.reference" /></span>
+	</div>
+
+	@if (Tp.Mode == TakeProfitMode.Regular)
+	{
+		<ChoiceButtons T="DcaOrderType" Options="OrderTypes" Value="Tp.OrderType"
+					   ValueChanged="@(type => UpdateAsync(c => c with { TakeProfit = c.TakeProfit with { OrderType = type } }))" InfoPath="takeProfit.orderType" />
+	}
+
+	@if (Editor.TakeProfitEstimate is { } estimate)
+	{
+		<div class="dca-leader-row">
+			<span>GuV</span>
+			<span class="dca-leader"></span>
+			<span class="dca-profit">≈ @BotFormat.Money(estimate.Gross) USDT</span>
+		</div>
+		<div class="dca-hint">Wenn alle Orders gefüllt sind, brutto. Netto nach geschätzten Gebühren ≈ @BotFormat.Money(estimate.Net) USDT.</div>
+	}
+</div>
+
+<div class="dca-card">
+	<div class="dca-switch-row">
+		<span><InfoTip Text="@DcaInfoTexts.StopLoss" /> Stop Loss</span>
+		<MudSwitch T="bool" Value="Sl.Enabled" ValueChanged="@(on => SetEnabledAsync("stopLoss.enabled", on))" Color="Color.Info" />
+	</div>
+
+	@if (Sl.Enabled)
+	{
+		<ChoiceButtons T="StopLossMode" Options="StopLossModes" Value="Sl.Mode"
+					   ValueChanged="@(mode => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Mode = mode } }))" InfoPath="stopLoss.mode" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="stopLoss.pct" Title="Preisänderung, %" Get="c => c.StopLoss.Pct" Stepper="true" StepperIncrement="0.5m" />
+		<div class="dca-info-field">
+			<MudSelect T="StopLossReference" Value="Sl.Reference" Label="Prozent von" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(reference => UpdateAsync(c => c with { StopLoss = c.StopLoss with { Reference = reference } }))">
+				<MudSelectItem Value="StopLossReference.MaxWeightedAverage">Max. gewichteter Durchschnitt</MudSelectItem>
+				<MudSelectItem Value="StopLossReference.AveragePrice">Durchschnittspreis</MudSelectItem>
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Path="stopLoss.reference" /></span>
+		</div>
+		<div class="dca-info-field">
+			<MudSelect T="AfterStopLossAction" Value="Sl.AfterHit" Label="Nach Stop Loss" Variant="Variant.Filled" Class="dca-field"
+					   ValueChanged="@(action => UpdateAsync(c => c with { StopLoss = c.StopLoss with { AfterHit = action } }))">
+				<MudSelectItem Value="AfterStopLossAction.StopBot">Bot stoppen</MudSelectItem>
+				<MudSelectItem Value="AfterStopLossAction.NewCycle">Neuen Zyklus starten</MudSelectItem>
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Path="stopLoss.afterHit" /></span>
+		</div>
+
+		@if (Editor.Plan?.StopLossPrice is { } stopLoss)
+		{
+			<div class="dca-leader-row">
+				<span>Stop-Loss-Preis (alle Orders gefüllt)</span>
+				<span class="dca-leader"></span>
+				<span class="dca-loss">@BotFormat.Price(stopLoss, TickSize)</span>
+			</div>
+		}
+	}
+</div>
+
+@code {
+	private static readonly IReadOnlyList<(TakeProfitMode Value, string Label)> TakeProfitModes = [(TakeProfitMode.Regular, "Regulär"), (TakeProfitMode.Trailing, "Trailing")];
+	private static readonly IReadOnlyList<(StopLossMode Value, string Label)> StopLossModes = [(StopLossMode.Regular, "Regulär"), (StopLossMode.Trailing, "Trailing")];
+	private static readonly IReadOnlyList<(DcaOrderType Value, string Label)> OrderTypes = [(DcaOrderType.Limit, "Limit"), (DcaOrderType.Market, "Markt")];
+
+	[Parameter, EditorRequired]
+	public DcaConfigEditor Editor { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback Changed { get; set; }
+
+	private TakeProfitSettings Tp => Editor.Config.TakeProfit;
+
+	private StopLossSettings Sl => Editor.Config.StopLoss;
+
+	private decimal TickSize => Editor.Market?.Rules.TickSize ?? 0.01m;
+
+	private async Task SetTakeProfitModeAsync(TakeProfitMode mode)
+	{
+		Editor.SetTakeProfitMode(mode);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task SetEnabledAsync(string path, bool enabled)
+	{
+		Editor.SetEnabled(path, enabled);
+		await Changed.InvokeAsync();
+	}
+
+	private async Task UpdateAsync(Func<DcaBotConfig, DcaBotConfig> change)
+	{
+		Editor.Update(change);
+		await Changed.InvokeAsync();
+	}
+}

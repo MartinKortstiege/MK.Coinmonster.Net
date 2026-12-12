@@ -3,6 +3,10 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/main/VisualStudio.gitignore
 
+# TradingViewCache's runtime SQLite file (see CryptoManager.Net.Server/CryptoManager.Net/TradingView) -
+# resolves under the content root by default, not outside the repo like CoinMonsterMaui.Net's own cache.
+App_Data/
+
 # User-specific files
 *.rsuser
 *.suo

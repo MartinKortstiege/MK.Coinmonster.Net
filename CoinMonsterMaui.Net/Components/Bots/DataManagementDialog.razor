@@ -1,0 +1,84 @@
+@inject BacktestDataStore DataStore
+@inject IDialogService DialogService
+@* "Daten verwalten" (P7 item 7): what backtest.db holds per perpetual, and deleting it per symbol. Market data only -
+   it can always be loaded again; saved configurations and runs (bots.db) are not touched. *@
+<MudDialog>
+	<TitleContent>Kursdaten verwalten (backtest.db)</TitleContent>
+	<DialogContent>
+		@if (_items == null)
+		{
+			<MudProgressLinear Indeterminate="true" Color="Color.Info" />
+		}
+		else if (_items.Count == 0)
+		{
+			<MudText Typo="Typo.body2">Noch keine Kursdaten gespeichert.</MudText>
+		}
+		else
+		{
+			<MudSimpleTable Dense="true" Hover="true" Style="background:transparent;">
+				<thead>
+					<tr>
+						<th>Börse</th>
+						<th>Symbol</th>
+						<th style="text-align:right;">Kerzen</th>
+						<th style="text-align:right;">Funding</th>
+						<th>Zeitraum (UTC)</th>
+						<th style="text-align:right;">Größe ca.</th>
+						<th></th>
+					</tr>
+				</thead>
+				<tbody>
+					@foreach (var item in _items)
+					{
+						<tr>
+							<td>@item.Exchange</td>
+							<td>@item.Symbol</td>
+							<td style="text-align:right;">@item.Candles.ToString("N0", BotFormat.Culture)</td>
+							<td style="text-align:right;">@item.FundingPoints.ToString("N0", BotFormat.Culture)</td>
+							<td>@(item.FirstOpenTime is { } first && item.LastOpenTime is { } last ? $"{BotFormat.Date(first)} – {BotFormat.Date(last)}" : "–")</td>
+							<td style="text-align:right;">@FormatSize(item.EstimatedBytes)</td>
+							<td>
+								<MudTooltip Text="Daten dieses Symbols löschen">
+									<MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteAsync(item))" />
+								</MudTooltip>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</MudSimpleTable>
+			<MudText Typo="Typo.caption" Class="mt-2" Style="color:#7b8590;">Gelöschte Kursdaten werden beim nächsten Backtest bzw. Chart-Aufruf wieder geladen. Gespeicherte Konfigurationen und Backtest-Läufe bleiben erhalten.</MudText>
+		}
+	</DialogContent>
+	<DialogActions>
+		<MudButton OnClick="@(() => MudDialog.Close())">Schließen</MudButton>
+	</DialogActions>
+</MudDialog>
+
+@code {
+	[CascadingParameter]
+	private IMudDialogInstance MudDialog { get; set; } = null!;
+
+	private IReadOnlyList<SymbolStorageInfo>? _items;
+
+	protected override async Task OnInitializedAsync() => _items = await DataStore.GetStorageInfoAsync();
+
+	private async Task DeleteAsync(SymbolStorageInfo item)
+	{
+		var confirmed = await DialogService.ShowMessageBox("Kursdaten löschen",
+			$"Alle gespeicherten Kerzen und Funding-Daten von {item.Exchange} {item.Symbol} löschen?", yesText: "Löschen", cancelText: "Abbrechen");
+		if (confirmed != true)
+		{
+			return;
+		}
+
+		await DataStore.DeleteSymbolAsync(item.Exchange, item.Symbol);
+		_items = await DataStore.GetStorageInfoAsync();
+	}
+
+	private static string FormatSize(long bytes) => bytes switch
+	{
+		>= 1024 * 1024 => $"{bytes / 1024d / 1024d:0.#} MB",
+		>= 1024 => $"{bytes / 1024d:0} KB",
+		_ => $"{bytes} B"
+	};
+}

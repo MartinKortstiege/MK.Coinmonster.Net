@@ -1,0 +1,136 @@
+@inject BotStore Store
+@* Comparison of 2-5 runs (story DCA-7 AK 4): key figures side by side, best score first, and the equity curves
+   overlaid - as return in % of each run's margin over days since its start, so different margins and periods
+   stay comparable. *@
+<MudDialog>
+	<TitleContent>Backtests vergleichen</TitleContent>
+	<DialogContent>
+		@if (_results == null)
+		{
+			<MudProgressLinear Indeterminate="true" Color="Color.Info" />
+		}
+		else
+		{
+			<MudSimpleTable Dense="true" Hover="true" Style="background:transparent;">
+				<thead>
+					<tr>
+						<th></th>
+						@foreach (var run in _ordered)
+						{
+							<th>
+								<div><span class="compare-swatch" style="background:@SeriesColor(run);"></span>@run.Name</div>
+								<div style="font-weight:400;color:#7b8590;">@run.Config.Symbol @run.Config.Leverage.ToString("0.##", BotFormat.Culture)x · @BotFormat.Period(run.From, run.To) · erstellt @BotFormat.TimeUtc(run.CreatedAt)</div>
+							</th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					@foreach (var (label, value) in Rows)
+					{
+						<tr>
+							<td style="color:#9aa4ad;">@label</td>
+							@foreach (var run in _ordered)
+							{
+								<td>@value(run)</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</MudSimpleTable>
+
+			<div class="mt-4">
+				<EquityChart Title="Rendite über die Zeit (% der Marge, Tage seit Start)" Series="EquitySeries" Height="180"
+							 FormatY="@(y => y.ToString("0.##", BotFormat.Culture) + " %")" />
+			</div>
+		}
+	</DialogContent>
+	<DialogActions>
+		<MudButton OnClick="@(() => MudDialog.Close())">Schließen</MudButton>
+	</DialogActions>
+</MudDialog>
+
+@code {
+	private static readonly string[] Palette = ["#4FC3F7", "#F0B90B", "#CE93D8", "#3DD68C", "#FF8A65"];
+
+	[CascadingParameter]
+	private IMudDialogInstance MudDialog { get; set; } = null!;
+
+	[Parameter, EditorRequired]
+	public IReadOnlyList<StoredBacktestRun> Runs { get; set; } = [];
+
+	private IReadOnlyList<StoredBacktestRun> _ordered = [];
+	private Dictionary<long, BacktestResult>? _results;
+
+	protected override async Task OnInitializedAsync()
+	{
+		_ordered = Runs.OrderByDescending(r => r.Score).ToList();
+		var results = new Dictionary<long, BacktestResult>();
+		foreach (var run in _ordered)
+		{
+			if (await Store.GetRunResultAsync(run.Id) is { } result)
+			{
+				results[run.Id] = result;
+			}
+		}
+
+		_results = results;
+	}
+
+	private string SeriesColor(StoredBacktestRun run) => Palette[_ordered.ToList().IndexOf(run) % Palette.Length];
+
+	private IEnumerable<(string Label, Func<StoredBacktestRun, string> Value)> Rows =>
+	[
+		("Score", r => r.Score.ToString("0.##", BotFormat.Culture)),
+		("Kurse / Regeln", r => _results != null && _results.TryGetValue(r.Id, out var result) ? BotFormat.DataSource(r, result) : "–"),
+		("Liquidation geprüft", r => BotFormat.LiquidationTrigger(r.Settings)),
+		("Netto-Gewinn", r => $"{BotFormat.SignedPercent(r.Metrics.NetProfitPct)} · {BotFormat.SignedMoney(r.Metrics.NetProfit)} USDT"),
+		("Annualisiert", r => r.Metrics.AnnualizedPct is { } a ? BotFormat.SignedPercent(a) : "–"),
+		("Max. Drawdown", r => $"{BotFormat.Percent(r.Metrics.MaxDrawdownPct)} %"),
+		("Zyklen (gewonnen)", r => $"{r.Metrics.Cycles} ({r.Metrics.CyclesWon})"),
+		("Gewinnquote", r => $"{BotFormat.Percent(r.Metrics.WinRatePct)} %"),
+		("Ø Zyklusdauer", r => BotFormat.Duration(r.Metrics.AverageCycleDuration)),
+		("Max. MO-Tiefe", r => r.Metrics.MaxAveragingDepth.ToString(BotFormat.Culture)),
+		("Zeit im Markt", r => $"{BotFormat.Percent(r.Metrics.TimeInMarketPct)} %"),
+		("Min. Abstand Liquidation", r => r.Metrics.MinLiquidationDistancePct is { } d ? $"{BotFormat.Percent(d)} %" : "–"),
+		("Gebühren", r => $"{BotFormat.Money(r.Metrics.Fees)} USDT"),
+		("Funding", r => $"{BotFormat.SignedMoney(r.Metrics.Funding)} USDT"),
+		("Profit-Faktor", r => r.Metrics.ProfitFactor is { } f ? f.ToString("0.##", BotFormat.Culture) : "–"),
+		("Anfängliche Marge", r => $"{BotFormat.Money(r.Metrics.InitialCapital)} USDT"),
+		("Hebel / Modus", r => $"{r.Config.Leverage.ToString("0.##", BotFormat.Culture)}x {r.Config.MarginMode} · {r.Config.Direction}"),
+		("MOs / Schritt / Mult.", r => $"{r.Config.Averaging.Count} / {BotFormat.Percent(r.Config.Averaging.StepPct)} % / {BotFormat.Percent(r.Config.Averaging.StepMultiplier)}×{BotFormat.Percent(r.Config.Averaging.AmountMultiplier)}"),
+		("Take Profit", r => $"{BotFormat.Percent(r.Config.TakeProfit.Pct)} %"),
+		("Einstiegsbedingungen", r => r.Config.EntryGates.Count == 0
+			? "–"
+			: string.Join(" · ", r.Config.EntryGates.Select(g => CryptoManager.Net.Bots.Gates.IndicatorGates.TryParse(g, out _)?.Text ?? g.Kind))),
+		("Start gesperrt", r => r.Metrics.GateBlocks is { Count: > 0 } blocks
+			? string.Join(" · ", blocks.Select(b => $"{b.Gate}: {BotFormat.Duration(b.BlockedTime)}"))
+			: "–"),
+		("Nachkauf-Bedingung", r => r.Config.Averaging.Condition is { } condition
+			? $"{CryptoManager.Net.Bots.Gates.IndicatorGates.TryParse(condition.Gate, out _)?.Text ?? condition.Gate.Kind} ({BotFormat.AveragingConditionMode(condition.Mode)})"
+			: "–"),
+		("MOs zurückgehalten / verpasst", r => r.Metrics.HeldBackAveragingOrders is { } held
+			? $"{held} / {r.Metrics.MissedAveragingLevels ?? 0}"
+			: "–"),
+		("Dynamik", r => DcaDynamics.Describe(r.Config)),
+		("Impuls-Ritte / Mehrgewinn", r => r.Metrics.ImpulseRides is { } rides
+			? $"{rides} / {BotFormat.SignedMoney(r.Metrics.ImpulseExtraPnl ?? 0)} USDT"
+			: "–"),
+		("Wiedereinstiege / Ø Wartezeit", r => r.Metrics.Reentries is { } reentries
+			? $"{reentries} / {(r.Metrics.AverageReentryWait is { } wait ? BotFormat.Duration(wait) : "–")}"
+			: "–"),
+		("Liquidiert", r => r.Metrics.Liquidated ? "ja" : "nein")
+	];
+
+	private IReadOnlyList<EquityChart.ChartSeries> EquitySeries => _results == null
+		? []
+		: _ordered.Where(r => _results.ContainsKey(r.Id)).Select(r =>
+		{
+			var curve = _results[r.Id].EquityCurve;
+			var capital = r.Metrics.InitialCapital;
+			var start = curve.Count > 0 ? curve[0].Time : r.From;
+			var points = capital > 0
+				? curve.Select(p => ((p.Time - start).TotalDays, (double)((p.Close - capital) / capital * 100))).ToList()
+				: [];
+			return new EquityChart.ChartSeries(r.Name, SeriesColor(r), points);
+		}).ToList();
+}

@@ -40,6 +40,9 @@ namespace CryptoManager.Net.Server.Tests.Services
                 [ServiceHeartbeatNames.PositionReconciliation] = "Reliability:PositionReconciliationStalenessThresholdSeconds",
                 [ServiceHeartbeatNames.EquityGuard] = "Reliability:EquityGuardStalenessThresholdSeconds",
                 [ServiceHeartbeatNames.MasterTracker] = "Reliability:MasterTrackerStalenessThresholdSeconds",
+                [ServiceHeartbeatNames.SignalEngine] = "Reliability:SignalEngineStalenessThresholdSeconds",
+                [ServiceHeartbeatNames.SignalGuard] = "Reliability:SignalGuardStalenessThresholdSeconds",
+                [ServiceHeartbeatNames.SignalReconciliation] = "Reliability:SignalReconciliationStalenessThresholdSeconds",
             };
 
             /// <summary>Every service defaults to a 3600s (1h) threshold - large enough that a
@@ -134,6 +137,9 @@ namespace CryptoManager.Net.Server.Tests.Services
                     [ServiceHeartbeatNames.PositionReconciliation] = 60,
                     [ServiceHeartbeatNames.EquityGuard] = 60,
                     [ServiceHeartbeatNames.MasterTracker] = 60,
+                    [ServiceHeartbeatNames.SignalEngine] = 60,
+                    [ServiceHeartbeatNames.SignalGuard] = 60,
+                    [ServiceHeartbeatNames.SignalReconciliation] = 60,
                 },
                 startedAtUtc: startedAt);
             // No RecordHeartbeat call at all for any service - watchdog "started" 120s ago, threshold is 60s.

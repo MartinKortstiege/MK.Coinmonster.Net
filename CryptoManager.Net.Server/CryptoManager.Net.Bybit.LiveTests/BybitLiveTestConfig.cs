@@ -1,4 +1,5 @@
 using CryptoClients.Net;
+using CryptoClients.Net.Models;
 using CryptoExchange.Net.Authentication;
 using CryptoExchange.Net.SharedApis;
 
@@ -22,7 +23,9 @@ internal static class BybitLiveTestConfig
 		var apiPass = GetApiPass();
 
 		var client = new ExchangeRestClient();
-		client.SetApiCredentials(Exchange, apiKey, apiSecret, apiPass);
+		// CryptoClients.Net 5.1.0 dropped the SetApiCredentials(string, string, string, string?) overload -
+		// same migration ApiKeysController already went through, this project was missed at the time.
+		client.SetApiCredentials(Exchange, new DynamicCredentials(TradingMode.Spot, apiKey, apiSecret, apiPass));
 		return client;
 	}
 }

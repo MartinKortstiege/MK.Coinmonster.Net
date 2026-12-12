@@ -1,0 +1,411 @@
+@page "/signals/{GroupId:int}/positions"
+@attribute [Authorize]
+@implements IAsyncDisposable
+
+@inject SignalService SignalService
+@inject StreamService StreamService
+@inject ISnackbar Snackbar
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JS
+@using CryptoManager.Net.UI.Authorization
+@using CryptoManager.Net.UI.Components.Signal
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.Models.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Services.Stream
+@using CryptoExchange.Net.SharedApis
+
+<PageTitle>@(_group?.Name ?? "Signal-Trading") | CoinMonster.Net</PageTitle>
+
+<MudGrid Class="breadcrumbs" Spacing="0">
+    <MudItem xs="12">
+        <MudBreadcrumbs Items="_breadcrumbs"></MudBreadcrumbs>
+    </MudItem>
+</MudGrid>
+
+@if (_group != null)
+{
+    <MudBreakpointProvider @ref="_breakpointProvider">
+    <div style="display:flex; gap:24px; align-items:flex-start;">
+    @if (!IsMobile || _mobileView == MobileView.Positions)
+    {
+    <div style="flex:1 1 0%; min-width:0; overflow-x:auto;">
+    <MudPaper>
+        <MudToolBar>
+            <MudText Typo="Typo.h6">@_group.Name</MudText>
+            <MudSpacer />
+            <MudSelect T="int?" Value="_selectedChildApiKeyId" ValueChanged="OnChildChangedAsync" Placeholder="Child" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.AccountBalance" IconSize="Size.Medium" Class="mt-0" Style="min-width:260px;">
+                @foreach (var link in _group.Links)
+                {
+                    <MudSelectItem Value="@((int?)link.ChildApiKeyId)" T="int?">@link.ChildApiKeyLabel</MudSelectItem>
+                }
+            </MudSelect>
+            @if (IsMobile)
+            {
+                <MudTooltip Text="Dashboard anzeigen">
+                    <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Dashboard" OnClick="@(() => _mobileView = MobileView.Dashboard)" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@(_showStats ? "Dashboard ausblenden" : "Dashboard einblenden")">
+                    <MudIconButton Size="Size.Medium" Icon="@(_showStats ? Icons.Material.Filled.SpaceDashboard : Icons.Material.Filled.Dashboard)" Color="@(_showStats ? Color.Primary : Color.Default)" OnClick="@(() => _showStats = !_showStats)" />
+                </MudTooltip>
+            }
+            <MudIconButton Size="Size.Medium" Icon="@Icons.Material.Filled.Refresh" OnClick="LoadPositionsAsync" />
+        </MudToolBar>
+
+        @if (_group.Status == SignalGroupStatus.Paused)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Square="true" Icon="@Icons.Material.Filled.WarningAmber" Class="pa-4">
+                <MudText Typo="Typo.h6"><b>Gruppe pausiert</b> - Signale werden aktuell nicht ausgeführt</MudText>
+            </MudAlert>
+        }
+
+        <MudTabs @bind-ActivePanelIndex="_activeTabIndex" Rounded="true" ApplyEffectsToContainer="true">
+            <MudTabPanel Text="@($"Positionen ({_rows.Count})")">
+        <MudTable T="PositionRow" Items="DisplayedRows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+                  FixedHeader="true" Height="calc(100vh - 380px)">
+            <HeaderContent>
+                <MudTh Style="width:1%"></MudTh>
+                <MudTh>Symbol</MudTh>
+                <MudTh>Quantity</MudTh>
+                <MudTh>Value</MudTh>
+                <MudTh>TP/SL</MudTh>
+                <MudTh>PnL</MudTh>
+                <MudTh Style="text-align:right">Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Status">
+                    <MudTooltip Text="@SignalReconciliationDisplay.StatusTooltip(context.Data.ReconciliationStatus)">
+                        <MudIcon Icon="@Icons.Material.Filled.Circle" Color="@SignalReconciliationDisplay.StatusColor(context.Data.ReconciliationStatus)" Size="Size.Small" />
+                    </MudTooltip>
+                </MudTd>
+                <MudTd DataLabel="Symbol">
+                    <span class="@(SelectedChildExchange != null ? "cursor-pointer" : "")" style="display:inline-block"
+                          @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                        <MudStack Spacing="0">
+                            <MudText Typo="Typo.body2">@context.Data.Symbol</MudText>
+                            <MudText Typo="Typo.caption" Color="@(context.Data.PositionSide == SharedPositionSide.Long ? Color.Success : Color.Error)">@context.Data.PositionSide</MudText>
+                        </MudStack>
+                    </span>
+                </MudTd>
+                <MudTd DataLabel="Quantity">@context.Data.Qty.ToString("0.########")</MudTd>
+                <MudTd DataLabel="Value">@SignalReconciliationDisplay.FormatMoney(context.Value)</MudTd>
+                <MudTd DataLabel="TP/SL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.caption">TP @(context.Data.TpPrice?.ToString("0.####") ?? "-")</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">SL @(context.Data.SlPrice?.ToString("0.####") ?? "-")</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="PnL">
+                    <MudStack Spacing="0">
+                        <MudText Typo="Typo.body2" Color="@SignalReconciliationDisplay.PnlColor(context.Pnl)">@SignalReconciliationDisplay.FormatMoney(context.Pnl)</MudText>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">@SignalReconciliationDisplay.FormatPct(context.PnlPct)</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd Style="text-align:right">
+                    <MudTooltip Text="Close">
+                        <MudButton Size="Size.Small" Disabled="context.IsClosing" OnClick="@(() => CloseAsync(context))">
+                            @if (context.IsClosing)
+                            {
+                                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                            }
+                            else
+                            {
+                                @:Close
+                            }
+                        </MudButton>
+                    </MudTooltip>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText>No open positions</MudText>
+            </NoRecordsContent>
+        </MudTable>
+            </MudTabPanel>
+            <MudTabPanel Text="P&amp;L">
+                @if (_selectedChildApiKeyId != null)
+                {
+                    <SignalGroupPnlHistoryTable GroupId="GroupId" ChildApiKeyId="_selectedChildApiKeyId" Active="@(_activeTabIndex == 1)" />
+                }
+            </MudTabPanel>
+            <MudTabPanel Text="Orderhistory">
+                @if (_selectedChildApiKeyId != null)
+                {
+                    <SignalGroupOrderHistoryTable GroupId="GroupId" ChildApiKeyId="_selectedChildApiKeyId" Active="@(_activeTabIndex == 2)" Exchange="@SelectedChildExchange" />
+                }
+            </MudTabPanel>
+        </MudTabs>
+    </MudPaper>
+    </div>
+    }
+    @if (IsMobile ? _mobileView == MobileView.Dashboard : _showStats)
+    {
+        <div style="@(IsMobile ? "flex:1 1 100%;" : "flex:0 0 360px;")">
+            @if (IsMobile)
+            {
+                <MudStack Row="true" Justify="Justify.FlexEnd" Class="mb-2">
+                    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.List" OnClick="@(() => _mobileView = MobileView.Positions)">Positionen anzeigen</MudButton>
+                </MudStack>
+            }
+            <SignalChildDashboard GroupId="GroupId" ChildApiKeyId="_selectedChildApiKeyId" />
+        </div>
+    }
+    </div>
+    </MudBreakpointProvider>
+}
+else if (_connectionIssues)
+{
+    <MudText>Failed to retrieve signal group</MudText>
+}
+
+@code {
+    [Parameter]
+    public int GroupId { get; set; }
+
+    private bool _showStats = true;
+    private int _activeTabIndex;
+
+    private MudBreakpointProvider? _breakpointProvider;
+    private bool IsMobile => _breakpointProvider?.Breakpoint == Breakpoint.Xs;
+
+    private enum MobileView { Positions, Dashboard }
+    private MobileView _mobileView = MobileView.Dashboard;
+
+    private class PositionRow
+    {
+        public ApiSignalPosition Data { get; set; } = null!;
+
+        // Only ever set by an actual incoming ticker tick (OnTicker) - stays null until then, same
+        // reasoning as CopytradingPositionsPage.PositionRow.LivePrice: falls back to the server-reported
+        // live UnrealizedPnl immediately instead of evaluating to a false 0 before the first tick arrives.
+        public decimal? LivePrice { get; set; }
+        public bool IsClosing { get; set; }
+
+        private static int SideSign(SharedPositionSide side) => side == SharedPositionSide.Short ? -1 : 1;
+        private decimal? DisplayPrice => LivePrice ?? Data.EntryPrice;
+
+        public decimal? Value => Data.Qty * (DisplayPrice ?? 0m);
+        public decimal? Pnl => LivePrice != null && Data.EntryPrice != null ? (LivePrice.Value - Data.EntryPrice.Value) * Data.Qty * SideSign(Data.PositionSide) : Data.UnrealizedPnl;
+        // Bug fix: same missing-fallback issue as CopytradingPositionsPage.PositionRow.MasterPnlPct - without
+        // a live tick yet, this showed "-" forever instead of falling back to the server-reported PnL like
+        // the absolute value above already does.
+        public decimal? PnlPct => LivePrice != null && Data.EntryPrice is > 0
+            ? (LivePrice.Value - Data.EntryPrice.Value) / Data.EntryPrice.Value * 100m * SideSign(Data.PositionSide)
+            : Data.UnrealizedPnl != null && Data.EntryPrice is > 0 && Data.Qty != 0
+                ? Data.UnrealizedPnl.Value / (Data.Qty * Data.EntryPrice.Value) * 100m
+                : null;
+    }
+
+    private ApiSignalGroupDetails? _group;
+    private bool _connectionIssues;
+    private bool _loading;
+    private int? _loadedGroupId;
+    private int? _selectedChildApiKeyId;
+    private List<PositionRow> _rows = new();
+    private readonly Dictionary<string, List<PositionRow>> _rowsBySymbolId = new();
+    private List<BreadcrumbItem> _breadcrumbs = new();
+
+    private IEnumerable<PositionRow> DisplayedRows => _rows.OrderBy(x => x.Data.Symbol);
+
+    private string? SelectedChildExchange => _group?.Links.FirstOrDefault(x => x.ChildApiKeyId == _selectedChildApiKeyId)?.ChildApiKeyExchange;
+
+    private async Task OnSymbolClick(PositionRow row)
+    {
+        if (SelectedChildExchange != null)
+            await ExternalTradingLinks.OpenTradingViewAsync(JS, SelectedChildExchange, row.Data.Symbol);
+    }
+
+    private async Task OnSymbolRightClick(PositionRow row)
+    {
+        if (SelectedChildExchange != null)
+            await ExternalTradingLinks.OpenExchangeAsync(JS, SelectedChildExchange, row.Data.Symbol);
+    }
+
+    private bool _renderPending;
+    private System.Threading.Timer? _renderTimer;
+
+    protected override void OnInitialized()
+    {
+        _renderTimer = new System.Threading.Timer(async _ =>
+        {
+            if (!_renderPending)
+                return;
+
+            _renderPending = false;
+            await InvokeAsync(StateHasChanged);
+        }, null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+
+        StreamService.OnStatusChanged += OnStreamStatusChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedGroupId != GroupId)
+        {
+            _loadedGroupId = GroupId;
+            _selectedChildApiKeyId = null;
+            _rows = new();
+            _loading = true;
+        }
+
+        await LoadGroupAsync();
+
+        _breadcrumbs = new List<BreadcrumbItem>
+        {
+            new BreadcrumbItem("Signal-Trading", href: "/signals"),
+            new BreadcrumbItem(_group?.Name ?? GroupId.ToString(), href: $"/signals/{GroupId}/positions"),
+        };
+
+        if (_group != null && _selectedChildApiKeyId == null && _group.Links.Count > 0)
+            _selectedChildApiKeyId = _group.Links[0].ChildApiKeyId;
+
+        await LoadPositionsAsync();
+    }
+
+    private async Task LoadGroupAsync()
+    {
+        await SignalService.GetSignalGroupAsync(
+            data =>
+            {
+                _group = data;
+                _connectionIssues = false;
+                return Task.CompletedTask;
+            },
+            error =>
+            {
+                _connectionIssues = true;
+                return Task.CompletedTask;
+            },
+            GroupId);
+    }
+
+    private async Task OnChildChangedAsync(int? childApiKeyId)
+    {
+        _selectedChildApiKeyId = childApiKeyId;
+        await LoadPositionsAsync();
+    }
+
+    private async Task LoadPositionsAsync()
+    {
+        if (_group == null || _selectedChildApiKeyId == null)
+            return;
+
+        _loading = true;
+        await SignalService.GetSignalPositionsAsync(
+            async data =>
+            {
+                var childExchange = _group.Links.FirstOrDefault(x => x.ChildApiKeyId == _selectedChildApiKeyId)?.ChildApiKeyExchange ?? "";
+                _rows = data.Select(x => new PositionRow { Data = x }).ToList();
+                await ResubscribeTickersAsync(childExchange);
+            },
+            error => Task.CompletedTask,
+            GroupId,
+            _selectedChildApiKeyId.Value);
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private async Task ResubscribeTickersAsync(string exchange)
+    {
+        var desiredSymbolIds = _rows.Select(x => $"{exchange}-{SplitBase(x.Data.Symbol)}-USDT").ToHashSet();
+
+        var toRemove = _rowsBySymbolId.Keys.Where(x => !desiredSymbolIds.Contains(x)).ToList();
+        foreach (var symbolId in toRemove)
+        {
+            await StreamService.UnsubscribeToTickerAsync(symbolId);
+            _rowsBySymbolId.Remove(symbolId);
+            // Bug fix: without this, a symbol that later reappears never gets re-subscribed below - see
+            // CopytradingPositionsPage.ResubscribeTickersAsync's identical fix for the full explanation.
+            _subscribedSymbolIds.Remove(symbolId);
+        }
+
+        foreach (var symbolId in desiredSymbolIds)
+            _rowsBySymbolId[symbolId] = new List<PositionRow>();
+
+        foreach (var row in _rows)
+        {
+            var symbolId = $"{exchange}-{SplitBase(row.Data.Symbol)}-USDT";
+            _rowsBySymbolId[symbolId].Add(row);
+
+            if (toRemove.Contains(symbolId) || !_subscribedSymbolIds.Contains(symbolId))
+            {
+                // Bug fix: only mark subscribed on actual success - see
+                // CopytradingPositionsPage.ResubscribeTickersAsync's identical fix for the full explanation
+                // (unconditionally adding here let a subscribe that raced the websocket still connecting
+                // silently and permanently freeze that row's price/PnL).
+                var subResult = await StreamService.SubscribeToTickerUpdatesAsync(symbolId, OnTicker, _ => { });
+                if (subResult.Success)
+                    _subscribedSymbolIds.Add(symbolId);
+            }
+        }
+    }
+
+    // Self-heals the race above on (re)connect - see CopytradingPositionsPage's identical handler.
+    private async void OnStreamStatusChanged()
+    {
+        if (!StreamService.Connected || _group == null || _selectedChildApiKeyId == null)
+            return;
+
+        var exchange = SelectedChildExchange ?? "";
+        if (exchange != "")
+            await InvokeAsync(() => ResubscribeTickersAsync(exchange));
+    }
+
+    // Signal-Trading is USDT-perpetual only (TradingMode.PerpetualLinear throughout the server, see
+    // SignalTradeExecutor) - every symbol here is Base+"USDT", so a plain suffix strip is enough, unlike
+    // CopytradingPositionsPage which already has BaseAsset/QuoteAsset from the server.
+    private static string SplitBase(string symbol) => symbol.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ? symbol[..^4] : symbol;
+
+    private readonly HashSet<string> _subscribedSymbolIds = new();
+
+    private void OnTicker(ApiTicker ticker)
+    {
+        if (ticker.LastPrice == null || !_rowsBySymbolId.TryGetValue(ticker.SymbolId, out var rowsForSymbol))
+            return;
+
+        foreach (var row in rowsForSymbol)
+            row.LivePrice = ticker.LastPrice;
+        _renderPending = true;
+    }
+
+    private async Task CloseAsync(PositionRow row)
+    {
+        if (_selectedChildApiKeyId == null)
+            return;
+
+        row.IsClosing = true;
+        StateHasChanged();
+
+        await SignalService.CloseSignalPositionAsync(
+            async () =>
+            {
+                Snackbar.Add($"{row.Data.Symbol}: Close erfolgreich", Severity.Success);
+                await LoadPositionsAsync();
+            },
+            error =>
+            {
+                row.IsClosing = false;
+                StateHasChanged();
+                Snackbar.Add($"{row.Data.Symbol}: Close fehlgeschlagen", Severity.Warning);
+                return Task.CompletedTask;
+            },
+            GroupId,
+            row.Data.Symbol,
+            _selectedChildApiKeyId.Value,
+            row.Data.PositionSide);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _renderTimer?.Dispose();
+        StreamService.OnStatusChanged -= OnStreamStatusChanged;
+
+        foreach (var symbolId in _subscribedSymbolIds)
+        {
+            try { await StreamService.UnsubscribeToTickerAsync(symbolId); }
+            catch { /* best-effort on page teardown */ }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+@implements IAsyncDisposable
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject LoginService LoginService
+
+<MudDialog>
+    <TitleContent>
+        Select Telegram topic
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 420px; max-width: 100%;" Spacing="2">
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                Send a test message into the desired Telegram topic (in your configured chat), then wait a few
+                seconds - topics it has seen will appear below. Click one to use it.
+            </MudText>
+
+            @if (_scanning)
+            {
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Typo="Typo.caption">Scanning...</MudText>
+                </MudStack>
+            }
+
+            @if (_topics.Count == 0 && !_scanning)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">No topics seen yet</MudText>
+            }
+            else if (_topics.Count > 0)
+            {
+                <MudList T="long">
+                    @foreach (var topic in _topics.Values)
+                    {
+                        <MudListItem T="long" Value="topic.ThreadId" OnClick="@(() => Select(topic.ThreadId))">
+                            <MudStack Spacing="0">
+                                <MudText Typo="Typo.body2">@(topic.LastMessageText ?? "(no text)")</MudText>
+                                <MudText Typo="Typo.caption" Class="mud-text-secondary">Topic @topic.ThreadId &middot; @topic.LastSeenAt.ToLocalTime().ToString("g")</MudText>
+                            </MudStack>
+                        </MudListItem>
+                    }
+                </MudList>
+            }
+
+            @if (_lastError != null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@_lastError</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private readonly Dictionary<long, ApiTelegramDiscoveredTopic> _topics = new();
+    private bool _scanning;
+    private string? _lastError;
+    private CancellationTokenSource? _cts;
+
+    protected override void OnInitialized()
+    {
+        _cts = new CancellationTokenSource();
+        _ = ScanLoopAsync(_cts.Token);
+    }
+
+    // Polls telegram-discover-topics every 3s while the dialog is open - no server-side state/offset (same
+    // one-shot "replay whatever's still queued" design as TelegramChatSetupDialog), so the same already-seen
+    // topics keep reappearing until the user picks one or cancels; expected for a one-time setup action.
+    private async Task ScanLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            _scanning = true;
+            await InvokeAsync(StateHasChanged);
+
+            var result = await LoginService.DiscoverTelegramTopicsAsync();
+            if (result.Success)
+            {
+                foreach (var topic in result.Data!)
+                    _topics[topic.ThreadId] = topic;
+                _lastError = null;
+            }
+            else
+            {
+                _lastError = result.Errors.FirstOrDefault()?.Message ?? "Scan failed";
+            }
+
+            _scanning = false;
+            await InvokeAsync(StateHasChanged);
+
+            try { await Task.Delay(TimeSpan.FromSeconds(3), ct); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private void Select(long threadId) => MudDialog!.Close(DialogResult.Ok(threadId));
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

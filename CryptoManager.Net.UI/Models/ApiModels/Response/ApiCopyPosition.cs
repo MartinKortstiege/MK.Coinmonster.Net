@@ -34,13 +34,26 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         /// <summary>False only when the Child doesn't hold this position yet and the symbol isn't tradable on the Child exchange at all - Copy should be disabled in that case; check the Detail history for the reason.</summary>
         public bool ChildSymbolTradable { get; set; } = true;
 
-        /// <summary>True when copying is stopped just for this (symbol, side) - toggled via the "Stop copying" row button, independent of the whole link's Enabled/CopyingStopped state.</summary>
-        public bool IsCopyingStopped { get; set; }
+        /// <summary>Null when Active (normal copying), otherwise "SoftStop" (no new opens/TP-SL, closes still
+        /// copied) or "Paused" (nothing copied at all) for this (symbol, side) - cycled via the row's stop
+        /// button, independent of the whole link's Enabled/CopyingStopped state.</summary>
+        public string? StopMode { get; set; }
 
         /// <summary>Set when the most recent copy attempt for this row was rejected by one of the link's
         /// optional copy-rules and can still be force-copied via the "Trotzdem kopieren" button - null for
         /// every other case (in sync, already open, or rejected for a different, non-rule reason).</summary>
         public int? ForceCopyableTradeId { get; set; }
         public string? ForceCopyReasonCode { get; set; }
+
+        /// <summary>True when the Master no longer holds this exact (symbol, side) but the Child still has a
+        /// tracked, open copy of it - most commonly a lost/missed exit event. The background reconciliation
+        /// service auto-closes this after 3 consecutive confirmed sweeps if it can be closed at a profit;
+        /// this flag reflects the live state immediately, not that 3x-confirmed threshold.</summary>
+        public bool IsOrphaned { get; set; }
+
+        /// <summary>The mirror image of IsOrphaned: the Master still holds this position, but it was closed
+        /// independently on the exchange (e.g. a native TP/SL/Trailing-stop, or a manual close) and hasn't
+        /// been re-entered since.</summary>
+        public bool ChildClosedIndependently { get; set; }
     }
 }

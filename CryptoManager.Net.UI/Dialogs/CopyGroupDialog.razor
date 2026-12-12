@@ -2,6 +2,7 @@
 @using CryptoManager.Net.UI.Models.ApiModels.Response
 @using CryptoManager.Net.UI.Services.Rest
 @inject ApiKeyService ApiKeyService
+@inject IDialogService DialogService
 
 <MudDialog>
     <TitleContent>
@@ -19,6 +20,11 @@
             @if (IsEditMode)
             {
                 <MudField Label="Trading mode">@(MasterTradingMode == TradingMode.Spot ? "Spot" : "Futures")</MudField>
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.End">
+                    <MudTextField T="string" Label="Telegram topic id" @bind-Value="TelegramTopicId"
+                                  HelperText="Optional - must be the numeric topic id, not the group name. Use Discover, don't type it by hand." />
+                    <MudButton OnClick="DiscoverTelegramTopicAsync" Color="Color.Primary">Discover</MudButton>
+                </MudStack>
             }
             else
             {
@@ -41,6 +47,7 @@
     public string Name { get; set; } = string.Empty;
     public int? MasterAccountId { get; set; }
     public TradingMode MasterTradingMode { get; set; } = TradingMode.Spot;
+    public string? TelegramTopicId { get; set; }
 
     [Parameter]
     public ApiCopyGroupDetails? ExistingGroup { get; set; }
@@ -65,10 +72,21 @@
             Name = ExistingGroup.Name;
             MasterAccountId = ExistingGroup.MasterAccountId;
             MasterTradingMode = ExistingGroup.MasterTradingMode;
+            TelegramTopicId = ExistingGroup.TelegramTopicId;
         }
     }
 
     private bool CanSubmit() => !string.IsNullOrWhiteSpace(Name) && MasterAccountId != null;
+
+    private async Task DiscoverTelegramTopicAsync()
+    {
+        var result = await DialogService.ShowAsync<TelegramTopicSetupDialog>("Select Telegram topic");
+        var data = await result.Result;
+        if (data!.Canceled)
+            return;
+
+        TelegramTopicId = ((long)data.Data!).ToString();
+    }
 
     private void Submit()
     {
@@ -77,7 +95,8 @@
             MudDialog!.Close(DialogResult.Ok(new UpdateCopyGroupRequest
             {
                 Name = Name,
-                MasterAccountId = MasterAccountId!.Value
+                MasterAccountId = MasterAccountId!.Value,
+                TelegramTopicId = TelegramTopicId
             }));
         }
         else

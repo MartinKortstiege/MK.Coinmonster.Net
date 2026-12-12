@@ -33,7 +33,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 var copyJournal = new CopyJournal(dbContext);
                 var clientFactory = new FakeChildTradingClientFactory(ExchangeState);
                 var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
-                Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new NoOpEmailSender(), new NoOpTelegramNotifier());
+                Executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new PositionCloseNotifier(dbContext, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance));
             }
         }
 
@@ -41,7 +41,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             => new SharedPosition(new SharedSymbol(TradingMode.PerpetualLinear, baseAsset, quoteAsset), $"{baseAsset}{quoteAsset}", size, DateTime.UtcNow) { PositionSide = side, AverageOpenPrice = entryPrice };
 
         private static async Task<(int GroupId, int LinkId, int MasterAccountId, int ChildAccountId)> SeedGroupWithLinkAsync(
-            TrackerContext db, CopyLinkRecoveryMode recoveryMode, decimal factor = 1.0m, bool requiresManualSync = true)
+            TrackerContext db, CopyLinkRecoveryMode recoveryMode, decimal factor = 1.0m, bool requiresManualSync = true, DateTime? requiresManualSyncSince = null)
         {
             var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
             var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
@@ -52,7 +52,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             db.CopyGroups.Add(group);
             await db.SaveChangesAsync();
 
-            var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = factor, Enabled = true, RequiresManualSync = requiresManualSync, OutOfSyncRecoveryMode = recoveryMode };
+            var link = new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = factor, Enabled = true, RequiresManualSync = requiresManualSync, RequiresManualSyncSince = requiresManualSyncSince, OutOfSyncRecoveryMode = recoveryMode };
             db.CopyLinks.Add(link);
             await db.SaveChangesAsync();
 
@@ -110,6 +110,49 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
 
             var link = await db.CopyLinks.SingleAsync(x => x.Id == linkId);
             Assert.That(link.RequiresManualSync, Is.True); // stays flagged - still waiting
+        }
+
+        [Test]
+        public async Task ChildFlat_OldEnoughGap_TolerancePermitsASlightlyWorsePrice_SyncsAndJournalsTolerance()
+        {
+            // Same shape as ChildFlat_FillPriceWorseThanMasterAverage_StaysRejectedNoOrderPlaced, except this
+            // link has been stuck at RequiresManualSync for the full default ramp (24h) already - full default
+            // tolerance (2%) should now be in play, and a price only slightly worse than the Master's own
+            // entry must be accepted instead of waiting forever for one that may never come back.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic, requiresManualSyncSince: DateTime.UtcNow.AddHours(-30));
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 50500m); // 1% worse than 50000 - within the 2% cap, rejected without tolerance
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Has.Count.EqualTo(1));
+            Assert.That(fixture.ExchangeState.Orders[0].Quantity, Is.EqualTo(1.0m));
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoverySynced"));
+        }
+
+        [Test]
+        public async Task ChildFlat_JustFlagged_ToleranceStillZero_WorsePriceStaysRejected()
+        {
+            // Complements the null-Since case above: an explicit, just-now Since must behave identically to
+            // no Since at all - the ramp only grants tolerance over time, never immediately.
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, CopyLinkRecoveryMode.Automatic, requiresManualSyncSince: DateTime.UtcNow);
+
+            var fixture = new Fixture(db);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1.0m, 50000m));
+
+            var evt = EntryEvent(groupId, masterAccountId, qty: 1.0m, price: 50500m); // same 1% gap as the tolerant test above
+            await fixture.Executor.HandleEntryFilledAsync(groupId, linkId, evt, isFollowupBuildout: false, CancellationToken.None);
+
+            Assert.That(fixture.ExchangeState.Orders, Is.Empty);
+
+            var triggerTrade = await db.CopyTrades.SingleAsync(x => x.MasterOrderId == evt.ExchangeOrderId);
+            Assert.That(triggerTrade.RejectReasonCode, Is.EqualTo("AutoRecoveryWaitingForBetterPrice"));
         }
 
         [Test]

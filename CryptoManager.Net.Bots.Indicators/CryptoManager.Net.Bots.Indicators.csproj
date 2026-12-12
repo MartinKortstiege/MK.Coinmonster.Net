@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!-- The bridge between the DCA bot and the indicator math (I1, decided 2026-10-26): CryptoManager.Net.Bots stays
+       without references (E2), CryptoManager.Net.Indicators keeps the formulas (one implementation, also the chart's).
+       No Blazor anywhere below it - usable by the app's backtest, the optimizer and later the server's live bots. -->
+  <ItemGroup>
+    <ProjectReference Include="..\CryptoManager.Net.Bots\CryptoManager.Net.Bots.csproj" />
+    <ProjectReference Include="..\CryptoManager.Net.Indicators\CryptoManager.Net.Indicators.csproj" />
+  </ItemGroup>
+
+</Project>

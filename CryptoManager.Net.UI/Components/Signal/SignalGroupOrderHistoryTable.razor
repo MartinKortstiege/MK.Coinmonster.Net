@@ -1,0 +1,120 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoExchange.Net.SharedApis
+@inject SignalService SignalService
+@inject IJSRuntime JS
+
+<MudTable T="ApiSignalTradeHistoryRow" Items="_rows" Loading="_loading" Dense="true" Breakpoint="Breakpoint.None" HorizontalScrollbar="true"
+          FixedHeader="true" Height="calc(100vh - 380px)">
+    <HeaderContent>
+        <MudTh>Status</MudTh>
+        <MudTh>Symbol</MudTh>
+        <MudTh>Quantity</MudTh>
+        <MudTh>Value</MudTh>
+        <MudTh>Gewinn</MudTh>
+        <MudTh>Fees</MudTh>
+        <MudTh>Slippage</MudTh>
+        <MudTh>Reject-Grund</MudTh>
+        <MudTh>Close time</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Status">@context.Status</MudTd>
+        <MudTd DataLabel="Symbol">
+            <span class="@(Exchange != null ? "cursor-pointer" : "")" style="display:inline-block"
+                  @onclick="@(() => OnSymbolClick(context))" @oncontextmenu="@(() => OnSymbolRightClick(context))" @oncontextmenu:preventDefault="true">
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.body2">@context.Symbol</MudText>
+                    <MudText Typo="Typo.caption" Color="@(context.Side == SharedOrderSide.Buy ? Color.Success : Color.Error)">@(context.Side == SharedOrderSide.Buy ? "Long" : "Short")</MudText>
+                </MudStack>
+            </span>
+        </MudTd>
+        <MudTd DataLabel="Quantity">@context.ChildQty.ToString("0.########")</MudTd>
+        <MudTd DataLabel="Value">@SignalReconciliationDisplay.FormatMoney(context.Value)</MudTd>
+        <MudTd DataLabel="Gewinn">
+            <MudStack Spacing="0">
+                <MudText Typo="Typo.body2" Color="@SignalReconciliationDisplay.PnlColor(context.RealizedPnlAbs)">@SignalReconciliationDisplay.FormatMoney(context.RealizedPnlAbs)</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">@SignalReconciliationDisplay.FormatPct(context.RealizedPnlPct)</MudText>
+            </MudStack>
+        </MudTd>
+        <MudTd DataLabel="Fees">@SignalReconciliationDisplay.FormatMoney(context.FeesUsdt)</MudTd>
+        <MudTd DataLabel="Slippage">@SignalReconciliationDisplay.FormatPct(context.SlippagePct)</MudTd>
+        <MudTd DataLabel="Reject-Grund">@(context.RejectReasonCode ?? "-")</MudTd>
+        <MudTd DataLabel="Close time">@SignalReconciliationDisplay.FormatTime(context.ClosedAt)</MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>Keine Orders</MudText>
+    </NoRecordsContent>
+</MudTable>
+
+@if (_hasMore)
+{
+    <MudStack Row="true" Justify="Justify.Center" Class="pa-2">
+        <MudButton Variant="Variant.Text" Disabled="_loading" OnClick="LoadMoreAsync">Load more</MudButton>
+    </MudStack>
+}
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public int? ChildApiKeyId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public string? Exchange { get; set; }
+
+    private async Task OnSymbolClick(ApiSignalTradeHistoryRow row)
+    {
+        if (Exchange != null)
+            await ExternalTradingLinks.OpenTradingViewAsync(JS, Exchange, row.Symbol);
+    }
+
+    private async Task OnSymbolRightClick(ApiSignalTradeHistoryRow row)
+    {
+        if (Exchange != null)
+            await ExternalTradingLinks.OpenExchangeAsync(JS, Exchange, row.Symbol);
+    }
+
+    private const int PageSize = 50;
+
+    private List<ApiSignalTradeHistoryRow> _rows = new();
+    private bool _loading;
+    private bool _hasMore;
+    private int _page = 1;
+    private int? _loadedForChildApiKeyId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Active && ChildApiKeyId != null && ChildApiKeyId != _loadedForChildApiKeyId)
+        {
+            _loadedForChildApiKeyId = ChildApiKeyId;
+            _page = 1;
+            _rows = new();
+            await LoadAsync(replace: true);
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        _page++;
+        await LoadAsync(replace: false);
+    }
+
+    private async Task LoadAsync(bool replace)
+    {
+        if (ChildApiKeyId == null)
+            return;
+
+        _loading = true;
+        StateHasChanged();
+
+        await SignalService.GetSignalOrderHistoryAsync(
+            data =>
+            {
+                _rows = replace ? data.Items.ToList() : _rows.Concat(data.Items).ToList();
+                _hasMore = data.HasMore;
+                return Task.CompletedTask;
+            },
+            error => Task.CompletedTask,
+            GroupId, ChildApiKeyId.Value, _page, PageSize);
+
+        _loading = false;
+        StateHasChanged();
+    }
+}

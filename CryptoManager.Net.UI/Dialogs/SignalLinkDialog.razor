@@ -1,0 +1,177 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject ApiKeyService ApiKeyService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit signal link" : "Add signal link")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 340px">
+            <MudSelect T="int" Label="Child account" @bind-Value="ChildApiKeyId" Required="true" Disabled="@IsEditMode">
+                @foreach (var key in ApiKeys)
+                {
+                    <MudSelectItem Value="@key.Key">@key.Value</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSwitch T="bool" @bind-Value="Enabled" Color="Color.Primary" Label="Enabled" />
+            <MudSelect T="SignalLinkSizingMode" Label="Sizing mode" @bind-Value="SizingMode" Required="true">
+                <MudSelectItem Value="SignalLinkSizingMode.FixedNotional">Fixed notional</MudSelectItem>
+                <MudSelectItem Value="SignalLinkSizingMode.EquityPercent">Equity %</MudSelectItem>
+                <MudSelectItem Value="SignalLinkSizingMode.FromSignal">From signal</MudSelectItem>
+            </MudSelect>
+            @if (SizingMode != SignalLinkSizingMode.FromSignal)
+            {
+                <MudNumericField T="decimal?" Label="@(SizingMode == SignalLinkSizingMode.FixedNotional ? "Notional per open" : "Equity % per open")" Required="true" @bind-Value="SizingValue" />
+            }
+            <MudSelect T="SignalLinkOrderType" Label="Order type" @bind-Value="OrderType" Required="true">
+                <MudSelectItem Value="SignalLinkOrderType.Market">Market</MudSelectItem>
+                <MudSelectItem Value="SignalLinkOrderType.Limit">Limit</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="SignalLinkLeverageMode" Label="Leverage mode" @bind-Value="LeverageMode" Required="true"
+                       HelperText="@(LeverageMode == SignalLinkLeverageMode.Fixed ? "Every entry always uses this leverage" : LeverageMode == SignalLinkLeverageMode.MaxCap ? "The signal's own suggested leverage is used if lower, otherwise capped to this value" : "Leverage is never changed - the child keeps whatever it already has")">
+                <MudSelectItem Value="SignalLinkLeverageMode.None">None</MudSelectItem>
+                <MudSelectItem Value="SignalLinkLeverageMode.Fixed">Fixed</MudSelectItem>
+                <MudSelectItem Value="SignalLinkLeverageMode.MaxCap">Max cap</MudSelectItem>
+            </MudSelect>
+            @if (LeverageMode != SignalLinkLeverageMode.None)
+            {
+                <MudNumericField T="decimal?" Label="@(LeverageMode == SignalLinkLeverageMode.Fixed ? "Leverage" : "Max leverage")" Required="true" @bind-Value="LeverageValue" Min="0.0001m" />
+            }
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Risk limits (optional)</MudText>
+            <MudNumericField T="decimal?" Label="Max SL distance %" HelperText="An Open whose signal SL sits further from entry than this is rejected outright, never capped" @bind-Value="MaxSlDistancePct" Min="0.0001m" />
+            <MudNumericField T="int?" Label="Daily open limit" HelperText="Exceeding this rolling 24h count of Opens rejects the trade and stops this link from opening further, until manually re-enabled below" @bind-Value="DailyOpenLimit" Min="1" />
+            <MudSwitch T="bool" @bind-Value="ApprovalRequired" Color="Color.Primary" Label="Approval required for Opens" />
+
+            @if (IsEditMode)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">Opening stopped</MudText>
+                <MudText Typo="Typo.caption">Set automatically by Signal-Guard or a Daily open limit breach - no new Opens happen while this is on (Close/PartialClose/ModifyTpSl are never affected). Turn off and save to reactivate.</MudText>
+                <MudSwitch T="bool" @bind-Value="OpeningStopped" Label="Opening stopped" Color="Color.Warning" />
+            }
+
+            <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">Signal-Guard (optional)</MudText>
+            <MudText Typo="Typo.caption">Closes all open positions on this child and permanently stops new Opens (no auto-resume) once the unrealized loss reaches either threshold below.</MudText>
+            <MudSwitch T="bool" @bind-Value="EquityGuardEnabled" Label="Enabled" Color="Color.Primary" />
+            <MudNumericField T="decimal?" Label="Max. loss % of equity" HelperText="Triggers once the unrealized loss reaches this % of the child account's total equity" @bind-Value="EquityGuardMaxLossPct" Min="0.0001m" Disabled="@(!EquityGuardEnabled)" />
+            <MudNumericField T="decimal?" Label="Max. loss (USDT)" HelperText="Triggers once the unrealized loss reaches this absolute amount" @bind-Value="EquityGuardMaxLossAbs" Min="0.00000001m" Disabled="@(!EquityGuardEnabled)" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private Dictionary<int, string> ApiKeys { get; set; } = new();
+
+    public int ChildApiKeyId { get; set; }
+    public bool Enabled { get; set; } = true;
+    public SignalLinkSizingMode SizingMode { get; set; } = SignalLinkSizingMode.FixedNotional;
+    public decimal? SizingValue { get; set; }
+    public decimal? MaxSlDistancePct { get; set; }
+    public int? DailyOpenLimit { get; set; }
+    public bool ApprovalRequired { get; set; }
+    public bool EquityGuardEnabled { get; set; }
+    public decimal? EquityGuardMaxLossPct { get; set; }
+    public decimal? EquityGuardMaxLossAbs { get; set; }
+    public bool OpeningStopped { get; set; }
+    public SignalLinkOrderType OrderType { get; set; } = SignalLinkOrderType.Market;
+    public SignalLinkLeverageMode LeverageMode { get; set; } = SignalLinkLeverageMode.None;
+    public decimal? LeverageValue { get; set; }
+
+    [Parameter]
+    public ApiSignalLink? ExistingLink { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingLink != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ApiKeyService.GetConfiguredExchangesAsync(data =>
+        {
+            ApiKeys = data;
+            return Task.CompletedTask;
+        }, null);
+
+        if (IsEditMode && ExistingLink != null)
+        {
+            ChildApiKeyId = ExistingLink.ChildApiKeyId;
+            Enabled = ExistingLink.Enabled;
+            SizingMode = ExistingLink.SizingMode;
+            SizingValue = ExistingLink.SizingValue;
+            MaxSlDistancePct = ExistingLink.MaxSlDistancePct;
+            DailyOpenLimit = ExistingLink.DailyOpenLimit;
+            ApprovalRequired = ExistingLink.ApprovalRequired;
+            EquityGuardEnabled = ExistingLink.EquityGuardEnabled;
+            EquityGuardMaxLossPct = ExistingLink.EquityGuardMaxLossPct;
+            EquityGuardMaxLossAbs = ExistingLink.EquityGuardMaxLossAbs;
+            OpeningStopped = ExistingLink.OpeningStopped;
+            OrderType = ExistingLink.OrderType;
+            LeverageMode = ExistingLink.LeverageMode;
+            LeverageValue = ExistingLink.LeverageValue;
+        }
+        else if (ApiKeys.Count > 0)
+        {
+            ChildApiKeyId = ApiKeys.Keys.First();
+        }
+    }
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateSignalLinkRequest
+            {
+                Enabled = Enabled,
+                SizingMode = SizingMode,
+                SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
+                MaxSlDistancePct = MaxSlDistancePct,
+                DailyOpenLimit = DailyOpenLimit,
+                ApprovalRequired = ApprovalRequired,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                OpeningStopped = OpeningStopped,
+                OrderType = OrderType,
+                LeverageMode = LeverageMode,
+                LeverageValue = LeverageMode == SignalLinkLeverageMode.None ? null : LeverageValue
+            }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddSignalLinkRequest
+            {
+                ChildApiKeyId = ChildApiKeyId,
+                Enabled = Enabled,
+                SizingMode = SizingMode,
+                SizingValue = SizingMode == SignalLinkSizingMode.FromSignal ? null : SizingValue,
+                MaxSlDistancePct = MaxSlDistancePct,
+                DailyOpenLimit = DailyOpenLimit,
+                ApprovalRequired = ApprovalRequired,
+                EquityGuardEnabled = EquityGuardEnabled,
+                EquityGuardMaxLossPct = EquityGuardMaxLossPct,
+                EquityGuardMaxLossAbs = EquityGuardMaxLossAbs,
+                OrderType = OrderType,
+                LeverageMode = LeverageMode,
+                LeverageValue = LeverageMode == SignalLinkLeverageMode.None ? null : LeverageValue
+            }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    private bool CanSubmit()
+    {
+        if (!IsEditMode && ChildApiKeyId <= 0)
+            return false;
+        if (SizingMode != SignalLinkSizingMode.FromSignal && SizingValue == null)
+            return false;
+        if (LeverageMode != SignalLinkLeverageMode.None && LeverageValue == null)
+            return false;
+        return true;
+    }
+}

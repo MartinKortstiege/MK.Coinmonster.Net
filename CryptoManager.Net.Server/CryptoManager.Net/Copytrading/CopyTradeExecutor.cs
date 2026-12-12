@@ -2,12 +2,10 @@ using CryptoExchange.Net.SharedApis;
 using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Database.Services;
-using CryptoManager.Net.Email;
 using CryptoManager.Net.Models.Response;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using System.Globalization;
 
 namespace CryptoManager.Net.Copytrading
 {
@@ -28,8 +26,6 @@ namespace CryptoManager.Net.Copytrading
     /// </summary>
     public class CopyTradeExecutor
     {
-        private static readonly CultureInfo _messageCulture = CultureInfo.GetCultureInfo("de-DE");
-
         private readonly TrackerContext _dbContext;
         private readonly ICopyJournal _copyJournal;
         private readonly IAccountResolver _accountResolver;
@@ -37,8 +33,7 @@ namespace CryptoManager.Net.Copytrading
         private readonly VolumeCalculator _volumeCalculator;
         private readonly IConfiguration _configuration;
         private readonly ILogger<CopyTradeExecutor> _logger;
-        private readonly IEmailSender _emailSender;
-        private readonly ITelegramNotifier _telegramNotifier;
+        private readonly PositionCloseNotifier _positionCloseNotifier;
 
         public CopyTradeExecutor(
             TrackerContext dbContext,
@@ -48,8 +43,7 @@ namespace CryptoManager.Net.Copytrading
             VolumeCalculator volumeCalculator,
             IConfiguration configuration,
             ILogger<CopyTradeExecutor> logger,
-            IEmailSender emailSender,
-            ITelegramNotifier telegramNotifier)
+            PositionCloseNotifier positionCloseNotifier)
         {
             _dbContext = dbContext;
             _copyJournal = copyJournal;
@@ -58,8 +52,7 @@ namespace CryptoManager.Net.Copytrading
             _volumeCalculator = volumeCalculator;
             _configuration = configuration;
             _logger = logger;
-            _emailSender = emailSender;
-            _telegramNotifier = telegramNotifier;
+            _positionCloseNotifier = positionCloseNotifier;
         }
 
         public async Task HandleEntryFilledAsync(int groupId, int linkId, MasterEvent evt, bool isFollowupBuildout, CancellationToken ct)
@@ -158,11 +151,12 @@ namespace CryptoManager.Net.Copytrading
 
             // Per-position equivalent of link.CopyingStopped ("stop copying just this coin") - a row's mere
             // existence for this exact (link, symbol, side) blocks new/enlarging entries, same posture as
-            // CopyingStopped (exits/TP-SL untouched, already-open positions wind down naturally). Checked
-            // before RequiresManualSync since both are independent reasons to reject and this one is cheaper
-            // (no automatic-recovery evaluation needed).
-            var isSymbolBlocked = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link.Id && x.Symbol == evt.Symbol && x.PositionSide == evt.PositionSide, ct);
-            if (isSymbolBlocked)
+            // CopyingStopped in either Mode (SoftStop or Paused both reject entries identically - they only
+            // differ on exits/TP-SL, see GetSymbolStopModeAsync's doc comment). Checked before
+            // RequiresManualSync since both are independent reasons to reject and this one is cheaper (no
+            // automatic-recovery evaluation needed).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
             {
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = "SymbolCopyingStopped";
@@ -187,14 +181,24 @@ namespace CryptoManager.Net.Copytrading
                 {
                     trade.Status = CopyTradeStatus.Rejected;
                     trade.RejectReasonCode = "AutoRecoverySynced";
-                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    // Recomputed rather than threaded through EvaluateAutomaticRecoveryAsync's return value -
+                    // a pure function of link.RequiresManualSyncSince/now, a few milliseconds of drift between
+                    // the gate's own check and this journal write doesn't matter for an audit-trail field.
+                    var toleratedWorsePctUsed = ComputeConfiguredAutoRecoveryTolerancePct(link);
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode, ToleratedWorsePctUsed = toleratedWorsePctUsed }, ct);
                     await _dbContext.SaveChangesAsync(ct);
                     return;
                 }
 
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                // Info, not Warning - this fires again on every single Master entry attempt for as long as
+                // the link stays out of sync, not just once. Still fully visible in the group's History view;
+                // just no longer auto-forwarded to Telegram by CopyJournalTelegramDecorator, which used to
+                // re-alert on every repeat (confirmed live as the actual spam source). The group-level
+                // Green/Yellow/Red transition alert (PositionReconciliationService.UpdateTelegramSyncSeverityAsync)
+                // now owns "out of sync" Telegram alerting, fired exactly once per real severity change.
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
             }
@@ -206,6 +210,22 @@ namespace CryptoManager.Net.Copytrading
                 return;
 
             await PlaceEntryOrderAsync(group, link, trade, evt, entrySide, isFollowupBuildout, ct);
+        }
+
+        /// <summary>
+        /// Looks up the CopyLinkSymbolBlock row (if any) for this exact (link, symbol, side) - null means
+        /// Active (no block, everything copied normally). SoftStop and Paused both block new/enlarging
+        /// entries and mirrored pending entry orders identically; they only diverge on exits (SoftStop still
+        /// mirrors Close/PartialClose, Paused mirrors nothing) and TP/SL (skipped in both modes - see
+        /// HandleExitFilledAsync/HandleTpSlEventAsync).
+        /// </summary>
+        private async Task<CopySymbolStopMode?> GetSymbolStopModeAsync(int linkId, string symbol, SharedPositionSide side, CancellationToken ct)
+        {
+            var block = await _dbContext.CopyLinkSymbolBlocks
+                .Where(x => x.CopyLinkId == linkId && x.Symbol == symbol && x.PositionSide == side)
+                .Select(x => (CopySymbolStopMode?)x.Mode)
+                .SingleOrDefaultAsync(ct);
+            return block;
         }
 
         /// <summary>
@@ -229,7 +249,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             // Null for a OneWay account/symbol (exchange infers everything from side/reduceOnly alone), the
             // actual Long/Short side for a Hedge one (Long and Short are independent positions there - see
@@ -313,7 +333,7 @@ namespace CryptoManager.Net.Copytrading
                 }
                 else
                 {
-                    await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
+                    await TryApplyMaxLeverageAsync(group, link, trade.Id, childClient, evt.Symbol, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, orderPositionSide, ct);
                     var placeResult = await childClient.PlaceMarketOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, clientOrderId, evt.Price, reduceOnly: false, orderPositionSide, ct);
                     if (!placeResult.Success)
                     {
@@ -470,11 +490,18 @@ namespace CryptoManager.Net.Copytrading
         /// vast majority of existing/default links). Reads the Master's own current leverage for this exact
         /// (symbol, side) via a fresh GetPositionsAsync against the Master account (SharedPosition.Leverage -
         /// the same field already trusted for display elsewhere), then applies min(Master, configured cap).
-        /// Best-effort like ApplyDefaultTpSlFallbackAsync above: a failure here (most commonly expected on a
-        /// followup buildout, since most exchanges reject a leverage change against an already-open position -
-        /// harmless, the first entry already set it correctly) is logged but never blocks the copy trade.
+        /// Best-effort like ApplyDefaultTpSlFallbackAsync above: a failure here (most commonly the exchange
+        /// rejecting a leverage change while a position is already open on that symbol - even the opposite
+        /// side, e.g. Bybit sharing leverage per-symbol rather than per-side - confirmed live: a pre-existing
+        /// opposite-side position silently kept a fresh entry at the exchange's already-active leverage
+        /// instead of the configured one) is journaled (Warning) but never blocks the copy trade - the entry
+        /// still proceeds at whatever leverage ends up active.
+        /// Takes primitive symbol/side fields plus an optional CopyTradeId rather than a MasterEvent/CopyTrade
+        /// so SyncChildToMasterAsync (which only resolves its CopyTrade row well after the order is placed -
+        /// see its own doc comment on not restructuring that already-hardened method) can call this too,
+        /// consistent with how its other journal entries already tolerate a null CopyTradeId.
         /// </summary>
-        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, IChildTradingClient childClient, MasterEvent evt, SharedPositionSide? orderPositionSide, CancellationToken ct)
+        private async Task TryApplyMaxLeverageAsync(CopyGroup group, CopyLink link, int? copyTradeId, IChildTradingClient childClient, string symbol, string baseAsset, string quoteAsset, SharedPositionSide positionSide, SharedPositionSide? orderPositionSide, CancellationToken ct)
         {
             if (link.MaxLeverage == null || group.MasterTradingMode == TradingMode.Spot)
                 return;
@@ -487,19 +514,23 @@ namespace CryptoManager.Net.Copytrading
                 {
                     var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
                     var masterPositions = await masterClient.GetPositionsAsync(ct);
-                    masterLeverage = masterPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide)?.Leverage;
+                    masterLeverage = masterPositions.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Leverage;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "CopyTradeExecutor: failed to read Master leverage for link {LinkId} symbol {Symbol} - falling back to the configured cap", link.Id, evt.Symbol);
+                _logger.LogWarning(ex, "CopyTradeExecutor: failed to read Master leverage for link {LinkId} symbol {Symbol} - falling back to the configured cap", link.Id, symbol);
             }
 
             var desiredLeverage = ResolveDesiredLeverage(link.MaxLeverage.Value, masterLeverage);
 
-            var result = await childClient.SetLeverageAsync(evt.BaseAsset, evt.QuoteAsset, desiredLeverage, orderPositionSide, ct);
+            var result = await childClient.SetLeverageAsync(baseAsset, quoteAsset, desiredLeverage, orderPositionSide, ct);
             if (!result.Success)
-                _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, evt.Symbol, result.Error?.Message);
+            {
+                _logger.LogWarning("CopyTradeExecutor: failed to set leverage {Leverage} for link {LinkId} symbol {Symbol}: {Error}", desiredLeverage, link.Id, symbol, result.Error?.Message);
+                await _copyJournal.LogAsync(group.UserId, group.Id, copyTradeId, CopyJournalLevel.Warning, CopyJournalEventType.LeverageSetFailed,
+                    before: null, after: new { DesiredLeverage = desiredLeverage, MasterLeverage = masterLeverage, link.MaxLeverage, Symbol = symbol, PositionSide = positionSide, Message = result.Error?.Message }, ct);
+            }
         }
 
         /// <summary>
@@ -540,6 +571,17 @@ namespace CryptoManager.Net.Copytrading
             if (openTrades.Count == 0)
                 return; // normal no-op: nothing open on this child for this symbol/side (link added after entry, or entry was rejected)
 
+            // Paused (not SoftStop) also blocks exits - the one deliberate difference from link-wide
+            // CopyingStopped, which never gates exits at all. SoftStop keeps letting an existing position
+            // wind down via Close/PartialClose (unchanged); Paused means nothing is mirrored for this
+            // position anymore, not even a close.
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode == CopySymbolStopMode.Paused)
+            {
+                await _copyJournal.LogAsync(group.UserId, group.Id, openTrades[0].Id, CopyJournalLevel.Info, CopyJournalEventType.ExitSkippedSymbolPaused, before: null, after: new { evt.Symbol, evt.PositionSide }, ct);
+                return;
+            }
+
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
             {
@@ -547,7 +589,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
             var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
@@ -653,6 +695,7 @@ namespace CryptoManager.Net.Copytrading
                         {
                             trade.Status = CopyTradeStatus.Closed;
                             trade.ClosedAt = DateTime.UtcNow;
+                            trade.ClosedIndependentlyOfMaster = true;
                             await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Closed,
                                 before: null, after: new { Reason = "AlreadyFlatOnChild", Message = placeResult.Error?.Message }, ct);
                             continue;
@@ -699,7 +742,7 @@ namespace CryptoManager.Net.Copytrading
                     // Only when there's an actual confirmed price/PnL to report - excludes paths like
                     // AlreadyFlatOnChild above (which also journals a Closed event, but with no fill data).
                     if (realizedPnl != null && trade.ChildEntryPrice != null)
-                        await NotifyPositionClosedAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct);
+                        await _positionCloseNotifier.NotifyAsync(group.UserId, evt.Symbol, evt.BaseAsset, realizedPnl.Value, trade.ChildEntryPrice.Value, childQtyForTrade, ct, group.TelegramTopicId);
                 }
                 else
                 {
@@ -714,57 +757,6 @@ namespace CryptoManager.Net.Copytrading
             }
 
             await _dbContext.SaveChangesAsync(ct);
-        }
-
-        /// <summary>Sends the "DOGEUSDT wurde geschlossen / Gewinn: 10,23$ / 3%" notification via whichever
-        /// channel(s) the user opted into on their Profile page (User.NotifyCloseEmail/NotifyCloseTelegram -
-        /// both default off, never sent before this feature existed). ROI% here is return-on-NOTIONAL
-        /// (realizedPnl / (entryPrice * qty) * 100), not return-on-margin like FuturesController.Margin() -
-        /// CopyTrade has no Leverage field to compute the latter. Best-effort/fire-and-forget, same as
-        /// EquityGuardService.NotifyAsync - a notification failure must never affect the actual copy-trade
-        /// bookkeeping that already happened above.</summary>
-        private async Task NotifyPositionClosedAsync(int userId, string symbol, string baseAsset, decimal realizedPnl, decimal entryPrice, decimal qty, CancellationToken ct)
-        {
-            var user = await _dbContext.Users.FindAsync(new object[] { userId }, ct);
-            if (user == null || (!user.NotifyCloseEmail && !user.NotifyCloseTelegram))
-                return;
-
-            var notional = entryPrice * qty;
-            var roiPct = notional > 0 ? realizedPnl / notional * 100 : 0m;
-            var pnlText = realizedPnl.ToString("N2", _messageCulture);
-            var roiText = roiPct.ToString("N1", _messageCulture);
-
-            // Well-known free/static icon set (github.com/spothq/cryptocurrency-icons), served via jsdelivr's
-            // CDN so Telegram/the recipient's mail client fetch it directly - this app has no icon/blob
-            // storage of its own. Coverage isn't guaranteed for every symbol this app supports, so both send
-            // paths below degrade gracefully (broken email image / Telegram sendPhoto failure -> text-only).
-            var iconUrl = $"https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/128/color/{baseAsset.ToLowerInvariant()}.png";
-
-            if (user.NotifyCloseEmail)
-            {
-                try
-                {
-                    var html = $"<p><img src=\"{iconUrl}\" width=\"24\" height=\"24\" style=\"vertical-align:middle;margin-right:6px;\" alt=\"\" />{symbol} wurde geschlossen<br/>Gewinn: {pnlText}$ / {roiText}%</p>";
-                    await _emailSender.SendAsync(user.Email, $"CoinMonster.Net - {symbol} geschlossen", html, ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "CopyTradeExecutor: failed to send close-notification email to {Email}", user.Email);
-                }
-            }
-
-            if (user.NotifyCloseTelegram && !string.IsNullOrEmpty(user.TelegramChatId))
-            {
-                try
-                {
-                    var caption = $"{symbol} wurde geschlossen\nGewinn: {pnlText}$ / {roiText}%";
-                    await _telegramNotifier.NotifyWithPhotoAsync(iconUrl, caption, user.TelegramChatId, ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "CopyTradeExecutor: failed to send close-notification Telegram message to user {UserId}", user.Id);
-                }
-            }
         }
 
         /// <summary>
@@ -815,6 +807,17 @@ namespace CryptoManager.Net.Copytrading
             if (openTrades.Count == 0)
                 return; // nothing open on this child for this symbol/side to attach a TP/SL to
 
+            // Unlike exits, TP/SL is skipped in BOTH modes - even SoftStop's "let it wind down naturally"
+            // posture means no more TP/SL changes are copied, only an eventual Close/PartialClose (this is
+            // the fix for the reported bug: a "stop copying this coin" position kept getting the Master's
+            // TP/SL changes mirrored, which SoftStop is specifically meant to prevent).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
+            {
+                await _copyJournal.LogAsync(group.UserId, group.Id, openTrades[0].Id, CopyJournalLevel.Info, CopyJournalEventType.TpSlSkippedSymbolStopped, before: null, after: new { evt.Symbol, evt.PositionSide, Mode = symbolStopMode.ToString() }, ct);
+                return;
+            }
+
             var childAccount = await _accountResolver.ResolveAsync(group.UserId, link.ChildAccountId, ct);
             if (childAccount == null)
             {
@@ -822,7 +825,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
             var positionMode = orderPositionSide == null ? SharedPositionMode.OneWay : SharedPositionMode.HedgeMode;
@@ -970,6 +973,19 @@ namespace CryptoManager.Net.Copytrading
                 }
             }
 
+            // Same block as HandleEntryFilledAsync's - a mirrored pending entry order is still a new/
+            // enlarging entry in the making, so it's blocked identically in both SoftStop and Paused (fixes a
+            // gap where a stopped/paused position could still get a fresh pending Child order placed for it).
+            var symbolStopMode = await GetSymbolStopModeAsync(link.Id, evt.Symbol, evt.PositionSide, ct);
+            if (symbolStopMode != null)
+            {
+                trade.Status = CopyTradeStatus.Rejected;
+                trade.RejectReasonCode = "SymbolCopyingStopped";
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                return;
+            }
+
             if (link.RequiresManualSync)
             {
                 // Only new/enlarging entries are blocked while this link is flagged out of sync -
@@ -986,14 +1002,24 @@ namespace CryptoManager.Net.Copytrading
                 {
                     trade.Status = CopyTradeStatus.Rejected;
                     trade.RejectReasonCode = "AutoRecoverySynced";
-                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                    // Recomputed rather than threaded through EvaluateAutomaticRecoveryAsync's return value -
+                    // a pure function of link.RequiresManualSyncSince/now, a few milliseconds of drift between
+                    // the gate's own check and this journal write doesn't matter for an audit-trail field.
+                    var toleratedWorsePctUsed = ComputeConfiguredAutoRecoveryTolerancePct(link);
+                    await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode, ToleratedWorsePctUsed = toleratedWorsePctUsed }, ct);
                     await _dbContext.SaveChangesAsync(ct);
                     return;
                 }
 
                 trade.Status = CopyTradeStatus.Rejected;
                 trade.RejectReasonCode = link.OutOfSyncRecoveryMode == CopyLinkRecoveryMode.Automatic ? "AutoRecoveryWaitingForBetterPrice" : "ManualSyncRequired";
-                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Warning, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
+                // Info, not Warning - this fires again on every single Master entry attempt for as long as
+                // the link stays out of sync, not just once. Still fully visible in the group's History view;
+                // just no longer auto-forwarded to Telegram by CopyJournalTelegramDecorator, which used to
+                // re-alert on every repeat (confirmed live as the actual spam source). The group-level
+                // Green/Yellow/Red transition alert (PositionReconciliationService.UpdateTelegramSyncSeverityAsync)
+                // now owns "out of sync" Telegram alerting, fired exactly once per real severity change.
+                await _copyJournal.LogAsync(group.UserId, group.Id, trade.Id, CopyJournalLevel.Info, CopyJournalEventType.Rejected, before: null, after: new { trade.RejectReasonCode }, ct);
                 await _dbContext.SaveChangesAsync(ct);
                 return;
             }
@@ -1015,7 +1041,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var cacheKey = $"{childAccount.Exchange}:{group.MasterTradingMode}";
             var orderPositionSide = await ResolveOrderPositionSideAsync(childClient, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, ct);
 
@@ -1044,7 +1070,7 @@ namespace CryptoManager.Net.Copytrading
             }
             else
             {
-                await TryApplyMaxLeverageAsync(group, link, childClient, evt, orderPositionSide, ct);
+                await TryApplyMaxLeverageAsync(group, link, trade.Id, childClient, evt.Symbol, evt.BaseAsset, evt.QuoteAsset, evt.PositionSide, orderPositionSide, ct);
                 var placeResult = await childClient.PlaceLimitOrderAsync(evt.BaseAsset, evt.QuoteAsset, entrySide, childQty, evt.Price, clientOrderId, orderPositionSide, ct);
                 if (!placeResult.Success)
                 {
@@ -1095,7 +1121,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var cancelled = await childClient.CancelOrderAsync(evt.BaseAsset, evt.QuoteAsset, trade.ChildEntryOrderId, ct);
             if (!cancelled)
@@ -1189,7 +1215,7 @@ namespace CryptoManager.Net.Copytrading
                 return;
             }
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var cancelled = await childClient.CancelOrderAsync(evt.BaseAsset, evt.QuoteAsset, trade.ChildEntryOrderId, ct);
             if (!cancelled)
@@ -1367,16 +1393,27 @@ namespace CryptoManager.Net.Copytrading
             if (childAccount == null)
                 return false;
 
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
             var childPositions = await childClient.GetPositionsAsync(ct);
             var childPosition = childPositions.FirstOrDefault(x => x.Symbol.Equals(evt.Symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == evt.PositionSide && x.PositionSize != 0);
 
-            if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(evt.Price, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, evt.PositionSide))
+            var tolerancePct = ComputeConfiguredAutoRecoveryTolerancePct(link);
+            if (!CopySyncCalculator.IsAutomaticRecoveryFavorable(evt.Price, masterPosition.PositionSize, link.Factor, masterPosition.AverageOpenPrice, childPosition, evt.PositionSide, tolerancePct))
                 return false;
 
             await SyncChildToMasterAsync(group.Id, link.Id, evt.Symbol, evt.PositionSide, isAutomatic: true, ct);
             return true;
         }
+
+        /// <summary>CopySyncCalculator.ComputeAutoRecoveryTolerancePct bound to this link's own
+        /// RequiresManualSyncSince and the Copytrading:AutoRecoveryMaxTolerancePct/AutoRecoveryToleranceRampHours
+        /// config - shared between EvaluateAutomaticRecoveryAsync's own gate and the two call sites that log
+        /// it into the AutoRecoverySynced journal entry for auditability (see that entry's own comment).</summary>
+        private decimal ComputeConfiguredAutoRecoveryTolerancePct(CopyLink link)
+            => CopySyncCalculator.ComputeAutoRecoveryTolerancePct(
+                link.RequiresManualSyncSince, DateTime.UtcNow,
+                _configuration.GetValue<decimal?>("Copytrading:AutoRecoveryMaxTolerancePct") ?? 2.0m,
+                TimeSpan.FromHours(_configuration.GetValue<double?>("Copytrading:AutoRecoveryToleranceRampHours") ?? 24.0));
 
         /// <summary>
         /// Brings the Child's live position for (link, symbol, side) to Master*Factor via a real delta order
@@ -1412,7 +1449,7 @@ namespace CryptoManager.Net.Copytrading
                 return (SyncOutcome.MasterHasNoPosition, ApiErrors.NoApiKeyConfigured);
 
             var masterClient = _clientFactory.Create(masterAccount, group.MasterTradingMode);
-            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
 
             var masterPositions = await masterClient.GetPositionsAsync(ct);
             var masterPosition = masterPositions
@@ -1504,6 +1541,20 @@ namespace CryptoManager.Net.Copytrading
                 // exists to self-heal) reduceOnly would get the order clamped/rejected instead of correcting
                 // the position, so it must be a normal (non-reduce-only) order in those cases.
                 reduceOnly = signedChildQty != 0m && Math.Sign(delta) == -Math.Sign(signedChildQty) && Math.Abs(delta) <= Math.Abs(signedChildQty);
+
+                // Same MaxLeverage handling as a fresh entry-fill copy (HandleEntryFilledAsync/
+                // HandleEntryOrderPlacedAsync via TryApplyMaxLeverageAsync) - previously missing here
+                // entirely, confirmed live: a link stuck in a recurring AutoRecoveryWaitingForBetterPrice/
+                // AutoRecoverySynced loop (this method is what actually places the top-up order) never once
+                // applied its configured MaxLeverage, silently staying at whatever leverage the Child account
+                // already had. Only for orders that open/enlarge the position - a pure reduction has nothing
+                // to open at a new leverage, and best-effort like every other call site (failure is journaled
+                // but never blocks the sync itself). No CopyTradeId yet - this method's own trade row is only
+                // resolved well after the order is placed (see below) - same null-CopyTradeId convention
+                // already used by this method's other pre-order-placement journal entries.
+                if (!reduceOnly)
+                    await TryApplyMaxLeverageAsync(group, link, null, childClient, symbol, baseAsset, quoteAsset, positionSide, orderPositionSide, ct);
+
                 // A manually-synced Master position can have been open for days/weeks - AverageOpenPrice is
                 // its cost basis, not a current market price, and exchanges that need a reference price to
                 // simulate a Market order (confirmed: Bybit) use it as a price-band anchor, not a limit price

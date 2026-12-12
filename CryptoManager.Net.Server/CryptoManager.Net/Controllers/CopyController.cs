@@ -177,6 +177,7 @@ namespace CryptoManager.Net.Controllers
                 Name = group.Name,
                 Status = group.Status,
                 MasterAccountId = group.MasterAccountId,
+                TelegramTopicId = group.TelegramTopicId,
                 MasterAccountLabel = labels.GetValueOrDefault(group.MasterAccountId, string.Empty),
                 MasterAccountExchange = group.MasterAccount.Exchange,
                 MasterTradingMode = group.MasterTradingMode,
@@ -212,9 +213,14 @@ namespace CryptoManager.Net.Controllers
                     return ApiResult.Error(roleError);
             }
 
+            var trimmedTopicId = string.IsNullOrWhiteSpace(request.TelegramTopicId) ? null : request.TelegramTopicId.Trim();
+            if (trimmedTopicId != null && !long.TryParse(trimmedTopicId, out _))
+                return ApiResult.Error(ApiErrors.TelegramTopicIdMustBeNumeric);
+
             var before = new { group.Name, group.MasterAccountId };
             group.Name = request.Name;
             group.MasterAccountId = request.MasterAccountId;
+            group.TelegramTopicId = trimmedTopicId;
             group.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
 
@@ -567,7 +573,7 @@ namespace CryptoManager.Net.Controllers
                 .ToListAsync();
             var blockedSymbols = await _dbContext.CopyLinkSymbolBlocks
                 .Where(x => x.CopyLinkId == link!.Id)
-                .Select(x => new { x.Symbol, x.PositionSide })
+                .Select(x => new { x.Symbol, x.PositionSide, x.Mode })
                 .AsNoTracking()
                 .ToListAsync();
             // Loaded once up front, same posture as blockedSymbols above - filtered to just rule-rejected
@@ -585,6 +591,14 @@ namespace CryptoManager.Net.Controllers
             var openCopyTrades = await _dbContext.CopyTrades
                 .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Copied)
                 .Select(x => new { x.Symbol, x.Side, x.TpPrice, x.SlPrice })
+                .AsNoTracking()
+                .ToListAsync();
+            // Backs ChildClosedIndependently below - the mirror image of the IsOrphaned signal. "openCopyTrade
+            // == null" (checked alongside this) is what makes the flag clear itself automatically once a
+            // fresh entry re-establishes a Copied trade for the same (symbol, side) - no cleanup needed here.
+            var closedIndependentTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Status == CopyTradeStatus.Closed && x.ClosedIndependentlyOfMaster)
+                .Select(x => new { x.Symbol, x.Side })
                 .AsNoTracking()
                 .ToListAsync();
             var forceCopyableTrades = await _dbContext.CopyTrades
@@ -671,9 +685,12 @@ namespace CryptoManager.Net.Controllers
                     ChildUnrealizedPnl = c?.UnrealizedPnl,
                     IsInSync = CopySyncCalculator.IsInSync(signedMasterQty, link!.Factor, signedChildQty),
                     ChildSymbolTradable = childSymbolTradable,
-                    IsCopyingStopped = blockedSymbols.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide),
+                    StopMode = blockedSymbols.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == positionSide)?.Mode.ToString(),
                     ForceCopyableTradeId = forceCopyTrade?.Id,
-                    ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode
+                    ForceCopyReasonCode = forceCopyTrade?.RejectReasonCode,
+                    IsOrphaned = m == null && openCopyTrade != null,
+                    ChildClosedIndependently = c == null && openCopyTrade == null
+                        && closedIndependentTrades.Any(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.Side == entrySideForRow)
                 });
             }
 
@@ -916,11 +933,12 @@ namespace CryptoManager.Net.Controllers
         }
 
         /// <summary>
-        /// Per-position equivalent of the link-wide "Copying stopped" toggle - blocks only new/enlarging
-        /// entries for this exact (link, symbol, side) via a CopyLinkSymbolBlock row (see
-        /// CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped" check); an already-open position
-        /// still winds down naturally via the Master's own future exits, same posture as CopyLink.CopyingStopped.
-        /// Idempotent - calling this twice for the same (link, symbol, side) is a no-op the second time.
+        /// Per-position "Soft-Stop" - blocks new/enlarging entries and mirrored pending entry orders, and
+        /// stops mirroring TP/SL changes, for this exact (link, symbol, side) via a CopyLinkSymbolBlock row
+        /// with Mode = SoftStop (see GetSymbolStopModeAsync's callers in CopyTradeExecutor). An already-open
+        /// position still winds down naturally - Close/PartialClose is still mirrored. Idempotent - a no-op
+        /// if already SoftStop; downgrades an existing Paused row back to SoftStop otherwise (a direct-call
+        /// path the normal 3-click UI cycle never takes, but kept consistent for API callers).
         /// </summary>
         [HttpPost("groups/{id}/positions/{symbol}/stop-copying")]
         public async Task<ApiResult> StopCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
@@ -929,20 +947,245 @@ namespace CryptoManager.Net.Controllers
             if (error != null)
                 return ApiResult.Error(error);
 
-            var exists = await _dbContext.CopyLinkSymbolBlocks.AnyAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
-            if (exists)
-                return ApiResult.Ok();
-
-            _dbContext.CopyLinkSymbolBlocks.Add(new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, CreatedAt = DateTime.UtcNow });
-            await _dbContext.SaveChangesAsync();
-
-            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
-                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link.Id });
+            await ApplySoftStopBlockAsync(group!, link!, symbol, side);
 
             return ApiResult.Ok();
         }
 
-        /// <summary>Removes the CopyLinkSymbolBlock row set by StopCopyingPositionAsync, resuming new/enlarging entries for this (link, symbol, side). Idempotent - a no-op if no block exists.</summary>
+        /// <summary>Idempotent upsert of a SoftStop CopyLinkSymbolBlock for (link, symbol, side), journaling
+        /// SymbolCopyingStopped only when it actually changes something - shared by StopCopyingPositionAsync
+        /// and SetPositionTpSlAsync (which applies this automatically after a manual TP/SL set, so the
+        /// reconciliation sweep never reverts the value the user just chose).</summary>
+        private async Task ApplySoftStopBlockAsync(CopyGroup group, CopyLink link, string symbol, SharedPositionSide side)
+        {
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (block != null)
+            {
+                if (block.Mode == CopySymbolStopMode.SoftStop)
+                    return;
+
+                block.Mode = CopySymbolStopMode.SoftStop;
+            }
+            else
+            {
+                block = new CopyLinkSymbolBlock { CopyLinkId = link.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.SoftStop, CreatedAt = DateTime.UtcNow };
+                _dbContext.CopyLinkSymbolBlocks.Add(block);
+            }
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingStopped,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link.Id });
+        }
+
+        /// <summary>
+        /// Manually sets the Child's own Take Profit and/or Stop Loss directly, as an absolute price the user
+        /// chooses themselves - bypassing the normal Master-mirrored ratio translation entirely. The Master is
+        /// never touched (same posture as ClosePositionAsync's own doc comment: the Master is driven by an
+        /// external bot this app must not act back on) - this only ever places/replaces a trigger order on the
+        /// Child's own exchange position. Automatically applies a SoftStop block for this (link, symbol, side)
+        /// afterwards (explicit product requirement) so the background TP/SL reconciliation sweep - which
+        /// otherwise re-derives Child TP/SL from the Master every ~15s - doesn't silently revert this manual
+        /// value within seconds of setting it.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/set-tpsl")]
+        public async Task<ApiResult> SetPositionTpSlAsync(int id, string symbol, int childAccountId, SharedPositionSide side, decimal? tpPrice, decimal? slPrice)
+        {
+            if (tpPrice == null && slPrice == null)
+                return ApiResult.Error(ApiErrors.TpSlRequiresAtLeastOneValue);
+
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            if (group!.MasterTradingMode == TradingMode.Spot)
+                return ApiResult.Error(ApiErrors.TpSlNotApplicableToSpot);
+
+            var (_, childClient, clientError) = await CreateClientsAsync(group, childAccountId);
+            if (clientError != null)
+                return ApiResult.Error(clientError);
+
+            // Deliberately not HttpContext.RequestAborted - same reasoning as Close/Sync/ForceCopy: this
+            // places a real exchange order, a client-side disconnect must not cancel it mid-flight.
+            var ct = CancellationToken.None;
+
+            var childPosition = (await childClient!.GetPositionsAsync(ct))
+                .FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase) && x.PositionSide == side && x.PositionSize != 0);
+            if (childPosition == null)
+                return ApiResult.Error(ApiErrors.CopyPositionNotFound);
+
+            var (baseAsset, quoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(childPosition);
+            var positionMode = await childClient.GetPositionModeAsync(baseAsset, quoteAsset, ct);
+            var cacheKey = $"{childAccountId}:{group.MasterTradingMode}";
+
+            decimal? roundedTp = null, roundedSl = null;
+            string? tpOrderId = null, slOrderId = null;
+
+            if (tpPrice != null)
+            {
+                roundedTp = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, tpPrice.Value, ct);
+                var tpResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: true, roundedTp.Value, positionMode, side, ct);
+                if (!tpResult.Success)
+                {
+                    await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualTpSlSet", Side = "TP", Symbol = symbol, PositionSide = side, LinkId = link!.Id, Message = tpResult.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(tpResult.Error?.Message));
+                }
+                tpOrderId = tpResult.Data;
+            }
+
+            if (slPrice != null)
+            {
+                roundedSl = await _volumeCalculator.RoundPriceToSymbolStepAsync(childClient, cacheKey, baseAsset, quoteAsset, slPrice.Value, ct);
+                var slResult = await childClient.SetPositionTpSlAsync(baseAsset, quoteAsset, isTakeProfit: false, roundedSl.Value, positionMode, side, ct);
+                if (!slResult.Success)
+                {
+                    await _copyJournal.LogAsync(UserId, group.Id, null, CopyJournalLevel.Error, CopyJournalEventType.Error,
+                        before: null, after: new { Action = "ManualTpSlSet", Side = "SL", Symbol = symbol, PositionSide = side, LinkId = link!.Id, Message = slResult.Error?.Message });
+                    return ApiResult.Error(ApiErrors.OrderPlacementFailed(slResult.Error?.Message));
+                }
+                slOrderId = slResult.Data;
+            }
+
+            // Keep the app's own record of what's actually on the exchange in sync, same convention as
+            // CopyTradeExecutor.HandleTpSlEventAsync - every open Copied row for this (link, symbol, side)
+            // shares the same position-level TP/SL.
+            var entrySide = side == SharedPositionSide.Short ? SharedOrderSide.Sell : SharedOrderSide.Buy;
+            var openTrades = await _dbContext.CopyTrades
+                .Where(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.Status == CopyTradeStatus.Copied && x.Side == entrySide)
+                .ToListAsync();
+            foreach (var trade in openTrades)
+            {
+                if (roundedTp != null) { trade.TpPrice = roundedTp; trade.ChildTpOrderId = tpOrderId; }
+                if (roundedSl != null) { trade.SlPrice = roundedSl; trade.ChildSlOrderId = slOrderId; }
+            }
+            await _dbContext.SaveChangesAsync();
+
+            await ApplySoftStopBlockAsync(group, link!, symbol, side);
+
+            await _copyJournal.LogAsync(UserId, group.Id, openTrades.FirstOrDefault()?.Id, CopyJournalLevel.Info, CopyJournalEventType.ManualTpSlSet,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id, TpPrice = roundedTp, SlPrice = roundedSl });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Searches this Child exchange's real, currently tradable symbol list for a coin whose name doesn't
+        /// exist under the Master's own naming on this exchange (ChildSymbolTradable=false) - backs the
+        /// positions dashboard's "Map" dialog. Deliberately creates the Child client WITHOUT
+        /// applySymbolMapping - this endpoint's whole point is showing the exchange's REAL symbol names,
+        /// including one this user may already have mapped for this exact Master coin (the re-mapping case);
+        /// a mapping-aware client would rewrite that one entry back to the Master's own name in the results,
+        /// hiding the very thing the user is trying to find/change.
+        /// </summary>
+        [HttpGet("groups/{id}/positions/{symbol}/child-symbol-candidates")]
+        public async Task<ApiResult<ApiChildSymbolCandidates>> GetChildSymbolCandidatesAsync(int id, string symbol, int childAccountId)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult<ApiChildSymbolCandidates>.Error(error);
+
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            if (childAccount == null)
+                return ApiResult<ApiChildSymbolCandidates>.Error(ApiErrors.NoApiKeyConfigured);
+
+            var (masterBaseAsset, masterQuoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(symbol);
+            if (masterBaseAsset.Length == 0)
+                return ApiResult<ApiChildSymbolCandidates>.Error(ApiErrors.UnrecognizedSymbolFormat);
+
+            var ct = HttpContext.RequestAborted;
+            var childClient = _clientFactory.Create(childAccount, group!.MasterTradingMode);
+            var rules = await childClient.GetAllSymbolRulesAsync(ct);
+
+            var suggestion = await _dbContext.CopySymbolMappings
+                .Where(x => x.UserId != UserId && x.ChildExchange == childAccount.Exchange && x.MasterBaseAsset == masterBaseAsset && x.MasterQuoteAsset == masterQuoteAsset)
+                .Select(x => new { x.ChildBaseAsset, x.ChildQuoteAsset })
+                .FirstOrDefaultAsync();
+
+            return ApiResult<ApiChildSymbolCandidates>.Ok(new ApiChildSymbolCandidates
+            {
+                Candidates = rules.Where(x => x.Trading)
+                    .Select(x => new ApiChildSymbolCandidate { BaseAsset = x.BaseAsset, QuoteAsset = x.QuoteAsset })
+                    .OrderBy(x => x.BaseAsset, StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                SuggestedBaseAsset = suggestion?.ChildBaseAsset,
+                SuggestedQuoteAsset = suggestion?.ChildQuoteAsset
+            });
+        }
+
+        /// <summary>
+        /// Saves (or updates) this user's own CopySymbolMapping for a Master coin whose name doesn't exist
+        /// as-is on this Child exchange - scoped to (User, ChildExchange), not this specific link/account, so
+        /// it immediately applies to every CopyLink this user has to the same exchange. Upsert on the unique
+        /// (UserId, ChildExchange, MasterBaseAsset, MasterQuoteAsset) index, so correcting a mistake is just
+        /// calling this again with a different childBaseAsset/childQuoteAsset.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/symbol-mapping")]
+        public async Task<ApiResult> SetSymbolMappingAsync(int id, string symbol, int childAccountId, string childBaseAsset, string childQuoteAsset)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var childAccount = await _accountResolver.ResolveAsync(UserId, childAccountId);
+            if (childAccount == null)
+                return ApiResult.Error(ApiErrors.NoApiKeyConfigured);
+
+            var (masterBaseAsset, masterQuoteAsset) = CopySyncCalculator.SplitUsdtQuotedSymbol(symbol);
+            if (masterBaseAsset.Length == 0)
+                return ApiResult.Error(ApiErrors.UnrecognizedSymbolFormat);
+
+            var mapping = await _dbContext.CopySymbolMappings.SingleOrDefaultAsync(x =>
+                x.UserId == UserId && x.ChildExchange == childAccount.Exchange && x.MasterBaseAsset == masterBaseAsset && x.MasterQuoteAsset == masterQuoteAsset);
+            if (mapping == null)
+            {
+                mapping = new CopySymbolMapping { UserId = UserId, ChildExchange = childAccount.Exchange, MasterBaseAsset = masterBaseAsset, MasterQuoteAsset = masterQuoteAsset, CreatedAt = DateTime.UtcNow };
+                _dbContext.CopySymbolMappings.Add(mapping);
+            }
+            mapping.ChildBaseAsset = childBaseAsset;
+            mapping.ChildQuoteAsset = childQuoteAsset;
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolMappingSet,
+                before: null, after: new { Symbol = symbol, ChildExchange = childAccount.Exchange, MasterBaseAsset = masterBaseAsset, MasterQuoteAsset = masterQuoteAsset, ChildBaseAsset = childBaseAsset, ChildQuoteAsset = childQuoteAsset });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>
+        /// Per-position "Paused" - the strongest of the two block modes: nothing at all is mirrored for this
+        /// (link, symbol, side) anymore, not even Close/PartialClose (unlike SoftStop, which still winds an
+        /// existing position down). Idempotent - a no-op if already Paused; upgrades an existing SoftStop row
+        /// to Paused otherwise.
+        /// </summary>
+        [HttpPost("groups/{id}/positions/{symbol}/pause-copying")]
+        public async Task<ApiResult> PauseCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
+        {
+            var (group, link, error) = await ResolveGroupAndLinkAsync(id, childAccountId);
+            if (error != null)
+                return ApiResult.Error(error);
+
+            var block = await _dbContext.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == link!.Id && x.Symbol == symbol && x.PositionSide == side);
+            if (block != null)
+            {
+                if (block.Mode == CopySymbolStopMode.Paused)
+                    return ApiResult.Ok();
+
+                block.Mode = CopySymbolStopMode.Paused;
+            }
+            else
+            {
+                block = new CopyLinkSymbolBlock { CopyLinkId = link!.Id, Symbol = symbol, PositionSide = side, Mode = CopySymbolStopMode.Paused, CreatedAt = DateTime.UtcNow };
+                _dbContext.CopyLinkSymbolBlocks.Add(block);
+            }
+            await _dbContext.SaveChangesAsync();
+
+            await _copyJournal.LogAsync(UserId, group!.Id, null, CopyJournalLevel.Info, CopyJournalEventType.SymbolCopyingPaused,
+                before: null, after: new { Symbol = symbol, PositionSide = side, LinkId = link!.Id });
+
+            return ApiResult.Ok();
+        }
+
+        /// <summary>Removes the CopyLinkSymbolBlock row set by StopCopyingPositionAsync/PauseCopyingPositionAsync (regardless of which Mode it's currently in), resuming full normal copying for this (link, symbol, side). Idempotent - a no-op if no block exists.</summary>
         [HttpPost("groups/{id}/positions/{symbol}/resume-copying")]
         public async Task<ApiResult> ResumeCopyingPositionAsync(int id, string symbol, int childAccountId, SharedPositionSide side)
         {
@@ -983,7 +1226,7 @@ namespace CryptoManager.Net.Controllers
             if (masterAccount == null || childAccount == null)
                 return (null, null, ApiErrors.NoApiKeyConfigured);
 
-            return (_clientFactory.Create(masterAccount, group.MasterTradingMode), _clientFactory.Create(childAccount, group.MasterTradingMode), null);
+            return (_clientFactory.Create(masterAccount, group.MasterTradingMode), _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true), null);
         }
 
         private async Task<CopyGroup?> ResolveGroupAsync(int groupId)
@@ -1103,7 +1346,7 @@ namespace CryptoManager.Net.Controllers
 
                 try
                 {
-                    var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode);
+                    var childClient = _clientFactory.Create(childAccount, group.MasterTradingMode, applySymbolMapping: true);
                     var childPositions = await childClient.GetPositionsAsync(ct);
                     childPnl = (childPnl ?? 0m) + childPositions.Where(x => x.PositionSize != 0).Sum(x => x.UnrealizedPnl ?? 0m);
                 }
@@ -1337,7 +1580,7 @@ namespace CryptoManager.Net.Controllers
                 return ApiResult<ApiChildAccountBalance>.Ok(new ApiChildAccountBalance { Available = false });
 
             var ct = HttpContext.RequestAborted;
-            var childClient = _clientFactory.Create(childAccount, group!.MasterTradingMode);
+            var childClient = _clientFactory.Create(childAccount, group!.MasterTradingMode, applySymbolMapping: true);
 
             try
             {
@@ -1648,6 +1891,7 @@ namespace CryptoManager.Net.Controllers
                 ChildFeesUsdt = childFees,
                 ChildClosedAt = child?.ClosedAt,
                 ChildCreatedAt = child?.CreatedAt ?? default,
+                ChildClosedIndependently = child?.ClosedIndependentlyOfMaster ?? false,
 
                 Status = status
             };

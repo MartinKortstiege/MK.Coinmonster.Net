@@ -13,7 +13,9 @@ namespace CryptoManager.Net.Copytrading.Bitunix
 {
     public class BitunixChildTradingClientFactory : IChildTradingClientFactory
     {
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode)
+        // applySymbolMapping is handled by the wrapping MappingAwareChildTradingClientFactory - this raw
+        // per-exchange factory always returns the unwrapped client, same as before this parameter existed.
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false)
         {
             var client = new BitunixRestClient(options =>
             {
@@ -80,13 +82,13 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         // Bybit/Bitget do - derive the step ExchangeHelpers.ApplyRules expects (0.0001 for 4 digits).
         private static decimal PrecisionToStep(int decimals) => decimals <= 0 ? 1m : 1m / (decimal)Math.Pow(10, decimals);
 
-        public async Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public async Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
             => await PlaceOrderInternalAsync($"{baseAsset}{quoteAsset}".ToUpperInvariant(), side, OrderType.Market, quantity, null, clientOrderId, reduceOnly, positionSide, ct);
 
-        public async Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
             => await PlaceOrderInternalAsync($"{baseAsset}{quoteAsset}".ToUpperInvariant(), side, OrderType.Limit, quantity, price, clientOrderId, reduceOnly: false, positionSide, ct);
 
-        private async Task<ExchangeWebResult<string>> PlaceOrderInternalAsync(string symbol, SharedOrderSide side, OrderType orderType, decimal quantity, decimal? price, string clientOrderId, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
+        private async Task<HttpResult<string>> PlaceOrderInternalAsync(string symbol, SharedOrderSide side, OrderType orderType, decimal quantity, decimal? price, string clientOrderId, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var bitunixSide = side == SharedOrderSide.Sell ? OrderSide.Sell : OrderSide.Buy;
             // TradeSide/positionId only matter in Hedge mode (per PlaceOrderAsync's own doc comment: "only
@@ -217,7 +219,7 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         /// history) and calls ModifyOrderAsync on it. Confirmed correct behavior requires a real, careful
         /// live test before this is trusted - see doc/CheckExchangeApiImplementation.md.
         /// </summary>
-        public async Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        public async Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
             var order = await FindOriginatingOrderAsync(symbol, positionSide, ct);
@@ -232,6 +234,14 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         }
 
         /// <summary>See SetPositionTpSlAsync's doc comment - same best-effort/unverified caveat applies.</summary>
+        // No position-level trailing-stop concept on Bitunix - only TP/SL exist, and even those are
+        // best-effort (see this class's own SetPositionTpSlAsync doc comment). Callers must check
+        // SupportsNativeTrailingStop and fall back to FuturesTrailingTpService's polling emulation.
+        public bool SupportsNativeTrailingStop => false;
+
+        public Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+            => throw new NotSupportedException("Bitunix has no native trailing-stop position attribute - check SupportsNativeTrailingStop before calling this.");
+
         public async Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             var symbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
@@ -294,6 +304,23 @@ namespace CryptoManager.Net.Copytrading.Bitunix
             return result.Data[0].LastPrice > 0 ? result.Data[0].LastPrice : result.Data[0].MarkPrice;
         }
 
+        public async Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            if (symbols.Count == 0)
+                return new Dictionary<string, decimal>();
+
+            // Unlike Bybit/Bitget's shared "all tickers" call, Bitunix's native ticker endpoint accepts the
+            // exact symbol list - no need to overfetch and filter client-side.
+            var symbolStrings = symbols.Select(x => $"{x.BaseAsset}{x.QuoteAsset}".ToUpperInvariant()).ToList();
+            var result = await _futuresApi.ExchangeData.GetTickersAsync(symbolStrings, ct);
+            if (!result.Success)
+                return new Dictionary<string, decimal>();
+
+            return result.Data
+                .Where(x => x.LastPrice > 0 || x.MarkPrice > 0)
+                .ToDictionary(x => x.Symbol.ToUpperInvariant(), x => x.LastPrice > 0 ? x.LastPrice : x.MarkPrice, StringComparer.OrdinalIgnoreCase);
+        }
+
         // Account-wide (not per-symbol like Bybit) and blocked while any position/order is open anywhere on
         // the account (confirmed via IBitunixRestClientFuturesApiAccount's own doc comment) - fails safe per
         // the interface's own "leaves the account as it was" contract; predictably returns false whenever the
@@ -343,7 +370,6 @@ namespace CryptoManager.Net.Copytrading.Bitunix
                 x.RealizedPnl ?? 0m,
                 null,
                 x.Fee,
-                x.CreateTime ?? DateTime.UtcNow,
                 x.UpdateTime ?? DateTime.UtcNow,
                 x.Leverage)).ToList();
 
@@ -351,18 +377,18 @@ namespace CryptoManager.Net.Copytrading.Bitunix
             return (items, nextCursor);
         }
 
-        public async Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public async Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             var symbol = $"{baseAsset}{quoteAsset}".ToUpperInvariant();
             var result = await _futuresApi.Account.SetLeverageAsync(symbol, MarginAsset, (int)leverage, ct);
             return result.Success ? SuccessValue((decimal)result.Data.Leverage) : FailureValue<decimal>(result.Error);
         }
 
-        private static ExchangeWebResult<string> Success(string orderId) =>
-            new ExchangeWebResult<string>("Bitunix", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
+        private static HttpResult<string> Success(string orderId) =>
+            new HttpResult<string>("Bitunix", orderId, null);
 
-        private static ExchangeWebResult<T> SuccessValue<T>(T data) =>
-            new ExchangeWebResult<T>("Bitunix", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, data, null);
+        private static HttpResult<T> SuccessValue<T>(T data) =>
+            new HttpResult<T>("Bitunix", data, null);
 
         // WebError, not ServerError - confirmed via reflection that ServerError's own Message property comes
         // back empty for a plain (ErrorType, description) ErrorInfo (only ErrorDescription is populated, not
@@ -371,10 +397,10 @@ namespace CryptoManager.Net.Copytrading.Bitunix
         // reliably carries the text through - the raw Bitunix error code is embedded in that message text
         // itself instead, matching the exact same "raw exchange error code embedded in the message" pattern
         // CopyTradeExecutor already uses for Bybit price-band rejections.
-        private static ExchangeWebResult<string> Failure(BitunixError? error) =>
-            new ExchangeWebResult<string>("Bitunix", new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
+        private static HttpResult<string> Failure(BitunixError? error) =>
+            new HttpResult<string>("Bitunix", null, new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
 
-        private static ExchangeWebResult<T> FailureValue<T>(BitunixError? error) =>
-            new ExchangeWebResult<T>("Bitunix", new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
+        private static HttpResult<T> FailureValue<T>(BitunixError? error) =>
+            new HttpResult<T>("Bitunix", default, new WebError($"[{error?.Code}] {error?.Message ?? "Unknown Bitunix error"}", null));
     }
 }

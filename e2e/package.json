@@ -6,6 +6,7 @@
   "scripts": {
     "test": "playwright test",
     "test:headed": "playwright test --headed",
+    "test:maui": "playwright test -c playwright.maui.config.ts",
     "report": "playwright show-report"
   },
   "devDependencies": {

@@ -1,0 +1,328 @@
+/* Bitsgap-style panel (Screenshots bitsgap-01..05) on top of AppTheme.Dark. ::deep reaches into the section
+   components (BotSettingsSection, TpSlSection, RiskSection, BacktestFooter, DcaNumberField, ChoiceButtons), which
+   render inside this panel's root element. */
+
+.dca-panel {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: #1b1f23;
+    color: #d0d4d8;
+    font-size: 14px;
+}
+
+.dca-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 14px 8px 16px;
+}
+
+.dca-title {
+    font-weight: 600;
+    font-size: 16px;
+    color: #eef0f2;
+}
+
+/* Basis 0: takes what the footer leaves, but keeps a little room when the footer's assumptions card is open. */
+.dca-scroll {
+    flex: 1 1 0;
+    min-height: 80px;
+    overflow-y: auto;
+    padding: 4px 16px 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-card {
+    background: #23282d;
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-card-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #aeb6be;
+    font-weight: 500;
+}
+
+.dca-panel ::deep .dca-field {
+    margin: 0;
+}
+
+/* A field with its own ⓘ in the top right corner (story DCA-5 AK 5: every field explained). */
+.dca-panel ::deep .dca-info-field {
+    position: relative;
+}
+
+.dca-panel ::deep .dca-field-info {
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    z-index: 1;
+}
+
+.dca-panel ::deep .dca-two-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-three-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+}
+
+.dca-panel ::deep .dca-choice {
+    display: grid;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-choice-button {
+    text-transform: none;
+    border-radius: 8px;
+    min-height: 40px;
+}
+
+.dca-panel ::deep .dca-stepper {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 8px;
+    padding: 2px 4px;
+}
+
+.dca-panel ::deep .dca-stepper-center {
+    text-align: center;
+}
+
+.dca-panel ::deep .dca-stepper-label {
+    font-size: 12px;
+    color: #9aa4ad;
+    padding-top: 4px;
+}
+
+.dca-panel ::deep .dca-stepper-input input {
+    text-align: center;
+    padding-top: 0;
+}
+
+.dca-panel ::deep .dca-switch-row,
+.dca-panel ::deep .dca-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dca-panel ::deep .dca-switch-row > span,
+.dca-panel ::deep .dca-label-row > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dca-panel ::deep .dca-leader-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.dca-panel ::deep .dca-leader {
+    flex: 1 1 auto;
+    border-bottom: 1px dotted #4a525a;
+    transform: translateY(-3px);
+}
+
+.dca-panel ::deep .dca-summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 4px;
+    color: #9aa4ad;
+    font-size: 13px;
+}
+
+.dca-panel ::deep .dca-hint {
+    color: #7b8590;
+    font-size: 12px;
+}
+
+.dca-panel ::deep .dca-profit,
+.dca-panel ::deep .dca-ok {
+    color: #3dd68c;
+    font-weight: 600;
+}
+
+.dca-panel ::deep .dca-loss {
+    color: #f6465d;
+    font-weight: 600;
+}
+
+.dca-panel ::deep .dca-muted {
+    color: #9aa4ad;
+}
+
+.dca-right {
+    text-align: right;
+    font-size: 13px;
+}
+
+.dca-percent {
+    font-weight: 600;
+    color: #eef0f2;
+    margin-bottom: -8px;
+}
+
+.dca-center {
+    display: flex;
+    justify-content: center;
+}
+
+.dca-panel ::deep .dca-manual {
+    text-transform: none;
+    font-size: 16px;
+}
+
+.dca-section {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+    font-size: 16px;
+    font-weight: 500;
+    color: #aeb6be;
+    cursor: pointer;
+    user-select: none;
+}
+
+.dca-section-open {
+    color: #eef0f2;
+    font-weight: 600;
+}
+
+.dca-issues {
+    border-radius: 10px;
+    padding: 12px;
+    background: #2a2226;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.dca-issues-title {
+    font-weight: 600;
+}
+
+.dca-issues-error {
+    color: #f6465d;
+}
+
+.dca-issues-warning {
+    background: #2a2720;
+    color: #f0b90b;
+}
+
+.dca-issue {
+    font-size: 13px;
+}
+
+.dca-panel ::deep .dca-fix {
+    align-self: flex-start;
+    text-transform: none;
+    padding: 0 4px;
+    min-width: 0;
+}
+
+.dca-available {
+    flex-direction: row;
+    align-items: center;
+}
+
+.dca-capital {
+    font-weight: 600;
+    color: #eef0f2;
+    cursor: pointer;
+}
+
+.dca-panel ::deep .dca-capital-input {
+    max-width: 150px;
+    margin: 0;
+}
+
+/* In a low window (seen live: 631 px) even the footer doesn't fit - it then scrolls itself instead of spilling over
+   the bot list below the panel. */
+.dca-panel ::deep .dca-footer {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 16px 14px 16px;
+    border-top: 1px solid #2c3238;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-footer > * {
+    flex-shrink: 0;
+}
+
+/* The assumptions card is taller than the calendar: in a low window only it gives way and scrolls - seen live, a fixed
+   footer pushed the panel over the bot list. */
+.dca-panel ::deep .dca-footer > .dca-footer-extra {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 40vh;
+    overflow-y: auto;
+}
+
+.dca-panel ::deep .dca-footer-card {
+    flex-direction: row;
+    align-items: center;
+}
+
+/* Only the status gives way (it wraps) - the long "Kerzen: …" line otherwise shrank the buttons until "Backtest" was
+   cut off (seen live). */
+.dca-panel ::deep .dca-footer-card > :not(.dca-footer-status) {
+    flex-shrink: 0;
+}
+
+.dca-panel ::deep .dca-footer-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.dca-panel ::deep .dca-footer-save {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.dca-panel ::deep .dca-optimize {
+    flex: 0 0 auto;
+}
+
+.dca-panel ::deep .dca-footer-status {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dca-panel ::deep .dca-period-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}

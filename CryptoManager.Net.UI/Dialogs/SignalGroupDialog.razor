@@ -1,0 +1,81 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Requests
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@inject SignalSourceService SignalSourceService
+
+<MudDialog>
+    <TitleContent>
+        @(IsEditMode ? "Edit signal group" : "Add signal group")
+    </TitleContent>
+    <DialogContent>
+        <MudStack Style="width: 320px">
+            <MudSelect T="int" Label="Signal source" @bind-Value="SignalSourceId" Required="true" Disabled="@IsEditMode">
+                @foreach (var source in Sources)
+                {
+                    <MudSelectItem Value="@source.Id">@($"{source.Label} ({source.SourceType})")</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTextField T="string" Label="Name" @bind-Value="Name" Required="true" />
+            <MudSelect T="SignalGroupPositionMode" Label="Mode" @bind-Value="PositionMode" Required="true"
+                       HelperText="@(PositionMode == SignalGroupPositionMode.OneWay ? "Only one position per symbol at a time - a Close without an explicit side still matches" : "Long and Short can be open on the same symbol at once - a Close needs an explicit side to match")">
+                <MudSelectItem Value="SignalGroupPositionMode.Hedge">Hedge</MudSelectItem>
+                <MudSelectItem Value="SignalGroupPositionMode.OneWay">One Way</MudSelectItem>
+            </MudSelect>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Disabled="@(!CanSubmit())" OnClick="Submit">Ok</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private List<ApiSignalSource> Sources { get; set; } = new();
+
+    public int SignalSourceId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public SignalGroupPositionMode PositionMode { get; set; } = SignalGroupPositionMode.Hedge;
+
+    [Parameter]
+    public ApiSignalGroup? ExistingGroup { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private bool IsEditMode => ExistingGroup != null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await SignalSourceService.GetSignalSourcesAsync(data =>
+        {
+            Sources = data.ToList();
+            return Task.CompletedTask;
+        }, null);
+
+        if (IsEditMode && ExistingGroup != null)
+        {
+            SignalSourceId = ExistingGroup.SignalSourceId;
+            Name = ExistingGroup.Name;
+            PositionMode = ExistingGroup.PositionMode;
+        }
+        else if (Sources.Count > 0)
+        {
+            SignalSourceId = Sources[0].Id;
+        }
+    }
+
+    private void Submit()
+    {
+        if (IsEditMode)
+        {
+            MudDialog!.Close(DialogResult.Ok(new UpdateSignalGroupRequest { Name = Name, PositionMode = PositionMode }));
+        }
+        else
+        {
+            MudDialog!.Close(DialogResult.Ok(new AddSignalGroupRequest { SignalSourceId = SignalSourceId, Name = Name, PositionMode = PositionMode }));
+        }
+    }
+
+    private void Cancel() => MudDialog!.Cancel();
+
+    private bool CanSubmit() => !string.IsNullOrWhiteSpace(Name) && (IsEditMode || SignalSourceId > 0);
+}

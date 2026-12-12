@@ -1,0 +1,98 @@
+@using CryptoManager.Net.Bots.Features
+@* One indicator of an entry condition (I2): indicator, its periods (ranges from IndicatorCatalog), interval. Invalid
+   period combinations (MACD fast ≥ slow) are not passed on - the field shows why. *@
+<div class="dca-two-columns">
+	<div class="dca-info-field">
+		<MudSelect T="string" Value="@Descriptor.Key" ValueChanged="SelectIndicatorAsync" Label="@Label" Variant="Variant.Filled" Class="dca-field"
+				   ToStringFunc="@(key => key == null ? string.Empty : IndicatorCatalog.Get(key).DisplayName)">
+			@foreach (var descriptor in Choices)
+			{
+				<MudSelectItem Value="@descriptor.Key">@descriptor.DisplayName</MudSelectItem>
+			}
+		</MudSelect>
+		<span class="dca-field-info"><InfoTip Text="@Descriptor.InfoText" /></span>
+	</div>
+	<MudSelect T="FeatureTimeframe" Value="Value.Timeframe" ValueChanged="SelectTimeframeAsync" Label="Intervall" Variant="Variant.Filled" Class="dca-field"
+			   Disabled="FixedTimeframe" ToStringFunc="@(tf => tf.Label())">
+		@foreach (var timeframe in FeatureTimeframes.All)
+		{
+			<MudSelectItem Value="timeframe">@timeframe.Label()</MudSelectItem>
+		}
+	</MudSelect>
+</div>
+@if (Descriptor.Parameters.Count > 0)
+{
+	<div class="@(Descriptor.Parameters.Count == 3 ? "dca-three-columns" : "dca-two-columns")">
+		@for (var i = 0; i < Descriptor.Parameters.Count; i++)
+		{
+			var index = i;
+			var parameter = Descriptor.Parameters[i];
+			<MudNumericField T="int" Value="@Value.Periods[index]" ValueChanged="@(v => SetPeriodAsync(index, v))" Label="@parameter.DisplayName"
+							 Min="parameter.Min" Max="parameter.Max" Variant="Variant.Filled" DebounceInterval="300" Class="dca-field" />
+		}
+	</div>
+}
+@if (_error != null)
+{
+	<div class="dca-loss" style="font-size:12px;">@_error</div>
+}
+
+@code {
+	[Parameter, EditorRequired]
+	public FeatureDefinition Value { get; set; } = null!;
+
+	[Parameter]
+	public EventCallback<FeatureDefinition> ValueChanged { get; set; }
+
+	[Parameter]
+	public string Label { get; set; } = "Indikator";
+
+	/// <summary>Only price-like indicators (price vs. indicator).</summary>
+	[Parameter]
+	public bool PriceLikeOnly { get; set; }
+
+	/// <summary>The interval is the other side's (cross between two indicators).</summary>
+	[Parameter]
+	public bool FixedTimeframe { get; set; }
+
+	private string? _error;
+
+	private IndicatorDescriptor Descriptor => IndicatorCatalog.Of(Value);
+
+	private IEnumerable<IndicatorDescriptor> Choices => IndicatorCatalog.All.Where(d => !PriceLikeOnly || d.IsPriceLike);
+
+	protected override void OnParametersSet() => _error = null;
+
+	private Task SelectIndicatorAsync(string key)
+	{
+		var descriptor = IndicatorCatalog.Get(key);
+		// Same periods if the new indicator has the same shape (e.g. MACD line → MACD histogram), else its defaults.
+		var periods = descriptor.Parameters.Count == Value.Periods.Count && descriptor.Kind == Value.Kind
+			? Value.Periods
+			: descriptor.Parameters.Select(p => p.Default).ToList();
+		return Apply(() => descriptor.Create(periods, Value.Timeframe));
+	}
+
+	private Task SelectTimeframeAsync(FeatureTimeframe timeframe) => Apply(() => Descriptor.Create(Value.Periods, timeframe));
+
+	private Task SetPeriodAsync(int index, int value)
+	{
+		var periods = Value.Periods.ToArray();
+		periods[index] = value;
+		return Apply(() => Descriptor.Create(periods, Value.Timeframe));
+	}
+
+	private async Task Apply(Func<FeatureDefinition> create)
+	{
+		try
+		{
+			var created = create();
+			_error = null;
+			await ValueChanged.InvokeAsync(created);
+		}
+		catch (ArgumentException ex)
+		{
+			_error = ex.Message.Split(" (Parameter")[0];
+		}
+	}
+}

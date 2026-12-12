@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
 	  <PublishTrimmed>false</PublishTrimmed>
@@ -10,16 +10,20 @@
     <!-- Component version scheme: Year.Month.Day.HourMinute (e.g. 2026.7.27.2106 = 27 Jul 2026, 21:06) -
          bumped by hand whenever this component (the Blazor WASM client) changes, read on the About page
          via Assembly.GetExecutingAssembly().GetName().Version. -->
-    <Version>2026.8.10.2129</Version>
-    <AssemblyVersion>2026.8.10.2129</AssemblyVersion>
+    <Version>2026.10.28.1146</Version>
+    <AssemblyVersion>2026.10.28.1146</AssemblyVersion>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CryptoManager.Net.Charts\CryptoManager.Net.Charts.csproj" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BlazorApplicationInsights" Version="3.3.0" />
     <PackageReference Include="CryptoClients.Net" Version="3.16.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="9.0.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="9.0.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="9.0.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.0" PrivateAssets="all" />
     <PackageReference Include="Markdig" Version="0.41.3" />
     <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="9.0.0" />
     <PackageReference Include="MudBlazor" Version="8.14.0" />

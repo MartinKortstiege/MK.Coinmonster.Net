@@ -1,0 +1,10 @@
+# Run-E2E.ps1 -KeepRunning/-Headed: makes the instance reachable from this machine only (127.0.0.1) - UI at
+# http://localhost:7401, SQL Server for e2e/utils/db.ts at 127.0.0.1,14330.
+services:
+  web:
+    ports:
+      - "127.0.0.1:7400:7400"
+      - "127.0.0.1:7401:7401"
+  sql:
+    ports:
+      - "127.0.0.1:14330:1433"

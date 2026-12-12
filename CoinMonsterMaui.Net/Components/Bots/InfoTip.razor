@@ -1,0 +1,13 @@
+@* ⓘ with a one-sentence explanation (story DCA-5, AK 5). Path takes the text from DcaParameterCatalog, Text
+   overrides it for the panel's own headings. *@
+<MudTooltip Text="@(Text ?? DcaInfoTexts.For(Path ?? string.Empty))" Arrow="true" Placement="Placement.Top" RootStyle="display:inline-flex;vertical-align:middle;">
+	<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:16px;color:#7b8590;cursor:help;" />
+</MudTooltip>
+
+@code {
+	[Parameter]
+	public string? Path { get; set; }
+
+	[Parameter]
+	public string? Text { get; set; }
+}

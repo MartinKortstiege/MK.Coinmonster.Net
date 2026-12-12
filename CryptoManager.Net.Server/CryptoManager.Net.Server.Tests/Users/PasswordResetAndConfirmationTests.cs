@@ -94,7 +94,7 @@ namespace CryptoManager.Net.Server.Tests.Users
                 httpContext.Request.Host = new HostString(requestHost, 7301);
             }
 
-            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, emailSender, telegramNotifier, dbContext)
+            var controller = new UsersController(NullLogger<UsersController>.Instance, configuration, jwtService, authService, emailSender, telegramNotifier, new FakeTelegramBotApiClient(), dbContext)
             {
                 ControllerContext = new ControllerContext { HttpContext = httpContext }
             };

@@ -59,6 +59,12 @@ namespace CryptoManager.Net.Models.Response
         public DateTime? ChildClosedAt { get; set; }
         public DateTime ChildCreatedAt { get; set; }
 
+        /// <summary>True when the Child side was closed independently on the exchange (CopyTrade.
+        /// ClosedIndependentlyOfMaster - e.g. a native TP/SL/Trailing-stop, or a manual close) rather than via
+        /// a normal Master-mirrored exit - no real ChildValue/ChildProfitAbs is known in that case, since the
+        /// app never observed the close itself. Takes visual precedence over Status in the UI.</summary>
+        public bool ChildClosedIndependently { get; set; }
+
         public CopyReconciliationStatus Status { get; set; }
     }
 

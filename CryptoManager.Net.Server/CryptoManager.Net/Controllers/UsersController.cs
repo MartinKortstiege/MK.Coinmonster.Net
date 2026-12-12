@@ -6,6 +6,7 @@ using CryptoManager.Net.Database;
 using CryptoManager.Net.Database.Models;
 using CryptoManager.Net.Email;
 using CryptoManager.Net.Models.Response;
+using CryptoManager.Net.Signals;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -24,8 +25,9 @@ namespace CryptoManager.Net.Controllers
         private readonly AuthService _authService;
         private readonly IEmailSender _emailSender;
         private readonly ITelegramNotifier _telegramNotifier;
+        private readonly ITelegramBotApiClient _telegramApiClient;
 
-        public UsersController(ILogger<UsersController> logger, IConfiguration configuration, JwtService jwtService, AuthService authService, IEmailSender emailSender, ITelegramNotifier telegramNotifier, TrackerContext dbContext) : base(dbContext)
+        public UsersController(ILogger<UsersController> logger, IConfiguration configuration, JwtService jwtService, AuthService authService, IEmailSender emailSender, ITelegramNotifier telegramNotifier, ITelegramBotApiClient telegramApiClient, TrackerContext dbContext) : base(dbContext)
         {
             _logger = logger;
             _authService = authService;
@@ -33,6 +35,7 @@ namespace CryptoManager.Net.Controllers
             _configuration = configuration;
             _emailSender = emailSender;
             _telegramNotifier = telegramNotifier;
+            _telegramApiClient = telegramApiClient;
         }
 
         [HttpPost("login")]
@@ -157,6 +160,7 @@ namespace CryptoManager.Net.Controllers
                 Email = user.Email,
                 AuthenticatedExchanges = user.ApiKeys.Select(x => x.Exchange).ToArray(),
                 TelegramChatId = user.TelegramChatId,
+                TelegramAlertsTopicId = user.TelegramAlertsTopicId,
                 Username = user.Username,
                 AvatarUrl = user.AvatarUrl,
                 NotifyInfoEmail = user.NotifyInfoEmail,
@@ -398,6 +402,53 @@ namespace CryptoManager.Net.Controllers
 
             var (sent, error) = await _telegramNotifier.SendTestMessageAsync(user.TelegramChatId, ct);
             return sent ? ApiResult.Ok() : ApiResult.Error(ApiErrors.TelegramTestMessageFailed(error));
+        }
+
+        [HttpPut("telegram-alerts-topic-id")]
+        public async Task<ApiResult> UpdateTelegramAlertsTopicIdAsync(UpdateTelegramAlertsTopicRequest request, CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            user.TelegramAlertsTopicId = string.IsNullOrWhiteSpace(request.TopicId) ? null : request.TopicId.Trim();
+            await _dbContext.SaveChangesAsync(ct);
+            return ApiResult.Ok();
+        }
+
+        /// <summary>Telegram-Themen feature's discovery wizard: same one-shot "replay whatever's still
+        /// queued" getUpdates trick TG-1's discover-chats endpoint uses (offset: null), but filtered down to
+        /// the user's already-saved TelegramChatId (unlike discover-chats, which discovers the chat itself,
+        /// this discovers "topics" - message_thread_id - within a chat that's already known) and grouped by
+        /// thread id. The user is expected to send a test message into the desired Telegram topic first, same
+        /// UX as the chat-setup wizard.</summary>
+        [HttpPost("telegram-discover-topics")]
+        public async Task<ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>> DiscoverTelegramTopicsAsync(CancellationToken ct)
+        {
+            var user = await _dbContext.Users.SingleAsync(x => x.Id == UserId, ct);
+            if (string.IsNullOrEmpty(user.TelegramChatId))
+                return ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>.Error(ApiErrors.TelegramChatIdNotConfigured);
+
+            var token = TelegramSystemBotTokenResolver.Resolve(_configuration);
+            if (string.IsNullOrEmpty(token))
+                return ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>.Error(ApiErrors.TelegramBotTokenNotConfigured);
+
+            var updates = await _telegramApiClient.GetUpdatesAsync(token, offset: null, timeoutSeconds: 3, ct);
+            if (!updates.Success)
+                return ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>.Error(ApiErrors.TelegramTestMessageFailed(updates.Error));
+
+            var topics = updates.Data!
+                .Where(x => x.Chat.Id.ToString() == user.TelegramChatId && x.MessageThreadId != null)
+                .GroupBy(x => x.MessageThreadId!.Value)
+                .Select(g =>
+                {
+                    var latest = g.OrderByDescending(x => x.Date).First();
+                    return new ApiTelegramDiscoveredTopic
+                    {
+                        ThreadId = g.Key,
+                        LastMessageText = latest.Text ?? latest.Caption,
+                        LastSeenAt = DateTimeOffset.FromUnixTimeSeconds(latest.Date).UtcDateTime
+                    };
+                });
+
+            return ApiResult<IEnumerable<ApiTelegramDiscoveredTopic>>.Ok(topics);
         }
 
         [HttpPut("profile")]

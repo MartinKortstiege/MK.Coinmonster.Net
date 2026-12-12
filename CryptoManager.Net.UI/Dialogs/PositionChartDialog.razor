@@ -1,0 +1,262 @@
+@using CryptoManager.Net.UI.Pages
+@using static CryptoManager.Net.UI.Pages.CopytradingPositionsPage
+@using CryptoExchange.Net.SharedApis
+@implements IDisposable
+@inject IDialogService DialogService
+
+<MudDialog Style="width:90vw; height:90vh; max-width:90vw; max-height:90vh;">
+    <TitleContent>
+        @Symbol - @Exchange
+    </TitleContent>
+    <DialogContent>
+        <div style="display:flex; gap:12px; height:100%; min-height:0;">
+            <div id="@_containerId" style="flex:1 1 0%; min-width:0; min-height:0;"></div>
+            <div style="flex:0 0 320px; min-height:0; overflow-y:auto;">
+                <MudStack Spacing="3">
+                    @foreach (var row in GetRows())
+                    {
+                        <MudPaper Class="pa-3" Outlined="true">
+                            <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                    @if (row.Data.IsOrphaned)
+                                    {
+                                        <MudTooltip Text="@($"Master hat {Symbol} geschlossen, Child ist noch offen")">
+                                            <MudIcon Icon="@Icons.Material.Filled.PriorityHigh" Color="Color.Error" Size="Size.Small" Style="font-weight:bold;" />
+                                        </MudTooltip>
+                                    }
+                                    else if (!row.Data.ChildSymbolTradable)
+                                    {
+                                        <MudTooltip Text="@($"{Symbol} ist auf der Child-Börse nicht handelbar")">
+                                            <MudIcon Icon="@Icons.Material.Filled.Info" Color="Color.Error" Size="Size.Small" />
+                                        </MudTooltip>
+                                    }
+                                    else
+                                    {
+                                        <MudTooltip Text="@StatusTooltip(row.Data.IsInSync, RecoveryMode)">
+                                            <MudIcon Icon="@StatusIcon(RecoveryMode)" Color="@StatusColor(row.Data.IsInSync, RecoveryMode)" Size="Size.Small" />
+                                        </MudTooltip>
+                                    }
+                                    <MudText Typo="Typo.subtitle1">@Symbol</MudText>
+                                </MudStack>
+                                <MudText Typo="Typo.subtitle2" Color="@SideColor(row.Data.PositionSide)">
+                                    @(row.Data.PositionSide == SharedPositionSide.Long ? "long" : "short")@(row.Data.MasterLeverage != null ? $" {row.Data.MasterLeverage:0.#}x" : "")
+                                </MudText>
+                            </MudStack>
+
+                            <table style="width:100%; border-collapse:collapse;">
+                                <thead>
+                                    <tr>
+                                        <td></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.caption" Class="mud-text-secondary">Master</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.caption" Class="mud-text-secondary">Child</MudText></td>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">Entry</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.Data.MasterEntryPrice)</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.Data.ChildEntryPrice)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">Live</MudText></td>
+                                        <td colspan="2" style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(row.LivePrice)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">Gewinn</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="@PnlColor(row.MasterPnl)">@FormatMoney(row.MasterPnl)</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="@PnlColor(row.ChildPnl)">@FormatMoney(row.ChildPnl)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(row.MasterPnlPct)</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.caption" Class="mud-text-secondary">@FormatPct(row.ChildPnlPct)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">Breakeven</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(Breakeven(row.Data.MasterEntryPrice, row.Data.MasterSide))</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2">@Fmt(Breakeven(row.Data.ChildEntryPrice, row.Data.ChildSide))</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">TP</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Success">@Fmt(row.Data.MasterTpPrice)</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Success">@Fmt(row.Data.ChildTpPrice)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td><MudText Typo="Typo.body2">SL</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Error">@Fmt(row.Data.MasterSlPrice)</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Color="Color.Error">@Fmt(row.Data.ChildSlPrice)</MudText></td>
+                                    </tr>
+                                    <tr>
+                                        <td>
+                                            <MudTooltip Text="Trailing SL ist ein geplantes Feature, serverseitig noch nicht umgesetzt - diese Zeile ist bisher nur eine Anzeige-Vorbereitung.">
+                                                <MudText Typo="Typo.body2" Class="mud-text-secondary">Trailing SL</MudText>
+                                            </MudTooltip>
+                                        </td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Class="mud-text-secondary">-</MudText></td>
+                                        <td style="text-align:right;"><MudText Typo="Typo.body2" Class="mud-text-secondary">-</MudText></td>
+                                    </tr>
+                                </tbody>
+                            </table>
+
+                            <MudStack Row="true" Justify="Justify.Center" Spacing="2" Class="mt-3" Wrap="Wrap.Wrap">
+                                @if (row.Data.ChildSymbolTradable)
+                                {
+                                    <MudTooltip Text="Sync">
+                                        @if (row.IsSyncing)
+                                        {
+                                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="ma-2" />
+                                        }
+                                        else
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SyncAlt" Color="Color.Primary"
+                                                           Disabled="@(!CanCopy(row))" OnClick="@(() => OnSync.InvokeAsync(row))" />
+                                        }
+                                    </MudTooltip>
+                                }
+                                else
+                                {
+                                    <MudTooltip Text="@($"{row.Data.Symbol} ist auf der Child-Börse unter diesem Namen nicht gelistet - Coin zuordnen")">
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.SwapHoriz" Color="Color.Warning" OnClick="@(() => OpenSymbolMappingDialogAsync(row))" />
+                                    </MudTooltip>
+                                }
+                                <MudTooltip Text="Close">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" Color="Color.Error"
+                                                   Disabled="@(row.Data.ChildQty == 0)" OnClick="@(() => OnClose.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="History">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Description" OnClick="@(() => OnHistory.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@StopModeTooltip(row.Data.StopMode)">
+                                    <MudIconButton Size="Size.Small" Icon="@StopModeIcon(row.Data.StopMode)"
+                                                   Color="@StopModeColor(row.Data.StopMode)" Style="@StopModeStyle(row.Data.StopMode)" OnClick="@(() => OnCycleStopMode.InvokeAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="TP/SL manuell setzen (nur Child, setzt Symbol automatisch auf Soft-Stop)">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.TrendingFlat" OnClick="@(() => OpenSetTpSlDialogAsync(row))" />
+                                </MudTooltip>
+                                <MudTooltip Text="Trailing TP ist ein geplantes Feature, serverseitig noch nicht umgesetzt.">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ShowChart" Disabled="true" />
+                                </MudTooltip>
+                            </MudStack>
+                        </MudPaper>
+                    }
+                </MudStack>
+            </div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public string Exchange { get; set; } = string.Empty;
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    // A live closure over the parent page's own _rows field (re-evaluated on every render, including the
+    // dialog's own 500ms timer tick below), NOT a one-time snapshot of PositionRow instances - a snapshot
+    // goes stale the moment the parent's LoadPositionsAsync replaces _rows (after every Sync/Close, and on
+    // the periodic auto-refresh): ResubscribeTickersAsync rebuilds its symbol->rows map from the CURRENT
+    // _rows only, so a captured old row instance stops receiving OnTicker price updates entirely, its
+    // IsSyncing flag never resets (stuck spinner), and a just-completed Close never becomes visible -
+    // confirmed live as all three symptoms sharing this one root cause. Calling GetRows() fresh each render
+    // always resolves to whatever _rows currently contains for this symbol.
+    [Parameter] public Func<List<PositionRow>> GetRows { get; set; } = () => new();
+    // Same for every row in this dialog (all rows belong to the currently selected child/link) - passed once
+    // rather than per-row, mirroring how the main table derives it from the single selected link too.
+    [Parameter] public CopyLinkRecoveryMode RecoveryMode { get; set; }
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public int ChildAccountId { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnSync { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnClose { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnHistory { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnCycleStopMode { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnTpSlSet { get; set; }
+    [Parameter] public EventCallback<PositionRow> OnSymbolMappingSet { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private readonly string _containerId = Guid.NewGuid().ToString();
+    private bool _initialized;
+    private System.Threading.Timer? _renderTimer;
+
+    // No account-specific fee data is available on these rows (same limitation as
+    // doc/Copytrading-Benutzerhandbuch.md's "geplant: gebührenbereinigte PnL" section) - this is a rough
+    // estimate using the typical round-trip taker fee discussed there (~0.11%), not an exact figure.
+    private const decimal EstimatedRoundTripFeePct = 0.11m;
+
+    protected override void OnInitialized()
+    {
+        // Rows already re-render on their own tick cadence via the parent's OnTicker mutating LivePrice in
+        // place; this dialog has no direct signal for that, so it just polls at the same 500ms cadence the
+        // parent page's own render timer uses - cheap for the 1-2 rows shown here.
+        _renderTimer = new System.Threading.Timer(async _ => await InvokeAsync(StateHasChanged), null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_initialized)
+            return;
+
+        _initialized = true;
+        // No Volume study - it's already part of the candle pane by default. No pane-height control for
+        // MACD/RSI either way (free embed widget has no runtime/construction-time API for that, same
+        // limitation as the custom price lines - see ExternalTradingLinks's own doc comment) - these get
+        // whatever default split TradingView itself picks.
+        await JS.InvokeVoidAsync("window.chart.show", $"{Exchange.ToUpperInvariant()}:{Symbol}", _containerId, false,
+            new[] { "MACD@tv-basicstudies", "RSI@tv-basicstudies" }, true);
+    }
+
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+
+    private static Color SideColor(SharedPositionSide side) => side == SharedPositionSide.Long ? Color.Success : Color.Error;
+    private static Color PnlColor(decimal? value) => value == null ? Color.Default : value.Value >= 0 ? Color.Success : Color.Error;
+    private static string FormatMoney(decimal? value) => value == null ? "-" : value.Value.ToString("0.##");
+    private static string FormatPct(decimal? value) => value == null ? "-" : $"{value.Value:0.##}%";
+    private static string Fmt(decimal? value) => value == null ? "-" : Formatters.FormatPrice(value)?.ToString() ?? "-";
+
+    private static bool CanCopy(PositionRow row) => !row.Data.IsInSync && row.Data.MasterQty != 0 && row.Data.ChildSymbolTradable && !row.IsSyncing;
+
+    private static decimal? Breakeven(decimal? entry, string side)
+    {
+        if (entry == null)
+            return null;
+
+        var sign = side == "Short" ? -1m : 1m;
+        return entry.Value * (1 + sign * EstimatedRoundTripFeePct / 100m);
+    }
+
+    private async Task OpenSetTpSlDialogAsync(PositionRow row)
+    {
+        var dialogRef = await DialogService.ShowAsync<SetTpSlDialog>(null, parameters: new DialogParameters<SetTpSlDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, ChildAccountId },
+            { x => x.Side, row.Data.PositionSide },
+            { x => x.CurrentChildTpPrice, row.Data.ChildTpPrice },
+            { x => x.CurrentChildSlPrice, row.Data.ChildSlPrice }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await OnTpSlSet.InvokeAsync(row);
+    }
+
+    private async Task OpenSymbolMappingDialogAsync(PositionRow row)
+    {
+        var dialogRef = await DialogService.ShowAsync<SymbolMappingDialog>(null, parameters: new DialogParameters<SymbolMappingDialog>
+        {
+            { x => x.GroupId, GroupId },
+            { x => x.Symbol, row.Data.Symbol },
+            { x => x.ChildAccountId, ChildAccountId }
+        }, options: new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+        var result = await dialogRef.Result;
+        if (result?.Canceled != true)
+            await OnSymbolMappingSet.InvokeAsync(row);
+    }
+
+    private void Close() => MudDialog?.Close();
+
+    public void Dispose() => _renderTimer?.Dispose();
+}

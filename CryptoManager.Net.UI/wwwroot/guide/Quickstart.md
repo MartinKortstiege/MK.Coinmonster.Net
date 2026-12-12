@@ -1,114 +1,124 @@
-# Quickstart
+# Schnellstart
 
-A walkthrough for a new user: from registration to your first working Copytrading setup, plus a tour of the
-safety features (Equityguard, default TP/SL, stop-copying) added after the initial release.
+Eine Anleitung für neue Nutzer: von der Registrierung bis zum ersten funktionierenden Copytrading-Setup, plus
+ein Rundgang durch die Sicherheitsfunktionen (Equityguard, Standard-TP/SL, Stop-Copying), die nach dem
+ursprünglichen Release hinzugekommen sind.
 
-## 1. Register
+## 1. Registrieren
 
-Go to `/register` and create an account with an email and password.
+Gehe zu `/register` und lege ein Konto mit E-Mail und Passwort an.
 
-![Register form](Quickstart-images/01-register.png)
+![Registrierungsformular](Quickstart-images/01-register.png)
 
-After submitting, you're logged in automatically. If email confirmation is enabled on your instance, check
-your inbox for a confirmation link before continuing - if it's disabled (e.g. a local Runtime/dev instance,
-or while a transactional-email provider is still under review), you can use the app immediately.
+Nach dem Absenden bist du automatisch eingeloggt. Falls auf deiner Instanz die E-Mail-Bestätigung aktiviert
+ist, prüfe dein Postfach auf einen Bestätigungslink, bevor du fortfährst – ist sie deaktiviert (z. B. bei
+einer lokalen Runtime-/Dev-Instanz, oder solange ein E-Mail-Versanddienst noch geprüft wird), kannst du die
+Anwendung sofort nutzen.
 
-## 2. Add an API key
+## 2. Einen API-Key hinzufügen
 
-Every Copytrading setup needs at least two exchange API keys: one for the **Master** account (whose trades
-get copied) and one for each **Child** account (that copies them). Go to **Configuration** in the sidebar -
-you'll start with an empty list.
+Jedes Copytrading-Setup braucht mindestens zwei Börsen-API-Keys: einen für den **Master**-Account (dessen
+Trades kopiert werden) und einen für jeden **Child**-Account (der sie kopiert). Gehe in der Seitenleiste zu
+**Configuration** – dort startest du mit einer leeren Liste.
 
-![Empty API keys page](Quickstart-images/02-config-empty.png)
+![API-Keys-Seite](Quickstart-images/02-config-empty.png)
 
-Click the **+** button to add a key.
+Klicke auf den **+**-Button oben rechts, um einen Key hinzuzufügen. Der Dialog fragt ab:
 
-![Add API key dialog](Quickstart-images/03-add-apikey-dialog.png)
+- **Name**: irgendein einprägsamer Name – darüber wählst du später die Accounts aus, nicht über den rohen
+  Key.
+- **Exchange** / **Environment**: wähle deine Börse und ob es sich um einen Live- oder
+  Demo-/Testnet-Account handelt.
+- **API Key** / **API Secret** / **Passphrase**: aus der API-Verwaltung deiner Börse. Für Copytrading braucht
+  der Key Trading-Berechtigungen (nicht nur Lesezugriff) auf der jeweiligen Seite (Master oder Child), die er
+  vertritt.
+- Mit **VALIDATE** wird der Key gegen die Börse geprüft, bevor du speicherst.
 
-- **Name**: anything memorable - you'll pick accounts by this name later, not by the raw key.
-- **Exchange** / **Environment**: pick your exchange and whether this is a live or demo/testnet account.
-- **API Key** / **API Secret** / **Passphrase**: from your exchange's API management page. For Copytrading,
-  the key needs trading permissions (not just read-only) on whichever side (Master or Child) it represents.
-- Use **VALIDATE** to check the key against the exchange before saving.
+Wiederhole das für jeden Account, den du nutzen möchtest – mindestens einen Master und einen Child.
 
-Repeat this for every account you want to use - at minimum, one Master and one Child.
+## 3. Deine erste Copy Group erstellen
 
-## 3. Create your first Copy Group
+Eine **Copy Group** verbindet einen Master-Account mit einem Trading-Modus (Spot oder Futures); **Copy
+Links** darin verbinden diesen Master dann mit einem oder mehreren Child-Accounts. Gehe in der Seitenleiste
+zu **Copytrading**.
 
-A **Copy Group** pairs one Master account with a trading mode (Spot or Futures); **Copy Links** inside it
-then connect that Master to one or more Child accounts. Go to **Copytrading** in the sidebar.
+![Copy-Groups-Seite](Quickstart-images/04-copytrading-empty.png)
 
-![Empty copy groups page](Quickstart-images/04-copytrading-empty.png)
+Klicke auf **+** oben rechts, um eine Gruppe zu erstellen. Der Dialog fragt ab:
 
-Click **+** to create a group.
+- **Name**: eine beliebige Bezeichnung für diese Master-/Modus-Kombination.
+- **Master account**: der API-Key, dessen Trades kopiert werden (hier erscheinen nur Accounts, die in
+  Schritt 2 hinzugefügt wurden).
+- **Trading mode**: Spot oder Futures (Perpetual) – **kann nach dem Erstellen der Gruppe nicht mehr geändert
+  werden**, da beide Modi völlig unterschiedliche Mechaniken abbilden (Positions-TP/SL, Hebel, Hedge-/One-Way-
+  Modus gelten nur für Futures).
 
-![Add copy group dialog](Quickstart-images/05-add-group-dialog.png)
+Sobald die Gruppe existiert, füge einen **Copy Link** hinzu, um einen Child-Account damit zu verbinden –
+Factor (Volumen-Multiplikator), optionale Copy-Regeln und (siehe unten) alle Sicherheitsfunktionen liegen auf
+dem Link.
 
-- **Name**: any label for this Master/mode pairing.
-- **Master account**: the API key whose trades will be copied (only accounts added in step 2 appear here).
-- **Trading mode**: Spot or Futures (Perpetual) - **cannot be changed after the group is created**, since the
-  two mirror completely different mechanics (position TP/SL, leverage, Hedge/One-Way mode only apply to
-  Futures).
+## 4. Das Dashboard
 
-Once the group exists, add a **Copy Link** to connect a Child account to it - factor (volume multiplier),
-optional copy rules, and (see below) the safety features all live on the link.
+Sobald eine Gruppe echte Trading-Aktivität hat, zeigt ihre Detailseite jeden konfigurierten Child-Link:
 
-## 4. The dashboard
+![Gruppendetails mit einem Child-Link](Quickstart-images/06-group-detail.png)
 
-Once a group has real trading activity, its detail page shows every configured Child link:
+Klicke auf **POSITIONS**, um den Live-Vergleich pro Position zwischen dem, was der Master hält, und dem, was
+auf dem Child gespiegelt wird, zu sehen – Menge, Wert, TP/SL und PnL nebeneinander, mit Close-/Copy-Aktionen
+für alles, was nicht synchron ist:
 
-![Group detail with a child link](Quickstart-images/06-group-detail.png)
+![Positions-Dashboard](Quickstart-images/07-positions-dashboard.png)
 
-Click **POSITIONS** to see the live, per-position comparison between what the Master holds and what's
-mirrored on the Child - quantity, value, TP/SL, and PnL side by side, with Close/Copy actions for anything
-out of sync:
+Das Status-Symbol ganz links zeigt den Wiederherstellungs-Modus des Links (ein einfacher Punkt = manuelle
+Wiederherstellung nötig, ein Häkchen = automatische Wiederherstellung, sobald der Preis wieder günstig ist –
+pro Link im Edit-Dialog einstellbar).
 
-![Positions dashboard](Quickstart-images/07-positions-dashboard.png)
+## 5. Sicherheitsfunktionen (Copy-Link-Einstellungen)
 
-The status icon in the leftmost column reflects the link's out-of-sync recovery mode (a plain dot = manual
-recovery required, a checkmark = automatic recovery once the price is favorable again - configurable per
-link in its Edit dialog).
+Klicke auf **EDIT** bei einem Child-Link, um alle verfügbaren Sicherheitsfunktionen an einem Ort zu sehen:
 
-## 5. Safety features (Copy Link settings)
+![Copy-Link-Dialog – Stop-Copying, Equityguard, Standard-TP/SL](Quickstart-images/08-link-dialog-features.png)
 
-Click **EDIT** on a Child link to see every available safeguard in one place:
+- **Copying stopped**: ein manueller Kill-Switch für den ganzen Link. Solange er aktiv ist, werden keine
+  neuen Positionen für diesen Child eröffnet, aber bereits offene Positionen laufen ganz normal aus, sobald
+  der Master sie schließt – nichts wird zwangsweise geschlossen. Du kannst ihn jederzeit wieder deaktivieren.
+  Denselben Effekt gibt es pro Position auf der **Positions**-Seite (das Pause/Play-Symbol neben jeder
+  Zeile), falls du nur eine einzelne Coin und nicht den ganzen Child stoppen willst.
+- **Equityguard**: eine automatische Sicherung. Lege einen maximalen Verlust als Prozentsatz des gesamten
+  Kontostands des Child fest, als absoluten Betrag, oder beides – was zuerst überschritten wird, löst aus.
+  Bei Auslösung schließt Equityguard alle offenen Positionen auf diesem Child zwangsweise und aktiviert
+  dauerhaft **Copying stopped** (kein automatisches Fortsetzen – du musst es explizit wieder deaktivieren,
+  nachdem du geprüft hast, was passiert ist). Zusätzlich bekommst du bei 10 % und 5 % vor der Schwelle eine
+  E-Mail-/Telegram-Warnung, sodass noch Zeit bleibt zu reagieren – welche Kanäle du willst, stellst du auf
+  deiner Profilseite ein (siehe unten).
 
-![Copy link dialog - stop-copying, Equityguard, default TP/SL](Quickstart-images/08-link-dialog-features.png)
+  **Bevor du Equityguard auf einem echten Account aktivierst, prüfe zuerst dessen aktuellen unrealisierten
+  PnL** – eine Schwelle, die unter dem tatsächlichen aktuellen Verlust des Accounts liegt, löst bei der
+  nächsten Prüfung sofort aus und schließt alles augenblicklich. Das ist kein theoretisches Risiko: genau
+  das ist während der Entwicklung dieser Funktion selbst passiert.
+- **Default TP/SL**: ein optionales Sicherheitsnetz, keine Handelsstrategie – Prozentsätze (vom eigenen
+  Einstiegspreis des Child aus), die angewendet werden, sobald eine neue Child-Position eröffnet wird, falls
+  der Master kein eigenes TP/SL setzt. Setzt der Master später eines, hat es immer Vorrang.
 
-- **Copying stopped**: a manual, whole-link kill switch. While on, no new positions open for this Child, but
-  anything already open still winds down naturally as the Master closes it - nothing is force-closed. Flip it
-  off again any time to resume. The same effect is available per-position from the **Positions** page (the
-  pause/play icon next to each row) if you only want to stop copying a single coin, not the whole Child.
-- **Equityguard**: an automatic circuit breaker. Set a maximum loss as a percentage of the Child's total
-  account equity, an absolute amount, or both - whichever is breached first triggers. On breach, Equityguard
-  force-closes every open position on that Child and permanently sets **Copying stopped** (no auto-resume -
-  you have to explicitly turn it back off once you've reviewed what happened). You'll also get an Email/
-  Telegram warning at 10% and 5% before the threshold, so there's a chance to react first - configure which
-  channels you want in your Profile page (see below).
+## 6. Benachrichtigungen und Profil
 
-  **Before enabling Equityguard on a real account, check its current unrealized PnL first** - a threshold
-  set below the account's actual current loss triggers on the very next check, closing everything
-  immediately. This isn't hypothetical: it happened during this feature's own testing.
-- **Default TP/SL**: an optional safety net, not a trading strategy - percentages (from the Child's own entry
-  price) applied the moment a new Child position opens, in case the Master doesn't set its own TP/SL. If the
-  Master does set one later, it always overrides the default.
+Telegram-Alerts, E-Mail-Alerts, Benutzername und Avatar werden alle auf deiner **Profile**-Seite eingestellt
+(Konto-Menü oben rechts):
 
-## 6. Notifications and profile
+- **Telegram chat id**: schreibe dem `@userinfobot`-Bot (oder einem ähnlichen "get my chat id"-Bot) auf
+  Telegram, um deine eigene numerische Chat-ID herauszufinden, und trage sie hier ein. Das kann die
+  Anwendung dir nicht per Screenshot zeigen – dafür brauchst du deinen eigenen Telegram-Account.
+- **Notifications**: zwei unabhängige Schalter pro Kanal – **Info** (routinemäßige Ereignisse, z. B. eine
+  abgeschlossene Synchronisation) und **Alerts** (Dinge, die deine Aufmerksamkeit brauchen, z. B.
+  Equityguard). E-Mail und Telegram lassen sich für jede Kategorie einzeln an- oder ausschalten.
 
-Telegram alerts, email alerts, username, and avatar are all configured on your **Profile** page (top-right
-account menu):
+## Wie es weitergeht
 
-![Profile page](Quickstart-images/09-profile-page.png)
-
-- **Telegram chat id**: message the `@userinfobot` bot on Telegram (or a similar "get my chat id" bot) to find
-  your own numeric chat id, then paste it here. This isn't something the app can screenshot for you - it
-  requires your own Telegram account.
-- **Notifications**: two independent toggles per channel - **Info** (routine events, e.g. a sync completing)
-  and **Alerts** (things that need your attention, e.g. Equityguard). Email and Telegram can each be toggled
-  on or off separately for each category.
-
-## Where to go from here
-
-- `doc/Feature Copytrading/` - the full Copytrading architecture and feature history.
-- `doc/Feature Equityguard/`, `doc/Feature TP-SL Fallback/`, `doc/Feature Stop-Copying/`, `doc/Feature Profile/`
-  - IMPROVEMENTS.md for each of the safety features covered above, with the exact mechanics and test coverage.
+- [Copytrading-Benutzerhandbuch](/guide/Copytrading-Benutzerhandbuch) – alle Regeln und Funktionen rund ums
+  Kopieren eines Master-Accounts, inklusive der hier nur kurz angerissenen Sicherheitsfunktionen.
+- [Futures-Benutzerhandbuch](/guide/Futures-Benutzerhandbuch) – das Dashboard für einen eigenen, direkten
+  Futures-Account ohne Copytrading.
+- [Signal-Trading-Benutzerhandbuch](/guide/Signal-Trading-Benutzerhandbuch) – Trades anhand von Telegram- oder
+  manuell eingegebenen Signalen ausführen, ohne einen Master-Account zu beobachten.
+- [Glossar](/guide/Glossar) – Begriffserklärungen zu allen drei Bereichen.
+- [Versionshistorie](/guide/Versionshistorie) – bereits behobene Fehler und vergangene Änderungen.

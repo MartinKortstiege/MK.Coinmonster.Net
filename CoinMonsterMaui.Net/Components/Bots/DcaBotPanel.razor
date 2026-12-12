@@ -1,0 +1,207 @@
+@* "DCA-Futures Bot erstellen" - layout and wording after Screenshots bitsgap-01..05 (story DCA-5). All arithmetic is
+   in DcaConfigEditor; this component only renders it and forwards input. *@
+<div class="dca-panel" style="@(FullWidth ? "width:100%;" : "width:380px;")">
+	<div class="dca-header">
+		<span class="dca-title">DCA-Futures Bot erstellen</span>
+		<InfoTip Text="@DcaInfoTexts.Panel" />
+		<MudSpacer />
+		<MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="Close" />
+	</div>
+
+	<div class="dca-scroll">
+		@if (ErrorMessages.Count > 0)
+		{
+			<div class="dca-issues dca-issues-error">
+				<div class="dca-issues-title">Konfigurationsfehler</div>
+				@foreach (var (message, fixes) in ErrorMessages)
+				{
+					<div class="dca-issue">@message</div>
+					@foreach (var fix in fixes)
+					{
+						<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" OnClick="@(() => ApplyFixAsync(fix))" Class="dca-fix">@fix.Description</MudButton>
+					}
+				}
+			</div>
+		}
+
+		@if (Warnings.Count > 0)
+		{
+			<div class="dca-issues dca-issues-warning">
+				<div class="dca-issues-title">Hinweise</div>
+				@foreach (var warning in Warnings)
+				{
+					<div class="dca-issue">@warning.Message</div>
+					@foreach (var fix in warning.Fixes)
+					{
+						<MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Info" OnClick="@(() => ApplyFixAsync(fix))" Class="dca-fix">@fix.Description</MudButton>
+					}
+				}
+			</div>
+		}
+
+		<div class="dca-info-field">
+			<MudSelect T="string" Value="@Editor.Config.Exchange" ValueChanged="ExchangeSelected" Label="Exchange" Variant="Variant.Filled"
+					   ToStringFunc="@(e => string.IsNullOrEmpty(e) ? string.Empty : $"{e} Futures")" Class="dca-field">
+				@foreach (var exchange in Exchanges)
+				{
+					<MudSelectItem Value="@exchange">@exchange Futures</MudSelectItem>
+				}
+			</MudSelect>
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Exchange" /></span>
+		</div>
+
+		@* Re-created (@key) whenever its list closes: a search typed and then abandoned (Escape, click elsewhere) must
+		   not stay in the field while the pair is still the old one - seen live as "SOL" next to a BTCUSDT chart. *@
+		<div class="dca-info-field">
+			<MudAutocomplete @key="_symbolFieldKey" T="PerpSymbolInfo" Value="SelectedSymbol" ValueChanged="OnSymbolSelectedAsync" SearchFunc="SearchSymbolsAsync"
+							 OpenChanged="OnSymbolListOpenChanged"
+							 ToStringFunc="@(s => s?.Symbol ?? Editor.Config.Symbol)" Label="Währungspaar" Variant="Variant.Filled"
+							 MaxItems="50" ResetValueOnEmptyText="false" CoerceText="true" Disabled="@(Symbols.Count == 0)" Class="dca-field" />
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.Pair" /></span>
+		</div>
+
+		<div class="dca-label-row">
+			<span>Strategie <InfoTip Path="direction" /></span>
+			<MudLink Href="@HelpUrl" Target="_blank" Color="Color.Info" Typo="Typo.body2">Wie funktioniert es?</MudLink>
+		</div>
+		<ChoiceButtons T="TradeDirection" Options="Directions" Value="Editor.Config.Direction" ValueChanged="SetDirectionAsync" />
+
+		<div class="dca-info-field">
+			<MudNumericField T="decimal" Value="Editor.InitialMargin" ValueChanged="SetInitialMarginAsync" Label="Anfängliche Marge, USDT" Variant="Variant.Filled"
+							 HideSpinButtons="true" DebounceInterval="150" Culture="BotFormat.Culture" Error="Editor.ExceedsAvailableCapital"
+							 ErrorText="Höher als das verfügbare Kapital" Class="dca-field dca-margin" />
+			<span class="dca-field-info"><InfoTip Text="@DcaInfoTexts.InitialMargin" /></span>
+		</div>
+		<div class="dca-right dca-muted">
+			≈ @BotFormat.Money(Editor.Plan?.BoundMargin ?? Editor.InitialMargin) USDT
+			@if (Editor.Plan is { RoundingRemainder: > 0.004m } plan)
+			{
+				<span> · Rest durch Rundung @BotFormat.Money(plan.RoundingRemainder) <InfoTip Text="@DcaInfoTexts.RoundingRemainder" /></span>
+			}
+		</div>
+		<div class="dca-right dca-percent">@(Editor.MarginPercent is { } percent ? $"{BotFormat.Percent(percent)}%" : "–")</div>
+		<MudSlider T="decimal" Value="@Math.Min(Editor.MarginPercent ?? 0m, 100m)" ValueChanged="SetMarginPercentAsync" Min="0m" Max="100m" Step="0.01m"
+				   Color="Color.Info" Disabled="@(Editor.AvailableCapital is not > 0)" Class="dca-slider" />
+
+		<div class="dca-label-row"><span>Schnelle Einrichtung <InfoTip Text="@DcaInfoTexts.QuickSetup" /></span>
+			@if (Editor.CanUndoPreset)
+			{
+				<MudLink Typo="Typo.body2" Color="Color.Info" OnClick="UndoPresetAsync">Rückgängig</MudLink>
+			}
+		</div>
+		<div class="dca-three-columns">
+			@foreach (var preset in DcaPresetFactory.Presets)
+			{
+				var active = Editor.ActivePresetKey == preset.Key;
+				<MudButton Variant="@(active ? Variant.Filled : Variant.Outlined)" Color="@(active ? Color.Info : Color.Default)" DropShadow="false"
+						   OnClick="@(() => ApplyPresetAsync(preset.Key))" Class="dca-choice-button">@preset.DisplayName</MudButton>
+			}
+		</div>
+
+		<div class="dca-label-row">
+			<span>Hebel <InfoTip Path="leverage" /></span>
+			<span>Margin-Modus <InfoTip Path="marginMode" /></span>
+		</div>
+		<div class="dca-two-columns">
+			<MudButton Variant="Variant.Outlined" Color="Color.Info" DropShadow="false" OnClick="@(() => _leverageOpen = !_leverageOpen)" Class="dca-choice-button">
+				@($"{Editor.Config.Leverage.ToString("0.00", BotFormat.Culture)}x")
+			</MudButton>
+			<MudMenu AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter" FullWidth="true">
+				<ActivatorContent>
+					<MudButton Variant="Variant.Outlined" DropShadow="false" FullWidth="true" Class="dca-choice-button">@MarginModeLabel(Editor.Config.MarginMode)</MudButton>
+				</ActivatorContent>
+				<ChildContent>
+					<MudMenuItem OnClick="@(() => SetMarginModeAsync(MarginMode.Cross))">Cross</MudMenuItem>
+					<MudMenuItem OnClick="@(() => SetMarginModeAsync(MarginMode.Isolated))">Isolated</MudMenuItem>
+				</ChildContent>
+			</MudMenu>
+		</div>
+		@if (_leverageOpen)
+		{
+			<div class="dca-card">
+				<div class="dca-card-title"><InfoTip Path="leverage" /> Hebel (max. @(MaxLeverage.ToString("0.##", BotFormat.Culture))x)</div>
+				<MudSlider T="decimal" Value="@Math.Min(Editor.Config.Leverage, MaxLeverage)" ValueChanged="SetLeverageAsync" Min="1m" Max="MaxLeverage" Step="1m" Color="Color.Info" />
+				<DcaNumberField Editor="Editor" Changed="OnChangedAsync" Path="leverage" Title="Hebel, x" Get="c => c.Leverage" />
+			</div>
+		}
+
+		<div class="dca-center">
+			<MudButton Variant="Variant.Text" Color="Color.Info" EndIcon="@(_manualOpen ? Icons.Material.Filled.ArrowDropDown : Icons.Material.Filled.ArrowRight)"
+					   OnClick="@(() => _manualOpen = !_manualOpen)" Class="dca-manual">Manuelle Anpassung</MudButton>
+		</div>
+
+		@if (_manualOpen)
+		{
+			<div class="@SectionClass(Section.BotSettings)" @onclick="@(() => Toggle(Section.BotSettings))">
+				<span>Bot-Einstellungen</span><MudIcon Icon="@Chevron(Section.BotSettings)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.BotSettings)
+			{
+				<BotSettingsSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
+			<div class="@SectionClass(Section.EntryConditions)" @onclick="@(() => Toggle(Section.EntryConditions))">
+				<span>Einstiegsbedingungen@(Editor.Config.EntryGates.Count > 0 ? $" ({Editor.Config.EntryGates.Count})" : "") <InfoTip Text="@DcaInfoTexts.EntryConditions" /></span>
+				<MudIcon Icon="@Chevron(Section.EntryConditions)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.EntryConditions)
+			{
+				<EntryConditionsSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
+			<div class="@SectionClass(Section.TpSl)" @onclick="@(() => Toggle(Section.TpSl))">
+				<span>Position-TP &amp; -SL</span><MudIcon Icon="@Chevron(Section.TpSl)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.TpSl)
+			{
+				<TpSlSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
+			<div class="@SectionClass(Section.Dynamics)" @onclick="@(() => Toggle(Section.Dynamics))">
+				<span>Dynamik · @(DcaDynamics.IsDynamic(Editor.Config) ? "Dynamisch" : "Statisch") <InfoTip Text="@DcaInfoTexts.Dynamics" /></span>
+				<MudIcon Icon="@Chevron(Section.Dynamics)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.Dynamics)
+			{
+				<DynamicsSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+
+			<div class="@SectionClass(Section.Risk)" @onclick="@(() => Toggle(Section.Risk))">
+				<span>Risikomanagement</span><MudIcon Icon="@Chevron(Section.Risk)" Size="Size.Small" />
+			</div>
+			@if (_openSection == Section.Risk)
+			{
+				<RiskSection Editor="Editor" Changed="OnChangedAsync" />
+			}
+		}
+
+		<div class="dca-card dca-leader-row dca-available">
+			<span><InfoTip Text="@DcaInfoTexts.Available" /> Verfügbar für die Bot-Nutzung</span>
+			<span class="dca-leader"></span>
+			@if (_capitalEditing)
+			{
+				<MudNumericField T="decimal" Value="@(Editor.AvailableCapital ?? 0m)" ValueChanged="SetAvailableCapitalAsync" Variant="Variant.Text"
+								 HideSpinButtons="true" Culture="BotFormat.Culture" AutoFocus="true" OnBlur="@(() => _capitalEditing = false)"
+								 Adornment="Adornment.End" AdornmentText="USDT" Class="dca-capital-input" />
+			}
+			else
+			{
+				<MudTooltip Text="Backtest-Kapital ändern">
+					<span class="dca-capital" @onclick="@(() => _capitalEditing = true)">@BotFormat.Money(Editor.AvailableCapital ?? 0m) USDT</span>
+				</MudTooltip>
+			}
+		</div>
+	</div>
+
+	<BacktestFooter Period="Period" PeriodChanged="PeriodChanged" DataSource="DataSource" DataSourceError="@DataSourceError" Status="Status"
+					Running="Running" Progress="Progress" CanRun="@(Status == PanelStatus.Feasible && !Running && DataSourceError == null)"
+					CanSave="@(Editor.Market != null && !Running)" SavedName="@SavedName"
+					RunRequested="RunRequested" CancelRequested="CancelRequested" SaveRequested="SaveRequested"
+					AssumptionsCustom="@(Assumptions != DefaultAssumptions)"
+					ShowOptimize="ShowOptimize" Optimizing="Optimizing" OptimizeRequested="OptimizeRequested">
+		<AssumptionsContent>
+			<BacktestAssumptionsCard Settings="Assumptions" SettingsChanged="AssumptionsChanged" Rules="Editor.Market?.Rules" Config="Editor.Config"
+									 Issues="AssumptionIssues" />
+		</AssumptionsContent>
+	</BacktestFooter>
+</div>

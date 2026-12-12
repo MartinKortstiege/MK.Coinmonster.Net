@@ -1,0 +1,26 @@
+@* Bitsgap's bot cell: name, then "BTCUSDT 10x Cross · Long". *@
+<div class="bot-cell">
+	<div class="bot-cell-name" title="@Note">@Name</div>
+	<div class="bot-cell-meta">
+		<span>@Config.Symbol</span>
+		<span class="bot-cell-badge bot-cell-leverage">@($"{Config.Leverage.ToString("0.##", BotFormat.Culture)}x")</span>
+		<span class="bot-cell-badge">@(Config.MarginMode == MarginMode.Cross ? "Cross" : "Isolated")</span>
+		<span class="@(Config.Direction == TradeDirection.Long ? "bot-cell-long" : "bot-cell-short")">@(Config.Direction == TradeDirection.Long ? "Long" : "Short")</span>
+		<span class="bot-cell-exchange">@Config.Exchange</span>
+		@if (DcaDynamics.IsDynamic(Config))
+		{
+			<span class="bot-cell-badge bot-cell-dynamic" title="@DcaDynamics.Describe(Config)">Dynamisch</span>
+		}
+	</div>
+</div>
+
+@code {
+	[Parameter, EditorRequired]
+	public string Name { get; set; } = string.Empty;
+
+	[Parameter, EditorRequired]
+	public DcaBotConfig Config { get; set; } = null!;
+
+	[Parameter]
+	public string? Note { get; set; }
+}

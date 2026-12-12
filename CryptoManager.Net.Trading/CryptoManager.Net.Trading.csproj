@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Same SharedApis (CryptoExchange.Net) surface the CryptoManager.Net server itself trades through
+         (see OrdersController/FuturesController/SdkChildTradingClient) - DirectExchangeTradingClient uses it
+         to talk to an exchange directly, no server involved. Pinned to the same version the server uses. -->
+    <PackageReference Include="CryptoClients.Net" Version="5.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CryptoManager.Net.Trading.Abstractions\CryptoManager.Net.Trading.Abstractions.csproj" />
+    <!-- ExchangePerpMarketDataSource implements the bots library's IPerpMarketDataSource (DCA-Futures-Bot, P3). -->
+    <ProjectReference Include="..\CryptoManager.Net.Bots\CryptoManager.Net.Bots.csproj" />
+  </ItemGroup>
+
+</Project>

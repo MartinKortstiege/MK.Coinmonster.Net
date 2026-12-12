@@ -1,0 +1,94 @@
+@* Plain flex divs instead of MudStack/MudPaper for the skeleton - MudStack does not reliably stretch its
+   children to fill the cross axis (default alignment left the chart column shrunk to content width, and
+   the watchlist vertically centered instead of filling/top-aligning), so the structural layout is done
+   with explicit CSS here and MudBlazor is reserved for the actual widgets (toolbar controls, list items). *@
+<div style="display:flex;flex-direction:column;height:100%;width:100%;background:#161a1c;align-items:stretch;">
+	<ChartToolbar Symbols="_watchlistItems"
+				  SelectedSymbol="@SelectedSymbol"
+				  SelectedSymbolChanged="OnSymbolChangedAsync"
+				  Intervals="Intervals"
+				  SelectedInterval="SelectedInterval"
+				  SelectedIntervalChanged="OnIntervalChangedAsync"
+				  Settings="_settings"
+				  SettingsChanged="OnSettingsChangedAsync"
+				  AvailableIndicators="_availableIndicators"
+				  HeikinAshiAvailable="_heikinAshiAvailable"
+				  RefreshRequested="OnRefreshClickedAsync"
+				  Refreshing="_isRefreshing"
+				  ShowWatchlistToggle="WatchlistCollapsible" />
+
+	<div style="flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:row;align-items:stretch;">
+		<div id="@_chartContainerId" style="flex:1 1 auto;min-width:0;height:100%;position:relative;"
+			 @oncontextmenu="OnChartContextMenuAsync" @oncontextmenu:preventDefault="HasCandleContextMenu">
+			<ChartComponent @ref=mainChart CssStyle="width:100%;height:100%;" />
+
+			@* Candle context menu (host entries, TradingChartPage.ContextMenu.cs). The transparent layer over the whole
+			   window closes it on any click or right click outside the menu. *@
+			@if (_contextMenu is { } menu)
+			{
+				<div style="position:fixed;inset:0;z-index:30;" @onclick="CloseContextMenu" @oncontextmenu="CloseContextMenu" @oncontextmenu:preventDefault="true"></div>
+				<MudPaper Elevation="8" Style="@($"position:absolute;left:{Px(menu.Left)};top:{Px(menu.Top)};width:{Px(ContextMenuWidthPx)};z-index:31;background:#23282d;")">
+					<div style="padding:8px 14px 2px 14px;font-size:12px;color:#9aa4ad;">@ContextMenuTitle(menu.Candle)</div>
+					<MudList T="string" Dense="true">
+						@foreach (var item in CandleContextMenu ?? [])
+						{
+							<MudListItem T="string" Text="@item.Text" Icon="@item.Icon" OnClick="@(() => SelectContextMenuItemAsync(item))" />
+						}
+					</MudList>
+				</MudPaper>
+			}
+
+			@* Symbol switch (watchlist click, or the initial load) - a full overlay since the chart still
+			   shows the PREVIOUS symbol's stale candles underneath until this finishes; pointer-events:none
+			   so it never blocks input, it's purely visual. *@
+			@if (_isLoadingSymbol)
+			{
+				<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(22,26,28,0.55);z-index:5;pointer-events:none;">
+					<MudProgressCircular Indeterminate="true" Size="Size.Large" />
+					<span style="color:#d0d4d8;font-size:13px;">Lade @SelectedSymbol...</span>
+				</div>
+			}
+			@* Panning near an edge triggers CheckLoadMoreHistoryAsync/CheckLoadNewerDataAsync fetching more
+			   candles in the background - a small corner badge, not a full overlay, since this must not block
+			   the pan/zoom interaction that triggered it in the first place. *@
+			else if (_isLoadingMoreHistory || _isLoadingNewerData)
+			{
+				<div style="position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:6px;background:rgba(28,33,38,0.85);padding:4px 8px;border-radius:4px;z-index:5;pointer-events:none;">
+					<MudProgressCircular Indeterminate="true" Size="Size.Small" Style="width:14px;height:14px;" />
+					<span style="color:#d0d4d8;font-size:11px;">@(_isLoadingMoreHistory ? "Lade ältere Daten..." : "Lade neuere Daten...")</span>
+				</div>
+			}
+		</div>
+
+		@* Order-Panel: fixed 346px per doc/Feature Orderpanel/README.md (no drag-resize, unlike the
+		   watchlist column/info panel) - toggled by ChartToolbar's "Trade" button. *@
+		@if (_settings.ShowOrderPanel)
+		{
+			<OrderPanel OnClose="@(() => ToggleOrderPanel())" TradingClient="TradingClient" Symbol="@SelectedWatchlistItem" SettingsStore="OrderPanelSettingsStore" LevelsChanged="OnOrderPanelLevelsChanged" />
+		}
+
+		@* Host panel (e.g. the DCA-bot panel on /bots) - same slot pattern as the OrderPanel above: a fixed
+		   column between chart and watchlist, its width is the panel's own business. *@
+		@if (SidePanel != null)
+		{
+			<div style="flex:0 0 auto;height:100%;min-height:0;display:flex;flex-direction:column;border-left:1px solid #333;">
+				@SidePanel
+			</div>
+		}
+
+		@* Collapsed = display:none rather than removed from the DOM: chartInterop.js's drag/resize handlers
+		   stay attached to both elements by id (set up once on first render), so they must keep existing.
+		   The toggle itself lives in ChartToolbar, not on the handle - the handle captures the pointer for
+		   dragging and reports its container's width on release, a button inside it would fight both. *@
+		<div id="@_watchlistResizeHandleId" style="flex:0 0 6px;width:6px;height:100%;cursor:ew-resize;touch-action:none;background:#1c2126;@(WatchlistHidden ? "display:none;" : "")"></div>
+		<div id="@_watchlistContainerId" style="flex:0 0 auto;width:@(_settings.WatchlistWidthPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-width:@(MinWatchlistWidthPx)px;height:100%;min-height:0;border-left:1px solid #333;display:@(WatchlistHidden ? "none" : "flex");flex-direction:column;">
+			<div style="flex:1 1 auto;min-height:0;overflow:hidden;">
+				<WatchlistPanel Items="_watchlistItems" SelectedSymbol="@SelectedSymbol" SymbolSelected="OnSymbolChangedAsync" />
+			</div>
+			<div id="@_infoPanelResizeHandleId" style="flex:0 0 6px;height:6px;cursor:ns-resize;touch-action:none;background:#1c2126;"></div>
+			<div id="@_infoPanelContainerId" style="flex:0 0 auto;height:@(_settings.WatchlistInfoPanelHeightPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;min-height:0;overflow:hidden;border-top:1px solid #333;">
+				<SymbolInfoPanel Item="@SelectedWatchlistItem" />
+			</div>
+		</div>
+	</div>
+</div>

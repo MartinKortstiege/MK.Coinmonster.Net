@@ -85,6 +85,7 @@
             <MudStack Row="true" Justify="Justify.FlexEnd" Spacing="0" Class="footer-container">
                 <div class="footer-item">Created by Martin Kortstiege</div>
                 <div class="footer-item"><a href="/about">About</a></div>
+                <div class="footer-item"><a href="/help">Help</a></div>
                 <div class="footer-item"><a href="/impressum">Impressum</a></div>
             </MudStack>
         </MudContainer>
@@ -234,7 +235,7 @@
     bool FullWidth()
     {
         var path = new Uri(NavigationManager.Uri).AbsolutePath;
-        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path == "/"
+        return path.StartsWith("/Symbol/") || path.StartsWith("/Balances") || path.StartsWith("/Quick") || path.StartsWith("/markets") || path == "/"
             || path.EndsWith("/positions", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/copytrading/", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/dashboard", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/futures/", StringComparison.OrdinalIgnoreCase);
     }

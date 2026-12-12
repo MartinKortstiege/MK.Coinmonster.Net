@@ -6,6 +6,7 @@ namespace CryptoManager.Net.UI.Models.ApiModels.Response
         public string Name { get; set; } = string.Empty;
         public CopyGroupStatus Status { get; set; }
         public int MasterAccountId { get; set; }
+        public string? TelegramTopicId { get; set; }
         public string MasterAccountLabel { get; set; } = string.Empty;
         public string MasterAccountExchange { get; set; } = string.Empty;
         public TradingMode MasterTradingMode { get; set; }

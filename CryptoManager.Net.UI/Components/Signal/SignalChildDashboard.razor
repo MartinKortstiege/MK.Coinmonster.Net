@@ -1,0 +1,169 @@
+@using CryptoManager.Net.UI.Models.ApiModels.Response
+@using CryptoManager.Net.UI.Services.Rest
+@using CryptoManager.Net.UI.Components.Copytrading
+@inject SignalService SignalService
+
+<MudStack Spacing="3">
+    <MudPaper Class="pa-3">
+        @if (_loadingBalance || _loadingPerformance)
+        {
+            <LoaderComponent />
+        }
+        else
+        {
+            @if (_balance?.Available == false)
+            {
+                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="mb-2">
+                    <MudText Typo="Typo.caption" Color="Color.Warning">Live-Kontodaten aktuell nicht verf&uuml;gbar</MudText>
+                    <MudTooltip Text="Erneut versuchen">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Sync" OnClick="LoadBalanceAsync" />
+                    </MudTooltip>
+                </MudStack>
+            }
+            <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;">
+                <ChildStatTile Label="Equity" Value="_balance?.Equity" />
+                <ChildStatTile Label="Wallet Balance" Value="_balance?.WalletBalance" />
+                <ChildStatTile Label="Unrealized P&amp;L" Value="_balance?.UnrealizedPnl" Colored="true" />
+                <ChildStatTile Label="Today USDT / %" Value="_performance?.TodayAbs" PctValue="_performance?.TodayPct" Colored="true" />
+                <ChildStatTile Label="Available Margin" Value="_balance?.AvailableMargin" />
+                <ChildStatTile Label="Activated Coins" IntValue="_balance?.ActivatedCoins" />
+                <ChildStatTile Label="Total Profit USDT / %" Value="_performance?.SinceStartAbs" PctValue="_performance?.SinceStartPct" Colored="true" ColSpan="2" />
+            </div>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+            <MudTooltip Text="@ChartPeriodTooltip()">
+                <MudText Typo="Typo.subtitle2" Style="cursor:help;">Performance</MudText>
+            </MudTooltip>
+            <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "7d")" OnClick="@(() => SetChartPeriodAsync("7d"))">7D</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "30d")" OnClick="@(() => SetChartPeriodAsync("30d"))">30D</MudButton>
+                <MudButton Style="@SelectedButtonStyle(_chartPeriod == "90d")" OnClick="@(() => SetChartPeriodAsync("90d"))">90D</MudButton>
+            </MudButtonGroup>
+        </MudStack>
+
+        @if (_loadingChart)
+        {
+            <LoaderComponent />
+        }
+        else if (_geometry == null || _geometry.Dates.Length == 0)
+        {
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Keine geschlossenen Trades in diesem Zeitraum</MudText>
+        }
+        else
+        {
+            <MudText Typo="Typo.h5" Color="@(_geometry.ChildValues[^1] >= 0 ? Color.Success : Color.Error)">@FormatSigned(_geometry.ChildValues[^1])</MudText>
+            <svg viewBox="0 0 640 230" style="width:100%; height:auto; display:block;">
+                @foreach (var line in _geometry.GridLines)
+                {
+                    <line x1="@_geometry.PadLProp" y1="@line.Y" x2="@(_geometry.WProp - _geometry.PadRProp)" y2="@line.Y" stroke="var(--mud-palette-lines-default)" stroke-width="1" />
+                }
+                @if (_geometry.ZeroY != null)
+                {
+                    <line x1="@_geometry.PadLProp" y1="@_geometry.ZeroY" x2="@(_geometry.WProp - _geometry.PadRProp)" y2="@_geometry.ZeroY" stroke="var(--mud-palette-text-disabled)" stroke-width="1" stroke-dasharray="3 3" />
+                }
+                <path d="@_geometry.AreaPathD" fill="var(--mud-palette-primary)" opacity="0.12" />
+                <path d="@_geometry.ChildPathD" fill="none" stroke="var(--mud-palette-primary)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+                <circle cx="@_geometry.EndChildX" cy="@_geometry.EndChildY" r="4" fill="var(--mud-palette-primary)" stroke="var(--mud-palette-surface)" stroke-width="2" />
+            </svg>
+        }
+    </MudPaper>
+</MudStack>
+
+@code {
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public int? ChildApiKeyId { get; set; }
+
+    private bool _loadingBalance;
+    private bool _loadingPerformance;
+    private bool _loadingChart;
+    private string _chartPeriod = "30d";
+    private ApiChildAccountBalance? _balance;
+    private ApiSignalGroupPerformance? _performance;
+    private CopyPerformanceChartGeometry? _geometry;
+    private int? _loadedForChildApiKeyId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ChildApiKeyId != null && ChildApiKeyId != _loadedForChildApiKeyId)
+        {
+            _loadedForChildApiKeyId = ChildApiKeyId;
+            await Task.WhenAll(LoadBalanceAsync(), LoadPerformanceAsync(), LoadChartAsync());
+        }
+    }
+
+    private string ChartPeriodTooltip()
+    {
+        var days = _chartPeriod switch { "7d" => 7, "90d" => 90, _ => 30 };
+        return $"Profit der letzten {days} Tage";
+    }
+
+    private async Task SetChartPeriodAsync(string period)
+    {
+        _chartPeriod = period;
+        await LoadChartAsync();
+    }
+
+    private async Task LoadBalanceAsync()
+    {
+        if (ChildApiKeyId == null)
+            return;
+
+        _loadingBalance = true;
+        await InvokeAsync(StateHasChanged);
+
+        await SignalService.GetSignalChildBalanceAsync(
+            data => { _balance = data; return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            GroupId, ChildApiKeyId.Value);
+
+        _loadingBalance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadPerformanceAsync()
+    {
+        if (ChildApiKeyId == null)
+            return;
+
+        _loadingPerformance = true;
+        await InvokeAsync(StateHasChanged);
+
+        await SignalService.GetSignalGroupPerformanceAsync(
+            data => { _performance = data; return Task.CompletedTask; },
+            error => Task.CompletedTask,
+            GroupId, ChildApiKeyId.Value);
+
+        _loadingPerformance = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadChartAsync()
+    {
+        if (ChildApiKeyId == null)
+            return;
+
+        _loadingChart = true;
+        await InvokeAsync(StateHasChanged);
+
+        await SignalService.GetSignalGroupPerformanceChartAsync(
+            data =>
+            {
+                _geometry = CopyPerformanceChartGeometry.Build(data.Dates, data.CumulativeAbs);
+                return Task.CompletedTask;
+            },
+            error => { _geometry = null; return Task.CompletedTask; },
+            GroupId, ChildApiKeyId.Value, _chartPeriod);
+
+        _loadingChart = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private static string FormatSigned(decimal v) => (v >= 0 ? "+" : "-") + Math.Abs(v).ToString("N2") + " USDT";
+
+    private static string SelectedButtonStyle(bool selected) => selected
+        ? "background-color:var(--mud-palette-primary); color:var(--mud-palette-primary-text);"
+        : "";
+}

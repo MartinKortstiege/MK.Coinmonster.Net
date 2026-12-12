@@ -1,7 +1,9 @@
 using BlazorApplicationInsights;
+using CryptoManager.Net.Charts.Abstractions;
 using CryptoManager.Net.UI;
 using CryptoManager.Net.UI.Authorization;
 using CryptoManager.Net.UI.Services;
+using CryptoManager.Net.UI.Services.ChartAdapters;
 using CryptoManager.Net.UI.Services.Rest;
 using CryptoManager.Net.UI.Services.Stream;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -59,8 +61,17 @@ builder.Services.AddScoped<CopyService>();
 builder.Services.AddScoped<FuturesService>();
 builder.Services.AddScoped<SimulatorService>();
 builder.Services.AddScoped<SystemService>();
+builder.Services.AddScoped<SignalSourceService>();
+builder.Services.AddScoped<SignalService>();
+builder.Services.AddScoped<KlineService>();
 
 builder.Services.AddScoped<StreamService>();
+
+// TradingChartPage (CryptoManager.Net.Charts, shared with CryptoSeeker.Net) - candles + watchlist only,
+// no IIndicatorDataProvider registration: this server doesn't compute DEMA/MACD/RSI/checks, so
+// TradingChartPage hides that UI entirely rather than showing broken/empty panes for it.
+builder.Services.AddScoped<IChartDataProvider, UiChartDataProvider>();
+builder.Services.AddScoped<IWatchlistProvider, UiWatchlistProvider>();
 
 builder.Services.AddScoped<LoginService>();
 builder.Services.AddScoped<AuthStateProvider>();

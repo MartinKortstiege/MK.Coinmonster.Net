@@ -1,0 +1,241 @@
+@page "/edit-cridbotconfig/{Symbol}/{Id}"
+@inherits EditGridBotComponent
+
+@using Radzen
+@using Radzen.Blazor
+@using Mko.CryptoSeeker.Extensions
+
+
+
+@inject Microsoft.Extensions.Localization.IStringLocalizer<EditGridBot> L
+
+<PageTitle>@L["Page.Title.EditGridBotConfig"]</PageTitle>
+
+<RadzenContent Container="main">
+    <ChildContent>
+        <div class="row">
+            <div class="col-md-12">
+                <RadzenTemplateForm TItem="DomainModel.GridBotConfig" Data="@gridBotConfig" Visible="@(gridBotConfig != null)" Submit="@Form0Submit">
+                    <ChildContent>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.Symbol.Label"]" Component="Symbol" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenTextBox TriState="true" @bind-Value="@(gridBotConfig.Symbol)" Name="Symbol">
+                                </RadzenTextBox>
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.ExCurrency.Label"]" Component="Symbol" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenTextBox TriState="true" @bind-Value="@(gridBotConfig.ExCurrency)" Name="ExCurrency">
+                                </RadzenTextBox>
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.Low.Label"]" Component="Symbol" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenNumeric TriState="true" @bind-Value="@(gridBotConfig.Low)" Name="Low">
+                                </RadzenNumeric>
+                            </div>
+                        </div>
+
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.High.Label"]" Component="Symbol" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenNumeric TriState="true" @bind-Value="@(gridBotConfig.High)" Name="Low">
+                                </RadzenNumeric>
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.GridLines.Label"]" Component="Symbol" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenNumeric TriState="true" @bind-Value="@(gridBotConfig.GridLines)" Name="Low">
+                                </RadzenNumeric>
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.StartDate.Label"]" Component="StartDate" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenDatePicker DateFormat="dd/MM/yyyy  hh:mm" style="display: block; width: 100%" @bind-Value="@(gridBotConfig.StartDate)" Name="StartDate">
+                                </RadzenDatePicker>
+                             
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.EndDate.Label"]" Component="EndDate" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenDatePicker DateFormat="dd/MM/yyyy  hh:mm" style="display: block; width: 100%" @bind-Value="@(gridBotConfig.EndDate)" Name="EndDate">
+                                </RadzenDatePicker>
+
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                            <div class="col-md-3">
+                                <RadzenLabel Text="@L["Field.BotStatus.Label"]" Component="BotStatus" style="width: 100%">
+                                </RadzenLabel>
+                            </div>
+                            <div class="col-md-9">
+                                <RadzenDropDown Data="@(EnumHelper.GetEnumValuesTranslated<GridBotConfig.BotStatusEnum>(L))" TextProperty="Value" ValueProperty="Key" style="display: block; width: 100%" @bind-Value="@(gridBotConfig.BotStatus)" Name="BotStatus">
+                                </RadzenDropDown>
+
+                            </div>
+                        </div>
+                        @*             <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.Checkedon.Label"]" Component="Checkedon" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenDatePicker DateFormat="dd/MM/yyyy" style="display: block; width: 100%" @bind-Value="@(check.Checkedon)" Name="Checkedon">
+                        </RadzenDatePicker>
+                        <RadzenRequiredValidator Component="Checkedon" Text="@L["Field.Checkedon.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.ValidMember.Label"]" Component="ValidMember" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenCheckBox TriState="true" @bind-Value="@(check.ValidMember)" Name="ValidMember">
+                        </RadzenCheckBox>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.ValidForFunding.Label"]" Component="ValidForFunding" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenCheckBox TriState="true" @bind-Value="@(check.ValidForFunding)" Name="ValidForFunding">
+                        </RadzenCheckBox>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.NonOutStandingPayment.Label"]" Component="NonOutStandingPayment" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenCheckBox TriState="true" @bind-Value="@(check.NonOutStandingPayment)" Name="NonOutStandingPayment">
+                        </RadzenCheckBox>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.MaxFundingAmount.Label"]" Component="MaxFundingAmount" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenNumeric style="width: 100%" @bind-Value="@(check.MaxFundingAmount)" Name="MaxFundingAmount">
+                        </RadzenNumeric>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.CreatedOn.Label"]" Component="CreatedOn" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenDatePicker DateFormat="dd/MM/yyyy" style="display: block; width: 100%" @bind-Value="@(check.CreatedOn)" Name="CreatedOn">
+                        </RadzenDatePicker>
+                        <RadzenRequiredValidator Component="CreatedOn" Text="@L["Field.CreatedOn.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.CreatedBy.Label"]" Component="CreatedBy" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenNumeric style="display: block; width: 100%" @bind-Value="@(check.CreatedBy)" Name="CreatedBy">
+                        </RadzenNumeric>
+                        <RadzenRequiredValidator Component="CreatedBy" Text="@L["Field.CreatedBy.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.ModifiedBy.Label"]" Component="ModifiedBy" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenNumeric style="display: block; width: 100%" @bind-Value="@(check.ModifiedBy)" Name="ModifiedBy">
+                        </RadzenNumeric>
+                        <RadzenRequiredValidator Component="ModifiedBy" Text="@L["Field.ModifiedBy.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.ModifiedOn.Label"]" Component="ModifiedOn" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenDatePicker DateFormat="dd/MM/yyyy" style="display: block; width: 100%" @bind-Value="@(check.ModifiedOn)" Name="ModifiedOn">
+                        </RadzenDatePicker>
+                        <RadzenRequiredValidator Component="ModifiedOn" Text="@L["Field.ModifiedOn.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.StateCode.Label"]" Component="StateCode" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenNumeric style="display: block; width: 100%" @bind-Value="@(check.StateCode)" Name="StateCode">
+                        </RadzenNumeric>
+                        <RadzenRequiredValidator Component="StateCode" Text="@L["Field.StateCode.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>
+                        <div style="margin-bottom: 1rem" class="row">
+                        <div class="col-md-3">
+                        <RadzenLabel Text="@L["Field.ClientId.Label"]" Component="ClientId" style="width: 100%">
+                        </RadzenLabel>
+                        </div>
+                        <div class="col-md-9">
+                        <RadzenNumeric style="display: block; width: 100%" @bind-Value="@(check.ClientId)" Name="ClientId">
+                        </RadzenNumeric>
+                        <RadzenRequiredValidator Component="ClientId" Text="@L["Field.ClientId.RequiredValidator"]" style="position: absolute">
+                        </RadzenRequiredValidator>
+                        </div>
+                        </div>*@
+                        <div class="row">
+                        <div class="col offset-sm-3">
+                        <RadzenButton ButtonType="ButtonType.Submit" Icon="save" Text="@L["Button.Save.Text"]" ButtonStyle="ButtonStyle.Primary">
+                        </RadzenButton>
+                        <RadzenButton ButtonStyle="ButtonStyle.Light" style="margin-left: 1rem" Text="@L["Button.Cancel.Text"]" Click="@Button2Click">
+                        </RadzenButton>
+                        </div>
+                        </div> 
+                    </ChildContent>
+                </RadzenTemplateForm>
+            </div>
+        </div>
+    </ChildContent>
+</RadzenContent>

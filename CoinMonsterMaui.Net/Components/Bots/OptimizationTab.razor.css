@@ -1,0 +1,249 @@
+.opt-tab {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+    color: #d0d4d8;
+}
+
+.opt-toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+}
+
+.opt-toolbar ::deep .opt-job-select {
+    max-width: 560px;
+    flex: 0 1 560px;
+}
+
+.opt-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 10px 6px;
+}
+
+.opt-empty {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: #7b8590;
+}
+
+.opt-progress {
+    background: #1e2328;
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin-bottom: 6px;
+}
+
+.opt-progress-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: baseline;
+    margin-bottom: 4px;
+}
+
+.opt-best {
+    margin-top: 4px;
+}
+
+.opt-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    color: #aeb6be;
+}
+
+.opt-notice {
+    color: #f0b90b;
+    font-size: 12px;
+}
+
+.opt-disclaimer {
+    color: #8a939c;
+    font-size: 11px;
+    font-style: italic;
+    margin: 2px 0 4px;
+}
+
+.opt-status {
+    font-size: 12px;
+    padding: 1px 8px;
+    border-radius: 10px;
+    background: #2a3036;
+    color: #aeb6be;
+}
+
+.opt-status-running {
+    background: rgba(79, 195, 247, 0.18);
+    color: #4fc3f7;
+}
+
+.opt-status-done {
+    background: rgba(61, 214, 140, 0.15);
+    color: #3dd68c;
+}
+
+.opt-status-failed {
+    background: rgba(246, 70, 93, 0.15);
+    color: #f6465d;
+}
+
+.opt-tab ::deep .opt-profit {
+    color: #3dd68c;
+}
+
+.opt-tab ::deep .opt-loss {
+    color: #f6465d;
+}
+
+.opt-tab ::deep .opt-muted {
+    color: #7b8590;
+    font-size: 12px;
+}
+
+.opt-tab ::deep .opt-config {
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.opt-tab ::deep .opt-changes {
+    font-size: 12px;
+    border-bottom: 1px dotted #7b8590;
+    cursor: help;
+    white-space: nowrap;
+}
+
+.opt-tab ::deep .opt-equivalents {
+    font-size: 11px;
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 6px;
+    background: #2a3036;
+    color: #aeb6be;
+    cursor: help;
+}
+
+.opt-focused {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    background: rgba(79, 195, 247, 0.08);
+    border: 1px solid rgba(79, 195, 247, 0.35);
+    border-radius: 8px;
+    padding: 2px 8px;
+    margin-bottom: 6px;
+}
+
+.opt-tab ::deep .opt-row-focused td {
+    background: rgba(79, 195, 247, 0.12);
+}
+
+.opt-tab ::deep .opt-row-excluded td {
+    opacity: 0.6;
+}
+
+.opt-tab ::deep .opt-pareto {
+    color: #f0b90b;
+    margin-left: 4px;
+    cursor: help;
+}
+
+/* "Ihre Einstellung" (the job's template), pinned on top of the ranking */
+.opt-tab ::deep .opt-row-template td {
+    background: rgba(240, 185, 11, 0.07);
+    border-bottom: 1px solid rgba(240, 185, 11, 0.35);
+}
+
+.opt-tab ::deep .opt-template-label {
+    color: #f0b90b;
+    font-weight: 600;
+    cursor: help;
+}
+
+.opt-tab ::deep .opt-badge-template {
+    font-size: 11px;
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: rgba(240, 185, 11, 0.18);
+    color: #f0b90b;
+    cursor: help;
+}
+
+.opt-counts {
+    background: #1b1f23;
+    border-radius: 8px;
+    padding: 2px 8px 4px;
+    margin-bottom: 6px;
+}
+
+.opt-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    cursor: pointer;
+    padding: 2px 0;
+    font-weight: 600;
+    color: #e2e6ea;
+}
+
+.opt-ranking-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 2px 0 2px;
+}
+
+.opt-section-title-text {
+    font-weight: 600;
+    color: #e2e6ea;
+}
+
+.opt-ranking-head ::deep .opt-count-select {
+    max-width: 200px;
+    flex: 0 0 200px;
+}
+
+.opt-tab ::deep .opt-link {
+    color: #4fc3f7;
+    cursor: pointer;
+    border-bottom: 1px dotted #4fc3f7;
+}
+
+.opt-tab ::deep .opt-count-bar {
+    display: inline-block;
+    width: 60px;
+    height: 6px;
+    margin-right: 6px;
+    background: #2a3036;
+    border-radius: 3px;
+    vertical-align: middle;
+    overflow: hidden;
+}
+
+.opt-tab ::deep .opt-count-bar-gain,
+.opt-tab ::deep .opt-count-bar-loss {
+    display: block;
+    height: 100%;
+}
+
+.opt-tab ::deep .opt-count-bar-gain {
+    background: #3dd68c;
+}
+
+.opt-tab ::deep .opt-count-bar-loss {
+    background: #f6465d;
+}

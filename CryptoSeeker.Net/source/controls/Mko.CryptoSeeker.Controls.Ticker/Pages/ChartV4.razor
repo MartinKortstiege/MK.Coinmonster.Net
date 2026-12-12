@@ -1,0 +1,99 @@
+@page "/chartv4"
+@page "/chartv4/{Symbol}"
+@using LightweightCharts.Blazor.Charts
+@using Microsoft.AspNetCore.Components
+@using Microsoft.JSInterop
+@using Mko.CryptoSeeker.Contracts
+@using Mko.CryptoSeeker.DomainModel
+@using Mko.CryptoSeeker.DomainModel.Enums
+@using Radzen.Blazor
+@using Mko.CryptoSeeker.Services.CryptoManagerClient
+@inject ISymbolDataService SymbolData
+@inject IWatchListService WatchList
+@inject ISpotDataService SpotData
+@inject IJSRuntime jsRuntime
+@* TradingView indicators come from the CryptoManager server, which owns the account session. *@
+@inject CryptoManagerRestClient CryptoManagerApi
+
+<RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap" Style="border: 1px solid rgba(0,0,0);">
+	<div class="rz-p-4" style="width:100%;">
+		@if (kLines == null && watchLists == null)
+		{
+			<p><em>Loading...</em></p>
+		}
+		else if (watchLists != null)
+		{
+			<RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+				<div name="ChartBar">
+					<RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="AlignItems.Start" Wrap="FlexWrap.Wrap">
+						<RadzenLabel Text="Symbol" Component="SymbolDropDownV4" Style="margin-right: 8px; vertical-align: middle;" />
+						<RadzenDropDown @bind-Value=@selectedWatchList
+										Data=@watchLists
+										Style="width: 20vw"
+										Name="SymbolDropDownV4"
+										Change="@(args => SymbolChange(args))"
+										TextProperty="Symbol"
+										FilterOperator="StringFilterOperator.StartsWith"
+										AllowFiltering="true"
+										AllowClear="true"
+										@bind-SearchText=SearchText />
+
+						<RadzenLabel Text="Timespan" Component="TimeSpanDropDownV4" Style="margin-right: 8px; vertical-align: middle;" />
+						<RadzenDropDown @bind-Value=@selectedTimeSpan
+										Data=@timeSpans
+										Style="width: 20vw"
+										Name="TimeSpanDropDownV4"
+										Change="@(args => TimeSpanChange(args))" />
+
+						<RadzenLabel Text="TradingView" Component="TradingViewDropDownV4" Style="margin-right: 8px; vertical-align: middle;" />
+						<RadzenDropDown @bind-Value=@selectedTradingViewIndicator
+										Data=@TradingViewIndicators
+										Style="width: 20vw"
+										Name="TradingViewDropDownV4"
+										TextProperty="Label"
+										Disabled="@isLoadingTradingView"
+										Change="@(args => TradingViewIndicatorChange(args))" />
+
+						@if (!string.IsNullOrEmpty(tradingViewStatus))
+						{
+							<RadzenText TextStyle="TextStyle.Caption" Style="align-self: center;">@tradingViewStatus</RadzenText>
+						}
+					</RadzenStack>
+				</div>
+			</RadzenStack>
+
+			<RadzenSplitter Style="border: 1px solid rgba(0,0,0); width:100%;">
+				<RadzenSplitterPane Name="paneGrid" Size="82%" Min="30px" Max="90%">
+					<RadzenSplitter Orientation="Radzen.Orientation.Vertical">
+						<RadzenSplitterPane Size="80%" Min="30px" Max="95%">
+							<div style="width:100%;height:100%;">
+								<ChartComponent @ref=mainChart CssStyle="width:100%;height:100%;" />
+							</div>
+						</RadzenSplitterPane>
+
+						<RadzenSplitterPane>
+							<div style="width:100%;height:100%;">
+								<ChartComponent @ref=checkChart CssStyle="width:100%;height:100%;" />
+							</div>
+						</RadzenSplitterPane>
+					</RadzenSplitter>
+				</RadzenSplitterPane>
+
+				<RadzenSplitterPane Name="paneDataGrid">
+					<RadzenDataList AllowVirtualization="true" Style="height: 82vh;overflow:auto;"
+									WrapItems="false" AllowPaging="false"
+									Data="@watchLists.OrderByDescending(x => x.CheckValue)" TItem="WatchListEntry"
+									PagerHorizontalAlign="HorizontalAlign.Left" ShowPagingSummary="true">
+						<Template Context="watchlist">
+							<RadzenCard Style="@(GetColorForBackgroundColor(watchlist))" @onclick="@(args => ClickCard(watchlist))">
+								<RadzenColumn>
+									<RadzenText TextStyle="TextStyle.Body2">@($"{watchlist.Symbol} ({watchlist.Rank}) CheckValue:{watchlist.CheckValue}")</RadzenText>
+								</RadzenColumn>
+							</RadzenCard>
+						</Template>
+					</RadzenDataList>
+				</RadzenSplitterPane>
+			</RadzenSplitter>
+		}
+	</div>
+</RadzenStack>

@@ -50,10 +50,11 @@ namespace CryptoManager.Net.Models.Response
         /// </summary>
         public bool ChildSymbolTradable { get; set; } = true;
 
-        /// <summary>True when a CopyLinkSymbolBlock row exists for this exact (link, symbol, side) - new/
-        /// enlarging entries are blocked (see CopyTradeExecutor.HandleEntryFilledAsync's "SymbolCopyingStopped"
-        /// check), independent of CopyLink.CopyingStopped which does the same link-wide.</summary>
-        public bool IsCopyingStopped { get; set; }
+        /// <summary>Null when Active (no CopyLinkSymbolBlock row - everything copied normally), otherwise
+        /// "SoftStop" or "Paused" (CopySymbolStopMode.ToString()) reflecting the row's current Mode for this
+        /// exact (link, symbol, side) - see CopyTradeExecutor.GetSymbolStopModeAsync. Independent of
+        /// CopyLink.CopyingStopped, which does an all-or-nothing block link-wide.</summary>
+        public string? StopMode { get; set; }
 
         /// <summary>Set when the most recent CopyTrade for this (link, symbol, side) was rejected by one of
         /// the link's optional copy-rules (RuleEvaluator/RuleCode) and is still eligible for the "Trotzdem
@@ -61,5 +62,20 @@ namespace CryptoManager.Net.Models.Response
         /// (including for every other rejection reason, e.g. DailyLimit - those aren't force-copyable).</summary>
         public int? ForceCopyableTradeId { get; set; }
         public string? ForceCopyReasonCode { get; set; }
+
+        /// <summary>True when the Master no longer holds this exact (symbol, side) but a tracked CopyTrade
+        /// for it is still Copied on the Child - most commonly a lost/missed exit event. This is the same
+        /// live-snapshot signal PositionReconciliationService's own orphan check uses, just surfaced
+        /// immediately here rather than only after its 3-consecutive-sweep confirmation (see
+        /// CopyJournalEventType.OrphanedPositionDetected) - the background safety net is deliberately more
+        /// cautious before auto-closing, this flag is purely for faster human visibility on the dashboard.</summary>
+        public bool IsOrphaned { get; set; }
+
+        /// <summary>The mirror image of IsOrphaned: the Master still holds this exact (symbol, side), but the
+        /// most recent CopyTrade for it was closed independently on the exchange (CopyTrade.
+        /// ClosedIndependentlyOfMaster - e.g. a native TP/SL/Trailing-stop set directly there, or a manual
+        /// close), and no newer Copied trade has re-established sync since. Clears itself automatically once
+        /// a fresh entry (e.g. via Automatic recovery) creates a new Copied CopyTrade for this pair.</summary>
+        public bool ChildClosedIndependently { get; set; }
     }
 }

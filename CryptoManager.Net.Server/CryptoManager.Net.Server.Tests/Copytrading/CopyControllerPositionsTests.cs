@@ -33,7 +33,7 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
                 var copyJournal = new CopyJournal(dbContext);
                 var clientFactory = new FakeChildTradingClientFactory(ExchangeState);
                 var volumeCalculator = new VolumeCalculator(configuration, NullLogger<VolumeCalculator>.Instance);
-                var executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new NoOpEmailSender(), new NoOpTelegramNotifier());
+                var executor = new CopyTradeExecutor(dbContext, copyJournal, accountResolver, clientFactory, volumeCalculator, configuration, NullLogger<CopyTradeExecutor>.Instance, new PositionCloseNotifier(dbContext, new NoOpEmailSender(), new NoOpTelegramNotifier(), NullLogger<PositionCloseNotifier>.Instance));
 
                 Controller = new CopyController(
                     NullLogger<CopyController>.Instance,
@@ -201,6 +201,125 @@ namespace CryptoManager.Net.Server.Tests.Copytrading
             var fixture = new Fixture(db, userId: 1);
 
             var result = await fixture.Controller.ClosePositionAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long);
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_TpAndSl_SetsChildOnlyAndAppliesSoftStop()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+
+            var result = await fixture.Controller.SetPositionTpSlAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, tpPrice: 55000m, slPrice: 48000m);
+
+            Assert.That(result.Success, Is.True);
+            var childPosition = fixture.ExchangeState.PositionsFor(childAccountId).Single();
+            Assert.That(childPosition.TakeProfitPrice, Is.EqualTo(55000m));
+            Assert.That(childPosition.StopLossPrice, Is.EqualTo(48000m));
+            // Master is never touched by a manual Child-only TP/SL set.
+            Assert.That(fixture.ExchangeState.PositionsFor(masterAccountId).Single().TakeProfitPrice, Is.Null);
+
+            var block = await db.CopyLinkSymbolBlocks.SingleAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT" && x.PositionSide == SharedPositionSide.Long);
+            Assert.That(block.Mode, Is.EqualTo(CopySymbolStopMode.SoftStop));
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_UpdatesOpenCopyTradeRow()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            db.CopyTrades.Add(new CopyTrade
+            {
+                CopyLinkId = linkId,
+                MasterOrderId = "M-1",
+                Symbol = "BTCUSDT",
+                BaseAsset = "BTC",
+                QuoteAsset = "USDT",
+                Side = SharedOrderSide.Buy,
+                MasterQty = 1m,
+                ChildQty = 1m,
+                ChildEntryPrice = 50000m,
+                Status = CopyTradeStatus.Copied,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+
+            var result = await fixture.Controller.SetPositionTpSlAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, tpPrice: 55000m, slPrice: null);
+
+            Assert.That(result.Success, Is.True);
+            var trade = await db.CopyTrades.SingleAsync(x => x.CopyLinkId == linkId);
+            Assert.That(trade.TpPrice, Is.EqualTo(55000m));
+            Assert.That(trade.SlPrice, Is.Null); // untouched - only TP was provided
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_NoValuesProvided_ReturnsError()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, _, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            var fixture = new Fixture(db, userId: 1);
+
+            var result = await fixture.Controller.SetPositionTpSlAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, tpPrice: null, slPrice: null);
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_ChildPositionNotFound_ReturnsError()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, _, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            // Child has no open BTCUSDT position.
+
+            var result = await fixture.Controller.SetPositionTpSlAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, tpPrice: 55000m, slPrice: null);
+
+            Assert.That(result.Success, Is.False);
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_ExchangeRejectsTp_ReturnsErrorAndDoesNotApplySoftStop()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var (groupId, linkId, masterAccountId, childAccountId) = await SeedGroupWithLinkAsync(db, userId: 1);
+            var fixture = new Fixture(db, userId: 1);
+            fixture.ExchangeState.PositionsFor(masterAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.PositionsFor(childAccountId).Add(Position("BTC", "USDT", 1m, 50000m));
+            fixture.ExchangeState.NextTpSlSetShouldFail = true;
+
+            var result = await fixture.Controller.SetPositionTpSlAsync(groupId, "BTCUSDT", childAccountId, SharedPositionSide.Long, tpPrice: 55000m, slPrice: null);
+
+            Assert.That(result.Success, Is.False);
+            var block = await db.CopyLinkSymbolBlocks.SingleOrDefaultAsync(x => x.CopyLinkId == linkId && x.Symbol == "BTCUSDT");
+            Assert.That(block, Is.Null); // a failed exchange call must not still soft-stop the symbol
+        }
+
+        [Test]
+        public async Task SetPositionTpSlAsync_SpotGroup_ReturnsError()
+        {
+            using var db = new TestDbContextFactory(Guid.NewGuid().ToString()).CreateDbContext();
+            var master = new UserApiKey { UserId = 1, Name = "Master", Exchange = "Bybit", Key = "mk", Secret = "ms" };
+            var child = new UserApiKey { UserId = 1, Name = "Child", Exchange = "Bybit", Key = "ck", Secret = "cs" };
+            db.UserApiKeys.AddRange(master, child);
+            await db.SaveChangesAsync();
+            var group = new CopyGroup { UserId = 1, Name = "SpotGroup", MasterAccountId = master.Id, MasterTradingMode = TradingMode.Spot, Status = CopyGroupStatus.Active, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+            db.CopyGroups.Add(group);
+            await db.SaveChangesAsync();
+            db.CopyLinks.Add(new CopyLink { CopyGroupId = group.Id, ChildAccountId = child.Id, Factor = 1m, Enabled = true });
+            await db.SaveChangesAsync();
+
+            var fixture = new Fixture(db, userId: 1);
+            var result = await fixture.Controller.SetPositionTpSlAsync(group.Id, "BTCUSDT", child.Id, SharedPositionSide.Long, tpPrice: 55000m, slPrice: null);
 
             Assert.That(result.Success, Is.False);
         }

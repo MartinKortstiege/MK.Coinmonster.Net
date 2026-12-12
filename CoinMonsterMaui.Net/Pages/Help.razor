@@ -1,0 +1,939 @@
+@page "/help"
+@implements IAsyncDisposable
+@inject IJSRuntime JsRuntime
+
+@* "Hilfe" (footer link): user guide of the DCA-Futures bot - what the settings do, how the page is used (with
+   screenshots in wwwroot/help/), what the results mean and where they are stored. German, for end users. *@
+<div class="help-host">
+	<nav class="help-toc">
+		<div class="help-toc-title">Hilfe · DCA-Futures-Bot</div>
+		@foreach (var (id, title, level) in Toc)
+		{
+			<button class="@(level == 1 ? "help-toc-item" : "help-toc-item help-toc-sub")" @onclick="@(() => GoToAsync(id))">@title</button>
+		}
+	</nav>
+
+	<article class="help-content">
+		<h1 id="start">DCA-Futures-Bot – Anleitung</h1>
+		<p class="help-lead">
+			Diese Anleitung erklärt, wie ein DCA-Bot arbeitet, was jede Einstellung im Panel „DCA-Futures Bot erstellen“
+			bewirkt, wie Sie Backtests und Optimierungen bedienen, wie Sie die Ergebnisse lesen und wo alles gespeichert wird.
+			Klicken Sie auf ein Bild, um es groß zu sehen.
+		</p>
+		<div class="help-note">
+			<b>Wichtig:</b> In der aktuellen Ausbaustufe wird ein DCA-Bot <b>nur im Backtest</b> auf historischen Kursen
+			gerechnet – er handelt nicht an der Börse. Ergebnisse aus der Vergangenheit garantieren nichts für die Zukunft.
+		</div>
+
+		@* ================================================================== 1 *@
+		<h2 id="prinzip">1. So arbeitet ein DCA-Bot</h2>
+		<p>
+			DCA steht für „Dollar Cost Averaging“: Der Bot eröffnet eine Position und kauft bei einer Gegenbewegung in festen
+			Abständen nach. Jeder Nachkauf verbessert den Durchschnittspreis. Darum reicht schon ein kleiner Rücklauf des
+			Kurses, um die ganze Position mit Gewinn zu schließen.
+		</p>
+		<p>Ein <b>Zyklus</b> läuft so ab (Beispiel Long):</p>
+		<ol>
+			<li><b>Basisorder:</b> Der Bot kauft zum aktuellen Preis (Limit oder Markt). Dieser Preis ist der Anker des Zyklus.</li>
+			<li><b>Nachkauf-Leiter:</b> Unter dem Anker legt er die mittelwertbildenden Orders (MOs) als Limit-Orders aus,
+				z. B. bei −1,5 %, −3 %, −4,5 % …</li>
+			<li><b>Take Profit:</b> Über dem Durchschnittspreis liegt das Gewinnziel. Nach jeder gefüllten MO sinkt der
+				Durchschnitt, und das Ziel wird neu gesetzt.</li>
+			<li><b>Abschluss:</b> Erreicht der Kurs das Ziel, wird die ganze Position verkauft. Offene MOs werden storniert,
+				und der nächste Zyklus beginnt (nach einer Wartezeit, wenn eingestellt).</li>
+			<li><b>Schutz:</b> Ein optionaler Stop Loss begrenzt den Verlust. Ohne ihn hält der Bot die Position, bis der Kurs
+				zurückkommt – oder bis die Position <b>liquidiert</b> wird.</li>
+		</ol>
+		<p>
+			<b>Short</b> funktioniert spiegelbildlich: Der Bot verkauft, verkauft bei steigenden Kursen nach und schließt,
+			wenn der Kurs unter den Durchschnitt fällt.
+		</p>
+		<div class="help-example">
+			<b>Rechenbeispiel</b> (Long, Anker 80 000 USDT, 3 MOs, Schritt 1,5 %, Schritt-Multiplikator 1,2):
+			MO 1 bei 78 800 (−1,5 %), MO 2 bei 77 360 (−3,3 %), MO 3 bei 75 632 (−5,46 %). Füllen Basis und MO 1, liegt der
+			Durchschnitt bei etwa 79 520. Ein Take Profit von 1 % schließt dann schon bei etwa 80 315 – also knapp über dem
+			Anker, obwohl der Kurs zwischendurch 1,5 % gefallen war.
+		</div>
+		<p>
+			<b>Das Risiko:</b> Fällt der Kurs weiter als die Leiter reicht (die <b>Abdeckung</b>), sind alle MOs gefüllt und
+			die Position ist am größten. Mit Hebel liegt dann irgendwo darunter der Liquidationspreis. Die wichtigste Frage
+			bei jeder Konfiguration ist deshalb: Wie weit reicht die Leiter, und wie weit ist die Liquidation entfernt?
+		</p>
+
+		@* ================================================================== 2 *@
+		<h2 id="seite">2. Die Bot-Seite im Überblick</h2>
+		<p>Sie öffnen die Seite im Menü links mit <b>DCA-Bots</b>.</p>
+		@Image("bots-seite.png", "Die Bot-Seite: Chart, Panel, Watchlist und Bot-Liste")
+		<ol>
+			<li><b>Chart</b> (links): die Kerzen des gewählten Paars. Solange Sie konfigurieren, zeigt er die Vorschau der
+				Order-Leiter (Abschnitt <a class="help-link" @onclick="@(() => GoToAsync("vorschau"))">4</a>). Nach einem
+				Backtest zeigt er dessen Füllungen.</li>
+			<li><b>Panel „DCA-Futures Bot erstellen“</b> (Mitte): alle Einstellungen. Unten die <b>Fußzeile</b> mit Zeitraum,
+				Backtest-Annahmen, „Backtest“, „Speichern“ und „Optimieren“.</li>
+			<li><b>Watchlist / Info</b> (rechts): Paare der Börse und der aktuelle Kurs.</li>
+			<li><b>Bot-Liste</b> (unten): die Reiter <b>Ergebnis</b>, <b>Konfigurationen</b>, <b>Backtests</b> und
+				<b>Optimierung</b>, dazu „Daten verwalten“. Die Höhe der Liste ziehen Sie am Griff zwischen Chart und Liste.</li>
+		</ol>
+		<p>
+			Das Panel schließen Sie mit dem ✕ oben rechts und öffnen es in der Bot-Liste wieder mit
+			„DCA-Futures Bot erstellen“. Jedes <span class="help-key">ⓘ</span> im Panel zeigt eine kurze Erklärung.
+		</p>
+
+		<h3 id="erste-schritte">Ihr erster Backtest in sieben Schritten</h3>
+		<ol>
+			<li>Börse und Währungspaar wählen (z. B. Bitget, BTCUSDT).</li>
+			<li>Strategie <b>Long</b> oder <b>Short</b> wählen.</li>
+			<li>Die <b>anfängliche Marge</b> eintragen (das eingesetzte Kapital ohne Hebel).</li>
+			<li>Unter <b>Schnelle Einrichtung</b> einen Startwert wählen, z. B. „Mittelfristig“.</li>
+			<li><b>Hebel</b> und <b>Margin-Modus</b> prüfen. Die Fußzeile muss „Durchführbar“ zeigen.</li>
+			<li>In der Fußzeile mit dem Kalender den <b>Zeitraum</b> wählen (z. B. 90D) und auf <b>Backtest</b> klicken.</li>
+			<li>Das Ergebnis erscheint im Reiter <b>Ergebnis</b>. Mit <b>Speichern</b> legen Sie die Konfiguration ab.</li>
+		</ol>
+
+		@* ================================================================== 3 *@
+		<h2 id="einstellungen">3. Die Einstellungen und ihre Wirkung</h2>
+
+		<h3 id="grund">3.1 Grundeinstellungen</h3>
+		<div class="help-split">
+			@Image("panel-oben.png", "Oberer Teil des Panels", narrow: true)
+			<div>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung und Wirkung</th></tr></thead>
+					<tbody>
+						<tr><td>Exchange</td><td>Börse des Bots. Von ihr kommen die Handelsregeln (Preisschritt, Mengenschritt, Mindestgröße, maximaler Hebel) und die Gebühren.</td></tr>
+						<tr><td>Währungspaar</td><td>Das USDT-Perpetual, z. B. BTCUSDT. Tippen Sie zum Suchen. Es muss auf der Börse existieren und im Binance-Archiv vorhanden sein (Kursdaten des Backtests).</td></tr>
+						<tr><td>Strategie</td><td><b>Long</b> verdient an steigenden Kursen und kauft unter dem Einstieg nach. <b>Short</b> verdient an fallenden Kursen und verkauft darüber nach.</td></tr>
+						<tr><td>Anfängliche Marge, USDT</td><td>Das eingesetzte Kapital ohne Hebel: Basisorder plus alle MOs. Darunter: tatsächlich gebundene Marge und der „Rest durch Rundung“ – Mengen werden immer auf den Mengenschritt der Börse abgerundet. Der Regler zeigt den Anteil am „verfügbaren Kapital“ (unten im Panel).</td></tr>
+						<tr><td>Schnelle Einrichtung</td><td>Startwerte für Aufteilung, Leiter und Take Profit (Tabelle unten). Hebel, Margin-Modus, Stop Loss und Risikomanagement bleiben. „Rückgängig“ nimmt die letzte Übernahme zurück.</td></tr>
+						<tr><td>Hebel</td><td>Positionswert = Marge × Hebel. Mehr Hebel bedeutet mehr Gewinn je Zyklus, aber der <b>Liquidationspreis rückt näher</b> an die Leiter. Klicken Sie auf den Wert für Regler und Eingabe; das Maximum hängt vom Paar ab.</td></tr>
+						<tr><td>Margin-Modus</td><td><b>Cross:</b> das Kontoguthaben stützt die Position (im Backtest: „Kontokapital“ der Annahmen). <b>Isolated:</b> nur die Marge der gefüllten Orders – die Liquidation kommt früher, der Verlust bleibt aber auf diese Marge begrenzt.</td></tr>
+					</tbody>
+				</table>
+				<table class="help-table">
+					<thead><tr><th>Schnelle Einrichtung</th><th>Basis-Anteil</th><th>MOs</th><th>Abdeckung</th><th>Multiplikatoren (Schritt/Betrag)</th><th>Take Profit</th></tr></thead>
+					<tbody>
+						<tr><td>Kurzfristig</td><td>40 %</td><td>3</td><td>3 %</td><td>1,0 / 1,0</td><td>0,8 %</td></tr>
+						<tr><td>Mittelfristig</td><td>25 %</td><td>5</td><td>6 %</td><td>1,2 / 1,3</td><td>1,2 %</td></tr>
+						<tr><td>Langfristig</td><td>15 %</td><td>8</td><td>12 %</td><td>1,3 / 1,5</td><td>2,0 %</td></tr>
+					</tbody>
+				</table>
+				<p class="help-small">Kurzfristig: viele schnelle Zyklen, wenig Puffer gegen starke Bewegungen. Langfristig: weite Leiter, die auch tiefe Rücksetzer übersteht, dafür seltener und länger gebundenes Kapital.</p>
+			</div>
+		</div>
+		<p>Mit <b>Manuelle Anpassung</b> öffnen Sie vier Bereiche mit allen Einzelwerten; es ist immer einer offen.</p>
+
+		<h3 id="bot-einstellungen">3.2 Bot-Einstellungen: Basisorder, Nachkauf-Orders, Zyklus</h3>
+		<div class="help-split">
+			@Image("panel-bot-einstellungen.png", "Bereich Bot-Einstellungen", narrow: true)
+			<div>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung und Wirkung</th></tr></thead>
+					<tbody>
+						<tr><td>Basisorder platzieren</td><td>Wann ein Zyklus startet – derzeit immer „Sofort“, sobald die Schutzregeln (Pump/Dump, Preisbereich, Einstiegsbedingungen) es erlauben.</td></tr>
+						<tr><td>Betrag Basisorder</td><td>Marge der ersten Order. Ein größerer Anteil bringt mehr Gewinn in Zyklen ohne Nachkauf, lässt aber weniger Kapital für die Leiter.</td></tr>
+						<tr><td>Limit / Markt</td><td>Limit wird zum aktuellen Preis platziert (Maker-Gebühr). Markt füllt sofort (Taker-Gebühr, eventuell Slippage).</td></tr>
+						<tr><td>Neu bepreisen nach, s / Max. Neubepreisungen</td><td>Wird die Limit-Basisorder in dieser Zeit nicht gefüllt, setzt der Bot sie zum neuen Preis. Nach der Höchstzahl kauft er zum Markt.</td></tr>
+						<tr><td>Betrag mittelwertb. Orders</td><td>Marge aller MOs zusammen. Basis + MOs = anfängliche Marge.</td></tr>
+						<tr><td>Menge mittelwertb. Orders</td><td>Anzahl der Nachkäufe. Mehr MOs bei gleicher Abdeckung bedeuten feinere Schritte und kleinere Orders.</td></tr>
+						<tr><td>Limit aktiver Orders</td><td>Nur so viele der nächsten MOs liegen gleichzeitig an der Börse. Wird eine gefüllt, rückt die nächste nach.</td></tr>
+						<tr><td>Schritt, %</td><td>Abstand der ersten MO vom Anker.</td></tr>
+						<tr><td>Schritt-Multiplikator</td><td>Jeder weitere Abstand wird damit multipliziert. Über 1 wird die Leiter nach unten weiter: tiefe Rücksetzer werden abgedeckt, die ersten Nachkäufe kommen trotzdem früh.</td></tr>
+						<tr><td>Betrags-Multiplikator</td><td>Jede weitere MO bekommt so viel mehr Marge. Über 1 senken späte Nachkäufe den Durchschnitt stärker. <b>Über 2 steigt das Risiko stark</b> (Martingale): fast das ganze Kapital steckt in den letzten Orders.</td></tr>
+						<tr><td>Abdeckung</td><td>Abstand der letzten MO vom Anker – wie tief der Bot nachkauft. Darunter hat er kein Kapital mehr.</td></tr>
+						<tr><td>Max. gewichteter Durchschnitt</td><td>Der Durchschnittspreis, wenn alle MOs gefüllt sind. Er ist der Bezug des Stop Loss (Standard) und der Liquidationsrechnung.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<h4 id="nachkauf-bedingung">Nachkauf-Bedingung</h4>
+		<div class="help-split">
+			@Image("panel-nachkauf-bedingung.png", "Karte Nachkauf-Bedingung", narrow: true)
+			<div>
+				<p>
+					Optional: Nachgekauft wird nur, solange eine Indikator-Bedingung bei Kerzenschluss erfüllt ist, z. B.
+					„RSI(14) auf 1h unter 35“. Die Bedingung wählen Sie wie eine Einstiegsbedingung (Abschnitt 3.3).
+				</p>
+				<ul>
+					<li><b>Im Buch, solange erfüllt:</b> Die Limit-MOs liegen nur bei erfüllter Bedingung an der Börse und
+						werden sonst bei Kerzenschluss zurückgezogen. Wird ein Level erreicht, während sie zurückgezogen sind,
+						ist es „verpasst“ – oder es wird beim erneuten Platzieren gleich zum dann besseren Kurs gefüllt.</li>
+					<li><b>Markt nach Level:</b> Es liegen keine MOs im Buch. Schließt eine Kerze auf oder hinter einem Level und
+						ist die Bedingung erfüllt, kauft der Bot zum Markt (Taker-Gebühr, Schlusskurs statt Level-Preis).</li>
+				</ul>
+				<p>
+					Stop Loss, Liquidation und Risiko rechnen weiter so, als würden alle MOs gefüllt. Die Bedingung ändert also
+					Zeitpunkt und Preis der Nachkäufe, nicht das Risiko der vollen Leiter. In der Chart-Vorschau sind bedingte
+					MOs gepunktet. Im Ergebnis zeigt der Abschnitt „Nachkauf-Bedingung“, wie viele MOs zurückgehalten und
+					wie viele Levels verpasst wurden.
+				</p>
+				<p><b>Wartezeit zwischen Zyklen:</b> Pause nach einem abgeschlossenen Zyklus, bevor der nächste startet (0 = sofort).</p>
+			</div>
+		</div>
+
+		<h3 id="einstieg">3.3 Einstiegsbedingungen (Indikatoren)</h3>
+		<div class="help-split">
+			@Image("panel-einstiegsbedingungen.png", "Bereich Einstiegsbedingungen mit einer Bedingung", narrow: true)
+			<div>
+				<p>
+					Ein neuer Zyklus startet erst, wenn <b>alle</b> Bedingungen bei Kerzenschluss erfüllt sind (höchstens fünf).
+					„+ Bedingung“ legt „rsi(14)@@1h &lt; 35“ an; der Papierkorb entfernt eine Bedingung. Ein laufender Zyklus
+					ist davon nicht betroffen.
+				</p>
+				<table class="help-table">
+					<thead><tr><th>Art</th><th>Bedeutung</th><th>Beispiel</th></tr></thead>
+					<tbody>
+						<tr><td>Schwelle</td><td>Ein Indikator unter oder über einem Wert</td><td>RSI(14) 1h &lt; 35</td></tr>
+						<tr><td>Kurs</td><td>Der Schlusskurs unter oder über einem Durchschnitt (EMA, DEMA, VWAP, Schlusskurs eines höheren Intervalls)</td><td>Kurs über EMA(200) 4h</td></tr>
+						<tr><td>Kreuzung</td><td>Ein Indikator kreuzt einen Wert oder einen zweiten Indikator; „Gültig für Kerzen“ sagt, wie lange danach ein Start noch erlaubt ist</td><td>MACD-Linie kreuzt über das Signal</td></tr>
+					</tbody>
+				</table>
+				<p>
+					Indikatoren: RSI, EMA, DEMA, MACD (Linie, Signal, Histogramm), VWAP (Tag, Woche, Monat), WaveTrend, Schlusskurs,
+					POC (Vortag, Vorwoche) und Anchored VWAP (ATH, Swing-Tief, Swing-Hoch) –
+					jeweils mit Intervall (1m bis 1d) und Perioden. Sie werden selbst aus den 1-Minuten-Kerzen berechnet, wie im Chart.
+					Ein Wert eines höheren Intervalls gilt erst ab dem Schluss seiner Kerze – ein 1h-RSI ändert sich nur zur vollen Stunde.
+				</p>
+				<p>
+					<b>Levels:</b> Der <b>POC Vortag/Vorwoche</b> ist der Preis mit dem meisten Volumen des abgeschlossenen Vortags
+					bzw. der Vorwoche – er gilt ab deren Ende, nie aus einer laufenden Periode. Die <b>Anchored VWAPs</b> rechnet der Bot auf
+					1h-Kerzen der ganzen Historie im Archiv: ATH = VWAP seit dem höchsten Hoch (ein älteres ATH vor dem Archiv kennt er
+					nicht, der Backtest weist darauf hin); Swing = VWAP seit dem letzten Zickzack-Tief bzw. -Hoch, das sich um die
+					„Schwankung %“ bewegt hat. Der Bot kennt ein Swing-Tief erst ab der bestätigenden Kerze – der Chart zeichnet die
+					Linie rückblickend schon ab dem Tief. Der Chart rechnet seine POC-Linien aus 1h-Kerzen, der Bot aus 1m-Kerzen;
+					beide können sich deshalb um eine Preisstufe unterscheiden.
+				</p>
+				<p>
+					<b>Wirkung:</b> Bedingungen verzögern Starts, bis die Marktlage passt. Gegen einen fallenden Markt hilft eher
+					eine Trendbedingung (z. B. „Kurs über EMA 200“) als eine RSI-Schwelle. Ist ein Indikator noch nicht berechenbar
+					(zu wenig Historie), startet der Bot nicht. Im Ergebnis zeigt „Start gesperrt durch“, wie lange welche Bedingung blockierte.
+				</p>
+				<p>
+					<b>Einstieg nach Level-Retest:</b> Starten erst, wenn der Kurs ein Level durchbrochen hat und es danach von oben
+					bestätigt („Retest“), ist ein eigener Baustein in der Dynamik:
+					<a class="help-link" @onclick="@(() => GoToAsync("retest"))">Einstieg nach Level-Retest</a>. Er gilt zusammen (UND) mit den
+					Bedingungen hier.
+				</p>
+			</div>
+		</div>
+
+		<h3 id="tp-sl">3.4 Position-TP &amp; -SL</h3>
+		<div class="help-split">
+			@Image("panel-tp-sl.png", "Take Profit und Stop Loss", narrow: true)
+			<div>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung und Wirkung</th></tr></thead>
+					<tbody>
+						<tr><td>Take Profit Regulär</td><td>Schließt die Position beim Zielpreis = Bezugspreis + „Preisänderung“. Kleinere Werte bringen mehr, aber kleinere Zyklen. Der Wert muss die Gebühren für Ein- und Ausstieg decken (sonst ein Hinweis).</td></tr>
+						<tr><td>Take Profit Trailing</td><td>Ab dem „Auslöser“ folgt der Bot dem Kurs und schließt erst, wenn der Kurs um die „Preisabweichung“ vom besten Preis zurückläuft. Lässt Gewinne in Trends laufen, schließt aber nie am Höchstpunkt. Die Abweichung muss kleiner als der Auslöser sein.</td></tr>
+						<tr><td>Prozent von</td><td>Bezug des Ziels: <b>Durchschnittspreis</b> (Standard, das Ziel wandert mit jedem Nachkauf nach unten) oder <b>Basisorderpreis</b> (das Ziel bleibt am Anker).</td></tr>
+						<tr><td>Limit / Markt</td><td>Limit liegt als Order an der Börse (Maker-Gebühr), Markt wird beim Erreichen ausgeführt (Taker-Gebühr).</td></tr>
+						<tr><td>GuV</td><td>Geschätzter Gewinn eines Zyklus, wenn alle Orders gefüllt sind – brutto und netto nach Gebühren.</td></tr>
+						<tr><td>Stop Loss</td><td>Schließt die Position mit Verlust, wenn sich der Kurs um „Preisänderung“ vom Bezug gegen sie bewegt. Er muss hinter der letzten MO und <b>vor dem Liquidationspreis</b> liegen.</td></tr>
+						<tr><td>Regulär / Trailing</td><td>Trailing zieht den Stop Loss in Gewinnrichtung nach (nie zurück) und storniert MOs, die dahinter lägen.</td></tr>
+						<tr><td>Prozent von (Stop Loss)</td><td><b>Max. gewichteter Durchschnitt</b> (fest ab Zyklusstart, als wären alle MOs gefüllt) oder der aktuelle Durchschnittspreis.</td></tr>
+						<tr><td>Nach Stop Loss</td><td><b>Bot stoppen</b> oder <b>neuen Zyklus starten</b>. Achtung: Mit „Bot stoppen“ endet ein Backtest am ersten Stop Loss.</td></tr>
+						<tr><td>Stop-Loss-Preis</td><td>Wo der Stop Loss mit voll gefüllter Leiter liegt. Bei hohem Hebel ist ein Stop Loss von wenigen Prozent bereits ein großer Teil der Marge (10x: 9 % ≈ 90 %).</td></tr>
+					</tbody>
+				</table>
+				<p class="help-small">
+					Am TP bei einem Impuls dem Kurs folgen und nach einer Gewinnmitnahme erst nach einem Rücksetzer wieder einsteigen:
+					<a class="help-link" @onclick="@(() => GoToAsync("dynamik"))">Abschnitt 3.5 Dynamik</a>.
+				</p>
+			</div>
+		</div>
+
+		<h3 id="dynamik">3.5 Dynamik: statisch oder dynamisch</h3>
+		<div class="help-split">
+			@Image("panel-dynamik.png", "Bereich Dynamik mit Impuls-Trailing am TP (Beispielwerte, nicht die Vorgaben)", narrow: true)
+			<div>
+				<p>
+					<b>Statisch</b> arbeitet der Bot wie in 3.1 bis 3.4 beschrieben: TP und SL in festen Prozent. <b>Dynamisch</b>
+					heißt: Mindestens ein Baustein ist eingeschaltet. Jeder Baustein hat einen eigenen Schalter. „Statisch“ schaltet
+					alle ab, ihre Einstellungen bleiben erhalten. So rechnen Sie dieselbe Konfiguration mit und ohne Bausteine.
+					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind fünf Bausteine: das Impuls-Trailing am
+					TP, der Wiedereinstieg nach Rücksetzer, der TP am Level, der SL am Level mit Einstand (auch mit „Leiter bis zum
+					Level“) und der Einstieg nach Level-Retest (weiter unten). Sie lassen sich kombinieren.
+				</p>
+				<h4>Impuls-Trailing am TP</h4>
+				<p>
+					Steigt der Kurs impulsiv zum TP, verkauft der Bot nicht am TP. Er folgt dem Kurs und nimmt den Gewinn später mit.
+					Ohne Impuls füllt der TP wie immer. Der Baustein braucht Take Profit „Regulär“. Bei „Trailing“ meldet das Panel
+					einen Fehler mit dem Knopf „Take Profit auf Regulär stellen“.
+				</p>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+					<tbody>
+						<tr><td>Momentum / Indikator-Bedingung</td><td>Wie der Bot einen Impuls erkennt. <b>Momentum:</b> Der Kurs ist im Zeitfenster um mindestens „Impuls ab“ gestiegen (Short: gefallen). <b>Indikator-Bedingung:</b> aufgebaut wie eine Einstiegsbedingung, z. B. „RSI(14) auf 15m über 70“. Ein Impuls besteht, solange sie bei Kerzenschluss erfüllt ist.</td></tr>
+						<tr><td>Impuls-Zeitfenster, min</td><td>Zeitraum, über den der Anstieg gemessen wird (15).</td></tr>
+						<tr><td>Impuls ab, %</td><td>Ab diesem Anstieg im Zeitfenster gilt die Bewegung als Impuls (1,5).</td></tr>
+						<tr><td>Impuls vorbei unter, %</td><td>Der Impuls ist erst vorbei, wenn der Anstieg im Zeitfenster unter diesen Wert fällt (0,5). Der Wert muss kleiner als „Impuls ab“ sein. So schaltet der Bot nicht hin und her, wenn der Kurs an der Schwelle pendelt.</td></tr>
+						<tr><td>Annäherungszone, % des TP-Wegs</td><td>Wie nahe am TP ein Impuls den Limit-TP aus dem Buch nimmt, als Anteil des Wegs vom Bezugspreis zum TP (50 = die zweite Hälfte des Wegs).</td></tr>
+						<tr><td>Rücklauf, %</td><td>Fällt der Kurs im Ritt um diesen Wert vom besten Kurs zurück, verkauft der Bot (0,5).</td></tr>
+						<tr><td>Puffer Boden unter dem TP, %</td><td>So weit unter dem TP liegt der Boden-Stop (0,3; 0 = genau am TP). Der Wert muss kleiner als der TP sein.</td></tr>
+						<tr><td>Max. Ritt-Dauer, min</td><td>Optional: Nach dieser Zeit verkauft der Bot auch ohne Rücklauf (Vorgabe aus).</td></tr>
+						<tr><td>Boden-Stop nach dem Basis-Fill</td><td>Wo der Boden-Stop mit dem TP nach der Basisorder läge.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+		<table class="help-table">
+			<thead><tr><th>Lage</th><th>Was der Bot tut</th></tr></thead>
+			<tbody>
+				<tr><td>Kein Impuls</td><td>Der Limit-TP liegt im Buch und füllt am Zielpreis (Maker-Gebühr).</td></tr>
+				<tr><td>Impuls in der Annäherungszone</td><td>Bei Kerzenschluss nimmt der Bot den Limit-TP aus dem Buch, sonst würde er beim ersten Berühren füllen. Endet der Impuls vor dem TP, legt der Bot den Limit-TP wieder ins Buch.</td></tr>
+				<tr><td>Kurs erreicht den TP</td><td>Der <b>Ritt</b> beginnt. Der Bot merkt sich den besten Kurs, die noch offenen MOs entfallen. An der Börse liegt der <b>Boden-Stop</b> (TP minus Puffer). Ein Stop Loss, der schon höher liegt, bleibt.</td></tr>
+				<tr><td>Ausstieg</td><td>Was zuerst eintritt: Rücklauf vom besten Kurs (bei jedem Preis), Impuls abgeflacht (bei Kerzenschluss), Boden-Stop, maximale Ritt-Dauer. Der Bot verkauft zum Markt (Taker-Gebühr, evtl. Slippage). Der Boden-Stop füllt als Stop an der Börse.</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Durchschnittspreis 100, TP 1 % = 101, Rücklauf 0,5 %, Puffer 0,3 %. Der Kurs steigt in
+			15 Minuten um 2 %, das ist ein Impuls. Ab 100,50 (halber Weg zum TP) nimmt der Bot den Limit-TP aus dem Buch. Bei
+			101 beginnt der Ritt, der Boden-Stop liegt bei 100,70. Steigt der Kurs bis 104, verkauft der Bot spätestens bei
+			103,48 (104 minus 0,5 %), oder früher, wenn der Impuls abflacht. Fällt der Kurs direkt nach dem TP zurück, greift
+			der Boden bei 100,70, also 0,3 % unter dem normalen TP.
+		</div>
+		<p>
+			<b>Der Boden</b> liegt an der Börse, damit vom Gewinn auch dann etwas bleibt, wenn der Kurs plötzlich fällt oder die
+			Verbindung ausfällt. Steigt der Kurs, wandert die Ausstiegsschwelle ohnehin mit (bester Kurs minus Rücklauf). Der
+			Puffer entscheidet also vor allem über den Anfang des Ritts:
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Puffer</th><th>Wirkung (Beispiel TP 101)</th></tr></thead>
+			<tbody>
+				<tr><td>0 % (genau am TP)</td><td>Stop bei 101: kaum weniger als beim normalen TP. Wackelt der Kurs direkt nach dem TP kurz auf 100,98 zurück, endet der Ritt aber sofort, mit Taker-Gebühr und Slippage etwas schlechter als der normale Limit-TP.</td></tr>
+				<tr><td>0,3 % (Vorgabe)</td><td>Stop bei etwa 100,70: Kleine Wackler am TP beenden den Ritt nicht, der Impuls bekommt Raum. Bricht der Kurs ein, verkauft der Bot bis zu 0,3 % unter dem normalen TP.</td></tr>
+			</tbody>
+		</table>
+		<p>
+			Auch der Ausstieg am Boden-Stop zählt als Gewinnmitnahme, nicht als Stop Loss: „Nach Stop Loss: Bot stoppen“
+			greift dort nicht, der nächste Zyklus startet normal. Im Ergebnis zeigt der Abschnitt <b>Impuls-Trailing am TP</b> die
+			Zahl der Ritte, den <b>Mehrgewinn</b> gegenüber dem regulären TP (nach Gebühren, negativ = der reguläre TP wäre
+			besser gewesen) und die Ausstiege je Auslöser.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Ein Ritt endet zum Markt oder per Stop, kostet also Taker-Gebühr und in schnellen Märkten
+			Slippage. Der Mehrgewinn muss das übersteigen. Dreht der Kurs oft direkt am TP, enden viele Ritte am Boden, unter
+			dem normalen TP. Im Test über 90 Tage NEARUSDT brachten die Vorgaben 73 Ritte, 43 davon endeten am Boden, der
+			Mehrgewinn war −40,52 USDT. Vergleichen Sie deshalb immer mit derselben Konfiguration auf „Statisch“.
+		</div>
+
+		<h4 id="wiedereinstieg">Wiedereinstieg nach Rücksetzer</h4>
+		<div class="help-split">
+			@Image("panel-wiedereinstieg.png", "Karte Wiedereinstieg nach Rücksetzer mit den Vorgaben", narrow: true)
+			<div>
+				<p>
+					Ohne den Baustein startet der Bot nach einer Gewinnmitnahme und der Wartezeit sofort den nächsten Zyklus, oft
+					nahe am Hoch. Mit dem Baustein merkt er sich den Verkaufspreis und wartet in zwei Schritten:
+				</p>
+				<ol>
+					<li><b>Rücksetzer:</b> Der Kurs fällt um mindestens den Rücksetzer unter den Verkaufspreis (Short: steigt darüber).
+						Dann ist der Bot bereit.</li>
+					<li><b>Drehung:</b> Danach steigt der Kurs um mindestens die Drehung über den tiefsten Kurs seit dem Rücksetzer
+						(Short: fällt unter den höchsten). Dann startet der neue Zyklus.</li>
+				</ol>
+				<p>
+					Das gilt nur nach einem Schluss mit Gewinn: regulärer TP, Trailing-TP oder Impuls-Ritt. Nach Stop Loss,
+					Liquidation oder einem Stopp ändert sich nichts. Einstiegsbedingungen, Pump/Dump-Schutz, Preisbereich und
+					Wartezeit zwischen Zyklen gelten zusätzlich.
+				</p>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+					<tbody>
+						<tr><td>Rücksetzer unter dem Verkaufspreis, %</td><td>So weit muss der Kurs nach dem Verkauf zurückkommen (2).</td></tr>
+						<tr><td>Prozent / Indikator-Bedingung</td><td>Wie der Bot die Drehung erkennt. <b>Prozent:</b> „Drehung vom Tief“. <b>Indikator-Bedingung:</b> aufgebaut wie eine Einstiegsbedingung, z. B. „RSI(14) auf 15m über 40“. Die Drehung gilt, sobald sie nach dem Rücksetzer bei Kerzenschluss erfüllt ist.</td></tr>
+						<tr><td>Drehung vom Tief, %</td><td>Anstieg vom tiefsten Kurs seit dem Rücksetzer, der den Zyklus startet (0,5). Muss kleiner als der Rücksetzer sein.</td></tr>
+						<tr><td>Nach Wartezeit normal starten</td><td>Aus (Vorgabe): Der Bot wartet, so lange es dauert. Ein: Nach der Wartezeit (Vorgabe 1440 min = 24 h) ohne Rücksetzer und Drehung startet er normal.</td></tr>
+						<tr><td>Rücksetzer-Level nach dem TP</td><td>Wo der Bot nach dem TP der Basisorder bereit wäre. Die Chart-Vorschau zeigt diese Linie gepunktet.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Verkauf bei 104, Rücksetzer 2 %, Drehung 0,5 %. Der Kurs fällt bis 101,92 (−2 %), der Bot
+			ist bereit. Das Tief liegt bei 100,50. Steigt der Kurs danach auf 101,00 (100,50 plus 0,5 %), startet der neue
+			Zyklus. Ohne den Baustein hätte der Bot bei etwa 104 wieder gekauft.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>Wiedereinstieg nach Rücksetzer</b> die Wiedereinstiege, die mittlere Wartezeit
+			(vom Verkauf bis zur Drehung bzw. zum Zeitlimit), die Starts nach dem Zeitlimit, die verpassten Bewegungen (der Kurs
+			lief ohne Rücksetzer um den Rücksetzer-Wert weiter) und, ob der Bot am Ende noch wartete. Im Chart zeigt eine
+			gepunktete Linie „Rücksetzer“ jede Wartezeit auf ihrem Level.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Setzt der Kurs in einem Trend nicht zurück, bleibt der Bot draußen. Mit „weiter warten“ kann
+			das Wochen dauern. Im Test über 90 Tage SUIUSDT (Aufwärtstrend) brachte der Bot statisch +355 % in 21 Zyklen, mit
+			Wiedereinstieg nur +121 % in 4 Zyklen; ab dem 18.09. wartete er bis zum Ende auf einen Rücksetzer. Umgekehrt
+			verschob der Wiedereinstieg bei BTCUSDT die Liquidation vom 04.11. auf den 20.11.2025, weil der Bot nicht direkt
+			nach dem TP in den Absturz kaufte. Ein Rücksetzer kann auch der Beginn eines Absturzes sein; die Drehung mildert
+			das, verhindert es aber nicht. Vergleichen Sie immer mit „Statisch“.
+		</div>
+
+		<h4 id="tp-level">TP am Level</h4>
+		<p>
+			Statt fest x % über dem Durchschnittspreis liegt der Take Profit knapp vor dem nächsten <b>Level</b> darüber (Short:
+			darunter): Tages-, Wochen- oder Monats-VWAP, POC Vortag oder Vorwoche, Anchored VWAP vom ATH oder vom letzten Swing.
+			Welche Levels zählen, wählen Sie mit den Häkchen. Ein Level kommt nur in Frage, wenn es ein <b>Chance/Risiko (RR)</b>
+			von mindestens „Mindest-RR“ bietet: RR = (TP − Durchschnitt) / (Durchschnitt − Stop Loss). Der Baustein braucht
+			deshalb den Stop Loss und Take Profit „Regulär“; fehlt etwas, bietet das Panel den passenden Knopf an.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels</td><td>Die Level-Familien, die als Ziel zählen (Wochen-VWAP, Monats-VWAP, POC Vortag, POC Vorwoche).</td></tr>
+				<tr><td>Mindest-RR</td><td>Chance/Risiko, das ein Level mindestens bieten muss (2).</td></tr>
+				<tr><td>Ohne Level: kein Start / Prozent-TP</td><td><b>Kein Start</b> (Vorgabe): Ein Zyklus startet nur, wenn es mit der Basisorder allein ein solches Level gibt; sonst steht im Ergebnis „Start gesperrt durch RR zu klein“. <b>Prozent-TP:</b> Der Zyklus startet trotzdem, mit dem Take Profit in Prozent.</td></tr>
+				<tr><td>Puffer vor dem Level, %</td><td>So weit vor dem Level liegt der Limit-TP, damit er füllt, bevor der Kurs dort abprallt (0,1).</td></tr>
+				<tr><td>Mindest- / Höchstabstand TP, %</td><td>Der TP liegt mindestens so weit vom Durchschnitt entfernt, dass Gebühren und ein kleiner Gewinn gedeckt sind (0,5); Levels weiter weg als der Höchstabstand zählen nicht (10).</td></tr>
+				<tr><td>Zone, %</td><td>Levels näher beieinander als dieser Abstand zählen als eine Zone; maßgeblich ist ihr Rand zum Kurs hin (0,2).</td></tr>
+				<tr><td>Max. Versatz je Kerze, %</td><td>Vom Kurs weg folgt der TP seinem Level höchstens so weit je Minute, z. B. beim Sprung des Tages-VWAP um 00:00 UTC (0,5). Zum Kurs hin folgt er sofort.</td></tr>
+				<tr><td>Einfrieren ab, % vor dem TP</td><td>Ist der Kurs näher am TP, bleibt der TP stehen – der Bot jagt dem Level nicht hinterher (0,3).</td></tr>
+				<tr><td>Mindest-Versatz, %</td><td>Kleinere Änderungen versetzen den TP nicht (0,05; schont live die API-Limits).</td></tr>
+			</tbody>
+		</table>
+		<p>
+			Der Bot bestimmt den TP bei jedem Kerzenschluss und nach jeder MO neu. Nach einer MO sinkt der Durchschnitt, das RR
+			steigt, und ein näheres Level kann zum Ziel werden. Findet er während des Zyklus kein Level mehr, bleibt der TP, wo er
+			ist. Mit dem Impuls-Trailing gilt: Läuft am Level-TP ein Impuls, reitet der Bot weiter; der Boden-Stop liegt dann
+			unter dem Level selbst. Die Chart-Vorschau zeigt die Levels gepunktet und den TP beschriftet, z. B. „TP · Wochen-VWAP ·
+			RR 2.3“ – mit den Werten der letzten Archiv-Kerze (gestern).
+		</p>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis bei 80 000, Stop Loss 76 000 (Risiko 4 000), Wochen-VWAP 87 700, Monats-VWAP 90 000.
+			Der TP am Wochen-VWAP läge bei 87 612 (RR 1,9 – zu klein), am Monats-VWAP bei 89 910 (RR 2,5): Der Zyklus startet mit
+			dem TP 89 910. Füllt die erste MO bei 78 800, sinkt der Durchschnitt auf 79 520; jetzt bietet der Wochen-VWAP RR 2,0,
+			und der TP rückt auf 87 612.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>TP am Level</b> je Level-Familie die Zyklen und Treffer (am TP geschlossen), die
+			Zyklen mit Prozent-TP und das mittlere RR beim Start. Die Zyklen-Liste nennt das Level hinter dem Grund
+			(„TP · Wochen-VWAP“).
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Bei einer DCA-Leiter liegt der Stop Loss weit weg, das RR ist mit der Basisorder allein deshalb
+			oft klein – mit „Kein Start“ startet der Bot dann selten. Prüfen Sie unter „Start gesperrt durch“, wie lange „RR zu
+			klein“ sperrte, und vergleichen Sie mit „Statisch“.
+		</div>
+
+		<h4 id="sl-level">SL am Level und Einstand</h4>
+		<p>
+			Der Stop Loss liegt nicht mehr fest x % unter dem Durchschnitt, sondern knapp <b>hinter dem nächsten Level hinter der
+			Leiter</b> (Long: unter der letzten MO), „unter VWAP oder POC“. Er darf höchstens „Höchstabstand“ vom max. gewichteten
+			Durchschnitt entfernt und muss vor der Liquidation liegen. Steigt das Level, rückt der Stop mit, fällt es, bleibt er
+			stehen – er wandert nur in Gewinnrichtung. Der Baustein braucht den Stop Loss „Regulär“; dessen Prozentwert gilt,
+			wenn kein Level passt und „Ohne SL-Level: Prozent-SL“ gewählt ist. Mit „TP am Level“ rechnet das RR mit diesem Stop.
+		</p>
+		<p>
+			<b>Einstand:</b> Erreicht der Kurs RR „Einstand ab RR“ (Vorgabe 1: so weit im Gewinn, wie der Stop entfernt war),
+			kommt der Stop unter das höchste Level zwischen Einstieg und Kurs, das mindestens „Mindestabstand zum Kurs“
+			entfernt ist. Gibt es keines, kommt er auf den <b>Einstand</b>: Durchschnitt plus Gebühren plus Einstands-Puffer –
+			ein Ausstieg dort ist kein Verlust. Die noch offenen MOs entfallen. Danach zieht der Bot den Stop bei jedem
+			Kerzenschluss unter das nächste höhere Level nach, nie zurück. Der Stop liegt immer an der Börse.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels für den Stop</td><td>Die Level-Familien, hinter die der Stop darf (Wochen-VWAP, Monats-VWAP, POC Vortag, POC Vorwoche).</td></tr>
+				<tr><td>Puffer hinter dem Level, %</td><td>So weit liegt der Stop hinter dem Level, damit ein kurzes Antesten ihn nicht auslöst (0,2).</td></tr>
+				<tr><td>Höchstabstand SL, %</td><td>Weiter weg vom max. gewichteten Durchschnitt darf der Stop nicht liegen (10).</td></tr>
+				<tr><td>Ohne SL-Level: kein Start / Prozent-SL</td><td><b>Kein Start</b> (Vorgabe): ohne Level hinter der Leiter startet kein Zyklus („Start gesperrt durch Kein SL-Level“). <b>Prozent-SL:</b> der Stop Loss in Prozent gilt.</td></tr>
+				<tr><td>Leiter fest / Leiter bis zum Level</td><td><b>Fest</b> (Vorgabe): die MOs wie eingestellt, der Stop hinter dem ersten Level unter der letzten MO. <b>Bis zum Level:</b> siehe unten.</td></tr>
+				<tr><td>Mindestabdeckung der Leiter, %</td><td>Nur „Bis zum Level“: ein Level näher als diese Abdeckung nimmt die Leiter nicht, sie reicht bis zum nächsten (1).</td></tr>
+				<tr><td>Einstand ab RR</td><td>Ab diesem Chance/Risiko greift der Einstand (1).</td></tr>
+				<tr><td>Einstands-Puffer, %</td><td>So weit liegt der Einstand über Durchschnitt plus Gebühren (0,1).</td></tr>
+				<tr><td>Mindestabstand zum Kurs, %</td><td>Näher am Kurs nimmt ein Level den Stop nicht – er würde sofort auslösen (0,3).</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis 80 000, letzte MO bei 75 632, Wochen-VWAP 74 000: Stop 73 852 (0,2 % darunter). Risiko
+			6 148 – bei 86 148 ist RR 1 erreicht. Liegt kein Level dazwischen, kommt der Stop auf den Einstand 80 140 (80 000
+			plus 0,02 % Einstiegs-, 0,055 % Ausstiegsgebühr und 0,1 % Puffer); die MOs entfallen. Steigt der Kurs auf 90 000 und
+			der Monats-VWAP liegt bei 88 000, zieht der Stop auf 87 824 nach.
+		</div>
+		<p id="ladder-level">
+			<b>Leiter bis zum Level:</b> Statt der festen Abdeckung reicht die Leiter je Zyklus nur bis knapp vor das nächste
+			Level unter dem Einstieg (Long; Short darüber): Abdeckung = Abstand zum Level minus Puffer, der Schritt folgt daraus
+			(Schritt-Multiplikator und Anzahl MOs bleiben). Der Stop liegt hinter dem Level. Nachgekauft wird also nur bis zur
+			Unterstützung, Stop und Risiko sind kleiner – mit „TP am Level“ erreicht das RR so eher das Mindest-RR. Passt keine
+			Leiter über ein Level (näher als die Mindestabdeckung, Stop hinter der Liquidation), startet kein Zyklus („Start
+			gesperrt durch Leiter passt nicht“); mit „Prozent-SL“ gilt dann die feste Leiter.
+		</p>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Basis 80 000, 3 MOs mit Schritt ×1,2, Wochen-VWAP 77 000: die letzte MO liegt bei 77 154
+			(0,2 % über dem Level), Abdeckung 3,56 %, Schritt 0,98 %; Stop 76 846. Die feste Leiter (5,46 %) hätte bis 75 632
+			gereicht und den Stop erst unter den Monats-VWAP gelegt.
+		</div>
+		<p>
+			Die Chart-Vorschau zeigt den Stop beschriftet („SL · Wochen-VWAP“) und gepunktet die Einstands-Schwelle mit der Basis
+			allein. Im Ergebnis zeigt der Abschnitt <b>SL am Level und Einstand</b> je Familie, wie oft der Stop dahinter lag und
+			ausgestoppt wurde, wie oft der Einstand ausgelöst wurde und die Ausstiege darauf mit ihrem Ergebnis. Die
+			Zyklen-Liste markiert Zyklen mit Einstand. Mit „Leiter bis zum Level“ zeigt die Vorschau die Leiter, die ein Start
+			jetzt bekäme („SL · Wochen-VWAP · Leiter bis zum Level 3,6 %“); das Ergebnis zählt diese Zyklen mit ihrer Ø Abdeckung, die
+			Zyklen-Liste nennt die Abdeckung je Zyklus bei den MOs.
+		</p>
+		<div class="help-note">
+			<b>Worauf achten:</b> Ein Einstand bei RR 1 wird oft vom Rauschen ausgestoppt, bevor das Ziel kommt. Mit fester Leiter
+			liegt der Stop hinter der letzten MO – bei breiter Abdeckung ist er groß und das RR klein. Vergleichen Sie mit
+			„Statisch“ und probieren Sie „Einstand ab RR“ 1,2 bis 1,5.
+		</div>
+
+		<h4 id="retest">Einstieg nach Level-Retest</h4>
+		<p>
+			Ein Zyklus startet erst nach dem Muster „Durchbruch und Retest“: Der 1m-Schlusskurs kreuzt ein gewähltes Level von
+			unten (Short: von oben), danach berührt innerhalb von „Retest innerhalb“ Kerzen ein Tief das Level (bis „Toleranz“
+			darüber) und die Kerze schließt über dem Level. Genau bei diesem Kerzenschluss ist der Start frei. Schließt der Kurs
+			vorher wieder deutlich unter dem Level (mehr als die Toleranz) oder vergeht das Zeitfenster, ist der Durchbruch
+			vergessen. Mit „Nur impulsiver Durchbruch“ zählt ein Durchbruch nur, wenn der Kurs im „Impuls-Fenster“ mindestens
+			um „Impuls“ gestiegen ist. Der Baustein gilt zusammen (UND) mit den Einstiegsbedingungen und der RR-Prüfung von
+			„TP am Level“; solange er wartet, steht „Start gesperrt durch Kein Retest“ im Ergebnis.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels für Durchbruch und Retest</td><td>Die Level-Familien, an denen das Muster zählt (Wochen-VWAP).</td></tr>
+				<tr><td>Retest innerhalb, Kerzen (1m)</td><td>So lange nach dem Durchbruch zählt ein Retest (240 = 4 Stunden).</td></tr>
+				<tr><td>Toleranz Retest, %</td><td>So weit darf das Tief über dem Level bleiben und zählt noch als Berührung (0,1).</td></tr>
+				<tr><td>Nur impulsiver Durchbruch</td><td>Aus (Vorgabe): jeder Durchbruch zählt. An: Impuls mindestens x % im Impuls-Fenster (1 % in 15 min).</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Wochen-VWAP 80 000. Schluss 79 900, dann 80 100 – Durchbruch. Zwei Kerzen später Tief
+			80 060 (innerhalb 0,1 % = 80 080) und Schluss 80 150 – Retest bestätigt, der Zyklus startet. Wäre der Kurs vorher unter
+			79 920 geschlossen, hätte der Bot auf den nächsten Durchbruch gewartet.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>Einstieg nach Level-Retest</b> je Familie die gestarteten und die gewonnenen
+			Zyklen; die Zyklen-Liste markiert sie mit „nach Retest“.
+		</p>
+
+		<h3 id="risiko">3.6 Risikomanagement</h3>
+		<div class="help-split">
+			@Image("panel-risiko.png", "Bereich Risikomanagement", narrow: true)
+			<div>
+				<table class="help-table">
+					<thead><tr><th>Einstellung</th><th>Bedeutung und Wirkung</th></tr></thead>
+					<tbody>
+						<tr><td>Schutz vor Pump/Dump</td><td>Bewegt sich der Kurs im „Zeitfenster“ um mindestens die „Schwelle“, startet für die „Sperrzeit“ kein neuer Zyklus. Verhindert den Einstieg mitten in einem Ausbruch. Ein laufender Zyklus ist nicht betroffen.</td></tr>
+						<tr><td>Ziel Gesamtgewinn</td><td>Erreicht der Gesamtgewinn (realisiert + unrealisiert) den Wert (in % der Marge oder USDT), schließt der Bot und stoppt.</td></tr>
+						<tr><td>Erlaubter max. Verlust</td><td>Erreicht der Gesamtverlust den Wert, schließt der Bot und stoppt.</td></tr>
+						<tr><td>Max. Preis / Min. Preis</td><td>Außerhalb dieses Bereichs startet kein Zyklus, und Orders außerhalb werden nicht platziert.</td></tr>
+						<tr><td>Gewinn reinvestieren</td><td>Neue Zyklen bekommen den bisher realisierten Gewinn zur Marge dazu. Das wirkt wie Zinseszins, erhöht aber auch das Risiko jedes weiteren Zyklus.</td></tr>
+						<tr><td>Verfügbar für die Bot-Nutzung</td><td>Das Kapital, auf das sich der Regler der Marge bezieht. Ein Klick auf den Betrag ändert ihn.</td></tr>
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<h3 id="pruefung">3.7 Hinweise und Fehler im Panel</h3>
+		<p>
+			Das Panel prüft jede Änderung sofort. <b>Konfigurationsfehler</b> (rot, oben im Panel) verhindern den Backtest,
+			<b>Hinweise</b> (gelb) nicht. Oft gibt es einen Knopf, der den Fehler behebt (z. B. „Hebel auf … setzen“). Die
+			Fußzeile zeigt „Durchführbar“, wenn kein Fehler vorliegt.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Prüfung</th><th>Was sie verlangt</th></tr></thead>
+			<tbody>
+				<tr><td>Wertebereiche</td><td>Alle Felder liegen in ihren Grenzen; Limit aktiver Orders ≤ Anzahl MOs; die letzte MO bleibt unter der zulässigen Abdeckung; Trailing-Werte sind vollständig.</td></tr>
+				<tr><td>Mindestgröße</td><td>Jede Order erreicht nach dem Abrunden die Mindestmenge und den Mindestwert der Börse.</td></tr>
+				<tr><td>Hebel</td><td>Nicht über dem Maximum des Paars; ab hohem Hebel ein Hinweis.</td></tr>
+				<tr><td>Liquidation</td><td>Mit allen MOs gefüllt liegt die Liquidation hinter der letzten MO, mit Abstand. Bei Isolated ein Fehler, bei Cross ein Hinweis.</td></tr>
+				<tr><td>Stop Loss</td><td>Vor der Liquidation (Fehler); MOs hinter dem Stop Loss würden nie gefüllt (Hinweis).</td></tr>
+				<tr><td>Preisbereich</td><td>Min. &lt; Max.; Hinweis, wenn der aktuelle Preis oder Orders außerhalb liegen.</td></tr>
+				<tr><td>Take Profit</td><td>Deckt die Gebühren für Ein- und Ausstieg.</td></tr>
+				<tr><td>Martingale</td><td>Hinweis bei einem Betrags-Multiplikator über 2.</td></tr>
+			</tbody>
+		</table>
+
+		<h3 id="wirkung">3.8 Was ändert was? – Faustregeln</h3>
+		<table class="help-table">
+			<thead><tr><th>Wenn Sie …</th><th>… dann</th></tr></thead>
+			<tbody>
+				<tr><td>die <b>Abdeckung</b> erhöhen</td><td>übersteht der Bot tiefere Rücksetzer, die Liquidation rückt weiter weg; die Nachkäufe liegen weiter auseinander, der Durchschnitt sinkt bei kleinen Rücksetzern weniger.</td></tr>
+				<tr><td>den <b>Hebel</b> erhöhen</td><td>verdient jeder Zyklus mehr, aber die Liquidation rückt näher und ein Stop Loss kostet mehr Marge.</td></tr>
+				<tr><td>den <b>Take Profit</b> senken</td><td>werden Zyklen kürzer und häufiger, jeder bringt weniger, die Gebühren wiegen schwerer.</td></tr>
+				<tr><td>den <b>Basis-Anteil</b> erhöhen</td><td>bringen Zyklen ohne Nachkauf mehr, für die Leiter bleibt weniger Kapital.</td></tr>
+				<tr><td>den <b>Betrags-Multiplikator</b> erhöhen</td><td>holen späte Nachkäufe den Durchschnitt stärker heran; ein großer Teil des Kapitals steckt in den letzten Orders.</td></tr>
+				<tr><td>einen <b>Stop Loss</b> setzen</td><td>verhindern Sie die Liquidation, nehmen aber Verluste mit; mit „Bot stoppen“ endet der Bot beim ersten Treffer.</td></tr>
+				<tr><td><b>Cross</b> statt Isolated wählen</td><td>stützt das Kontoguthaben die Position; die Liquidation kommt später, ein Totalverlust trifft aber mehr Kapital.</td></tr>
+				<tr><td>eine <b>Einstiegsbedingung</b> setzen</td><td>startet der Bot seltener und wartet auf passende Marktlagen.</td></tr>
+				<tr><td><b>Impuls-Trailing</b> einschalten</td><td>nimmt der Bot in starken Anstiegen mehr mit, zahlt aber Taker-Gebühr; dreht der Kurs oft direkt am TP, endet der Ritt am Boden und bringt weniger als der normale TP.</td></tr>
+				<tr><td>den <b>Wiedereinstieg</b> einschalten</td><td>kauft der Bot nach einem TP nicht mehr direkt am Hoch, sondern erst nach Rücksetzer und Drehung; in Trends ohne Rücksetzer bleibt er draußen und macht weniger Zyklen.</td></tr>
+			</tbody>
+		</table>
+
+		@* ================================================================== 4/5 *@
+		<h2 id="vorschau">4. Die Chart-Vorschau</h2>
+		@Image("chart-vorschau.png", "Vorschau der Order-Leiter im Chart")
+		<p>Solange Sie konfigurieren, zeichnet der Chart die geplante Leiter zum aktuellen Preis:</p>
+		<ul>
+			<li><b>Basis</b> (blau, durchgezogen, mit Menge): die Basisorder.</li>
+			<li><b>MO 1, MO 2 …</b> (hellblau, gestrichelt): die Nachkauf-Orders; mit Nachkauf-Bedingung gepunktet und „· bedingt“.</li>
+			<li><b>Take Profit</b> (grün, mit geschätztem Gewinn): das Ziel nach der Basisorder; es sinkt mit jedem Nachkauf. Mit
+				Impuls-Trailing steht „· Impuls-Trailing möglich“ dabei.</li>
+			<li><b>Nach dem TP: Wiedereinstieg erst nach Rücksetzer</b> (grau, gepunktet), mit Wiedereinstieg: das Level, auf das
+				der Kurs nach dem TP zurückkommen muss.</li>
+			<li><b>Stop Loss</b> (rot), wenn eingeschaltet.</li>
+			<li><b>Liquidation (alle MOs gefüllt)</b> (orange, gepunktet): die geschätzte Liquidation mit voller Position. Je weiter
+				sie von der letzten MO entfernt ist, desto mehr Puffer hat der Bot.</li>
+		</ul>
+
+		@* ================================================================== 5 *@
+		<h2 id="backtest">5. Backtest</h2>
+		<h3 id="zeitraum">5.1 Zeitraum und Datenquelle</h3>
+		<div class="help-split">
+			@Image("fusszeile-zeitraum.png", "Fußzeile mit geöffnetem Zeitraum", narrow: true)
+			<div>
+				<p>
+					Der Kalender in der Fußzeile bietet 7 Tage bis 5 Jahre oder einen eigenen Zeitraum. Der Zeitraum endet mit dem
+					letzten veröffentlichten Tag des Binance-Archivs (meist gestern, „bis …“ in der Fußzeile).
+				</p>
+				<p>
+					<b>Datenquelle:</b> Backtests rechnen immer mit 1-Minuten-Kerzen, Funding und Mark-Preisen aus dem
+					<b>Binance-Archiv</b> – auch für Bybit, Bitget usw. Diese Daten sind lückenlos und reichen Jahre zurück. Regeln
+					und Gebühren kommen von der gewählten Börse. Die Kurse der Börsen weichen nur gering ab. Gibt es ein Paar nicht
+					auf Binance, zeigt die Fußzeile den Grund, und „Backtest“ ist gesperrt.
+				</p>
+				<p>
+					Der erste Lauf eines Paars lädt die Daten herunter (einige Sekunden bis etwa eine Minute, je nach Zeitraum),
+					danach kommen sie aus dem Speicher. Nach einem Backtest zeigt der Chart die Binance-Kerzen, mit denen gerechnet wurde (Hinweis über dem Chart).
+				</p>
+			</div>
+		</div>
+
+		<h3 id="annahmen">5.2 Backtest-Annahmen</h3>
+		<div class="help-split">
+			@Image("fusszeile-annahmen.png", "Backtest-Annahmen", narrow: true)
+			<div>
+				<p>Der Knopf mit den Reglern neben dem Kalender öffnet die Annahmen. Sie gehören nicht zur Konfiguration, werden aber mit jedem Lauf gespeichert. Ein Punkt am Knopf zeigt geänderte Annahmen; „Standard“ setzt sie zurück.</p>
+				<table class="help-table">
+					<tbody>
+						<tr><td>Gebühren der Börse</td><td>Maker-Gebühr für ruhende Limit-Orders, Taker-Gebühr für Markt-, Stop- und sofort ausgeführte Orders. Standard: die Grundgebühren der Börse ohne Rabatte. Ausgeschaltet tragen Sie eigene Werte ein.</td></tr>
+						<tr><td>Slippage</td><td>Ungünstige Abweichung von Markt- und Stop-Orders in Basispunkten (1 bp = 0,01 %). Limit-Orders füllen immer zu ihrem Preis.</td></tr>
+						<tr><td>Funding</td><td><b>Historisch:</b> die echten Funding-Zahlungen. <b>Konstant:</b> eine feste Rate alle 8 Stunden. <b>Aus.</b> Eine positive Rate bedeutet: Long zahlt.</td></tr>
+						<tr><td>Kontokapital (nur Cross)</td><td>Guthaben, das eine Cross-Position stützt. Mehr Guthaben schiebt die Liquidation weiter weg. Leer = nur die anfängliche Marge (vorsichtig).</td></tr>
+						<tr><td>Intrabar-Modell</td><td>Reihenfolge von Hoch und Tief innerhalb einer Minute. <b>TradingView-Heuristik:</b> zuerst das Extrem näher am Eröffnungskurs. <b>Pessimistisch:</b> zuerst das für die Position ungünstige.</td></tr>
+					</tbody>
+				</table>
+				<p class="help-small">Die Liquidation wird – wie an der Börse – am <b>Mark-Preis</b> geprüft, nicht am letzten Preis. Ein kurzer Docht nur im letzten Preis liquidiert deshalb nicht.</p>
+			</div>
+		</div>
+
+		<h3 id="starten">5.3 Backtest starten</h3>
+		<p>
+			<b>Backtest</b> startet den Lauf; die Fußzeile zeigt den Fortschritt, „Abbrechen“ beendet ihn. Ein Lauf über ein
+			Jahr dauert wenige Sekunden. War ein identischer Lauf (gleiche Konfiguration, Daten, Annahmen und Engine) schon
+			gespeichert, zeigt das Ergebnis „aus Speicher“ und rechnet nicht neu. Jeder Lauf wird automatisch in der Liste
+			<b>Backtests</b> gespeichert.
+		</p>
+
+		<h3 id="ergebnis">5.4 Das Ergebnis lesen</h3>
+		@Image("ergebnis-seite.png", "Ergebnis eines Backtests mit Chart und Liste")
+		<p>Der Reiter <b>Ergebnis</b> hat drei Spalten: Kennzahlen, Equity-Kurve mit Drawdown und die Liste der Zyklen bzw. Füllungen.</p>
+		<table class="help-table">
+			<thead><tr><th>Kennzahl</th><th>Bedeutung</th></tr></thead>
+			<tbody>
+				<tr><td>Netto-Gewinn</td><td>Endkapital minus anfängliche Marge, nach Gebühren und Funding, eine offene Position zum letzten Preis bewertet.</td></tr>
+				<tr><td>Annualisiert</td><td>Auf ein Jahr hochgerechnet: (1 + Rendite)^(365/Tage) − 1; erst ab 7 Tagen Laufzeit.</td></tr>
+				<tr><td>Max. Drawdown</td><td>Der größte Rückgang des Kapitals (realisiert + unrealisiert) von einem Höchststand – das Maß für die zwischenzeitlichen Verluste.</td></tr>
+				<tr><td>Zyklen / Gewinnquote</td><td>Abgeschlossene Zyklen und der Anteil mit Gewinn.</td></tr>
+				<tr><td>Ø / Max. Zyklusdauer</td><td>Wie lange ein Zyklus im Mittel und höchstens dauerte – lange Zyklen binden Kapital.</td></tr>
+				<tr><td>Max. MO-Tiefe</td><td>Die meisten gefüllten MOs in einem Zyklus; in Klammern, wie viele Zyklen welche Tiefe erreichten. Volle Tiefe heißt: Die Leiter war ausgeschöpft.</td></tr>
+				<tr><td>Zeit im Markt</td><td>Anteil der Zeit mit offener Position.</td></tr>
+				<tr><td>Max. gebundene Marge</td><td>Die höchste Marge, die gleichzeitig in der Position steckte.</td></tr>
+				<tr><td>Min. Abstand Liquidation</td><td>Wie nahe der Mark-Preis der geschätzten Liquidation kam. Wenige Prozent sind knapp.</td></tr>
+				<tr><td>Gebühren / Funding</td><td>Summen über den Lauf; negatives Funding wurde bezahlt.</td></tr>
+				<tr><td>Profit-Faktor</td><td>Summe der Gewinn-Zyklen geteilt durch die Summe der Verlust-Zyklen („–“ ohne Verlust).</td></tr>
+				<tr><td>Mehrdeutige Kerzen</td><td>Kerzen mit Füllungen über und unter dem Eröffnungskurs – ihr Ausgang hing vom Intrabar-Modell ab.</td></tr>
+				<tr><td>Ende</td><td>Warum der Lauf endete: Ende der Daten, Bot gestoppt (z. B. Stop Loss, Ziel), Liquidiert.</td></tr>
+				<tr><td>Score</td><td>(in der Liste) eine Zahl zum Sortieren: Rendite × (1 − Drawdown) bei Gewinn, Rendite × (1 + Drawdown) bei Verlust, −1000 bei Liquidation.</td></tr>
+			</tbody>
+		</table>
+		<p>
+			<b>Vergleich „kaufen und halten“:</b> Darunter steht, was dieselbe Marge mit demselben Hebel gebracht hätte, wenn
+			man zum Start alles gekauft (Long) bzw. verkauft (Short) und gehalten hätte. „Bot gegenüber halten“ ist der Unterschied in Prozentpunkten.
+		</p>
+		<p>
+			Je nach Konfiguration kommen Abschnitte dazu: <b>Start gesperrt durch</b> (Einstiegsbedingungen, Pump/Dump-Schutz,
+			Preisbereich), <b>Nachkauf-Bedingung</b> (zurückgehaltene MOs, verpasste Levels), <b>Impuls-Trailing am TP</b>
+			(Ritte, Mehrgewinn, Ausstiege) und <b>Wiedereinstieg nach Rücksetzer</b> (Wiedereinstiege, Wartezeit, verpasste
+			Bewegungen; beide Abschnitt 3.5). Ein dynamischer Lauf trägt oben die Marke „Dynamisch: …“ mit den
+			wirksamen Bausteinen, in der Zyklenliste steht als Grund z. B. „Impuls-Ritt · Rücklauf“. Hinweise am Ende nennen
+			Datenlücken oder Annahmen, z. B. „Maintenance-Margin-Rate unbekannt – es wird mit 1 % gerechnet“.
+		</p>
+		<div class="help-split">
+			@Image("chart-ergebnis.png", "Ein Zyklus im Chart: Füllungen, Durchschnitt und Take Profit", narrow: true)
+			<div>
+				<p>
+					<b>Im Chart:</b> Pfeile markieren jede Füllung – <b>B</b> Basisorder, <b>MO1, MO2 …</b> Nachkäufe, <b>TP</b> Take
+					Profit, <b>SL</b> Stop Loss, <b>Liq</b> Liquidation, <b>Ritt</b> und <b>Boden</b> das Ende eines Impuls-Ritts
+					(zum Markt bzw. am Boden-Stop). Je Zyklus zeigen Linien den Durchschnittspreis (blau) und den
+					Take Profit (grün, gestrichelt), wie sie sich mit jedem Nachkauf bewegten. Mit Wiedereinstieg zeigt eine graue,
+					gepunktete Linie „Rücksetzer“ die Wartezeit nach dem TP auf dem Rücksetzer-Level.
+				</p>
+				<p>
+					Ein Klick auf einen Zyklus (oder eine Füllung) in der Liste rechts zeigt ihn im Chart. „Zyklen (n)“ und
+					„Füllungen (n)“ schalten zwischen den Listen um.
+				</p>
+			</div>
+		</div>
+
+		<h3 id="listen">5.5 Speichern, Backtests und Konfigurationen</h3>
+		<p>
+			<b>Speichern</b> in der Fußzeile legt die Konfiguration unter einem Namen ab (Reiter <b>Konfigurationen</b>). Ist sie
+			aus einer gespeicherten geladen, steht deren Name im Knopf, und Speichern überschreibt sie.
+		</p>
+		@Image("konfigurationen.png", "Reiter Konfigurationen")
+		<p>
+			Je Konfiguration: das Ergebnis des letzten Backtests, ihr Status (durchführbar oder Fehler) und die Aktionen
+			<b>Ins Panel laden</b>, <b>Umbenennen</b>, <b>Duplizieren</b>, <b>Als JSON exportieren</b> (in den Download-Ordner)
+			und <b>Löschen</b>. <b>Importieren</b> lädt eine exportierte JSON-Datei wieder. Ein Doppelklick lädt ins Panel.
+		</p>
+		@Image("backtests-liste.png", "Reiter Backtests")
+		<p>
+			Der Reiter <b>Backtests</b> listet jeden Lauf mit Zeitraum und Kennzahlen. Aktionen: <b>Ergebnis anzeigen</b>
+			(auch per Doppelklick), <b>Konfiguration ins Panel laden</b>, <b>Umbenennen</b>, <b>Löschen</b>. Wählen Sie 2 bis 5
+			Läufe mit den Kästchen und klicken Sie <b>Vergleichen</b>:
+		</p>
+		@Image("vergleich.png", "Zwei Backtests im Vergleich")
+		<p>Der Vergleich stellt Kennzahlen und Einstellungen nebeneinander und zeigt die Rendite über die Zeit als gemeinsame Kurve.</p>
+		<p>
+			Ein dynamischer Lauf trägt in der Liste die Marke <b>Dynamisch</b> (Tooltip: die wirksamen Bausteine). Sobald es
+			einen gibt, filtert die Auswahl <b>Alle / Statisch / Dynamisch</b> die Liste. Der Vergleich zeigt dazu die Zeilen
+			„Dynamik“, „Impuls-Ritte / Mehrgewinn“ und „Wiedereinstiege / Ø Wartezeit“.
+		</p>
+
+		@* ================================================================== 6 *@
+		<h2 id="optimieren">6. Optimieren</h2>
+		<p>
+			Der Optimierer sucht in vielen Backtests automatisch Einstellungen, mit denen der Bot im Zeitraum gut abschneidet.
+			Fest bleiben Paar, Börse, Marge, Margin-Modus, Richtung und Hebel. Er variiert Basis-Anteil, Anzahl MOs, Abdeckung,
+			Multiplikatoren, Limit aktiver Orders, Take Profit (regulär oder Trailing), Stop Loss, Pump/Dump-Schutz und Wartezeit.
+			Sind Einstiegs- oder Nachkauf-Bedingungen gesetzt, variiert er auch deren Zahlen: an/aus, Intervall (15m, 1h, 4h),
+			Periode und Wert. Art, Indikator und Vergleich bleiben so, wie Sie sie festgelegt haben. Wirkt in Ihrer Einstellung
+			ein Baustein der Dynamik (Abschnitt 3.5), probiert er ihn an und aus und variiert seine Zahlen: Impuls-Trailing mit
+			Zeitfenster (5, 15, 30, 60 min), „Impuls ab“ (0,5–5 %) und Rücklauf (0,2–3 %), Wiedereinstieg mit Rücksetzer
+			(0,5–10 %), Drehung (0,2–3 %) und Zeitlimit (aus, 1 h, 6 h, 24 h). Ausgeschaltete Bausteine sucht er nicht, ihre
+			Bedingungen (Impuls, Drehung) bleiben wie im Panel. So enthält die Suche statische und dynamische Kandidaten
+			(Abschnitt 6.2, „Statisch gegen Dynamisch“). Ist Impuls-Trailing an, prüft er nur reguläre Take Profits oberhalb
+			des Boden-Puffers. Der Knopf
+			<b>Optimieren</b> steht in der Fußzeile (nur auf dem Desktop).
+		</p>
+		<h3 id="optimieren-dialog">6.1 Der Dialog</h3>
+		<div class="help-split">
+			@Image("optimieren-dialog.png", "Dialog Optimieren", narrow: true)
+			<div>
+				<table class="help-table">
+					<tbody>
+						<tr><td>Zeitraum</td><td>Wie beim Backtest. Ein Jahr ist ein guter Start; kürzere Zeiträume verleiten zur Überanpassung.</td></tr>
+						<tr><td>Richtung, Hebel</td><td>Vorgabe aus dem Panel, hier änderbar.</td></tr>
+						<tr><td>Aufwand</td><td>Schnell (200), Gründlich (1 000) oder Intensiv (3 000) Läufe, mit geschätzter Dauer. Mit Bedingungen dauert es deutlich länger (bis zum Mehrfachen), weil die Läufe selten früh enden.</td></tr>
+						<tr><td>Absicherung</td><td><b>Walk-Forward</b> (Standard an): Die Suche sieht nur die ersten drei Viertel des Zeitraums. Die besten werden auf dem letzten Viertel geprüft, das sie nie gesehen hat, und die Rangliste sortiert nach diesem <b>Prüfwert</b>. Immer: Jeder Finalist wird zusätzlich mit 4 später gestarteten Läufen und mit allen Nachbarn (ein Wert einen Schritt daneben) gerechnet.</td></tr>
+						<tr><td>Ziel</td><td><b>Ausgewogen</b> (Score wie in der Backtest-Liste), <b>Max. Gewinn</b> oder <b>Min. Drawdown</b> (mit Mindestrendite).</td></tr>
+						<tr><td>Grenzen</td><td>Max. Drawdown, Mindestabstand zur Liquidation, Mindestzahl Zyklen (Standard 10). Wer sie verletzt, scheidet aus. Liquidierte Kandidaten scheiden immer aus.</td></tr>
+					</tbody>
+				</table>
+				<p>„Optimierung starten“ läuft im Hintergrund. Sie können die Seite verlassen; der Fortschritt steht im Reiter <b>Optimierung</b>, „Optimierung abbrechen“ beendet den Job.</p>
+			</div>
+		</div>
+
+		<h3 id="optimierung-reiter">6.2 Der Reiter Optimierung</h3>
+		@Image("optimierung-streudiagramm.png", "Job-Auswahl, Zusammenfassung und Streudiagramm")
+		<p>
+			Oben wählen Sie den Job. Die Zusammenfassung nennt Zeitraum, Ziel, Grenzen, Aufwand, Absicherung, Datenquelle,
+			Läufe und Dauer. Das <b>Streudiagramm</b> zeigt jeden bewerteten Kandidaten nach Netto-Gewinn (oben) und Drawdown
+			(rechts): Die <b>Pareto-Front</b> (grün verbunden) sind die Kandidaten, die keiner in beidem schlägt; <b>Finalisten</b>
+			sind umrandet, die ersten Ränge nummeriert. Ein Klick auf einen Punkt wählt den Kandidaten aus – eine Leiste darüber
+			zeigt seine Zahlen mit „Ins Panel übernehmen“, „Als Backtest speichern“ und „Vergleichen“.
+		</p>
+		@Image("optimierung-rangliste.png", "Rangliste mit „Ihre Einstellung“, Prüfwert und Optimierungswert")
+		<table class="help-table">
+			<thead><tr><th>Spalte</th><th>Bedeutung</th></tr></thead>
+			<tbody>
+				<tr><td>Rang, ×n, ◆</td><td>Platz in der Rangliste. ×n: so viele Kandidaten mit genau diesem Ergebnis (sie unterscheiden sich nur in Einstellungen, die nie griffen). ◆: auf der Pareto-Front.</td></tr>
+				<tr><td>Prüfwert</td><td>Score im ungesehenen letzten Viertel (nur mit Walk-Forward), darunter Gewinn und Drawdown dort. Danach sortiert die Rangliste. Ausgeschiedene Finalisten zeigen hier den Grund, z. B. „Start 16.11.2025: liquidiert“.</td></tr>
+				<tr><td>Optimierungswert</td><td>Score über die Suche, abgesichert: der schlechteste der versetzten Starts, gemittelt mit den Nachbarn. Ein Plateau behält seinen Wert, eine Spitze zwischen schlechten Nachbarn verliert.</td></tr>
+				<tr><td>Score Suche</td><td>Der Score im eigenen Lauf über den Optimierungsteil.</td></tr>
+				<tr><td>Statisch</td><td>Nur wenn Ihre Einstellung dynamisch ist: der <b>statische Zwilling</b> – dieselbe Konfiguration mit Dynamik aus, auf denselben Teilen gerechnet wie die Prüfungen des Finalisten. Prüfwert (ohne Walk-Forward der Score der Suche) und darunter Netto-Gewinn und Drawdown dort. „statisch“: Der Kandidat ist selbst statisch. Der Tooltip nennt die wirkenden Bausteine, der Pfeil-Knopf vergleicht Kandidat und Zwilling als volle Backtests.</td></tr>
+				<tr><td>Dynamik-Vorteil</td><td>Kandidat minus Zwilling beim Prüfwert und beim Netto-Gewinn. Positiv (grün): Die Dynamik bringt hier etwas.</td></tr>
+				<tr><td>Kennzahlen</td><td>Netto-Gewinn, Drawdown, Zyklen usw. über den Optimierungsteil (mit Walk-Forward: Abschnitt 1–3).</td></tr>
+				<tr><td>Konfiguration, Abweichung zur Vorlage</td><td>Die wichtigsten Werte und die gewählten Bedingungen; was sich gegenüber dem Panel änderte (Tooltip mit allen Änderungen).</td></tr>
+				<tr><td>Aktionen</td><td><b>Ins Panel übernehmen</b>, <b>Als Backtest speichern</b> (voller Lauf über den ganzen Zeitraum, danach im Chart) bzw. <b>Gespeicherten Backtest anzeigen</b>.</td></tr>
+			</tbody>
+		</table>
+		<h4>Ihre Einstellung zum Vergleich</h4>
+		<p>
+			Die gelb hinterlegte erste Zeile <b>„Ihre Einstellung“</b> ist die Konfiguration, die beim Start der Optimierung im
+			Panel stand – genau so gerechnet, auf demselben Teil des Zeitraums wie die Kandidaten und mit Walk-Forward auch im
+			Prüfabschnitt. So sehen Sie direkt, ob die Optimierung etwas Besseres gefunden hat. Ist Ihre Einstellung gut genug,
+			steht sie zusätzlich in der Rangliste (markiert mit „Ihre“); im Streudiagramm ist sie ein gelbes Quadrat. Wurde sie
+			ausgeschlossen (z. B. liquidiert), steht in der Spalte Score „ausgeschlossen“ mit dem Grund im Tooltip. Ältere
+			Optimierungen haben diese Zeile nicht.
+		</p>
+		<h4>Beste je MO-Anzahl und Filter</h4>
+		@Image("optimierung-mo-anzahl.png", "Beste je MO-Anzahl: je Anzahl der beste Kandidat, „Ihre“ markiert Ihre Anzahl")
+		<p>
+			Gewinnen in der Rangliste nur Kandidaten mit derselben Anzahl mittelwertbildender Orders (z. B. „keine MOs“), zeigt
+			die Tabelle <b>„Beste je MO-Anzahl“</b> über der Rangliste, was die anderen Anzahlen erreicht haben: je Anzahl, wie
+			viele Kandidaten bewertet und versucht wurden, wie viele ausschieden, und den besten mit Score, Netto-Gewinn
+			(mit Balken), Drawdown, Zyklen und der tatsächlich erreichten MO-Tiefe. Ein Klick auf die Anzahl – oder die Auswahl
+			<b>„MO-Anzahl“</b> über der Rangliste – filtert die Rangliste auf diese Anzahl. Gefiltert stehen auch Kandidaten ohne
+			Robustheitsprüfung darin; Prüfwert und Optimierungswert haben nur Finalisten. Für einen fairen Vergleich die besten
+			mehrerer Anzahlen ankreuzen und <b>Vergleichen</b> – das rechnet sie über den ganzen Zeitraum.
+		</p>
+		<h4>Statisch gegen Dynamisch</h4>
+		@Image("optimierung-statisch-dynamisch.png", "Statisch gegen Dynamisch: je Variante der beste Kandidat; in der Rangliste die Spalten Statisch und Dynamik-Vorteil")
+		<p>
+			Ist Ihre Einstellung dynamisch, stellt die Karte <b>„Statisch gegen Dynamisch“</b> über der Rangliste den besten
+			statischen und den besten dynamischen Kandidaten nebeneinander – einen platzierten Finalisten, sonst den besten
+			Score der Suche – mit Anzahl (bewertet/versucht), Rang, Prüfwert, Score, Netto-Gewinn, Drawdown und Zyklen. Ein
+			Klick auf die Variante oder die Auswahl <b>„Alle Varianten / Statisch / Dynamisch“</b> filtert die Rangliste; der
+			Filter lässt sich mit dem MO-Filter kombinieren. Die Zeile „Ihre Einstellung“ zeigt ebenfalls ihren Zwilling. Die
+			Zwillinge laufen außerhalb des Budgets, die Schätzung im Dialog rechnet sie ein. Sie entscheiden damit, ob Sie den
+			Bot statisch oder dynamisch laufen lassen: Ist der Dynamik-Vorteil der besten Finalisten klein oder negativ, bringt
+			die Dynamik in diesem Zeitraum nichts.
+		</p>
+		<p>
+			Über die Kästchen wählen Sie 2 bis 5 Kandidaten zum <b>Vergleichen</b>; fehlende Backtests werden dafür gerechnet.
+			Der Download-Knopf exportiert einen oder alle Jobs als CSV, JSONL und Schema-Beschreibung (für eine Auswertung in
+			Excel oder mit einer KI), der Papierkorb löscht einen Job.
+		</p>
+		<div class="help-note">
+			<b>So lesen Sie das Ergebnis:</b> Ein hoher Score in der Suche allein heißt wenig – entscheidend ist der Prüfwert
+			im ungesehenen Viertel und dass der Kandidat die versetzten Starts übersteht. Bleibt die Rangliste leer, hat kein
+			Kandidat alle Prüfungen bestanden („Kein Kandidat hat alle Grenzen und Prüfungen bestanden“) – oft ein Zeichen,
+			dass die guten Ergebnisse nur vom Startzeitpunkt abhingen. Prüfen Sie einen Kandidaten vor der Übernahme mit einem
+			eigenen Backtest auf einem anderen Zeitraum.
+		</div>
+
+		@* ================================================================== 7 *@
+		<h2 id="speicher">7. Ergebnisse und wo sie gespeichert werden</h2>
+		<p>
+			Alles liegt auf diesem Rechner im Ordner <code>%APPDATA%\CoinMonsterMaui.Net\</code> (unter Windows z. B.
+			<code>C:\Users\&lt;Name&gt;\AppData\Roaming\CoinMonsterMaui.Net</code>). Konfigurationen, Backtests und Optimierungen
+			bleiben auf diesem Rechner; Chart und Watchlist holt die App vom CryptoManager-Server.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Datei / Ort</th><th>Inhalt</th><th>Hinweise</th></tr></thead>
+			<tbody>
+				<tr><td><code>bots.db</code></td><td><b>Ihre Daten:</b> gespeicherte Konfigurationen; jeder Backtest mit Konfiguration, Zeitraum, Annahmen, Handelsregeln, Kennzahlen, Score, allen Füllungen, Zyklen und der Equity-Kurve; jeder Optimierungs-Job mit allen Kandidaten und Auswertungen (auch ausgeschiedenen).</td><td>Löschen über die Listen (Papierkorb). Gespeicherte Backtests bleiben, wenn ein Job gelöscht wird.</td></tr>
+				<tr><td><code>backtest.db</code></td><td><b>Kursdaten-Cache:</b> 1-Minuten-Kerzen, Funding und Mark-Preise des Binance-Archivs und der Börsen, Paarlisten und Handelsregeln.</td><td>Ansehen und je Paar löschen mit <b>Daten verwalten</b>; gelöschte Daten werden beim nächsten Backtest neu geladen.</td></tr>
+				<tr><td><code>candles.db</code></td><td>Kerzen-Cache des Charts.</td><td>Unabhängig von Backtests.</td></tr>
+				<tr><td><code>AppSettings.json</code></td><td>Einstellungen der Oberfläche: Chart, Höhe der Bot-Liste, Backtest-Annahmen, verfügbares Kapital, Seitenleiste.</td><td>Wird beim Beenden geschrieben.</td></tr>
+				<tr><td>Ordner <b>Downloads</b></td><td>Exporte: Konfigurationen als JSON, Optimierungen als <code>CoinMonster-Optimierung-….csv / .jsonl / .schema.json</code>.</td><td>Nur auf Ihren Klick.</td></tr>
+			</tbody>
+		</table>
+		@Image("daten-verwalten.png", "Daten verwalten: der Kursdaten-Cache")
+		<p>
+			<b>Wiederverwendung:</b> Jeder Lauf hat einen Lauf-Schlüssel aus Engine-Version, Konfiguration, Kursdaten, Annahmen
+			und Handelsregeln. Ist derselbe Schlüssel schon gespeichert, wird nicht neu gerechnet („aus Speicher“). Nach einem
+			Update der Bot-Engine ändert sich der Schlüssel, und Läufe werden neu gerechnet. Ausgeschaltete Bausteine der
+			Dynamik zählen nicht: Ein Lauf auf „Statisch“ kommt „aus Speicher“, wenn dieselbe Konfiguration ohne Bausteine schon
+			gerechnet wurde.
+		</p>
+		<p>
+			<b>Sichern:</b> Kopieren Sie bei geschlossener App die Datei <code>bots.db</code> – darin steckt alles, was Sie
+			erarbeitet haben. <code>backtest.db</code> lässt sich jederzeit neu laden.
+		</p>
+
+		@* ================================================================== 8 *@
+		<h2 id="begriffe">8. Begriffe</h2>
+		<table class="help-table">
+			<tbody>
+				<tr><td>MO</td><td>Mittelwertbildende Order – ein Nachkauf (Long) bzw. Nachverkauf (Short) der Leiter.</td></tr>
+				<tr><td>Anker</td><td>Füllpreis der Basisorder; von ihm aus wird die Leiter gelegt.</td></tr>
+				<tr><td>Abdeckung</td><td>Abstand der letzten MO vom Anker in Prozent.</td></tr>
+				<tr><td>Zyklus</td><td>Von der Basisorder bis zum Schließen der Position.</td></tr>
+				<tr><td>Liquidation</td><td>Zwangsschließung durch die Börse, wenn die Marge den Verlust nicht mehr trägt – die Marge ist verloren.</td></tr>
+				<tr><td>Mark-Preis</td><td>Fairer Preis der Börse aus mehreren Quellen; an ihm wird die Liquidation geprüft.</td></tr>
+				<tr><td>Funding</td><td>Ausgleichszahlung zwischen Long und Short alle paar Stunden bei Perpetuals.</td></tr>
+				<tr><td>Maker / Taker</td><td>Maker: Order liegt im Buch (günstigere Gebühr). Taker: Order wird sofort ausgeführt.</td></tr>
+				<tr><td>Slippage</td><td>Ungünstige Preisabweichung beim Ausführen von Markt- und Stop-Orders.</td></tr>
+				<tr><td>Drawdown</td><td>Rückgang des Kapitals von einem Höchststand.</td></tr>
+				<tr><td>Walk-Forward</td><td>Optimieren auf einem Teil der Daten, Prüfen auf dem folgenden, ungesehenen Teil.</td></tr>
+				<tr><td>Pareto-Front</td><td>Kandidaten, die kein anderer gleichzeitig in Gewinn und Drawdown übertrifft.</td></tr>
+				<tr><td>Überanpassung</td><td>Einstellungen, die genau auf die Vergangenheit passen und anderswo versagen.</td></tr>
+				<tr><td>Statisch / Dynamisch</td><td>Ohne bzw. mit eingeschalteten Bausteinen der Dynamik (Abschnitt 3.5).</td></tr>
+				<tr><td>Impuls-Ritt</td><td>Phase nach dem TP, in der der Bot einem Impuls folgt, statt am TP zu verkaufen.</td></tr>
+				<tr><td>Boden-Stop</td><td>Absicherungs-Stop an der Börse während eines Ritts, TP minus Puffer.</td></tr>
+				<tr><td>Rücksetzer / Drehung</td><td>Beim Wiedereinstieg: der Rückgang nach dem Verkauf und der anschließende Anstieg vom Tief, die den nächsten Zyklus starten.</td></tr>
+				<tr><td>Volumenprofil</td><td>Verteilung des gehandelten Volumens über die Preise einer Periode (je Kerze gleichmäßig von Tief bis Hoch, 200 Stufen).</td></tr>
+				<tr><td>POC</td><td>Point of Control – die Preisstufe mit dem meisten Volumen im Volumenprofil.</td></tr>
+				<tr><td>Anchored VWAP</td><td>Volumengewichteter Durchschnittspreis ab einem Anker (ATH, Swing-Tief oder -Hoch) statt ab Tages-/Wochenbeginn.</td></tr>
+				<tr><td>RR (Chance/Risiko)</td><td>Abstand zum Take Profit geteilt durch den Abstand zum Stop Loss, jeweils vom Durchschnittspreis.</td></tr>
+				<tr><td>Einstand</td><td>Stop auf Durchschnittspreis plus Gebühren und kleinem Puffer – ein Ausstieg dort ist kein Verlust.</td></tr>
+			</tbody>
+		</table>
+		<p class="help-small help-footer">Stand dieser Anleitung: 10.11.2026.</p>
+	</article>
+</div>
+
+@if (_zoomed != null)
+{
+	<div class="help-zoom" @onclick="@(() => _zoomed = null)">
+		<img src="help/@_zoomed" alt="Vergrößerte Ansicht" />
+		<div class="help-zoom-hint">Klicken zum Schließen</div>
+	</div>
+}
+
+@code {
+	private static readonly IReadOnlyList<(string Id, string Title, int Level)> Toc =
+	[
+		("start", "Übersicht", 1),
+		("prinzip", "1. So arbeitet ein DCA-Bot", 1),
+		("seite", "2. Die Bot-Seite", 1),
+		("erste-schritte", "Erster Backtest", 2),
+		("einstellungen", "3. Einstellungen und Wirkung", 1),
+		("grund", "3.1 Grundeinstellungen", 2),
+		("bot-einstellungen", "3.2 Basisorder, MOs, Zyklus", 2),
+		("nachkauf-bedingung", "Nachkauf-Bedingung", 2),
+		("einstieg", "3.3 Einstiegsbedingungen", 2),
+		("tp-sl", "3.4 Take Profit & Stop Loss", 2),
+		("dynamik", "3.5 Dynamik", 2),
+		("tp-level", "TP am Level", 2),
+		("sl-level", "SL am Level und Einstand", 2),
+		("retest", "Einstieg nach Level-Retest", 2),
+		("risiko", "3.6 Risikomanagement", 2),
+		("pruefung", "3.7 Hinweise und Fehler", 2),
+		("wirkung", "3.8 Faustregeln", 2),
+		("vorschau", "4. Chart-Vorschau", 1),
+		("backtest", "5. Backtest", 1),
+		("zeitraum", "5.1 Zeitraum und Daten", 2),
+		("annahmen", "5.2 Annahmen", 2),
+		("starten", "5.3 Starten", 2),
+		("ergebnis", "5.4 Ergebnis lesen", 2),
+		("listen", "5.5 Speichern und Listen", 2),
+		("optimieren", "6. Optimieren", 1),
+		("optimieren-dialog", "6.1 Dialog", 2),
+		("optimierung-reiter", "6.2 Reiter Optimierung", 2),
+		("speicher", "7. Ergebnisse und Speicherorte", 1),
+		("begriffe", "8. Begriffe", 1)
+	];
+
+	private IJSObjectReference? _module;
+	private string? _zoomed;
+
+	private RenderFragment Image(string file, string caption, bool narrow = false) => @<figure class="@(narrow ? "help-figure help-figure-narrow" : "help-figure")">
+		<img src="help/@file" alt="@caption" @onclick="@(() => _zoomed = file)" />
+		<figcaption>@caption</figcaption>
+	</figure>;
+
+	private async Task GoToAsync(string id)
+	{
+		_module ??= await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./help/help.js");
+		await _module.InvokeVoidAsync("scrollToSection", id);
+	}
+
+	public async ValueTask DisposeAsync()
+	{
+		if (_module != null)
+		{
+			try
+			{
+				await _module.DisposeAsync();
+			}
+			catch (JSDisconnectedException)
+			{
+			}
+		}
+	}
+}

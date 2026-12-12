@@ -7,6 +7,12 @@
         public string Password { get; set; } = string.Empty;
         public bool EmailConfirmed { get; set; }
         public string? TelegramChatId { get; set; }
+        /// <summary>Telegram "topic"/message_thread_id within TelegramChatId (a Forum-mode supergroup) that
+        /// Alert-category Telegram messages (Equityguard warnings/triggers) get routed to - deliberately
+        /// group-independent (every CopyGroup's alerts share this one topic) unlike
+        /// CopyGroup.TelegramTopicId's per-group Close-category routing. Null = no topic, message goes to
+        /// the chat's default/General thread (today's unchanged behavior).</summary>
+        public string? TelegramAlertsTopicId { get; set; }
         public string? Username { get; set; }
         /// <summary>Plain image URL, not an upload - there is no file/blob storage in this project, so the
         /// avatar is whatever externally-hosted image the user links to (confirmed default choice).</summary>

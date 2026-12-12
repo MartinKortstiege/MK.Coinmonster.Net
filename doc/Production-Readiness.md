@@ -7,7 +7,12 @@ Pilot rollout plan (user's own schedule):
 - **Week 2**: 2 more Masters, 1 Child each.
 - **Week 3**: additional Childs on the existing Masters.
 
-Target go-live date: **2026-08-01**.
+> **Current status (2026-10-31):** Beta go-live happened on **2026-09-01** on the home laptop **LaptopMK**,
+> not on Azure. The live system mainly serves **Copytrading**. The Azure production setup described below
+> (sections 2 and "Remaining") is prepared but not deployed - it is a possible later step, not a
+> precondition for the current beta operation. Section 3 describes the risks of this laptop setup.
+
+Original target go-live date: 2026-08-01 (superseded by the laptop beta go-live above).
 
 This document captures the production-readiness assessment done on 2026-07-30, after a single day of heavy
 live testing against the `dev` environment surfaced three real "blind window" incidents (MASK, NEAR,
@@ -106,7 +111,10 @@ Executed step by step per explicit request, documentation + a commit after every
    applies everywhere (local, `dev`, `prod`) without a per-environment override - see
    `doc/Feature Copytrading/Deployment-Tasks.md`.
 
-### Remaining before go-live (2026-09-01) - all real-world actions, none of them run automatically
+### Remaining for an Azure production move (planned, not done) - all real-world actions, none of them run automatically
+
+Not required for the current laptop beta (see status note at the top). Only relevant if the live system moves
+from LaptopMK to Azure.
 
 - Create the Prod resource group and run the actual `az deployment group create` against the Prod
   subscription (`infra/README.md`, "Prod-Umgebung").

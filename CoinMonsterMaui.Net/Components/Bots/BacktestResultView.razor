@@ -1,0 +1,583 @@
+@* Result of one backtest (story DCA-4 AK 3-4, DCA-6 AK 2-3): key figures, equity/drawdown, cycle and fill list. A click
+   on a cycle (or a fill) asks the page to show the cycle in the chart (TradingChartPage.RevealRangeAsync). *@
+@using Microsoft.AspNetCore.Components.Web.Virtualization
+<div class="result-view">
+	<div class="result-column result-metrics">
+		<div class="result-heading">
+			<span>@Run.Name</span>
+			<span class="result-muted">@BotFormat.Period(Run.From, Run.To)</span>
+			@if (DcaDynamics.IsDynamic(Run.Config))
+			{
+				<MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">@DcaDynamics.Describe(Run.Config)</MudChip>
+			}
+			@if (FromStore)
+			{
+				<MudTooltip Text="Identischer Lauf (Konfiguration, Kursdaten, Annahmen, Engine-Version) war schon gespeichert - nicht neu gerechnet.">
+					<MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">aus Speicher</MudChip>
+				</MudTooltip>
+			}
+		</div>
+		<div class="result-tiles">
+			@foreach (var tile in Tiles)
+			{
+				<MudTooltip Text="@tile.Info" Disabled="@(tile.Info == null)">
+					<div class="result-tile">
+						<div class="result-tile-label">@tile.Label</div>
+						<div class="result-tile-value @tile.Css">@tile.Value</div>
+					</div>
+				</MudTooltip>
+			}
+		</div>
+		@if (Result.Benchmark is { } hold)
+		{
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Vergleich: alles zum Start @(IsLong ? "kaufen" : "verkaufen") und halten</span>
+					<MudTooltip Text="@BenchmarkInfo" Arrow="true"><MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" /></MudTooltip>
+				</div>
+				<div class="result-tiles">
+					@foreach (var tile in BenchmarkTiles(hold))
+					{
+						<MudTooltip Text="@tile.Info" Disabled="@(tile.Info == null)">
+							<div class="result-tile">
+								<div class="result-tile-label">@tile.Label</div>
+								<div class="result-tile-value @tile.Css">@tile.Value</div>
+							</div>
+						</MudTooltip>
+					}
+				</div>
+				<div class="result-muted result-benchmark-entry">@BenchmarkEntry(hold)</div>
+			</div>
+		}
+		@if (Result.Metrics.GateBlocks is { Count: > 0 } blocks)
+		{
+			@* I2: how long each start condition kept the bot waiting. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Start gesperrt durch</span>
+					<MudTooltip Text="Wie oft und wie lange jede Startbedingung den nächsten Zyklus aufgehalten hat (Einstiegsbedingungen, Pump/Dump-Schutz, Preisbereich). Gleichzeitige Sperren zählen bei jeder Bedingung." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var block in blocks)
+				{
+					<div class="result-gate-block">
+						<span>@GateLabel(block.Gate)</span>
+						<span class="result-muted">@block.Episodes× · @BotFormat.Duration(block.BlockedTime) (@BotFormat.Percent(BlockedShare(block)) % der Zeit)</span>
+					</div>
+				}
+			</div>
+		}
+		@if (Result.Metrics.HeldBackAveragingOrders is { } heldBack)
+		{
+			@* I3: what the averaging condition held back. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Nachkauf-Bedingung</span>
+					<MudTooltip Text="Zurückgehalten: MOs, die die Nachkauf-Bedingung mindestens einmal zurückgehalten hat. Verpasst: davon Levels, die der Kurs währenddessen erreicht hat und die im Zyklus nicht mehr gefüllt wurden. Ein am Ende offener Zyklus zählt mit." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Zurückgehaltene MOs</span>
+					<span class="result-muted">@heldBack</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Verpasste Levels</span>
+					<span class="result-muted">@(Result.Metrics.MissedAveragingLevels ?? 0)</span>
+				</div>
+			</div>
+		}
+		@if (Result.Metrics.ImpulseRides is { } rides)
+		{
+			@* DCA-17: what the impulse trailing brought against the regular TP. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Impuls-Trailing am TP</span>
+					<MudTooltip Text="Impuls-Ritte: Zyklen, deren TP zum Ritt wurde (ein am Ende offener zählt mit). Mehrgewinn: Ergebnis der beendeten Ritte minus das, was der reguläre TP mit derselben Menge gebracht hätte - nach der höheren Taker-Gebühr und dem Slippage des Ausstiegs. Negativ heißt: der Ritt gab mehr zurück, als er gewann." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Impuls-Ritte</span>
+					<span class="result-muted">@rides</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Mehrgewinn gegenüber dem regulären TP</span>
+					<span class="@((Result.Metrics.ImpulseExtraPnl ?? 0) >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(Result.Metrics.ImpulseExtraPnl ?? 0) USDT</span>
+				</div>
+				@if (Result.Metrics.ImpulseExits is { } exits)
+				{
+					<div class="result-gate-block">
+						<span>Ausstiege</span>
+						<span class="result-muted">Rücklauf @exits.Pullback · abgeflacht @exits.Fade · Boden @exits.Floor · max. Dauer @exits.MaxDuration</span>
+					</div>
+				}
+			</div>
+		}
+		@if (Result.Metrics.Reentries is { } reentries)
+		{
+			@* DCA-18: how the waits after a profit ended. *@
+			<div class="result-benchmark">
+				<div class="result-benchmark-title">
+					<span>Wiedereinstieg nach Rücksetzer</span>
+					<MudTooltip Text="Wiedereinstiege: Zyklen, die nach Rücksetzer und Drehung starteten. Wartezeit: vom Verkauf bis zur Drehung bzw. zum Zeitlimit. Verpasste Bewegungen: Wartezeiten, in denen der Kurs ohne Rücksetzer um den Rücksetzer-Wert weiterlief - der Bot war draußen." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				<div class="result-gate-block">
+					<span>Wiedereinstiege</span>
+					<span class="result-muted">@reentries</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ø Wartezeit</span>
+					<span class="result-muted">@(Result.Metrics.AverageReentryWait is { } wait ? BotFormat.Duration(wait) : "–")</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Starts nach dem Zeitlimit</span>
+					<span class="result-muted">@(Result.Metrics.ReentryTimeLimitStarts ?? 0)</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Verpasste Bewegungen</span>
+					<span class="result-muted">@(Result.Metrics.ReentryMissedMoves ?? 0)</span>
+				</div>
+				@if (Result.Metrics.ReentryWaitingSince is { } since)
+				{
+					<div class="result-gate-block">
+						<span>Am Ende noch wartend</span>
+						<span class="result-muted">seit @BotFormat.Time(since)</span>
+					</div>
+				}
+			</div>
+		}
+		@if (Result.Metrics.LevelTakeProfits is { } levelHits)
+		{
+			@* DCA-21: which levels carried the take profit. *@
+			<div class="result-benchmark result-level-tp">
+				<div class="result-benchmark-title">
+					<span>TP am Level</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, deren Take Profit am Ende dort lag, und wie viele davon am TP schlossen (Trefferquote). Prozent-TP: Zyklen ohne Level. Ø RR beim Start: Chance/Risiko des Level-TP, als die Position eröffnet wurde. Wie oft das RR den Start sperrte, steht unter „Start gesperrt durch RR zu klein“." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var hit in levelHits)
+				{
+					<div class="result-gate-block">
+						<span>@CryptoManager.Net.Bots.Features.LevelModel.DisplayName(hit.Family)</span>
+						<span class="result-muted">@hit.Hits / @hit.Cycles Treffer (@((hit.Cycles > 0 ? 100m * hit.Hits / hit.Cycles : 0).ToString("0", BotFormat.Culture)) %)</span>
+					</div>
+				}
+				<div class="result-gate-block">
+					<span>Zyklen mit Prozent-TP</span>
+					<span class="result-muted">@(Result.Metrics.PercentTakeProfitCycles ?? 0)</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ø RR beim Start</span>
+					<span class="result-muted">@(Result.Metrics.AverageStartRr is { } rr ? rr.ToString("0.0", BotFormat.Culture) : "–")</span>
+				</div>
+			</div>
+		}
+		@if (Result.Metrics.BreakEvens is { } breakEvens)
+		{
+			@* DCA-22: where the stops sat and what the break-even secured. *@
+			<div class="result-benchmark result-level-sl">
+				<div class="result-benchmark-title">
+					<span>SL am Level und Einstand</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, deren Stop vor dem Einstand dahinter lag, und wie viele dort ausgestoppt wurden. Einstand ausgelöst: Zyklen, die RR „Einstand ab RR“ erreichten. Ausstiege auf Einstand: davon am nachgezogenen Stop geschlossen, mit ihrem Ergebnis (gesicherter Gewinn)." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@foreach (var stop in Result.Metrics.StopLossLevels ?? [])
+				{
+					<div class="result-gate-block">
+						<span>SL unter @CryptoManager.Net.Bots.Features.LevelModel.DisplayName(stop.Family)</span>
+						<span class="result-muted">@stop.Hits von @stop.Cycles ausgestoppt</span>
+					</div>
+				}
+				<div class="result-gate-block">
+					<span>Einstand ausgelöst</span>
+					<span class="result-muted">@breakEvens</span>
+				</div>
+				<div class="result-gate-block">
+					<span>Ausstiege auf Einstand</span>
+					<span class="result-muted">@(Result.Metrics.BreakEvenExits ?? 0) · @BotFormat.SignedMoney(Result.Metrics.BreakEvenExitPnl ?? 0) USDT</span>
+				</div>
+				@if (Result.Metrics.LadderToLevelCycles is { } toLevel)
+				{
+					@* DCA-23: how many cycles got a ladder ending at the level, and how deep it reached on average. *@
+					<div class="result-gate-block result-ladder-to-level">
+						<span>Leiter bis zum Level</span>
+						<span class="result-muted">@toLevel von @Result.Metrics.Cycles Zyklen@(Result.Metrics.AverageLadderCoveragePct is { } average ? $" · Ø Abdeckung {average.ToString("0.0", BotFormat.Culture)} %" : "")</span>
+					</div>
+				}
+			</div>
+		}
+		@if (Result.Metrics.LevelRetests is { } retests)
+		{
+			@* DCA-24: the cycles each level's retest started and how many of them were won. *@
+			<div class="result-benchmark result-level-retest">
+				<div class="result-benchmark-title">
+					<span>Einstieg nach Level-Retest</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, die ihr Retest gestartet hat, und wie viele davon gewonnen wurden. Wie lange auf den Retest gewartet wurde, steht unter „Start gesperrt durch Kein Retest“." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@if (retests.Count == 0)
+				{
+					<div class="result-gate-block"><span>Kein Retest im Zeitraum</span><span class="result-muted">0 Zyklen</span></div>
+				}
+				@foreach (var retest in retests)
+				{
+					<div class="result-gate-block">
+						<span>Retest am @CryptoManager.Net.Bots.Features.LevelModel.DisplayName(retest.Family)</span>
+						<span class="result-muted">@retest.Cycles Zyklen · @retest.Hits gewonnen</span>
+					</div>
+				}
+			</div>
+		}
+		@if (Result.Notices.Count > 0)
+		{
+			<div class="result-notices">
+				@foreach (var notice in Result.Notices)
+				{
+					<div><MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" /> @notice</div>
+				}
+			</div>
+		}
+		<div class="result-muted result-assumptions">@Assumptions</div>
+	</div>
+
+	<div class="result-column result-charts">
+		<EquityChart Title="Equity (realisiert + unrealisiert), USDT" Series="_equitySeries" Height="95" />
+		<EquityChart Title="Drawdown, %" Series="_drawdownSeries" Height="50" FillToZero="true" FormatY="@(y => y.ToString("0.#", BotFormat.Culture) + " %")" />
+	</div>
+
+	<div class="result-column result-lists">
+		<div class="result-list-tabs">
+			<MudButton Size="Size.Small" Variant="Variant.Text" Color="@(_showFills ? Color.Default : Color.Info)" OnClick="@(() => _showFills = false)">Zyklen (@Result.Cycles.Count)</MudButton>
+			<MudButton Size="Size.Small" Variant="Variant.Text" Color="@(_showFills ? Color.Info : Color.Default)" OnClick="@(() => _showFills = true)">Füllungen (@Result.Fills.Count)</MudButton>
+		</div>
+		<div class="result-list">
+			@if (!_showFills)
+			{
+				<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+					<thead>
+						<tr>
+							<th>#</th>
+							<th>Start (UTC)</th>
+							<th>Dauer</th>
+							<th>Grund</th>
+							<th>MOs</th>
+							<th style="text-align:right;">Netto, USDT</th>
+						</tr>
+					</thead>
+					<tbody>
+						@foreach (var cycle in Result.Cycles.Reverse())
+						{
+							<tr @onclick="@(() => CycleSelected.InvokeAsync(cycle))" style="cursor:pointer;">
+								<td>@cycle.Number</td>
+								<td>@BotFormat.Time(cycle.StartedAt)</td>
+								<td>@BotFormat.Duration(cycle.ClosedAt - cycle.StartedAt)</td>
+								<td>@ReasonLabel(cycle)</td>
+								<td>@cycle.AveragingOrdersFilled@(cycle.LadderCoveragePct is { } coverage ? $" · Leiter {coverage.ToString("0.0", BotFormat.Culture)} %" : "")</td>
+								<td style="text-align:right;" class="@(cycle.NetPnl >= 0 ? "result-profit" : "result-loss")">@BotFormat.SignedMoney(cycle.NetPnl)</td>
+							</tr>
+						}
+					</tbody>
+				</MudSimpleTable>
+				@if (Result.Cycles.Count == 0)
+				{
+					<div class="result-muted" style="padding:8px;">Kein abgeschlossener Zyklus im Zeitraum.</div>
+				}
+			}
+			else
+			{
+				@* Virtualized: a year can have thousands of fills. A click shows the fill's cycle like the cycle list. *@
+				<MudSimpleTable Dense="true" Hover="true" FixedHeader="true" Style="height:100%;background:transparent;">
+					<thead>
+						<tr>
+							<th>Zeit (UTC)</th>
+							<th>Order</th>
+							<th style="text-align:right;">Menge</th>
+							<th style="text-align:right;">Preis</th>
+							<th style="text-align:right;">Gebühr</th>
+						</tr>
+					</thead>
+					<tbody>
+						<Virtualize Items="_fillsNewestFirst" Context="fill" ItemSize="33" SpacerElement="tr">
+							<tr @onclick="@(() => SelectFillAsync(fill))" style="cursor:pointer;">
+								<td>@BotFormat.Time(fill.Time)</td>
+								<td>@FillLabel(fill)</td>
+								<td style="text-align:right;">@BotFormat.Quantity(fill.Quantity)</td>
+								<td style="text-align:right;">@BotFormat.Price(fill.Price, Result.Info.Rules.TickSize)</td>
+								<td style="text-align:right;">@BotFormat.Money(fill.Fee) @(fill.IsMaker ? "M" : "T")</td>
+							</tr>
+						</Virtualize>
+					</tbody>
+				</MudSimpleTable>
+			}
+		</div>
+	</div>
+</div>
+
+@code {
+	private sealed record Tile(string Label, string Value, string Css = "", string? Info = null);
+
+	[Parameter, EditorRequired]
+	public StoredBacktestRun Run { get; set; } = null!;
+
+	[Parameter, EditorRequired]
+	public BacktestResult Result { get; set; } = null!;
+
+	[Parameter]
+	public bool FromStore { get; set; }
+
+	[Parameter]
+	public EventCallback<CycleSummary> CycleSelected { get; set; }
+
+	private BacktestMetrics M => Result.Metrics;
+
+	private bool _showFills;
+	private BacktestResult? _fillsOf;
+	private List<BacktestFill> _fillsNewestFirst = [];
+
+	private IReadOnlyList<EquityChart.ChartSeries> _equitySeries = [];
+	private IReadOnlyList<EquityChart.ChartSeries> _drawdownSeries = [];
+
+	protected override void OnParametersSet()
+	{
+		// Built once per result: the page re-renders every few seconds and a five-year run has ~44 000 equity points.
+		if (!ReferenceEquals(_fillsOf, Result))
+		{
+			_fillsOf = Result;
+			_fillsNewestFirst = Result.Fills.Reverse().ToList();
+			_equitySeries = EquitySeries;
+			_drawdownSeries = DrawdownSeries;
+		}
+	}
+
+	private Task SelectFillAsync(BacktestFill fill)
+	{
+		var cycle = fill.OrderRef is { } orderRef
+			? Result.Cycles.FirstOrDefault(c => c.Number == orderRef.Cycle)
+			: Result.Cycles.FirstOrDefault(c => c.StartedAt <= fill.Time && fill.Time <= c.ClosedAt);
+		return cycle != null ? CycleSelected.InvokeAsync(cycle) : Task.CompletedTask;
+	}
+
+	private static string FillLabel(BacktestFill fill) => fill.Kind switch
+	{
+		BacktestFillKind.StopLoss => "Stop Loss",
+		BacktestFillKind.TakeProfitStop => "TP (Markt)",
+		BacktestFillKind.Liquidation => "Liquidation",
+		_ => fill.OrderRef?.Role switch
+		{
+			OrderRole.Base => $"Basis · Z{fill.OrderRef.Value.Cycle}",
+			OrderRole.Averaging => $"MO {fill.OrderRef.Value.Index} · Z{fill.OrderRef.Value.Cycle}",
+			OrderRole.TakeProfit => $"TP · Z{fill.OrderRef.Value.Cycle}",
+			_ => "Schließen"
+		}
+	};
+
+	private IEnumerable<Tile> Tiles
+	{
+		get
+		{
+			var pnlCss = M.NetProfit >= 0 ? "result-profit" : "result-loss";
+			yield return new Tile("Netto-Gewinn", $"{BotFormat.SignedPercent(M.NetProfitPct)} · {BotFormat.SignedMoney(M.NetProfit)} USDT", pnlCss,
+				"Endkapital minus anfängliche Marge, inkl. offener Position zum letzten Preis.");
+			yield return new Tile("Annualisiert", M.AnnualizedPct is { } annualized ? BotFormat.SignedPercent(annualized) : "–", "",
+				"(1 + Rendite)^(365/Tage) − 1; erst ab 7 Tagen Laufzeit.");
+			yield return new Tile("Max. Drawdown", $"{BotFormat.Percent(M.MaxDrawdownPct)} % · {BotFormat.Money(M.MaxDrawdownUsdt)} USDT", M.MaxDrawdownPct > 0 ? "result-loss" : "");
+			yield return new Tile("Zyklen", $"{M.Cycles} ({M.CyclesWon} gewonnen)");
+			yield return new Tile("Gewinnquote", $"{BotFormat.Percent(M.WinRatePct)} %");
+			yield return new Tile("Ø / Max. Zyklusdauer", $"{BotFormat.Duration(M.AverageCycleDuration)} / {BotFormat.Duration(M.MaxCycleDuration)}");
+			yield return new Tile("Max. MO-Tiefe", M.AveragingDepthHistogram.Count > 0
+				? $"{M.MaxAveragingDepth} ({string.Join(" · ", M.AveragingDepthHistogram.Select((n, depth) => $"{depth}: {n}"))})"
+				: M.MaxAveragingDepth.ToString(BotFormat.Culture), "", "Meiste gefüllte MOs in einem Zyklus; in Klammern: Anzahl Zyklen je Tiefe.");
+			yield return new Tile("Zeit im Markt", $"{BotFormat.Percent(M.TimeInMarketPct)} %");
+			yield return new Tile("Max. gebundene Marge", $"{BotFormat.Money(M.MaxBoundMargin)} USDT");
+			yield return new Tile("Min. Abstand Liquidation", M.MinLiquidationDistancePct is { } distance ? $"{BotFormat.Percent(distance)} %" : "–",
+				M.Liquidated ? "result-loss" : "", $"Wie nahe der {LiquidationPriceName} dem geschätzten Liquidationspreis kam.");
+			yield return new Tile("Gebühren", $"{BotFormat.Money(M.Fees)} USDT");
+			yield return new Tile("Funding", $"{BotFormat.SignedMoney(M.Funding)} USDT", "", "Negativ = bezahlt.");
+			yield return new Tile("Profit-Faktor", M.ProfitFactor is { } factor ? factor.ToString("0.##", BotFormat.Culture) : "–", "",
+				"Summe Gewinn-Zyklen / Summe Verlust-Zyklen.");
+			yield return new Tile("Mehrdeutige Kerzen", M.AmbiguousCandles.ToString(BotFormat.Culture), M.AmbiguousCandles > 0 ? "result-warning" : "",
+				"Kerzen mit Füllungen über UND unter dem Open - das Intrabar-Modell hat ihren Ausgang bestimmt.");
+			yield return new Tile("Ende", EndLabel, M.Liquidated ? "result-loss" : "");
+			if (M.OpenPositionQuantity != 0)
+			{
+				yield return new Tile("Offene Position am Ende", $"{BotFormat.Quantity(M.OpenPositionQuantity)} · {BotFormat.SignedMoney(M.OpenPositionUnrealized)} USDT", "",
+					"Am Ende des Zeitraums noch offen, zum letzten Preis bewertet.");
+			}
+
+			if (M.MissingCandles > 0)
+			{
+				yield return new Tile("Datenlücken", $"{M.MissingCandles} Kerzen", "result-warning");
+			}
+		}
+	}
+
+	private string EndLabel => M.Liquidated ? "Liquidiert" : M.EndReason switch
+	{
+		BacktestEndReason.BotStopped => $"Bot gestoppt{(M.StopReason is { } reason ? $" ({StopLabel(reason)})" : string.Empty)}",
+		BacktestEndReason.Error => "Fehler",
+		BacktestEndReason.DrawdownLimit => "Abgebrochen (Drawdown-Grenze)",
+		BacktestEndReason.Liquidated => "Abgebrochen (Liquidation)",
+		_ => "Ende der Daten"
+	};
+
+	private string Assumptions
+	{
+		get
+		{
+			// The values the run actually used: Info.Rules carries the fees after the settings' overrides.
+			return $"{BotFormat.DataSource(Run, Result)} · Annahmen: {BotFormat.Assumptions(Run.Settings, Result.Info.Rules, Run.Config)} · Engine {Run.EngineVersion} · " +
+				   $"{Result.Info.Candles:N0} Kerzen · {Run.DurationMs} ms";
+		}
+	}
+
+	private const string HoldColor = "#9AA4AD";
+
+	private static string GateLabel(string gate) => gate switch
+	{
+		CryptoManager.Net.Bots.Gates.PumpDumpGate.GateName => "Pump/Dump-Schutz",
+		CryptoManager.Net.Bots.Gates.PriceRangeGate.GateName => "Preisbereich",
+		_ => gate
+	};
+
+	private decimal BlockedShare(GateBlockStatistic block)
+	{
+		var period = Run.To - Run.From;
+		return period > TimeSpan.Zero ? Math.Round((decimal)(block.BlockedTime / period) * 100, 1) : 0m;
+	}
+
+	private bool IsLong => Run.Config.Direction == TradeDirection.Long;
+
+	private string BenchmarkInfo =>
+		$"Die anfängliche Marge des Bots ({BotFormat.Money(Run.Config.InitialMargin)} USDT) mit seinem Hebel ({Run.Config.Leverage.ToString("0.##", BotFormat.Culture)}x) " +
+		$"und Margin-Modus ({(Run.Config.MarginMode == MarginMode.Cross ? "Cross" : "Isolated")}) als eine Markt-Order zum Open der ersten Kerze " +
+		$"({(IsLong ? "Kauf" : "Verkauf")}, mit Slippage und Taker-Gebühr), bis zum Ende gehalten und zum letzten Kurs bewertet (ohne Ausstiegsgebühr) - " +
+		"gleiche Kursdaten, Funding und Liquidationsregeln wie der Bot.";
+
+	private IEnumerable<Tile> BenchmarkTiles(HoldBenchmark hold)
+	{
+		var h = hold.Metrics;
+		if (hold.EntryTime == null)
+		{
+			yield return new Tile("Order", "nicht möglich", "result-warning", "Die Marge reicht nicht für die Mindestordergröße der Börse.");
+			yield break;
+		}
+
+		yield return new Tile("Netto-Gewinn halten", $"{BotFormat.SignedPercent(h.NetProfitPct)} · {BotFormat.SignedMoney(h.NetProfit)} USDT",
+			h.NetProfit >= 0 ? "result-profit" : "result-loss");
+		var difference = M.NetProfitPct - h.NetProfitPct;
+		yield return new Tile("Bot gegenüber halten", $"{difference.ToString("+0.##;−0.##;0", BotFormat.Culture)} %-Pkt.",
+			difference >= 0 ? "result-profit" : "result-loss", "Netto-Gewinn des Bots minus Netto-Gewinn beim Halten, in Prozentpunkten der Marge.");
+		yield return new Tile("Max. Drawdown halten", $"{BotFormat.Percent(h.MaxDrawdownPct)} % · {BotFormat.Money(h.MaxDrawdownUsdt)} USDT",
+			h.MaxDrawdownPct > 0 ? "result-loss" : "");
+		yield return hold.LiquidatedAt is { } liquidatedAt
+			? new Tile("Liquidiert", $"Ja · {BotFormat.TimeUtc(liquidatedAt)}", "result-loss", "Die gehaltene Position wurde liquidiert, der Verlust ist realisiert.")
+			: new Tile("Liquidiert", h.MinLiquidationDistancePct is { } distance ? $"Nein · min. Abstand {BotFormat.Percent(distance)} %" : "Nein", "",
+				$"Wie nahe der {LiquidationPriceName} dem geschätzten Liquidationspreis der gehaltenen Position kam.");
+	}
+
+	/// <summary>D3: new runs measure the liquidation distance on the mark price, older ones on the last price.</summary>
+	private string LiquidationPriceName => Run.Settings.LiquidationTrigger == LiquidationTrigger.MarkPrice ? "Mark-Preis" : "Kurs";
+
+	private string BenchmarkEntry(HoldBenchmark hold) => hold.EntryTime is { } entry
+		? $"Einstieg {BotFormat.TimeUtc(entry)} · {BotFormat.Quantity(hold.Quantity)} zu {BotFormat.Price(hold.EntryPrice, Result.Info.Rules.TickSize)}" +
+		  (hold.LiquidationPrice is { } liquidation ? $" · Liquidation geschätzt bei {BotFormat.Price(liquidation, Result.Info.Rules.TickSize)}" : string.Empty)
+		: string.Empty;
+
+	/// <summary>The bot's equity, with the hold benchmark's as a second line when there is one - same capital, same scale.</summary>
+	private IReadOnlyList<EquityChart.ChartSeries> EquitySeries
+	{
+		get
+		{
+			if (Result.EquityCurve.Count == 0)
+			{
+				return [];
+			}
+
+			var start = Result.EquityCurve[0].Time;
+			var bot = new EquityChart.ChartSeries(Result.Benchmark == null ? "Equity" : "Bot", "#4FC3F7",
+				Result.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList());
+			return Result.Benchmark is { EquityCurve.Count: > 0 } hold
+				? [bot, new EquityChart.ChartSeries("Halten", HoldColor, hold.EquityCurve.Select(p => ((p.Time - start).TotalDays, (double)p.Close)).ToList())]
+				: [bot];
+		}
+	}
+
+	private IReadOnlyList<EquityChart.ChartSeries> DrawdownSeries
+	{
+		get
+		{
+			if (Result.EquityCurve.Count == 0)
+			{
+				return [];
+			}
+
+			var start = Result.EquityCurve[0].Time;
+			var bot = new EquityChart.ChartSeries(Result.Benchmark == null ? "Drawdown" : "Bot", "#F6465D", Drawdown(Result.EquityCurve, start));
+			return Result.Benchmark is { EquityCurve.Count: > 0 } hold
+				? [bot, new EquityChart.ChartSeries("Halten", HoldColor, Drawdown(hold.EquityCurve, start))]
+				: [bot];
+		}
+	}
+
+	private static List<(double, double)> Drawdown(IReadOnlyList<EquityPoint> curve, DateTime start)
+	{
+		var peak = decimal.MinValue;
+		var points = new List<(double, double)>(curve.Count);
+		foreach (var point in curve)
+		{
+			peak = Math.Max(peak, point.Max);
+			var drawdown = peak > 0 ? (double)((point.Min - peak) / peak * 100) : 0;
+			points.Add(((point.Time - start).TotalDays, drawdown));
+		}
+
+		return points;
+	}
+
+	public static string ReasonLabel(CloseReason reason) => reason switch
+	{
+		CloseReason.TakeProfit => "TP",
+		CloseReason.TrailingTakeProfit => "Trailing-TP",
+		CloseReason.StopLoss => "SL",
+		CloseReason.TrailingStopLoss => "Trailing-SL",
+		CloseReason.ProfitTarget => "Gewinnziel",
+		CloseReason.MaxLoss => "Max. Verlust",
+		CloseReason.Liquidation => "Liquidation",
+		CloseReason.BotStop => "Stopp",
+		CloseReason.ImpulseTrailing => "Impuls-Ritt",
+		_ => "Extern"
+	};
+
+	/// <summary>DCA-17: the ride's exit after the reason ("Impuls-Ritt · Rücklauf"); DCA-21: the TP's level ("TP · Wochen-VWAP").</summary>
+	private static string ReasonLabel(CycleSummary cycle)
+	{
+		var label = cycle.ImpulseExit is { } exit ? $"{ReasonLabel(cycle.Reason)} · {ImpulseExitLabel(exit)}" : ReasonLabel(cycle.Reason);
+		label = cycle.TakeProfitLevel is { } level ? $"{label} · {CryptoManager.Net.Bots.Features.LevelModel.DisplayName(level)}" : label;
+		label = cycle.RetestLevel != null ? $"{label} · nach Retest" : label;
+		return cycle.BreakEven ? $"{label} · Einstand" : label;
+	}
+
+	public static string ImpulseExitLabel(ImpulseExit exit) => exit switch
+	{
+		ImpulseExit.Pullback => "Rücklauf",
+		ImpulseExit.Fade => "abgeflacht",
+		ImpulseExit.Floor => "Boden",
+		_ => "max. Dauer"
+	};
+
+	private static string StopLabel(BotStopReason reason) => reason switch
+	{
+		BotStopReason.StopLoss => "Stop Loss",
+		BotStopReason.ProfitTarget => "Gewinnziel",
+		BotStopReason.MaxLoss => "Max. Verlust",
+		BotStopReason.Liquidation => "Liquidation",
+		BotStopReason.Error => "Fehler",
+		_ => "Stopp"
+	};
+}

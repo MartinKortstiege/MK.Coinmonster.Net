@@ -1,0 +1,67 @@
+@using CryptoExchange.Net.SharedApis
+@using CryptoManager.Net.UI.Services.Rest
+@inject FuturesService FuturesService
+
+<MudDialog>
+    <TitleContent>
+        TP/SL setzen - @Symbol (@(Side == SharedPositionSide.Long ? "Long" : "Short"))
+    </TitleContent>
+    <DialogContent>
+        <MudNumericField @bind-Value="_tpPrice" Label="Take Profit" Placeholder="leer lassen = unverändert" Format="0.########" Class="mb-3" />
+        <MudNumericField @bind-Value="_slPrice" Label="Stop Loss" Placeholder="leer lassen = unverändert" Format="0.########" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Abbrechen</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || (_tpPrice == null && _slPrice == null))" OnClick="SaveAsync">
+            @if (_saving)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+            }
+            else
+            {
+                @:Speichern
+            }
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int ApiKeyId { get; set; }
+    [Parameter] public string Symbol { get; set; } = string.Empty;
+    [Parameter] public SharedPositionSide Side { get; set; }
+    [Parameter] public decimal? CurrentTpPrice { get; set; }
+    [Parameter] public decimal? CurrentSlPrice { get; set; }
+
+    [CascadingParameter]
+    private IMudDialogInstance? MudDialog { get; set; }
+
+    private decimal? _tpPrice;
+    private decimal? _slPrice;
+    private bool _saving;
+
+    protected override void OnInitialized()
+    {
+        _tpPrice = CurrentTpPrice;
+        _slPrice = CurrentSlPrice;
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        StateHasChanged();
+
+        var succeeded = false;
+        await FuturesService.SetPositionTpSlAsync(
+            () => { succeeded = true; return Task.CompletedTask; },
+            null, // default FuturesService error toast is enough here
+            ApiKeyId, Symbol, Side, _tpPrice, _slPrice);
+
+        _saving = false;
+        if (succeeded)
+            MudDialog?.Close(DialogResult.Ok(true));
+        else
+            StateHasChanged();
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

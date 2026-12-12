@@ -33,6 +33,15 @@
                 {
                     <MudNumericField T="decimal?" Label="@field.Label" Required="field.Required" Value="@GetNumberValue(key)" ValueChanged="@(v => SetValue(key, v?.ToString() ?? ""))" />
                 }
+                else if (field.Type == "Enum")
+                {
+                    <MudSelect T="string" Label="@field.Label" Required="field.Required" Value="@GetValue(key)" ValueChanged="@(v => SetValue(key, v))">
+                        @foreach (var option in field.Options)
+                        {
+                            <MudSelectItem Value="@option">@option</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
                 else
                 {
                     <MudTextField T="string" Label="@field.Label" Required="field.Required"

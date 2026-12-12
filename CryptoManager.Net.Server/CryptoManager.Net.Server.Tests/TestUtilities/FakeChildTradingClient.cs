@@ -35,6 +35,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public bool AutoFill { get; set; } = true;
         /// <summary>Null by default (GetLastPriceAsync returns null, exercising the AverageOpenPrice fallback) - set to simulate a live ticker price.</summary>
         public decimal? LastPrice { get; set; }
+        /// <summary>Per-symbol prices for GetLastPricesAsync (the bulk ticker call, keyed by raw "BTCUSDT"-style
+        /// symbol) - independent of the single-symbol LastPrice above, since the bulk endpoint needs a
+        /// different price per row to be a meaningful test.</summary>
+        public Dictionary<string, decimal> PricesBySymbol { get; } = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>Null by default (no limit enforced/known - a manual sync always places a single order). Set to simulate Bybit's per-symbol Market-order cap and exercise SyncChildToMasterAsync's order-splitting.</summary>
         public decimal? MaxMarketOrderQuantity { get; set; }
         public bool NextPlaceShouldFail { get; set; }
@@ -42,11 +46,23 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public int? FailPlaceOrderCallNumber { get; set; }
         internal int PlaceOrderCallCount;
         public bool NextTpSlSetShouldFail { get; set; }
+        /// <summary>Set to make the next CancelPositionTpSlAsync call return false (simulated exchange-side
+        /// cancel failure) - mirrors NextTpSlSetShouldFail for the cancel path, used to test that a failed
+        /// cancel must never be treated as if it succeeded.</summary>
+        public bool NextCancelTpSlShouldFail { get; set; }
         /// <summary>Global for simplicity (real exchanges configure this per symbol - SharedPositionModeSelection.PerSymbol) - tests that need a Hedge-mode account set this to SharedPositionMode.HedgeMode.</summary>
         public SharedPositionMode PositionMode { get; set; } = SharedPositionMode.OneWay;
         public int GetAllSymbolRulesCallCount;
         public int SetPositionTpSlCallCount;
         public int CancelPositionTpSlCallCount;
+        /// <summary>False by default (no native trailing-stop support, matching every non-Bybit exchange) -
+        /// set true to simulate a Bybit-Linear-Futures account for SupportsNativeTrailingStop/
+        /// SetNativeTrailingStopAsync tests.</summary>
+        public bool SupportsNativeTrailingStop { get; set; }
+        public int SetNativeTrailingStopCallCount;
+        /// <summary>Every SetNativeTrailingStopAsync call made, in order - both values null means a clear.</summary>
+        public List<(string BaseAsset, string QuoteAsset, decimal? TrailingDistance, decimal? ActivePrice)> NativeTrailingStopCalls { get; } = new();
+        public bool NextNativeTrailingStopShouldFail { get; set; }
         public bool NextSetLeverageShouldFail;
         /// <summary>Every SetLeverageAsync call made across every FakeChildTradingClient sharing this state,
         /// in order - lets tests assert leverage was (or wasn't) applied, and with which capped value,
@@ -105,7 +121,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult<IReadOnlyList<SymbolRules>>(_state.Rules.ToList());
         }
 
-        public Task<ExchangeWebResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
+        public Task<HttpResult<string>> PlaceMarketOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, string clientOrderId, decimal? referencePrice, bool reduceOnly, SharedPositionSide? positionSide, CancellationToken ct, decimal? slippageTolerancePct = null)
         {
             _state.PlaceOrderCallCount++;
             if (_state.NextPlaceShouldFail)
@@ -134,7 +150,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(order.OrderId));
         }
 
-        public Task<ExchangeWebResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
+        public Task<HttpResult<string>> PlaceLimitOrderAsync(string baseAsset, string quoteAsset, SharedOrderSide side, decimal quantity, decimal price, string clientOrderId, SharedPositionSide? positionSide, CancellationToken ct)
         {
             if (_state.NextPlaceShouldFail)
             {
@@ -200,7 +216,7 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<IReadOnlyList<SharedPosition>> GetPositionsAsync(CancellationToken ct)
             => Task.FromResult<IReadOnlyList<SharedPosition>>(_state.PositionsFor(_accountId).ToList());
 
-        public Task<ExchangeWebResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        public Task<HttpResult<string>> SetPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, decimal triggerPrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.SetPositionTpSlCallCount++;
             if (_state.NextTpSlSetShouldFail)
@@ -218,9 +234,30 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             return Task.FromResult(Success(string.Empty)); // mirrors Bybit's real adapter, which returns an empty SharedId (no separate order)
         }
 
+        public bool SupportsNativeTrailingStop => _state.SupportsNativeTrailingStop;
+
+        public Task<HttpResult<string>> SetNativeTrailingStopAsync(string baseAsset, string quoteAsset, decimal? trailingDistance, decimal? activePrice, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
+        {
+            _state.SetNativeTrailingStopCallCount++;
+            _state.NativeTrailingStopCalls.Add((baseAsset, quoteAsset, trailingDistance, activePrice));
+            if (_state.NextNativeTrailingStopShouldFail)
+            {
+                _state.NextNativeTrailingStopShouldFail = false;
+                return Task.FromResult(Failure(ArgumentError.Invalid("TrailingStop", "Simulated native trailing-stop failure")));
+            }
+
+            return Task.FromResult(Success(string.Empty));
+        }
+
         public Task<bool> CancelPositionTpSlAsync(string baseAsset, string quoteAsset, bool isTakeProfit, SharedPositionMode positionMode, SharedPositionSide positionSide, CancellationToken ct)
         {
             _state.CancelPositionTpSlCallCount++;
+            if (_state.NextCancelTpSlShouldFail)
+            {
+                _state.NextCancelTpSlShouldFail = false;
+                return Task.FromResult(false);
+            }
+
             var position = _state.PositionsFor(_accountId).FirstOrDefault(x => x.Symbol == $"{baseAsset}{quoteAsset}" && x.PositionSide == positionSide);
             if (position == null)
                 return Task.FromResult(true); // nothing open to cancel - treat as already-cleared success
@@ -241,6 +278,15 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
 
         public Task<decimal?> GetLastPriceAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.LastPrice);
+
+        public Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(IReadOnlyList<(string BaseAsset, string QuoteAsset)> symbols, CancellationToken ct)
+        {
+            var wanted = symbols.Select(x => $"{x.BaseAsset}{x.QuoteAsset}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            IReadOnlyDictionary<string, decimal> result = _state.PricesBySymbol
+                .Where(kv => wanted.Contains(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+            return Task.FromResult(result);
+        }
 
         public Task<decimal?> GetTotalEquityAsync(CancellationToken ct)
             => Task.FromResult(_state.EquityByAccountId.TryGetValue(_accountId, out var equity) ? equity : null);
@@ -275,19 +321,19 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
         public Task<decimal?> GetMaxMarketOrderQuantityAsync(string baseAsset, string quoteAsset, CancellationToken ct)
             => Task.FromResult(_state.MaxMarketOrderQuantity);
 
-        public Task<ExchangeWebResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
+        public Task<HttpResult<decimal>> SetLeverageAsync(string baseAsset, string quoteAsset, decimal leverage, SharedPositionSide? positionSide, CancellationToken ct)
         {
             _state.SetLeverageCalls.Add((_accountId, baseAsset, quoteAsset, leverage, positionSide));
             if (_state.NextSetLeverageShouldFail)
             {
                 _state.NextSetLeverageShouldFail = false;
-                return Task.FromResult(new ExchangeWebResult<decimal>("Fake", ArgumentError.Invalid("Leverage", "Simulated leverage failure")));
+                return Task.FromResult(new HttpResult<decimal>("Fake", default, ArgumentError.Invalid("Leverage", "Simulated leverage failure")));
             }
 
             if (positionSide != null)
                 FindOrCreatePosition(baseAsset, quoteAsset, positionSide.Value).Leverage = leverage;
 
-            return Task.FromResult(new ExchangeWebResult<decimal>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, leverage, null));
+            return Task.FromResult(new HttpResult<decimal>("Fake", leverage, null));
         }
 
         private SharedPosition FindOrCreatePosition(string baseAsset, string quoteAsset, SharedPositionSide positionSide)
@@ -307,10 +353,10 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             order.Status == SharedOrderStatus.Filled ? order.Quantity : null, order.Type, order.Price, order.Quantity,
             new SharedSymbol(TradingMode.PerpetualLinear, order.BaseAsset, order.QuoteAsset));
 
-        private static ExchangeWebResult<string> Success(string orderId) =>
-            new ExchangeWebResult<string>("Fake", null, null, null, null, null, null, null, null, null, null, null, null, ResultDataSource.Server, orderId, null);
+        private static HttpResult<string> Success(string orderId) =>
+            new HttpResult<string>("Fake", orderId, null);
 
-        private static ExchangeWebResult<string> Failure(Error error) => new ExchangeWebResult<string>("Fake", error);
+        private static HttpResult<string> Failure(Error error) => new HttpResult<string>("Fake", null, error);
     }
 
     public class FakeChildTradingClientFactory : IChildTradingClientFactory
@@ -322,6 +368,6 @@ namespace CryptoManager.Net.Server.Tests.TestUtilities
             _state = state;
         }
 
-        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode) => new FakeChildTradingClient(_state, childAccount.Id);
+        public IChildTradingClient Create(UserApiKey childAccount, TradingMode tradingMode, bool applySymbolMapping = false) => new FakeChildTradingClient(_state, childAccount.Id);
     }
 }
