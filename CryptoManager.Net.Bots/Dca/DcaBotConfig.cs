@@ -291,6 +291,10 @@ public sealed record DynamicsSettings
     /// <summary>"SL am Level und Einstand" (DCA-22); null = not configured.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LevelStopLossSettings? LevelStopLoss { get; init; }
+
+    /// <summary>"Einstieg nach Level-Retest" (DCA-24); null = not configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelRetestSettings? LevelRetest { get; init; }
 }
 
 /// <summary>
@@ -484,4 +488,31 @@ public sealed record BreakEvenSettings
 
     /// <summary>A level closer to the price than this doesn't take the stop (it would trigger at once).</summary>
     public decimal MinGapPct { get; init; } = 0.3m;
+}
+
+/// <summary>
+/// "Einstieg nach Level-Retest" (DCA-24, ARCHITEKTUR §9.8 E): a cycle starts only after the 1m close crossed a level from
+/// below (Long; Short from above) - optionally impulsively - and then, within <see cref="ValidCandles"/>, a candle's low
+/// touched the level within <see cref="TolerancePct"/> and the candle closed above it. Combined with the entry conditions
+/// (AND) and the RR start check.
+/// </summary>
+public sealed record LevelRetestSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The level families whose breakout and retest count.</summary>
+    public IReadOnlyList<Features.LevelFamily> Families { get; init; } = [Features.LevelFamily.VwapWeek];
+
+    public int SwingPct { get; init; } = Features.LevelModel.DefaultSwingPct;
+
+    /// <summary>The retest has to come within this many 1m candles after the breakout.</summary>
+    public int ValidCandles { get; init; } = 240;
+
+    /// <summary>The low may stay this far above the level (Long) and still count as a touch.</summary>
+    public decimal TolerancePct { get; init; } = 0.1m;
+
+    /// <summary>Impulsive breakout: the close rose at least this much within <see cref="ImpulseWindowMinutes"/>; null = any.</summary>
+    public decimal? ImpulsePct { get; init; }
+
+    public int ImpulseWindowMinutes { get; init; } = 15;
 }

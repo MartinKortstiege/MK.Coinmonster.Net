@@ -213,6 +213,11 @@ public sealed record BacktestMetrics
     /// <summary>"Ø Abdeckung" of those ladders in percent; null when none.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? AverageLadderCoveragePct { get; init; }
+
+    /// <summary>"Einstieg nach Level-Retest" (DCA-24): per level family the closed cycles its retest started and how many of
+    /// them were won (<see cref="LevelHitStatistic.Hits"/>); null without the block.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LevelHitStatistic>? LevelRetests { get; init; }
 }
 
 /// <param name="Family">The level family of the take profit at the cycle's close.</param>

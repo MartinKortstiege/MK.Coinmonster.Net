@@ -304,6 +304,11 @@ public static class IndicatorGates
             levels.AddRange(LevelModel.Features(levelSl.Families, levelSl.SwingPct));
         }
 
+        if (DcaDynamics.LevelRetest(config) is { } retest)
+        {
+            levels.AddRange(LevelModel.Features(retest.Families, retest.SwingPct));
+        }
+
         return levels.Count == 0 ? features : features.Concat(levels).Distinct().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
     }
 

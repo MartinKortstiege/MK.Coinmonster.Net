@@ -221,6 +221,52 @@
 	}
 </div>
 
+<div class="dca-card dca-level-retest" style="@(MainOn ? null : "opacity:0.55;")">
+	<div class="dca-switch-row">
+		<span><InfoTip Path="dynamics.levelRetest.enabled" /> Einstieg nach Level-Retest</span>
+		<MudSwitch T="bool" Value="@(Retest is { Enabled: true })" ValueChanged="@(on => SetEnabledAsync("dynamics.levelRetest.enabled", on))" Color="Color.Info"
+				   Disabled="!MainOn" />
+	</div>
+	@if (Retest is { Enabled: true } retest)
+	{
+		<div class="dca-muted" style="font-size:12px;">Levels für Durchbruch und Retest</div>
+		<div class="dca-level-families" style="display:grid;grid-template-columns:1fr 1fr;">
+			@foreach (var family in LevelModel.All)
+			{
+				<MudCheckBox T="bool" Value="@retest.Families.Contains(family)" ValueChanged="@(on => SetRetestFamilyAsync(family, on))" Label="@LevelModel.DisplayName(family)"
+							 Dense="true" Size="Size.Small" Color="Color.Info" Disabled="!MainOn" />
+			}
+		</div>
+		@if (retest.Families.Any(f => f is LevelFamily.AvwapSwingLow or LevelFamily.AvwapSwingHigh))
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.swingPct" Title="Schwankung Swing-VWAP, %"
+							Get="c => c.Dynamics?.LevelRetest?.SwingPct" Disabled="!MainOn" />
+		}
+
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.validCandles" Title="Retest innerhalb, Kerzen (1m)"
+						Get="c => c.Dynamics?.LevelRetest?.ValidCandles" Disabled="!MainOn" />
+		<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.tolerancePct" Title="Toleranz Retest, %"
+						Get="c => c.Dynamics?.LevelRetest?.TolerancePct" Disabled="!MainOn" />
+		<div class="dca-switch-row">
+			<span><InfoTip Path="dynamics.levelRetest.impulsePct" /> Nur impulsiver Durchbruch</span>
+			<MudSwitch T="bool" Value="@(retest.ImpulsePct != null)" ValueChanged="@(on => SetEnabledAsync("dynamics.levelRetest.impulsePct", on))"
+					   Color="Color.Info" Disabled="!MainOn" />
+		</div>
+		@if (retest.ImpulsePct != null)
+		{
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.impulsePct" Title="Impuls mindestens, %"
+							Get="c => c.Dynamics?.LevelRetest?.ImpulsePct" Disabled="!MainOn" />
+			<DcaNumberField Editor="Editor" Changed="Changed" Path="dynamics.levelRetest.impulseWindowMinutes" Title="Impuls-Fenster, min"
+							Get="c => c.Dynamics?.LevelRetest?.ImpulseWindowMinutes" Disabled="!MainOn" />
+		}
+
+		@foreach (var error in RetestErrors)
+		{
+			<div class="dca-loss" style="font-size:12px;">@error</div>
+		}
+	}
+</div>
+
 @code {
 	private static readonly IReadOnlyList<(bool Value, string Label)> Modes = [(false, "Statisch"), (true, "Dynamisch")];
 
@@ -273,6 +319,18 @@
 	private async Task SetLadderAsync(LevelLadder ladder)
 	{
 		Editor.SetStopLevelLadder(ladder);
+		await Changed.InvokeAsync();
+	}
+
+	private LevelRetestSettings? Retest => Config.Dynamics?.LevelRetest;
+
+	/// <summary>The validator's V01 messages about the level retest.</summary>
+	private IEnumerable<string> RetestErrors
+		=> Editor.Evaluation?.Issues.Where(i => i.Code == "V01" && i.Message.StartsWith("Level-Retest", StringComparison.Ordinal)).Select(i => i.Message) ?? [];
+
+	private async Task SetRetestFamilyAsync(LevelFamily family, bool on)
+	{
+		Editor.SetRetestFamily(family, on);
 		await Changed.InvokeAsync();
 	}
 

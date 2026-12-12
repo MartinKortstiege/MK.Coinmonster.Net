@@ -18,6 +18,7 @@ public sealed class DynamicsSlot
     private const string ReentryPath = "dynamics.reentry";
     private const string LevelTpPath = "dynamics.levelTakeProfit";
     private const string LevelSlPath = "dynamics.levelStopLoss";
+    private const string RetestPath = "dynamics.levelRetest";
 
     private readonly Func<DynamicsSettings, DynamicsSettings> _templateOn;
     private readonly Func<DynamicsSettings, DynamicsSettings> _templateOff;
@@ -70,6 +71,11 @@ public sealed class DynamicsSlot
         if (dynamics.LevelStopLoss is { } levelSl)
         {
             slots.Add(LevelStopLoss(levelSl));
+        }
+
+        if (dynamics.LevelRetest is { } retest)
+        {
+            slots.Add(LevelRetest(retest));
         }
 
         return slots;
@@ -130,7 +136,8 @@ public sealed class DynamicsSlot
             $"{LevelTpPath}.enabled", $"{LevelTpPath}.bufferPct", $"{LevelTpPath}.rrMin"
         }.Concat(Features.LevelModel.All.Select(DcaParameterCatalog.LevelFamilyPath))
         .Concat([$"{LevelSlPath}.enabled", $"{LevelSlPath}.bufferPct", $"{LevelSlPath}.maxPct", $"{LevelSlPath}.breakEven.triggerRr", $"{LevelSlPath}.breakEven.minGapPct",
-            $"{LevelSlPath}.ladder", $"{LevelSlPath}.ladderMinPct"])
+            $"{LevelSlPath}.ladder", $"{LevelSlPath}.ladderMinPct",
+            $"{RetestPath}.enabled", $"{RetestPath}.validCandles", $"{RetestPath}.tolerancePct", $"{RetestPath}.impulsePct"])
         .Select(path => new SearchDimension(DcaParameterCatalog.Get(path), []))
     ];
 
@@ -149,6 +156,7 @@ public sealed class DynamicsSlot
         var levelTp = dynamics?.LevelTakeProfit;
         var levelSl = dynamics?.LevelStopLoss;
         var breakEven = levelSl?.BreakEven is { Enabled: true } be ? be : null;
+        var retest = dynamics?.LevelRetest;
         object?[] values =
         [
             impulse != null,
@@ -169,7 +177,11 @@ public sealed class DynamicsSlot
             breakEven?.TriggerRr,
             breakEven?.MinGapPct,
             levelSl?.Ladder,
-            levelSl is { Ladder: LevelLadder.ToLevel } ? levelSl.LadderMinPct : null
+            levelSl is { Ladder: LevelLadder.ToLevel } ? levelSl.LadderMinPct : null,
+            retest != null,
+            retest != null ? (decimal)retest.ValidCandles : null,
+            retest?.TolerancePct,
+            retest?.ImpulsePct
         ];
         return ValueDimensions.Select((d, i) => new ParameterValue(d, values[i])).ToList();
     }
@@ -290,6 +302,29 @@ public sealed class DynamicsSlot
             fields,
             d => d.LevelStopLoss is { Ladder: LevelLadder.Fixed } fixedLadder ? d with { LevelStopLoss = fixedLadder with { LadderMinPct = template.LadderMinPct } } : d,
             ladder);
+    }
+
+    /// <summary>Y9: the retest's window and tolerance; with an impulsive breakout in the template also its minimum move.</summary>
+    private static DynamicsSlot LevelRetest(LevelRetestSettings template)
+    {
+        var fields = new List<Field>
+        {
+            new(Dimension($"{RetestPath}.validCandles", null, template.ValidCandles),
+                d => d.LevelRetest!.ValidCandles, (d, v) => d with { LevelRetest = d.LevelRetest! with { ValidCandles = (int)v } }),
+            new(Dimension($"{RetestPath}.tolerancePct", null, template.TolerancePct),
+                d => d.LevelRetest!.TolerancePct, (d, v) => d with { LevelRetest = d.LevelRetest! with { TolerancePct = v } })
+        };
+
+        if (template.ImpulsePct is { } impulse)
+        {
+            fields.Add(new Field(Dimension($"{RetestPath}.impulsePct", null, impulse),
+                d => d.LevelRetest!.ImpulsePct ?? impulse, (d, v) => d with { LevelRetest = d.LevelRetest! with { ImpulsePct = v } }));
+        }
+
+        return new DynamicsSlot(DcaDynamics.Blocks.Single(b => b.Key == DcaDynamics.LevelRetestKey), RetestPath,
+            d => d with { LevelRetest = template with { Enabled = true } },
+            d => d with { LevelRetest = template with { Enabled = false } },
+            fields);
     }
 
     /// <summary>The families with <paramref name="family"/> on or off, in the panel's (enum) order.</summary>

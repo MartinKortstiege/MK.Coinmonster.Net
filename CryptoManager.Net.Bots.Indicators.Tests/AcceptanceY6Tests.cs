@@ -221,6 +221,63 @@ public class AcceptanceY6Tests
         TestContext.Progress.WriteLine(path);
     }
 
+    /// <summary>Acceptance Y9 / DCA-24: start at once against start after a retest at the week VWAP, Long and Short; to %TEMP%\abnahme-y9.md.</summary>
+    [Test]
+    public void LevelRetest_AgainstImmediateStart_BtcUsdt_OneYear()
+    {
+        var retest = new LevelRetestSettings();
+        var levelTp = new LevelTakeProfitSettings();
+        var levelSl = new LevelStopLossSettings { Ladder = LevelLadder.ToLevel };
+        var features = LevelModel.Features(levelTp.Families.Concat(levelSl.Families).Concat(retest.Families));
+        var history = LoadCandles("Binance-Archiv", FeatureDefinition.HistoryStart(features, From), To);
+        var start = history.IndexOf(From);
+        var candles = history.Slice(start, history.Count - start);
+        var marks = LoadCandles("Binance-Archiv-Mark", From, To);
+        var funding = LoadFunding(From, To);
+        var provider = new IndicatorMarketContextProvider(history, features, parallel: true);
+        var settings = new BacktestSettings { LiquidationTrigger = LiquidationTrigger.MarkPrice };
+
+        var report = new StringBuilder();
+        report.AppendLine($"BTCUSDT {From:dd.MM.yyyy}–{To.AddDays(-1):dd.MM.yyyy}, Mittelfristig 1000 USDT 2x Cross, SL 3 % vom aktuellen Durchschnitt, " +
+                          "nach SL neuer Zyklus; Funding historisch, Liquidation Mark-Preis. Retest am Wochen-VWAP, 240 Kerzen, Toleranz 0,1 %.");
+        report.AppendLine();
+        report.AppendLine("| Richtung | Variante | Netto % | Max. DD % | Zyklen | gewonnen | SL | Liquidiert | Start gesperrt | Retest-Zyklen (gewonnen) |");
+        report.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
+        foreach (var direction in new[] { TradeDirection.Long, TradeDirection.Short })
+        {
+            var preset = DcaPresetFactory.Create("MidTerm", 1000m, 2m, MarginMode.Cross, direction, "BTCUSDT", "Binance");
+            var template = preset with
+            {
+                StopLoss = new StopLossSettings { Enabled = true, Pct = 3m, Reference = StopLossReference.AveragePrice, AfterHit = AfterStopLossAction.NewCycle }
+            };
+            var variants = new (string Name, DcaBotConfig Config)[]
+            {
+                ("Einstieg sofort (statisch)", template),
+                ("Retest am Wochen-VWAP", template with { Dynamics = new DynamicsSettings { LevelRetest = retest } }),
+                ("Retest, nur impulsiver Durchbruch (1 % in 15 min)", template with { Dynamics = new DynamicsSettings { LevelRetest = retest with { ImpulsePct = 1m } } }),
+                ("TP + SL am Level, Leiter bis zum Level", template with { Dynamics = new DynamicsSettings { LevelTakeProfit = levelTp, LevelStopLoss = levelSl } }),
+                ("dieselbe + Retest", template with { Dynamics = new DynamicsSettings { LevelTakeProfit = levelTp, LevelStopLoss = levelSl, LevelRetest = retest } })
+            };
+
+            foreach (var (name, config) in variants)
+            {
+                var required = IndicatorGates.RequiredFeatures(config);
+                var result = BacktestRunner.Run(config, candles, funding, Rules, settings, required.Count > 0 ? provider.For(required) : null, markPrices: marks);
+                var m = result.Metrics;
+                var blocked = m.GateBlocks?.Where(g => g.Gate is "Kein Retest" or "RR zu klein" or "Kein SL-Level" or "Leiter passt nicht").ToList() ?? [];
+                var stops = result.Cycles.Count(c => c.Reason is CloseReason.StopLoss or CloseReason.TrailingStopLoss);
+                var retests = m.LevelRetests is { } list ? string.Join(", ", list.Select(r => $"{r.Cycles} ({r.Hits})")) : "–";
+                report.AppendLine($"| {direction} | {name} | {F(m.NetProfitPct)} | {F(m.MaxDrawdownPct)} | {m.Cycles} | {m.CyclesWon} | {stops} | {(m.Liquidated ? "ja" : "nein")} | " +
+                                  $"{(blocked.Count == 0 ? "–" : string.Join(", ", blocked.Select(b => $"{b.Gate} {b.BlockedTime.TotalDays:0} T")))} | {retests} |");
+            }
+        }
+
+        var path = Path.Combine(Path.GetTempPath(), "abnahme-y9.md");
+        File.WriteAllText(path, report.ToString());
+        TestContext.Progress.WriteLine(report.ToString());
+        TestContext.Progress.WriteLine(path);
+    }
+
     private static string F(decimal value) => value.ToString("0.00", Invariant);
 
     private static CandleSeries LoadCandles(string exchange, DateTime from, DateTime to)

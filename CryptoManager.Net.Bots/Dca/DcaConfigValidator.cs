@@ -126,6 +126,7 @@ public static class DcaConfigValidator
         CheckReentry(config, context, issues);                   // V01 (DCA-18)
         CheckLevelTakeProfit(config, rules, context, issues);    // V01 (DCA-21)
         CheckLevelStopLoss(config, plan, context, issues);       // V01 (DCA-22)
+        CheckLevelRetest(config, context, issues);               // V01 (DCA-24)
         if (plan != null)
         {
             CheckMinimumOrderSize(config, plan, rules, context, issues); // V02
@@ -473,6 +474,36 @@ public static class DcaConfigValidator
         if (!context.IndicatorsAvailable)
         {
             issues.Add(Error("V01", "SL am Level wird hier noch nicht unterstützt – ohne Indikator-Daten gibt es keine Levels."));
+        }
+    }
+
+    // ---- V01 (DCA-24): start after a level retest ----
+
+    private static void CheckLevelRetest(DcaBotConfig config, DcaValidationContext context, List<ValidationIssue> issues)
+    {
+        if (config.Dynamics?.LevelRetest is not { } retest)
+        {
+            return;
+        }
+
+        if (retest.Families.Count == 0)
+        {
+            issues.Add(Error("V01", "Level-Retest: Mindestens eine Level-Familie muss gewählt sein."));
+        }
+
+        if (retest.ValidCandles <= 0)
+        {
+            issues.Add(Error("V01", "Level-Retest: Der Retest braucht ein Zeitfenster von mindestens einer Kerze."));
+        }
+
+        if (retest.TolerancePct < 0 || retest.ImpulsePct is <= 0 || retest.ImpulseWindowMinutes <= 0)
+        {
+            issues.Add(Error("V01", "Level-Retest: Toleranz, Impuls und Impuls-Fenster dürfen nicht negativ sein (Impuls und Fenster über 0)."));
+        }
+
+        if (!context.IndicatorsAvailable)
+        {
+            issues.Add(Error("V01", "Level-Retest wird hier noch nicht unterstützt – ohne Indikator-Daten gibt es keine Levels."));
         }
     }
 

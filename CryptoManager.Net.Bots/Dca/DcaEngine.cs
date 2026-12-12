@@ -29,7 +29,7 @@ public sealed class DcaEngine : IBotEngine<DcaBotState>
     /// profit the next start waits for pullback and reversal (<see cref="DcaBotState.Reentry"/>). 1.5.0 (DCA-21): take
     /// profit at a level with the RR start check (gate "RR zu klein"). 1.6.0 (DCA-22): stop loss at a level (gate "Kein
     /// SL-Level") and break-even with the stop following levels.</remarks>
-    public const string EngineVersion = "1.7.0";
+    public const string EngineVersion = "1.8.0";
 
     /// <summary>Separator of several blocking gate names in the gate state and the journal's "gates" field.</summary>
     public const string GateSeparator = " | ";

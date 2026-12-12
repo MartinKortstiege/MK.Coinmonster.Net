@@ -203,6 +203,11 @@ public sealed class DcaConfigEditor
             "dynamics.levelTakeProfit.enabled" => WithLevelTakeProfit(c, l => l with { Enabled = enabled }),
             "dynamics.levelStopLoss.enabled" => WithLevelStopLoss(c, l => l with { Enabled = enabled }),
             "dynamics.levelStopLoss.breakEven.enabled" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { Enabled = enabled } }),
+            "dynamics.levelRetest.enabled" => WithLevelRetest(c, r => r with { Enabled = enabled }),
+            "dynamics.levelRetest.impulsePct" => WithLevelRetest(c, r => r with
+            {
+                ImpulsePct = enabled ? r.ImpulsePct ?? CatalogDefault("dynamics.levelRetest.impulsePct") : null
+            }),
             _ => throw new ArgumentException($"'{path}' is not a switchable field.", nameof(path))
         };
 
@@ -244,6 +249,20 @@ public sealed class DcaConfigEditor
     {
         var dynamics = c.Dynamics ?? new DynamicsSettings();
         return c with { Dynamics = dynamics with { LevelStopLoss = change(dynamics.LevelStopLoss ?? new LevelStopLossSettings()) } };
+    }
+
+    /// <summary>DCA-24: a level family of the retest ticked or unticked (kept in the panel's order).</summary>
+    public void SetRetestFamily(Features.LevelFamily family, bool on)
+        => Commit(WithLevelRetest(Config, r => r with
+        {
+            Families = Features.LevelModel.All.Where(f => f == family ? on : r.Families.Contains(f)).ToList()
+        }));
+
+    /// <summary>The level retest block changed - created with its defaults (and the dynamics frame) on first use.</summary>
+    private static DcaBotConfig WithLevelRetest(DcaBotConfig c, Func<LevelRetestSettings, LevelRetestSettings> change)
+    {
+        var dynamics = c.Dynamics ?? new DynamicsSettings();
+        return c with { Dynamics = dynamics with { LevelRetest = change(dynamics.LevelRetest ?? new LevelRetestSettings()) } };
     }
 
     /// <summary>DCA-17: the impulse condition, readable; null with the momentum rule (or when it can't be read).</summary>
@@ -470,6 +489,11 @@ public sealed class DcaConfigEditor
             "dynamics.levelStopLoss.breakEven.triggerRr" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { TriggerRr = v } }),
             "dynamics.levelStopLoss.breakEven.bufferPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { BufferPct = v } }),
             "dynamics.levelStopLoss.breakEven.minGapPct" => WithLevelStopLoss(c, l => l with { BreakEven = l.BreakEven with { MinGapPct = v } }),
+            "dynamics.levelRetest.swingPct" => WithLevelRetest(c, r => r with { SwingPct = (int)v }),
+            "dynamics.levelRetest.validCandles" => WithLevelRetest(c, r => r with { ValidCandles = (int)v }),
+            "dynamics.levelRetest.tolerancePct" => WithLevelRetest(c, r => r with { TolerancePct = v }),
+            "dynamics.levelRetest.impulsePct" => WithLevelRetest(c, r => r with { ImpulsePct = v }),
+            "dynamics.levelRetest.impulseWindowMinutes" => WithLevelRetest(c, r => r with { ImpulseWindowMinutes = (int)v }),
             _ => throw new ArgumentException($"'{path}' is not an editable numeric field.", nameof(path))
         };
     }

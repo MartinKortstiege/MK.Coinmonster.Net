@@ -32,6 +32,7 @@ public static class BacktestRunner
         metrics = DcaDynamics.ImpulseTrailing(config) == null ? metrics : WithImpulseTrailing(metrics, simulation);
         metrics = DcaDynamics.LevelTakeProfit(config) == null ? metrics : WithLevelTakeProfit(metrics, simulation.Cycles);
         metrics = DcaDynamics.LevelStopLoss(config) == null ? metrics : WithLevelStopLoss(metrics, simulation.Cycles, config);
+        metrics = DcaDynamics.LevelRetest(config) == null ? metrics : metrics with { LevelRetests = simulation.Cycles.RetestHits() };
         return result with
         {
             Info = result.Info with { ConfigHash = DcaConfigSchema.ComputeHash(config), ConfigSchemaVersion = config.SchemaVersion },
@@ -184,6 +185,11 @@ internal sealed class CycleStatistics
 
     public decimal LadderCoverageSum { get; private set; }
 
+    private readonly SortedDictionary<Features.LevelFamily, (int Cycles, int Won)> _retests = [];
+
+    /// <summary>Per level family whose retest started a cycle, in enum order: cycles and won ones.</summary>
+    public IReadOnlyList<LevelHitStatistic> RetestHits() => _retests.Select(p => new LevelHitStatistic(p.Key, p.Value.Cycles, p.Value.Won)).ToList();
+
     /// <summary>Per level family of the stop in enum order: cycles and stop-outs.</summary>
     public IReadOnlyList<LevelHitStatistic> StopLevelHits() => _stopLevelHits.Select(p => new LevelHitStatistic(p.Key, p.Value.Cycles, p.Value.Hits)).ToList();
 
@@ -236,6 +242,12 @@ internal sealed class CycleStatistics
         {
             LadderToLevelCycles++;
             LadderCoverageSum += coverage;
+        }
+
+        if (cycle.RetestLevel is { } retest)
+        {
+            var (retestCycles, won) = _retests.GetValueOrDefault(retest);
+            _retests[retest] = (retestCycles + 1, won + (cycle.NetPnl > 0 ? 1 : 0));
         }
 
         if (cycle.NetPnl > 0)

@@ -24,13 +24,16 @@ public static class DcaDynamics
 
     public const string LevelStopLossKey = "levelStopLoss";
 
+    public const string LevelRetestKey = "levelRetest";
+
     /// <summary>The known building blocks, in panel order. Each one registers here (Y2–Y9).</summary>
     public static IReadOnlyList<DynamicsBlock> Blocks { get; } =
     [
         new(ImpulseTrailingKey, "Impuls-Trailing am TP", d => d.ImpulseTrailing is { Enabled: true }, d => d with { ImpulseTrailing = null }),
         new(ReentryKey, "Wiedereinstieg nach Rücksetzer", d => d.Reentry is { Enabled: true }, d => d with { Reentry = null }),
         new(LevelTakeProfitKey, "TP am Level", d => d.LevelTakeProfit is { Enabled: true }, d => d with { LevelTakeProfit = null }),
-        new(LevelStopLossKey, "SL am Level und Einstand", d => d.LevelStopLoss is { Enabled: true }, d => d with { LevelStopLoss = null })
+        new(LevelStopLossKey, "SL am Level und Einstand", d => d.LevelStopLoss is { Enabled: true }, d => d with { LevelStopLoss = null }),
+        new(LevelRetestKey, "Einstieg nach Level-Retest", d => d.LevelRetest is { Enabled: true }, d => d with { LevelRetest = null })
     ];
 
     /// <summary>"Statisch" or "Dynamisch: Impuls-Trailing am TP, …" - what lists and results show.</summary>
@@ -48,6 +51,9 @@ public static class DcaDynamics
 
     /// <summary>The stop loss at a level (with break-even) as it acts; null when off.</summary>
     public static LevelStopLossSettings? LevelStopLoss(DcaBotConfig config) => Effective(config).Dynamics?.LevelStopLoss;
+
+    /// <summary>The start after a level retest as it acts; null when off.</summary>
+    public static LevelRetestSettings? LevelRetest(DcaBotConfig config) => Effective(config).Dynamics?.LevelRetest;
 
     /// <summary>The configuration as it acts: switched-off blocks left out, no dynamics at all when the main switch is
     /// off or no block is active - then it is exactly the static configuration.</summary>

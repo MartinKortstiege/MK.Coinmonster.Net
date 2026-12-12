@@ -106,7 +106,10 @@ public enum BotJournalEventType
     ReentryReleased,
 
     /// <summary>DCA-22: the break-even was reached - the stop moved to break-even or behind a level, the MOs are cancelled.</summary>
-    BreakEvenSet
+    BreakEvenSet,
+
+    /// <summary>DCA-24: a breakout through a level (waiting for its retest) or the retest that frees the start.</summary>
+    LevelRetest
 }
 
 /// <summary>Why the engine did (or didn't do) something: a German message plus structured, invariant-formatted data
@@ -197,4 +200,8 @@ public sealed record CycleSummary(
     /// <summary>DCA-23: the coverage of the ladder that ended at the stop's level; null with the configured ladder.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? LadderCoveragePct { get; init; }
+
+    /// <summary>DCA-24: the level family whose retest started the cycle; null otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Features.LevelFamily? RetestLevel { get; init; }
 }

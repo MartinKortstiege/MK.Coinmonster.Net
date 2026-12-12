@@ -224,7 +224,21 @@ public static class DcaParameterCatalog
         Number("dynamics.levelStopLoss.breakEven.bufferPct", "Einstands-Puffer", "%", 0m, 5m, 0.01m, 0.1m, FieldClass.Ladder, optimizable: false,
             "Der Einstand liegt so weit über dem Durchschnitt plus Gebühren – auch ein Stop-Ausstieg mit Slippage ist kein Verlust."),
         Number("dynamics.levelStopLoss.breakEven.minGapPct", "Mindestabstand zum Kurs", "%", 0m, 10m, 0.05m, 0.3m, FieldClass.Ladder, optimizable: true,
-            "Ein Level näher am Kurs als dieser Abstand nimmt den Stop nicht – er würde sofort auslösen.") with { Search = new(0.1m, 1m, 0.1m) }
+            "Ein Level näher am Kurs als dieser Abstand nimmt den Stop nicht – er würde sofort auslösen.") with { Search = new(0.1m, 1m, 0.1m) },
+        Bool("dynamics.levelRetest.enabled", "Einstieg nach Level-Retest", true, FieldClass.Ladder, optimizable: true,
+            "Ein Zyklus startet erst, wenn der Kurs ein Level (z. B. den Wochen-VWAP) von unten durchbrochen hat (Short: von oben) und " +
+            "danach – innerhalb des Zeitfensters – ein Tief das Level wieder berührt und die Kerze darüber schließt."),
+        Integer("dynamics.levelRetest.swingPct", "Schwankung Swing-VWAP (Retest)", "%", 1, 20, 2, FieldClass.Ladder, optimizable: false,
+            "Mindestbewegung, mit der ein Zickzack-Tief oder -Hoch als Anker der Swing-VWAPs bestätigt ist."),
+        Integer("dynamics.levelRetest.validCandles", "Retest innerhalb", "Kerzen (1m)", 5, 10_080, 240, FieldClass.Ladder, optimizable: true,
+            "So viele 1m-Kerzen nach dem Durchbruch zählt ein Retest; danach ist der Durchbruch vergessen.") with { Search = new(60m, 720m, 60m) },
+        Number("dynamics.levelRetest.tolerancePct", "Toleranz Retest", "%", 0m, 5m, 0.01m, 0.1m, FieldClass.Ladder, optimizable: true,
+            "So weit darf das Tief über dem Level bleiben (Long) und zählt noch als Berührung.") with { Search = new(0m, 0.5m, 0.05m) },
+        Number("dynamics.levelRetest.impulsePct", "Impulsiver Durchbruch ab", "%", 0.05m, 20m, 0.05m, 1m, FieldClass.Ladder, optimizable: true,
+            "Nur ein Durchbruch, vor dem der Kurs im Impuls-Fenster mindestens so weit gestiegen ist (Short: gefallen), zählt. Aus = jeder Durchbruch.",
+            optional: true) with { Search = new(0.5m, 3m, 0.5m) },
+        Integer("dynamics.levelRetest.impulseWindowMinutes", "Impuls-Fenster", "min", 1, 240, 15, FieldClass.Ladder, optimizable: false,
+            "Über diese Minuten bis zum Durchbruch wird der Impuls gemessen.")
     ];
 
     /// <summary>Y6: one on/off dimension per level family of "TP am Level" (no config field of its own - the families are a

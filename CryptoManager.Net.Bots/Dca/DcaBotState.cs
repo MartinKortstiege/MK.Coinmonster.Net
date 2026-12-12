@@ -100,6 +100,10 @@ public sealed record DcaBotState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReentryTotals? ReentryTotals { get; init; }
 
+    /// <summary>DCA-24: breakouts waiting for their retest and the last close's signal; null without the block.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelRetestState? LevelRetest { get; init; }
+
     /// <summary>The bot runs its configuration as it acts (<see cref="DcaDynamics.Effective"/>) - switched-off blocks
     /// never reach the engine, in the backtest as live.</summary>
     public static DcaBotState Create(string botId, DcaBotConfig config, SymbolTradingRules rules)
@@ -303,6 +307,10 @@ public sealed record DcaCycleState
     /// <summary>DCA-23: the coverage of the cycle's ladder when it ends at the stop's level; null with the configured ladder.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? LadderCoveragePct { get; init; }
+
+    /// <summary>DCA-24: the level family whose retest started the cycle; null otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Features.LevelFamily? RetestLevel { get; init; }
 }
 
 /// <summary>The take profit with impulse trailing (DCA-17, ARCHITEKTUR §9.7 B).</summary>

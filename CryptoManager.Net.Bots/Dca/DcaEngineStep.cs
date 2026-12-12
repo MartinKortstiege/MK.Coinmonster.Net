@@ -48,6 +48,9 @@ internal sealed class DcaEngineStep
     /// <summary>DCA-22: the stop loss at a level with break-even; null when off.</summary>
     private LevelStopLossSettings? LevelSl => Config.Dynamics?.LevelStopLoss;
 
+    /// <summary>DCA-24: the start after a level retest; null when off.</summary>
+    private LevelRetestSettings? Retest => Config.Dynamics?.LevelRetest;
+
     public void Handle(BotEvent evt)
     {
         switch (evt)
@@ -233,6 +236,7 @@ internal sealed class DcaEngineStep
 
     private void OnCandleClosed(CandleClosed e)
     {
+        var previousClose = State.RecentCloses.Count > 0 ? State.RecentCloses[^1].Close : (decimal?)null;
         var closes = State.RecentCloses.Add(new CloseSample(e.Time, e.Candle.Close));
         var keepMinutes = Math.Max(1, RequiredHistoryMinutes());
         var cutoff = e.Time.AddMinutes(-keepMinutes);
@@ -242,6 +246,7 @@ internal sealed class DcaEngineStep
         }
 
         State = State with { LastPrice = e.Candle.Close, RecentCloses = closes, LastMarketContext = e.MarketContext };
+        UpdateLevelRetest(e, previousClose);
         EvaluateGates();
         ApplyAveragingCondition(e.Candle);
         UpdateLevelStopLoss(e.Candle.Close);
@@ -578,9 +583,15 @@ internal sealed class DcaEngineStep
                 Phase = CyclePhase.BaseOrderPending,
                 StartedAt = _now,
                 MarginScale = scale,
-                BaseTargetQuantity = quantity
+                BaseTargetQuantity = quantity,
+                RetestLevel = State.LevelRetest?.Signal?.Family
             }
         };
+        if (State.LevelRetest is { Signal: not null } retest)
+        {
+            State = State with { LevelRetest = retest with { Signal = null } };
+        }
+
         Journal(JournalLevel.Info, BotJournalEventType.CycleStarted, $"Zyklus {number} gestartet.",
             ("cycle", number), ("price", price), ("quantity", quantity), ("marginScale", scale));
 
@@ -622,10 +633,18 @@ internal sealed class DcaEngineStep
 
         var context = new GateContext(_now, State.LastPrice, State.RecentCloses, State.LastMarketContext);
         var decisions = gates.Select(g => g.Evaluate(context)).ToList();
+        var waitsForStart = Cycle == null && State.Status == BotStatus.Running && State.Reentry == null;
+
+        // DCA-24: a start only at the close that confirmed a retest (or until the next close).
+        if (Retest != null && waitsForStart)
+        {
+            decisions.Add(State.LevelRetest?.Signal is { } signal
+                ? GateDecision.Open(RetestGateName, $"{RetestGateName}: Retest am {signal.Text} bestätigt")
+                : GateDecision.Blocked(RetestGateName, $"{RetestGateName}: Durchbruch und Retest an einem Level stehen aus"));
+        }
 
         // DCA-21/22: only when everything else lets the bot start - the checks plan the ladder.
-        if ((LevelTp is { Fallback: LevelFallback.NoStart } || LevelSl is { Fallback: LevelFallback.NoStart }) && Cycle == null
-            && State.Status == BotStatus.Running && State.Reentry == null
+        if ((LevelTp is { Fallback: LevelFallback.NoStart } || LevelSl is { Fallback: LevelFallback.NoStart }) && waitsForStart
             && decisions.All(d => d.Status == GateStatus.Open) && !(State.Gates.BlockedUntil is { } cooldown && _now < cooldown))
         {
             decisions.AddRange(StartLevelDecisions());
@@ -682,6 +701,43 @@ internal sealed class DcaEngineStep
 
     /// <summary>The gate name of "Leiter bis zum Level" (DCA-23): levels there, but no ladder fits above one.</summary>
     internal const string LadderGateName = "Leiter passt nicht";
+
+    /// <summary>The gate name of "Einstieg nach Level-Retest" (DCA-24).</summary>
+    internal const string RetestGateName = "Kein Retest";
+
+    /// <summary>DCA-24, §9.8 E, at every candle close (also during a cycle, so a breakout before its end counts): breakouts
+    /// through the block's levels wait for their retest; a confirmed retest is the signal of this close. Journaled while
+    /// the bot waits for a start.</summary>
+    private void UpdateLevelRetest(CandleClosed e, decimal? previousClose)
+    {
+        if (Retest is not { } settings)
+        {
+            return;
+        }
+
+        var move = settings.ImpulsePct != null ? MomentumPct(settings.ImpulseWindowMinutes) : null;
+        var (next, breakouts) = LevelRetest.Next(settings, Direction, State.LevelRetest ?? new LevelRetestState(), e.Time, e.Candle, previousClose, move,
+            e.MarketContext);
+        State = State with { LevelRetest = next };
+        if (Cycle != null || State.Status != BotStatus.Running)
+        {
+            return;
+        }
+
+        var through = Dir > 0 ? "über" : "unter";
+        foreach (var breakout in breakouts)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.LevelRetest,
+                $"Durchbruch {through} {breakout.Text} bei {F(e.Candle.Close)} – wartet {settings.ValidCandles} Kerzen auf den Retest.",
+                ("level", breakout.LevelName), ("price", e.Candle.Close));
+        }
+
+        if (next.Signal is { } signal)
+        {
+            Journal(JournalLevel.Info, BotJournalEventType.LevelRetest, $"Retest am {signal.Text} {F(signal.LevelPrice)} bestätigt – Start frei.",
+                ("level", signal.LevelName), ("levelPrice", signal.LevelPrice), ("price", e.Candle.Close));
+        }
+    }
 
     /// <summary>
     /// DCA-21/22/23, §9.8 C, with the base order alone (A = P₀, the worst case) and the ladder a start at the price would get
@@ -755,6 +811,7 @@ internal sealed class DcaEngineStep
     {
         // DCA-17: the momentum rule compares with the close one window back.
         var impulse = Config.Dynamics?.ImpulseTrailing is { Condition: null } momentum ? momentum.WindowMinutes + 1 : 0;
+        impulse = Math.Max(impulse, Retest is { ImpulsePct: not null } retest ? retest.ImpulseWindowMinutes + 1 : 0);
         try
         {
             return Math.Max(impulse, GateFactory.RequiredHistoryMinutes(GateFactory.Create(Config)));
@@ -2191,7 +2248,8 @@ internal sealed class DcaEngineStep
                 StartRr = cycle.StartLevel?.Rr,
                 StopLossLevel = cycle.StopLossLevel?.Family,
                 BreakEven = cycle.BreakEvenPrice != null,
-                LadderCoveragePct = cycle.LadderCoveragePct
+                LadderCoveragePct = cycle.LadderCoveragePct,
+                RetestLevel = cycle.RetestLevel
             };
             Emit(new CycleClosed(summary));
             Journal(net >= 0 ? JournalLevel.Info : JournalLevel.Warning, BotJournalEventType.CycleClosed,

@@ -984,6 +984,31 @@ Short keiner; Gold liegt zu selten mit RR ≥ 2 vor einem Level. Statisch: Long 
 DD 12,7 %). Optimierer: Long kein Finalist (zu wenige Zyklen), Short der statische Finalist mit TP 3,45 %, SL 29 %: im
 Prüfviertel +10,5 % bei 3 Zyklen. Für ein ruhiges Paar wie Gold passen die Level-Vorgaben (RR 2, Mindestabdeckung 2,5 %) nicht.
 
+**Nachtrag Y9 (2026-11-11): Einstieg nach Level-Retest, Abnahme BTCUSDT 1 Jahr, Long und Short**
+
+Panel und Ergebnis siehe §9.8 M; UI-Test `e2e/maui/06-level-retest-y9.spec.ts`. Gerechnet mit
+`AcceptanceY6Tests.LevelRetest_AgainstImmediateStart_BtcUsdt_OneYear` ([Explicit]). 10.11.2025–09.11.2026, Mittelfristig
+1000 USDT 2x Cross, SL 3 % vom aktuellen Durchschnitt, nach SL neuer Zyklus. Retest am Wochen-VWAP, 240 Kerzen, Toleranz 0,1 %.
+
+| Richtung | Variante | Netto | Max. DD | Zyklen | gewonnen | SL | Start gesperrt |
+|---|---|---|---|---|---|---|---|
+| Long | Einstieg sofort (statisch) | −51,91 % | 66,43 % | 459 | 364 | 95 | – |
+| Long | Retest am Wochen-VWAP | −6,01 % | 28,98 % | 169 | 137 | 32 | Kein Retest 214 T |
+| Long | Retest, nur impulsiver Durchbruch (1 % in 15 min) | **+2,70 %** | 6,40 % | 15 | 13 | 2 | Kein Retest 359 T |
+| Long | TP + SL am Level, Leiter bis zum Level | −2,98 % | 15,87 % | 71 | 38 | 60 | Kein SL-Level 94 T, passt nicht 72 T, RR 160 T |
+| Long | dieselbe + Retest | **+6,01 %** | 5,15 % | 9 | 7 | 7 | Kein Retest 358 T |
+| Short | Einstieg sofort (statisch) | +12,05 % | 25,18 % | 451 | 372 | 79 | – |
+| Short | Retest am Wochen-VWAP | −7,48 % | 29,82 % | 154 | 124 | 30 | Kein Retest 224 T |
+| Short | Retest, nur impulsiver Durchbruch | −0,64 % | 6,11 % | 11 | 9 | 2 | Kein Retest 356 T |
+| Short | TP + SL am Level, Leiter bis zum Level | −14,87 % | 17,61 % | 70 | 42 | 62 | Kein SL-Level 74 T, passt nicht 50 T, RR 183 T |
+| Short | dieselbe + Retest | −9,74 % | 12,24 % | 16 | 8 | 14 | Kein Retest 354 T |
+
+Bewertung: Der Retest am Wochen-VWAP filtert Long stark (169 statt 459 Zyklen) und dreht −52 % auf −6 %, der impulsive
+Durchbruch noch stärker (15 Zyklen, +2,7 %, DD 6,4 %). Mit TP + SL am Level wird aus −3 % ein kleines Plus (+6 %, DD 5 %) –
+mit 9 Zyklen im Jahr. Short: Im fallenden Jahr ist „sofort“ (+12 %) besser; der Retest nimmt dort Gewinnzyklen weg. Der
+Retest wirkt also vor allem als scharfer Startfilter mit kleinem Risiko, mit sehr wenigen Zyklen – die positiven Werte
+beruhen auf 9–15 Zyklen und sind entsprechend unsicher.
+
 
 ## 8. Ausbaustufe 2 — Live-Betrieb auf dem Server
 
@@ -1774,6 +1799,31 @@ Retest:                                     danach berührt ein Tief L · (1 + z
   Richtungen; zu nahes Level übersprungen bzw. „Leiter passt nicht“; Prozent-Ersatz; RR mit dem näheren Stop; Validator).
   MAUI `e2e/maui/05-level-sl-y7.spec.ts` (zweiter Test). Abnahme Long und Short §7.4, Nachtrag Y8.
 
+#### M. Umsetzung Einstieg nach Level-Retest (Y9, DCA-24, 11.11.2026, Engine 1.8.0)
+
+- **Konfiguration:** Baustein `dynamics.levelRetest` (`LevelRetestSettings`: `enabled`, `families` – Vorgabe Wochen-VWAP –,
+  `swingPct`, `validCandles` 240 (1m), `tolerancePct` 0,1, `impulsePct` (null = jeder Durchbruch), `impulseWindowMinutes` 15).
+  Als Baustein schaltbar, damit er im Vergleich statisch/dynamisch und im Optimierer erscheint (statt einer Gate-Art in `entryGates`).
+- **Rechenkern:** `Dca/LevelRetest.Next` (rein) bei jedem 1m-Schluss: Durchbruch = Schluss davor ≤ L und Schluss > L (impulsiv:
+  Momentum im Fenster ≥ `impulsePct`, wie §9.7 A); Retest = spätere Kerze innerhalb `validCandles` mit Tief ≤ L·(1 + z) und
+  Schluss > L → Signal dieses Schlusses; Schluss unter L·(1 − z) oder Fenster vorbei → Durchbruch vergessen. Short gespiegelt.
+  L = Wert des Levels beim Schluss.
+- **Engine:** `DcaBotState.LevelRetest` (wartende Durchbrüche, Signal). Startprüfung in `EvaluateGates` als Entscheidung
+  **„Kein Retest“** (UND mit den Einstiegsbedingungen; die RR-/Level-Prüfungen laufen erst, wenn sie offen ist). Das Signal gilt bis
+  zum nächsten Schluss und wird beim Start verbraucht (`DcaCycleState.RetestLevel`, `CycleSummary.RetestLevel`). Journal
+  (`BotJournalEventType.LevelRetest`) nur während der Bot auf einen Start wartet: „Durchbruch über Wochen-VWAP bei 80100 – wartet
+  240 Kerzen auf den Retest.“, „Retest am Wochen-VWAP 80000 bestätigt – Start frei.“
+- **Validator:** Familien gewählt, Fenster > 0, Toleranz ≥ 0, Impuls und Impuls-Fenster > 0, `IndicatorsAvailable`.
+- **Kennzahlen:** `LevelRetests` je Familie (gestartete und gewonnene Zyklen); die Wartezeit steht in `GateBlocks` („Kein Retest“).
+- **Panel:** Karte „Einstieg nach Level-Retest“ (Familien, Fenster, Toleranz, „Nur impulsiver Durchbruch“ mit Impuls und Fenster).
+  Ergebnis: Abschnitt „Einstieg nach Level-Retest“, Zyklen-Liste „· nach Retest“. Hilfe `#retest`, Verweis aus 3.3.
+- **Optimierer:** `DynamicsSlot.LevelRetest`: an/aus, `validCandles` 60–720, `tolerancePct` 0–0,5; mit Impuls in der Vorlage
+  `impulsePct` 0,5–3.
+- **Tests:** `LevelRetestTests` (konstruierte Folgen: Signal genau einmal; keins ohne Durchbruch, ohne Retest, nach Scheitern,
+  zu spät, bei Schluss unter dem Level; Short gespiegelt; impulsiver Durchbruch; Engine startet nur am Retest, S16/S17;
+  Lauf-Schlüssel ohne Baustein gleich; Validator; Optimierer). MAUI `e2e/maui/06-level-retest-y9.spec.ts`. Abnahme §7.4,
+  Nachtrag Y9.
+
 ## 10. Risiken & Festlegungen
 
 | Thema | Festlegung |
@@ -1801,7 +1851,7 @@ Retest:                                     danach berührt ein Tief L · (1 + z
 | **Stufe 1** | DCA-1 (Kern) → DCA-3 (Engine) → DCA-2 (Daten, parallel zu DCA-3 möglich) → DCA-4 (Backtest) → DCA-6a (Chart-Overlay-Infrastruktur) → DCA-5 (Panel + Seite) → DCA-6b/DCA-7 (Visualisierung, Speichern, Vergleich) → Abnahme Stufe 1, inkl. Update von `doc/AI/Architecture.md` |
 | **Stufe 2** | DCA-8 (Modell + API) → `IChildTradingClient`-Erweiterungen + Fake → DCA-9 (Runtime, zuerst Paper, dann Testnet/Demo) → DCA-10 (Sicherheitsnetz) → DCA-11 (MAUI-Steuerung) → DCA-12 (Paritäts-Abgleich) → Abnahme Stufe 2 (Demo-Durchstich, dann erster Live-Bot mit Kleinstbetrag, vom User selbst gestartet) |
 | **Stufe 3 (Teil): Datenbasis, Optimierer, eigene Indikatoren** (Nachtrag 25.10.2026) | D0 (Kontext & Plan, erledigt 26.10.) → D1 (Binance-Zip-Dateien, Zeitraum bis 5 Jahre) → D2 (Binance-Kerzen für jede Börse, Regeln und Gebühren der gewählten Börse) → D3 (Mark-Preis-Liquidation) → O1 (schnellerer Runner, Suchbereiche) → O2 (Optimierer-Kern) → O3 (App, Speicherung aller Auswertungen, KI-Export) → O4 (Robustheit) → I1 (eigene Indikatoren) → I2 (Einstiegsbedingungen) → I3 (bedingte Nachkauf-Orders) → I4 (Indikatoren im Optimierer) |
-| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung, erledigt 10.11.) → Y7 (SL am Level, Einstand, erledigt 10.11.) → Y8 (Leiter bis zum Level, erledigt 10.11.) → Y9 (Level-Retest). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
+| **Stufe 3 (Teil 2): Dynamischer DCA-Bot** (Nachtrag 28.10.2026) | Y0 (Plan, erledigt 28.10.) → Y1 (Bausteine schaltbar, Statisch/Dynamisch, erledigt 28.10.) → Y2 (Impuls-Trailing, erledigt 28.10.) → Y3 (Wiedereinstieg, erledigt 01.11.) → Y4 (Optimierer: statisch gegen dynamisch, erledigt 10.11.) → Y5 (Levels: POC, Anchored VWAP, erledigt 10.11.) → Y6 (TP am Level, RR-Prüfung, erledigt 10.11.) → Y7 (SL am Level, Einstand, erledigt 10.11.) → Y8 (Leiter bis zum Level, erledigt 10.11.) → Y9 (Level-Retest, erledigt 11.11.). Stories DCA-16 bis DCA-24, Prompts in `CLAUDE_CODE_PROMPTS_Dynamischer-DCA-Bot.md`. |
 
 Abhängigkeiten in Stufe 3 (Teil):
 

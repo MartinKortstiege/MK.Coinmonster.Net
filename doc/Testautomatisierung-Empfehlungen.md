@@ -447,6 +447,10 @@ Mindestabdeckung und in der Vorschau, dass alle MOs über dem Stop liegen („SL
 über kein Level“), und stellt „Leiter fest“ zurück. Jahresabnahme Long und Short:
 `AcceptanceY6Tests.LadderToLevel_LongAndShort_BtcUsdt_OneYear`.
 
+**Y9 (DCA-24):** `e2e/maui/06-level-retest-y9.spec.ts` schaltet „Einstieg nach Level-Retest“ ein, prüft die Vorgaben (Wochen-VWAP,
+240 Kerzen, 0,1 %), den Schalter „Nur impulsiver Durchbruch“ und die Zeile „Wirksam“, und schaltet ihn wieder ab. Jahresabnahme:
+`AcceptanceY6Tests.LevelRetest_AgainstImmediateStart_BtcUsdt_OneYear`.
+
 ### 7.3 Auslöser in Azure DevOps
 
 - Bei **Azure Repos** wird die Auslösung durch einen PR nicht im YAML (`pr:`) festgelegt, sondern als

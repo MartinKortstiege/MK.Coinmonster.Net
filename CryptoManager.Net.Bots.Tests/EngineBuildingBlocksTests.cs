@@ -134,5 +134,5 @@ public class EngineSerializationTests
 
     [Test]
     public void EngineVersion_IsSet()
-        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.7.0"), "DCA-23: ladder to the level");
+        => Assert.That(new DcaEngine().Version, Is.EqualTo(DcaEngine.EngineVersion).And.EqualTo("1.8.0"), "DCA-24: start after a level retest");
 }

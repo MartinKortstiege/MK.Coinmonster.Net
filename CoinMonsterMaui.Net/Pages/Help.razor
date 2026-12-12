@@ -208,6 +208,12 @@
 					eine Trendbedingung (z. B. „Kurs über EMA 200“) als eine RSI-Schwelle. Ist ein Indikator noch nicht berechenbar
 					(zu wenig Historie), startet der Bot nicht. Im Ergebnis zeigt „Start gesperrt durch“, wie lange welche Bedingung blockierte.
 				</p>
+				<p>
+					<b>Einstieg nach Level-Retest:</b> Starten erst, wenn der Kurs ein Level durchbrochen hat und es danach von oben
+					bestätigt („Retest“), ist ein eigener Baustein in der Dynamik:
+					<a class="help-link" @onclick="@(() => GoToAsync("retest"))">Einstieg nach Level-Retest</a>. Er gilt zusammen (UND) mit den
+					Bedingungen hier.
+				</p>
 			</div>
 		</div>
 
@@ -245,9 +251,9 @@
 					<b>Statisch</b> arbeitet der Bot wie in 3.1 bis 3.4 beschrieben: TP und SL in festen Prozent. <b>Dynamisch</b>
 					heißt: Mindestens ein Baustein ist eingeschaltet. Jeder Baustein hat einen eigenen Schalter. „Statisch“ schaltet
 					alle ab, ihre Einstellungen bleiben erhalten. So rechnen Sie dieselbe Konfiguration mit und ohne Bausteine.
-					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind vier Bausteine: das Impuls-Trailing am
-					TP, der Wiedereinstieg nach Rücksetzer, der TP am Level und der SL am Level mit Einstand (weiter unten). Sie lassen
-					sich kombinieren. Weitere Bausteine (Leiter bis zum Level, Level-Retest) sind geplant.
+					„Wirksam: …“ nennt die Bausteine, die tatsächlich rechnen. Verfügbar sind fünf Bausteine: das Impuls-Trailing am
+					TP, der Wiedereinstieg nach Rücksetzer, der TP am Level, der SL am Level mit Einstand (auch mit „Leiter bis zum
+					Level“) und der Einstieg nach Level-Retest (weiter unten). Sie lassen sich kombinieren.
 				</p>
 				<h4>Impuls-Trailing am TP</h4>
 				<p>
@@ -470,6 +476,35 @@
 			liegt der Stop hinter der letzten MO – bei breiter Abdeckung ist er groß und das RR klein. Vergleichen Sie mit
 			„Statisch“ und probieren Sie „Einstand ab RR“ 1,2 bis 1,5.
 		</div>
+
+		<h4 id="retest">Einstieg nach Level-Retest</h4>
+		<p>
+			Ein Zyklus startet erst nach dem Muster „Durchbruch und Retest“: Der 1m-Schlusskurs kreuzt ein gewähltes Level von
+			unten (Short: von oben), danach berührt innerhalb von „Retest innerhalb“ Kerzen ein Tief das Level (bis „Toleranz“
+			darüber) und die Kerze schließt über dem Level. Genau bei diesem Kerzenschluss ist der Start frei. Schließt der Kurs
+			vorher wieder deutlich unter dem Level (mehr als die Toleranz) oder vergeht das Zeitfenster, ist der Durchbruch
+			vergessen. Mit „Nur impulsiver Durchbruch“ zählt ein Durchbruch nur, wenn der Kurs im „Impuls-Fenster“ mindestens
+			um „Impuls“ gestiegen ist. Der Baustein gilt zusammen (UND) mit den Einstiegsbedingungen und der RR-Prüfung von
+			„TP am Level“; solange er wartet, steht „Start gesperrt durch Kein Retest“ im Ergebnis.
+		</p>
+		<table class="help-table">
+			<thead><tr><th>Einstellung</th><th>Bedeutung (Vorgabe)</th></tr></thead>
+			<tbody>
+				<tr><td>Levels für Durchbruch und Retest</td><td>Die Level-Familien, an denen das Muster zählt (Wochen-VWAP).</td></tr>
+				<tr><td>Retest innerhalb, Kerzen (1m)</td><td>So lange nach dem Durchbruch zählt ein Retest (240 = 4 Stunden).</td></tr>
+				<tr><td>Toleranz Retest, %</td><td>So weit darf das Tief über dem Level bleiben und zählt noch als Berührung (0,1).</td></tr>
+				<tr><td>Nur impulsiver Durchbruch</td><td>Aus (Vorgabe): jeder Durchbruch zählt. An: Impuls mindestens x % im Impuls-Fenster (1 % in 15 min).</td></tr>
+			</tbody>
+		</table>
+		<div class="help-example">
+			<b>Beispiel (Long):</b> Wochen-VWAP 80 000. Schluss 79 900, dann 80 100 – Durchbruch. Zwei Kerzen später Tief
+			80 060 (innerhalb 0,1 % = 80 080) und Schluss 80 150 – Retest bestätigt, der Zyklus startet. Wäre der Kurs vorher unter
+			79 920 geschlossen, hätte der Bot auf den nächsten Durchbruch gewartet.
+		</div>
+		<p>
+			Im Ergebnis zeigt der Abschnitt <b>Einstieg nach Level-Retest</b> je Familie die gestarteten und die gewonnenen
+			Zyklen; die Zyklen-Liste markiert sie mit „nach Retest“.
+		</p>
 
 		<h3 id="risiko">3.6 Risikomanagement</h3>
 		<div class="help-split">
@@ -856,6 +891,7 @@
 		("dynamik", "3.5 Dynamik", 2),
 		("tp-level", "TP am Level", 2),
 		("sl-level", "SL am Level und Einstand", 2),
+		("retest", "Einstieg nach Level-Retest", 2),
 		("risiko", "3.6 Risikomanagement", 2),
 		("pruefung", "3.7 Hinweise und Fehler", 2),
 		("wirkung", "3.8 Faustregeln", 2),

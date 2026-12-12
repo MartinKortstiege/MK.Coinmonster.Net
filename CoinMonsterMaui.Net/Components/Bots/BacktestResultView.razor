@@ -212,6 +212,29 @@
 				}
 			</div>
 		}
+		@if (Result.Metrics.LevelRetests is { } retests)
+		{
+			@* DCA-24: the cycles each level's retest started and how many of them were won. *@
+			<div class="result-benchmark result-level-retest">
+				<div class="result-benchmark-title">
+					<span>Einstieg nach Level-Retest</span>
+					<MudTooltip Text="Je Level-Familie: Zyklen, die ihr Retest gestartet hat, und wie viele davon gewonnen wurden. Wie lange auf den Retest gewartet wurde, steht unter „Start gesperrt durch Kein Retest“." Arrow="true">
+						<MudIcon Icon="@Icons.Material.Outlined.Info" Style="font-size:14px;vertical-align:middle;" />
+					</MudTooltip>
+				</div>
+				@if (retests.Count == 0)
+				{
+					<div class="result-gate-block"><span>Kein Retest im Zeitraum</span><span class="result-muted">0 Zyklen</span></div>
+				}
+				@foreach (var retest in retests)
+				{
+					<div class="result-gate-block">
+						<span>Retest am @CryptoManager.Net.Bots.Features.LevelModel.DisplayName(retest.Family)</span>
+						<span class="result-muted">@retest.Cycles Zyklen · @retest.Hits gewonnen</span>
+					</div>
+				}
+			</div>
+		}
 		@if (Result.Notices.Count > 0)
 		{
 			<div class="result-notices">
@@ -536,6 +559,7 @@
 	{
 		var label = cycle.ImpulseExit is { } exit ? $"{ReasonLabel(cycle.Reason)} · {ImpulseExitLabel(exit)}" : ReasonLabel(cycle.Reason);
 		label = cycle.TakeProfitLevel is { } level ? $"{label} · {CryptoManager.Net.Bots.Features.LevelModel.DisplayName(level)}" : label;
+		label = cycle.RetestLevel != null ? $"{label} · nach Retest" : label;
 		return cycle.BreakEven ? $"{label} · Einstand" : label;
 	}
 
